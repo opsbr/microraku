@@ -1,0 +1,9 @@
+[toolchain]
+channel = "1.90.0"
+components = ["rustfmt", "clippy", "llvm-tools"]
+targets = [
+  "thumbv8m.main-none-eabihf",
+  "riscv32imac-unknown-none-elf",
+  "riscv32imc-unknown-none-elf",
+]
+profile = "minimal"

@@ -1,0 +1,51 @@
+# Runner configuration for tools/run-<tier> (docs/design.md, "Runner
+# interface"; docs/adr/0006-ports-and-runners.md).
+#
+# `tools/run-<tier> [ARTIFACT]` builds (when no artifact is given), runs the
+# firmware with the selected runner and prints TAP on stdout. `just` recipes
+# call these scripts, never a flasher or emulator directly, so swapping a tool
+# is one line here or an environment variable.
+#
+# Environment overrides, tier-specific first (TIER = QEMU or HW):
+#   MICRORAKU_<TIER>_RUNNER, else MICRORAKU_RUNNER when it names a runner of
+#     that tier (one of another tier is ignored with a warning), else `runner`
+#   MICRORAKU_<TIER>_TIMEOUT, else MICRORAKU_TIMEOUT, else `timeout`
+#   MICRORAKU_<TIER>_PROFILE, else MICRORAKU_PROFILE, else `profile`
+#
+# Format: a flat TOML subset the scripts parse with awk: `[table]` headers and
+# `key = "string"` / `key = number` lines, `#` comments on their own line or
+# after a value. No arrays, no inline tables, no `#` inside strings.
+
+# Tier 1: VM core on a Cortex-M33 under emulation.
+[qemu]
+runner = "qemu"            # qemu: qemu-system-arm (the only tier-1 runner so far)
+machine = "mps2-an505"     # Arm AN505 (SSE-200, Cortex-M33)
+# Deterministic virtual time: 2^7 = 128 ns per instruction. An instruction
+# then lasts more than two timer counts (50 ns each), which makes the
+# firmware's instruction counts exact (ports/qemu/src/cycles.rs). "" disables.
+icount = "shift=7"
+timeout = 180              # seconds; the default suite is ~2.5e9 guest instructions, ~15 s
+# Rust-heap growth (bytes) the host runs of a tier-1 program may use: no more
+# than a booted VM leaves free on the board (`# vm-boot-rust-heap-free`,
+# ports/qemu/src/heap.rs), minus slack for fragmentation. A program that
+# needs more fails on the host instead of panicking the firmware. 0: no limit.
+rust_heap_limit = 32768
+profile = "release"        # cargo profile when no artifact is given
+
+# Tier 2: real Pico 2 boards.
+[hw]
+runner = "probe-rs"        # probe-rs (SWD via a Debug Probe) | picotool (USB, board in BOOTSEL)
+chip = "RP235x"            # probe-rs chip name
+timeout = 60               # seconds for flash + enumerate + TAP
+profile = "release"
+lock_dir = "/tmp"          # per-board lock: <lock_dir>/microraku-board-<name>.lock
+lock_wait = 600            # seconds to wait when every board is busy
+
+# One table per board. run-hw takes the first board whose lock is free, so
+# several boards serve parallel agents; MICRORAKU_BOARD=<name> pins one.
+# With no board tables, run-hw auto-detects a single attached board.
+#
+# [hw.boards.pico2-a]
+# probe = "2e8a:000c:E6633861A3123456"  # VID:PID:SERIAL of its Debug Probe (`probe-rs list`)
+# usb_serial = "0123456789ABCDEF"       # firmware USB serial = RP2350 chip id (`ls /dev/serial/by-id`)
+# tty = "/dev/ttyACM0"                  # optional: console device, overrides the by-id lookup

@@ -1,0 +1,30 @@
+
+running 4 tests
+i. 2/4
+tests::boom --- FAILED
+tests::wrong_sum --- FAILED
+
+failures:
+
+---- tests::boom stdout ----
+
+thread 'tests::boom' panicked at src/lib.rs:6:25:
+kaboom
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- tests::wrong_sum stdout ----
+some output
+
+thread 'tests::wrong_sum' panicked at src/lib.rs:5:55:
+assertion `left == right` failed: sum is off
+  left: 3
+ right: 4
+
+
+failures:
+    tests::boom
+    tests::wrong_sum
+
+test result: FAILED. 1 passed; 2 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`

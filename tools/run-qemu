@@ -1,0 +1,430 @@
+#!/usr/bin/env bash
+# Tier-1 runner: run Raku programs on the microraku VM on a Cortex-M33 under
+# QEMU and print TAP on stdout.
+#
+#   tools/run-qemu [FILE.raku...]       build everything, run the given programs
+#                                       (default: t/qemu/*.raku plus the spec
+#                                       files selected by t/qemu/spec-list.txt)
+#   tools/run-qemu FIRMWARE [SUITE]     run prebuilt ELFs (no SUITE: the
+#                                       firmware's suite test is skipped)
+#   tools/run-qemu --list               print the default program set
+#
+# Building (docs/adr/0006-ports-and-runners.md, "Program suites"):
+#  1. builds the host `microraku` (port-host, profile test-fast);
+#  2. compiles the prelude (`--compile-prelude`) and every program
+#     (`--compile`) into bytecode images, and runs each program on the host
+#     twice, from source (`microraku FILE`) and from the images
+#     (`--no-prelude --run-image prelude.mrbc --run-image FILE.mrbc`), both
+#     with the board's Rust-heap headroom as the limit (below). The two runs
+#     must agree on stdout and exit status, and the program must pass on the
+#     host: exit with its expected status (0, or the `# qemu-exit: N` header
+#     directive) and print no failing top-level TAP test (`not ok` without
+#     `# TODO`);
+#  3. packs images plus the host's stdout and exit status into the suite ELF
+#     (ports/qemu/suite) and builds the firmware (ports/qemu);
+#  4. boots QEMU (mps2-an505, semihosting, deterministic -icount) with the
+#     firmware as the kernel and the suite loaded into the program partition.
+#     The firmware runs every program from the same images and checks that its
+#     output and exit status equal the host's: one TAP test per program.
+#
+# Rust-heap headroom: natives build temporaries on the Rust heap, which a
+# booted VM leaves only partly free on the board, and running out there is a
+# panic that ends the whole suite. So the host runs use
+# MICRORAKU_RUST_HEAP_LIMIT=<rust_heap_limit> (runners.toml [qemu]); a
+# program that exceeds it fails here with the reason and is not packed, and
+# the runner fails unless the firmware's `# vm-boot-rust-heap-free` is at
+# least that limit.
+#
+# Before the TAP stream it prints the size report as `# key: value` comments:
+# firmware flash/RAM (the VM alone), the program partition (images), the
+# flash functions the RAM-placed interpreter loop calls (checked against
+# ports/qemu/ram-func-allow.txt). The firmware adds per-program metrics:
+# `# icount <program> <n>` (budgets.toml [qemu]), heap peaks, stack peak.
+# `xtask budgets` reads `# flash-bytes` (flash.vm_bytes_max) and the
+# `# icount` lines from this output, so both come from the same build.
+#
+# Exit status: 0 when QEMU exited 0, the TAP stream is complete and passing,
+# and the runner's own checks passed; 1 when tests failed or timed out; 2
+# when it could not run.
+#
+# Settings come from runners.toml [qemu]; the environment overrides them, the
+# tier-specific variable first (tools/lib/runner.bash):
+#   MICRORAKU_QEMU_RUNNER   runner name (only "qemu" today); MICRORAKU_RUNNER
+#                           is used only if it names a tier-1 runner
+#   MICRORAKU_QEMU_TIMEOUT  seconds before the run is killed (or MICRORAKU_TIMEOUT)
+#   MICRORAKU_QEMU_PROFILE  cargo profile for the default build (or MICRORAKU_PROFILE)
+#   MICRORAKU_QEMU_RUST_HEAP_LIMIT  Rust-heap limit of the host runs (bytes;
+#                           not the shared MICRORAKU_RUST_HEAP_LIMIT, which
+#                           `just spec` exports for tier 0)
+#   MICRORAKU_QEMU_SPEC_LIST  spec selection list instead of t/qemu/spec-list.txt
+#   MICRORAKU_BIN           host microraku to use instead of building port-host
+#   CARGO_TARGET_DIR        where the builds go (default: each workspace's target/)
+#
+# Tools are called by name from PATH: cargo, qemu-system-arm, timeout, cmp,
+# and readelf (or llvm-readelf, or the Rust toolchain's llvm-tools) for the
+# size report. Symbol names are demangled in awk (tools/lib/runner.bash).
+set -euo pipefail
+
+runner_name="run-qemu"
+runner_tier=qemu
+# shellcheck source=lib/runner.bash source-path=SCRIPTDIR
+source "$(dirname "${BASH_SOURCE[0]}")/lib/runner.bash"
+
+pick_runner qemu qemu
+timeout_s="$(tier_env TIMEOUT || setting timeout 180)"
+profile="$(tier_env PROFILE || setting profile release)"
+machine="$(setting machine mps2-an505)"
+icount="$(setting icount shift=0)"
+rust_heap_limit="${MICRORAKU_QEMU_RUST_HEAP_LIMIT:-$(setting rust_heap_limit 0)}"
+
+[[ $timeout_s =~ ^[0-9]+$ ]] || die "timeout must be whole seconds, got '$timeout_s'"
+[[ $rust_heap_limit =~ ^[0-9]+$ ]] ||
+    die "rust_heap_limit must be a byte count, got '$rust_heap_limit'"
+
+port_dir="$root/ports/qemu"
+triple=thumbv8m.main-none-eabihf
+allow_file="$port_dir/ram-func-allow.txt"
+spec_list="${MICRORAKU_QEMU_SPEC_LIST:-$root/t/qemu/spec-list.txt}"
+
+# Programs packed into the suite (all of them must report).
+staged=()
+
+# Failures of the runner's own checks (host runs, RAM calls); the run still
+# goes ahead so the TAP shows everything, but the verdict is FAILED.
+runner_failures=()
+
+# ---- arguments ---------------------------------------------------------------
+
+programs=()
+suite_elf=""
+firmware_elf=""
+if [[ ${1:-} == --list ]]; then
+    [[ $# -eq 1 ]] || die "usage: tools/run-qemu --list"
+    list_only=1
+    shift
+fi
+if [[ $# -gt 0 && $1 != *.raku ]]; then
+    [[ $# -le 2 ]] || die "usage: tools/run-qemu [FILE.raku...] | FIRMWARE [SUITE]"
+    firmware_elf="$1"
+    suite_elf="${2:-}"
+    [[ -f $firmware_elf ]] || die "no such firmware: $firmware_elf"
+    [[ -z $suite_elf || -f $suite_elf ]] || die "no such suite: $suite_elf"
+else
+    for f in "$@"; do
+        [[ -f $f ]] || die "no such program: $f"
+        programs+=("$(realpath --relative-to="$root" "$f")")
+    done
+fi
+
+# matches PATTERN: true when the repo-relative glob PATTERN names a file.
+matches() {
+    local f
+    for f in "$root"/$1; do
+        [[ -e $f ]] && return 0
+    done
+    return 1
+}
+
+# spec_files LIST: the spec files a selection list names, in order, once
+# each. Lines are repo-relative paths or globs (`t/spec/*.raku`); a line
+# `!PATTERN` excludes the matching files from every inclusion. `#` starts a
+# comment. A pattern that matches nothing is an error, so a renamed file
+# cannot silently drop out.
+spec_files() {
+    local line pat f rel ex skip
+    local -a incl=() excl=()
+    local -A seen=()
+    while IFS= read -r line || [[ -n $line ]]; do
+        line="${line%%#*}"
+        line="${line#"${line%%[![:space:]]*}"}"
+        line="${line%"${line##*[![:space:]]}"}"
+        [[ -z $line ]] && continue
+        if [[ $line == !* ]]; then
+            line="${line#!}"
+            excl+=("${line#"${line%%[![:space:]]*}"}")
+        else
+            incl+=("$line")
+        fi
+    done <"$1"
+    for pat in "${excl[@]}"; do
+        matches "$pat" ||
+            die "${1#"$root"/}: '!$pat' matches no file"
+    done
+    for pat in "${incl[@]}"; do
+        matches "$pat" ||
+            die "${1#"$root"/}: '$pat' matches no file"
+        for f in "$root"/$pat; do
+            rel="${f#"$root"/}"
+            skip=0
+            for ex in "${excl[@]}"; do
+                # shellcheck disable=SC2053 # $ex is a glob pattern
+                [[ $rel == $ex ]] && skip=1
+            done
+            [[ $skip -eq 1 || -n ${seen[$rel]:-} ]] && continue
+            seen[$rel]=1
+            echo "$rel"
+        done
+    done
+}
+
+# The default program set: every t/qemu program, then the selected spec files.
+default_programs() {
+    local f
+    for f in "$root"/t/qemu/*.raku; do
+        [[ -e $f ]] && echo "${f#"$root"/}"
+    done
+    if [[ -f $spec_list ]]; then
+        spec_files "$spec_list"
+    fi
+}
+
+# key_of PATH: the metrics key: t/qemu/fib.raku -> fib,
+# t/spec/arrays.raku -> spec-arrays.
+key_of() {
+    local base
+    base="$(basename "$1" .raku)"
+    case $1 in
+        t/qemu/*) echo "$base" ;;
+        *) echo "$(basename "$(dirname "$1")")-$base" ;;
+    esac
+}
+
+# expected_exit FILE: the exit status FILE is meant to end with: N from a
+# `# qemu-exit: N` line among its leading comment lines, else 0.
+expected_exit() {
+    awk '
+        /^[[:space:]]*$/ { next }
+        !/^#/ { exit }
+        match($0, /^#[[:space:]]*qemu-exit:[[:space:]]*[0-9]+[[:space:]]*$/) {
+            sub(/^#[[:space:]]*qemu-exit:[[:space:]]*/, "")
+            print $0 + 0
+            found = 1
+            exit
+        }
+        END { if (!found) print 0 }' "$1"
+}
+
+# failing_tests STDOUT: the top-level TAP test lines in STDOUT that failed
+# (`not ok`, unless marked `# TODO`), at most three.
+failing_tests() {
+    grep -E '^not ok( |$)' "$1" | grep -viE '#[[:space:]]*TODO' | head -3 || true
+}
+
+# ---- host side: compile and record the expected output ----------------------
+
+# stage_suite: compiles the prelude and the programs into $stage and writes
+# the suite manifest the suite crate's build script reads.
+stage_suite() {
+    local mr="$1" stage="$2"
+    rm -rf "$stage"
+    mkdir -p "$stage/img" "$stage/out"
+    if ! "$mr" --compile-prelude -o "$stage/prelude.mrbc" 2>"$stage/prelude.err"; then
+        die "microraku --compile-prelude failed" "$(cat "$stage/prelude.err")"
+    fi
+    printf '# generated by tools/run-qemu\nprelude\tprelude.mrbc\n' >"$stage/manifest"
+
+    # The host's Rust heap may grow by what the board leaves free (0: no limit).
+    local -a limit_env=()
+    [[ $rust_heap_limit -gt 0 ]] && limit_env=("MICRORAKU_RUST_HEAP_LIMIT=$rust_heap_limit")
+
+    local rel key flags src_status img_status want oom failed
+    for rel in "${programs[@]}"; do
+        [[ -f $root/$rel ]] || die "no such program: $rel (from ${spec_list#"$root"/}?)"
+        key="$(key_of "$rel")"
+        flags=-
+        [[ $rel == t/qemu/* ]] && flags=echo,icount
+        if ! (cd "$root" && "$mr" --compile "$rel" -o "$stage/img/$key.mrbc") \
+            2>"$stage/out/$key.compile.err"; then
+            runner_failures+=("$rel: does not compile on the host")
+            sed 's/^/#   /' "$stage/out/$key.compile.err" >&2
+            continue
+        fi
+        set +e
+        (cd "$root" && env "${limit_env[@]}" timeout 60 "$mr" "$rel") \
+            >"$stage/out/$key.src.stdout" 2>"$stage/out/$key.src.stderr"
+        src_status=$?
+        env "${limit_env[@]}" timeout 60 "$mr" --no-prelude \
+            --run-image "$stage/prelude.mrbc" --run-image "$stage/img/$key.mrbc" \
+            >"$stage/out/$key.stdout" 2>"$stage/out/$key.stderr"
+        img_status=$?
+        set -e
+        if [[ $src_status -eq 124 || $img_status -eq 124 ]]; then
+            runner_failures+=("$rel: timed out on the host")
+            continue
+        fi
+        # Out of Rust heap under the board's limit: it would panic the
+        # firmware (and end the suite), so it is reported and not packed.
+        oom="$(grep -hoE 'memory allocation of [0-9]+ bytes failed' \
+            "$stage/out/$key.src.stderr" "$stage/out/$key.stderr" | head -1 || true)"
+        if [[ -n $oom ]]; then
+            runner_failures+=("$rel: needs more Rust heap than the board leaves free (host run with rust_heap_limit = $rust_heap_limit bytes: $oom); not run on QEMU")
+            continue
+        fi
+        if [[ $src_status -ne $img_status ]] ||
+            ! cmp -s "$stage/out/$key.src.stdout" "$stage/out/$key.stdout"; then
+            runner_failures+=("$rel: on the host, the image run differs from the source run (exit $img_status vs $src_status)")
+        fi
+        # Equal output on both sides is only worth something if the program
+        # passes: a regression that breaks it the same way everywhere fails.
+        want="$(expected_exit "$root/$rel")"
+        if [[ $img_status -ne $want ]]; then
+            runner_failures+=("$rel: exits $img_status on the host, expected $want (set '# qemu-exit: N' in its header if that is intended)")
+        fi
+        failed="$(failing_tests "$stage/out/$key.stdout")"
+        if [[ -n $failed ]]; then
+            runner_failures+=("$rel: fails on the host: ${failed//$'\n'/; }")
+        fi
+        staged+=("$rel")
+        printf 'program\t%s\t%s\t%s\t%s\timg/%s.mrbc\tout/%s.stdout\n' \
+            "$rel" "$key" "$flags" "$img_status" "$key" "$key" >>"$stage/manifest"
+    done
+}
+
+file_size() {
+    if [[ -f $1 ]]; then wc -c <"$1" | tr -d ' '; else echo 0; fi
+}
+
+if [[ -z $firmware_elf ]]; then
+    if [[ ${#programs[@]} -eq 0 ]]; then
+        # A subshell: on a bad selection list its `Bail out!` is the output.
+        if ! list="$(default_programs)"; then
+            echo "$list"
+            exit 2
+        fi
+        [[ -n $list ]] && mapfile -t programs <<<"$list"
+    fi
+    if [[ -n ${list_only:-} ]]; then
+        printf '%s\n' "${programs[@]}"
+        exit 0
+    fi
+    [[ ${#programs[@]} -gt 0 ]] || die "no programs: t/qemu/*.raku is empty"
+
+    # 1. The host interpreter.
+    if [[ -n ${MICRORAKU_BIN:-} ]]; then
+        mr="$MICRORAKU_BIN"
+    else
+        require cargo
+        (cd "$root" && cargo build --quiet --profile test-fast -p port-host >&2) ||
+            die "cargo build -p port-host failed"
+        mr="$(port_target_dir "$root")/test-fast/microraku"
+    fi
+    [[ -x $mr ]] || die "no host microraku at $mr"
+
+    # 2. Images and expected outputs.
+    stage="$(port_target_dir "$port_dir")/qemu-suite"
+    stage_suite "$mr" "$stage"
+
+    # 3. Firmware and suite ELFs (one workspace).
+    MICRORAKU_QEMU_SUITE="$stage/manifest" \
+        build_port "$port_dir" microraku-qemu "$triple" "$profile" --workspace
+    firmware_elf="$elf"
+    suite_elf="$(dirname "$elf")/microraku-qemu-suite"
+fi
+
+# ---- size report -------------------------------------------------------------
+
+report="$(mktemp "${TMPDIR:-/tmp}/run-qemu-report.XXXXXX")"
+log="$(mktemp "${TMPDIR:-/tmp}/run-qemu.XXXXXX")"
+trap 'rm -f "$log" "$report"' EXIT
+
+report_firmware "$firmware_elf" | tee "$report"
+vm_flash="$(sed -n 's/^# flash-bytes: //p' "$report")"
+[[ -n $vm_flash ]] || runner_failures+=("no flash size for the firmware (readelf missing?)")
+if [[ -n $suite_elf ]]; then
+    suite_flash=0
+    if find_readelf 2>/dev/null; then
+        # The suite ELF is one PT_LOAD of data at the program partition.
+        suite_flash="$("${readelf_cmd[@]}" --program-headers --wide "$suite_elf" |
+            awk '
+                function hex(s,   i, n) {
+                    sub(/^0[xX]/, "", s)
+                    for (i = 1; i <= length(s); i++)
+                        n = n * 16 + index("0123456789abcdef", tolower(substr(s, i, 1))) - 1
+                    return n
+                }
+                $1 == "LOAD" { total += hex($5) }
+                END { print total + 0 }')"
+    fi
+    echo "# suite: ${suite_elf#"$root"/}"
+    echo "# suite-flash-bytes: $suite_flash"
+    if [[ -n ${stage:-} ]]; then
+        echo "# prelude-image-bytes: $(file_size "$stage/prelude.mrbc")"
+        echo "# program-image-bytes: $(cat "$stage"/img/*.mrbc 2>/dev/null | wc -c | tr -d ' ')"
+    fi
+    [[ -n $vm_flash ]] && echo "# flash-bytes-with-images: $((vm_flash + suite_flash))"
+fi
+
+# RAM-placed loop: every flash call must be allow-listed, by name.
+if grep -Eq '^# ram-func-flash-call: _(Z|R)' "$report"; then
+    mapfile -t mangled < <(sed -n 's/^# ram-func-flash-call: \(_[ZR].*\)/\1/p' "$report" | sort -u)
+    for t in "${mangled[@]}"; do
+        echo "# ram-func-flash-call NOT DEMANGLED: $t"
+    done
+    runner_failures+=("${#mangled[@]} flash call(s) from the RAM-placed interpreter loop could not be demangled (tools/lib/runner.bash, demangle_report)")
+elif [[ -f $allow_file ]]; then
+    mapfile -t unexpected < <(unexpected_ram_calls "$report" "$allow_file")
+    mapfile -t stale < <(stale_ram_calls "$report" "$allow_file")
+    for t in "${unexpected[@]}"; do
+        echo "# ram-func-flash-call NOT ALLOWED: $t"
+    done
+    for t in "${stale[@]}"; do
+        echo "# ram-func-allow: no longer called, can be removed: $t"
+    done
+    if [[ ${#unexpected[@]} -gt 0 ]]; then
+        runner_failures+=("${#unexpected[@]} flash call(s) from the RAM-placed interpreter loop are not in ${allow_file#"$root"/}")
+    fi
+else
+    runner_failures+=("no allow-list ${allow_file#"$root"/} for the RAM-placed loop's flash calls")
+fi
+[[ -n ${stage:-} && $rust_heap_limit -gt 0 ]] &&
+    echo "# host-rust-heap-limit: $rust_heap_limit"
+
+# ---- run ---------------------------------------------------------------------
+
+require qemu-system-arm timeout
+# shellcheck disable=SC2054 # the commas belong to QEMU option values
+qemu_args=(
+    -M "$machine"
+    -nographic -monitor none -serial none
+    -semihosting-config enable=on,target=native
+)
+[[ -n $icount ]] && qemu_args+=(-icount "$icount")
+qemu_args+=(-kernel "$firmware_elf")
+# The suite ELF's single segment lands in the program partition.
+[[ -n $suite_elf ]] && qemu_args+=(-device "loader,file=$suite_elf")
+
+# Semihosting stdout is QEMU's stdout: stream it and keep a copy to check.
+set +e
+timeout --foreground -k 5 "$timeout_s" qemu-system-arm "${qemu_args[@]}" </dev/null | tee "$log"
+status=${PIPESTATUS[0]}
+set -e
+
+if [[ $status -eq 124 || $status -eq 137 ]]; then
+    echo "Bail out! run-qemu: timed out after ${timeout_s}s"
+    exit 1
+fi
+
+# Every staged program must have reported.
+for rel in "${staged[@]}"; do
+    grep -Eq "^(not )?ok [0-9]+ - ${rel//./\\.}\$" "$log" ||
+        runner_failures+=("$rel: no result in the TAP stream")
+done
+
+# The host runs' Rust-heap limit must not be more generous than the board.
+if [[ -n ${stage:-} && $rust_heap_limit -gt 0 ]]; then
+    free="$(sed -n 's/^# vm-boot-rust-heap-free: //p' "$log" | head -1)"
+    if [[ -z $free ]]; then
+        runner_failures+=("the firmware did not report # vm-boot-rust-heap-free")
+    elif [[ $free -lt $rust_heap_limit ]]; then
+        runner_failures+=("runners.toml [qemu] rust_heap_limit = $rust_heap_limit, but a booted VM leaves only $free bytes of Rust heap free: lower the limit or grow RUST_HEAP_SIZE (ports/qemu/src/heap.rs)")
+    fi
+fi
+
+verdict="$(tap_verdict "$log")"
+if [[ $status -ne 0 || $verdict != ok || ${#runner_failures[@]} -gt 0 ]]; then
+    for f in "${runner_failures[@]}"; do
+        echo "# run-qemu: $f"
+    done
+    echo "# run-qemu: FAILED (qemu exit status $status; $verdict)"
+    exit 1
+fi

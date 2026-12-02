@@ -1,0 +1,406 @@
+# shellcheck shell=bash disable=SC2154,SC2034
+# (SC2154/SC2034: runner_name, runner_tier, runner, elf and target_dir are
+# shared with the caller.)
+#
+# Shared helpers for the tier runners (tools/run-qemu, tools/run-hw).
+# Source it; it defines functions and a few variables and runs nothing.
+#
+# Callers set before sourcing:
+#   runner_name   prefix for messages, e.g. "run-qemu"
+#   runner_tier   table in runners.toml, e.g. "qemu" or "hw"
+# Provides:
+#   root, config  repo root and runners.toml path
+#
+# Environment overrides, per tier first (TIER = QEMU or HW):
+#   MICRORAKU_<TIER>_RUNNER, then MICRORAKU_RUNNER if it names a runner of
+#     this tier (see pick_runner), then runners.toml
+#   MICRORAKU_<TIER>_TIMEOUT, then MICRORAKU_TIMEOUT, then runners.toml
+#   MICRORAKU_<TIER>_PROFILE, then MICRORAKU_PROFILE, then runners.toml
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+config="$root/runners.toml"
+
+# die MESSAGE [DETAIL...]: TAP consumers see the bail-out on stdout; humans
+# get the detail lines on stderr. Exit status 2 = could not run at all.
+die() {
+    echo "Bail out! $runner_name: $1"
+    [[ $# -gt 1 ]] && printf '%s\n' "${@:2}" >&2
+    exit 2
+}
+
+# toml_get TABLE KEY: prints the value of KEY in [TABLE] (quotes stripped);
+# fails when the key or the config file is absent. Understands the flat TOML
+# subset documented at the top of runners.toml.
+toml_get() {
+    [[ -f $config ]] || return 1
+    awk -v table="$1" -v key="$2" '
+        /^[[:space:]]*\[/ {
+            t = $0
+            sub(/^[[:space:]]*\[[[:space:]]*/, "", t)
+            sub(/[[:space:]]*\].*$/, "", t)
+            current = t
+            next
+        }
+        current == table {
+            line = $0
+            sub(/^[[:space:]]+/, "", line)
+            k = line
+            sub(/[[:space:]]*=.*$/, "", k)
+            if (k != key || line !~ /=/) next
+            v = line
+            sub(/^[^=]*=[[:space:]]*/, "", v)
+            if (v ~ /^"/) { sub(/^"/, "", v); sub(/".*$/, "", v) }
+            else          { sub(/[[:space:]]*(#.*)?$/, "", v) }
+            print v
+            found = 1
+            exit
+        }
+        END { exit !found }' "$config"
+}
+
+# toml_subtables PREFIX: prints NAME for every [PREFIX.NAME] table, in order.
+toml_subtables() {
+    [[ -f $config ]] || return 0
+    awk -v prefix="$1." '
+        /^[[:space:]]*\[/ {
+            t = $0
+            sub(/^[[:space:]]*\[[[:space:]]*/, "", t)
+            sub(/[[:space:]]*\].*$/, "", t)
+            if (index(t, prefix) == 1) print substr(t, length(prefix) + 1)
+        }' "$config"
+}
+
+# setting KEY DEFAULT: the value in this tier's table, or DEFAULT when absent.
+setting() {
+    toml_get "$runner_tier" "$1" || echo "$2"
+}
+
+# tier_env KEY: prints the environment override for this tier's KEY:
+# MICRORAKU_<TIER>_<KEY> (e.g. MICRORAKU_QEMU_TIMEOUT), else the shared
+# MICRORAKU_<KEY>. Fails when neither is set. Not used for RUNNER, whose
+# shared variable is only honoured when it names a runner of this tier
+# (see pick_runner).
+tier_env() {
+    local tier_var="MICRORAKU_${runner_tier^^}_$1" shared_var="MICRORAKU_$1"
+    if [[ -n ${!tier_var:-} ]]; then
+        echo "${!tier_var}"
+    elif [[ -n ${!shared_var:-} ]]; then
+        echo "${!shared_var}"
+    else
+        return 1
+    fi
+}
+
+# pick_runner DEFAULT KNOWN...: sets `runner` for this tier. Precedence:
+#   1. MICRORAKU_<TIER>_RUNNER (must be one of KNOWN, else die);
+#   2. MICRORAKU_RUNNER, when it is one of KNOWN; a runner of another tier
+#      (MICRORAKU_RUNNER=picotool exported for tier 2) is ignored with a
+#      warning on stderr, so one exported variable cannot break every tier;
+#   3. `runner` in this tier's runners.toml table, else DEFAULT.
+pick_runner() {
+    local default="$1" tier_var="MICRORAKU_${runner_tier^^}_RUNNER"
+    shift
+    local known=" $* "
+    if [[ -n ${!tier_var:-} ]]; then
+        runner="${!tier_var}"
+        [[ $known == *" $runner "* ]] ||
+            die "unknown $runner_tier runner '$runner' in $tier_var" "known $runner_tier runners: $*"
+        return
+    fi
+    if [[ -n ${MICRORAKU_RUNNER:-} ]]; then
+        if [[ $known == *" $MICRORAKU_RUNNER "* ]]; then
+            runner="$MICRORAKU_RUNNER"
+            return
+        fi
+        echo "$runner_name: ignoring MICRORAKU_RUNNER=$MICRORAKU_RUNNER (not a $runner_tier runner: $*; set $tier_var to override this tier)" >&2
+    fi
+    runner="$(setting runner "$default")"
+    [[ $known == *" $runner "* ]] ||
+        die "unknown $runner_tier runner '$runner' in runners.toml [$runner_tier]" "known $runner_tier runners: $*"
+}
+
+# require TOOL...: dies unless every TOOL is on PATH.
+require() {
+    local tool
+    for tool in "$@"; do
+        command -v "$tool" >/dev/null ||
+            die "$tool not found on PATH" "enter the dev shell (nix develop, or direnv allow) or install $tool"
+    done
+}
+
+# port_target_dir PORT_DIR: the cargo target directory a port build uses:
+# $CARGO_TARGET_DIR (made absolute) or the port's own `target/`.
+port_target_dir() {
+    local dir="${CARGO_TARGET_DIR:-$1/target}"
+    [[ $dir == /* ]] || dir="$PWD/$dir"
+    echo "$dir"
+}
+
+# build_port PORT_DIR BIN TARGET PROFILE [CARGO_ARG...]: cargo-builds a port
+# workspace (extra arguments go to `cargo build`, e.g. `--workspace`) and
+# sets `elf` to the built binary and `target_dir` to its target directory.
+build_port() {
+    local port_dir="$1" bin="$2" target="$3" profile="$4"
+    shift 4
+    target_dir="$(port_target_dir "$port_dir")"
+    local profile_dir="$profile"
+    [[ $profile == dev ]] && profile_dir=debug
+    require cargo
+    # The root justfile exports RUSTFLAGS for mold on the host; it would
+    # replace the port's target flags, so port builds never inherit it.
+    if ! (cd "$port_dir" && env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS \
+        CARGO_TARGET_DIR="$target_dir" cargo build --quiet --profile "$profile" "$@" >&2); then
+        die "cargo build failed in ${port_dir#"$root"/}"
+    fi
+    elf="$target_dir/$target/$profile_dir/$bin"
+}
+
+# sysroot_llvm_tool NAME: prints the path of the Rust toolchain's llvm-NAME
+# (llvm-tools component), which rustup and the Nix toolchain ship in the
+# sysroot without putting it on PATH. Fails when there is none.
+sysroot_llvm_tool() {
+    local sysroot host t
+    command -v rustc >/dev/null || return 1
+    sysroot="$(rustc --print sysroot 2>/dev/null)" || return 1
+    host="$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')"
+    t="$sysroot/lib/rustlib/$host/bin/llvm-$1"
+    [[ -n $sysroot && -x $t ]] || return 1
+    echo "$t"
+}
+
+# find_readelf: sets the array `readelf_cmd` to a command that prints GNU
+# readelf-style tables (binutils readelf reads any ELF machine), or fails.
+find_readelf() {
+    local t
+    for t in readelf llvm-readelf; do
+        command -v "$t" >/dev/null && { readelf_cmd=("$t"); return 0; }
+    done
+    t="$(sysroot_llvm_tool readobj)" || return 1
+    readelf_cmd=("$t" --elf-output-style=GNU)
+}
+
+# elf_report ELF: prints the firmware's size and RAM-placed-code metrics as
+# TAP comments. Classifies by ELF program headers and symbols, never by
+# section flags: a `.data` holding only RAM-placed code is flagged AX, and
+# Berkeley `size` would count it as text.
+#
+# - flash-bytes: FileSiz summed over PT_LOAD segments (everything that is
+#   programmed, including the load image of `.data`).
+# - ram-static-bytes: MemSiz of the PT_LOAD segments that live in RAM: those
+#   copied there at reset (VirtAddr != PhysAddr: `.data`) and those with no
+#   file image (`.bss`, `.uninit`, so the static heap too).
+# - ram-code-bytes: size of the functions between cortex-m-rt's `__sdata`
+#   and `__edata`, i.e. code copied to SRAM (`vm::run_slice`, whatever is
+#   inlined into it, and linker thunks). Part of ram-static-bytes.
+# - ram-func-flash-calls: functions in flash that RAM-placed code calls
+#   directly. Flash is out of `bl` range from SRAM, so the linker routes each
+#   such target through one long-branch thunk placed next to the caller (lld:
+#   `__*LongThunk_<target>`; GNU ld: `<target>_veneer`). Every one is a flash
+#   (XIP cache) access on the interpreter's hot path; the targets follow as
+#   `# ram-func-flash-call: <symbol>` lines (mangled here; report_firmware
+#   demangles them). Indirect calls are not counted.
+# - sections: NAME=BYTES for every allocated, non-empty section.
+elf_report() {
+    "${readelf_cmd[@]}" --section-headers --program-headers --symbols --wide "$1" 2>/dev/null | awk '
+        function hex(s,   i, n) {
+            sub(/^0[xX]/, "", s)
+            n = 0
+            for (i = 1; i <= length(s); i++)
+                n = n * 16 + index("0123456789abcdef", tolower(substr(s, i, 1))) - 1
+            return n
+        }
+        # readelf prints symbol sizes in decimal, or in hex when they are large.
+        function num(s) { return s ~ /^0[xX]/ ? hex(s) : s + 0 }
+        /^[[:space:]]*Section Headers:/   { mode = "sec"; next }
+        /^[[:space:]]*Program Headers:/   { mode = "ph"; next }
+        /^[[:space:]]*Symbol table /      { mode = "sym"; next }
+        /^[[:space:]]*Section to Segment/ { mode = ""; next }
+        mode == "ph" && $1 == "LOAD" {
+            # Type Offset VirtAddr PhysAddr FileSiz MemSiz Flg Align
+            vaddr = hex($3); paddr = hex($4); filesz = hex($5); memsz = hex($6)
+            loads++
+            flash += filesz
+            if (vaddr != paddr || filesz == 0) ram += memsz
+            else if (memsz > filesz) ram += memsz - filesz
+        }
+        mode == "sec" && /^[[:space:]]*\[[[:space:]]*[0-9]+\]/ {
+            sub(/^[[:space:]]*\[[[:space:]]*[0-9]+\][[:space:]]*/, "")
+            # Name Type Addr Off Size ES Flg Lk Inf Al (Flg may be empty)
+            if (NF >= 10 && $7 ~ /A/ && hex($5) > 0)
+                sections = sections " " $1 "=" hex($5)
+        }
+        mode == "sym" && /^[[:space:]]*[0-9]+:/ {
+            # Num Value Size Type Bind Vis Ndx Name
+            if ($8 == "__sdata") sdata = hex($2)
+            else if ($8 == "__edata") edata = hex($2)
+            else if ($4 == "FUNC") {
+                nf++
+                faddr[nf] = hex($2); fsize[nf] = num($3); fname[nf] = $8
+            }
+        }
+        END {
+            if (!loads) exit 1
+            for (i = 1; i <= nf; i++) {
+                a = faddr[i] - faddr[i] % 2   # clear the Thumb bit
+                if (a < sdata || a >= edata) continue
+                code += fsize[i]
+                t = fname[i]
+                if (t ~ /LongThunk_/)    sub(/^.*LongThunk_/, "", t)
+                else if (t ~ /_veneer$/) sub(/_veneer$/, "", t)
+                else continue
+                calls++
+                targets = targets "# ram-func-flash-call: " t "\n"
+            }
+            print "# flash-bytes: " flash
+            print "# ram-static-bytes: " ram
+            print "# ram-code-bytes: " code + 0
+            print "# ram-func-flash-calls: " calls + 0
+            printf "%s", targets
+            print "# sections:" sections
+        }'
+}
+
+# demangle_report: copies stdin to stdout, rewriting the symbol of every
+# `# ram-func-flash-call: SYM` line to its Rust path without the hash and the
+# LTO clone suffix (`_ZN7vm_core2vm2Vm5alloc17h…E.12` becomes
+# `vm_core::vm::Vm::alloc`), so names are stable from build to build and can
+# be allow-listed. It decodes Rust's legacy symbol mangling (rustc's default:
+# `_ZN` + length-prefixed path components + `E`, with `$LT$`-style escapes)
+# itself, in awk, so the check needs no c++filt; its output equals
+# `c++filt` + hash stripping (checked on every function symbol of the
+# firmware by tools/test-run-qemu). A symbol it cannot decode (v0 mangling,
+# `_R…`) passes unchanged, and tools/run-qemu fails on any such name left.
+# With the argument `all`, every input line is a symbol to demangle.
+demangle_report() {
+    awk '
+        function hexval(s,   i, n) {
+            n = 0
+            for (i = 1; i <= length(s); i++)
+                n = n * 16 + index("0123456789abcdef", tolower(substr(s, i, 1))) - 1
+            return n
+        }
+        # One path component: `$XX$` escapes, `..` for `::`, and the `_`
+        # rustc puts before a component that starts with `$`. "" when
+        # malformed.
+        function unescape(s,   out, i, c, j, code) {
+            if (substr(s, 1, 2) == "_$") s = substr(s, 2)
+            out = ""
+            i = 1
+            while (i <= length(s)) {
+                c = substr(s, i, 1)
+                if (c == "$") {
+                    j = index(substr(s, i + 1), "$")
+                    if (j == 0) return ""
+                    code = substr(s, i + 1, j - 1)
+                    if (code in esc) out = out esc[code]
+                    else if (code ~ /^u[0-9a-f]+$/) out = out sprintf("%c", hexval(substr(code, 2)))
+                    else return ""
+                    i += j + 1
+                } else if (c == "." && substr(s, i + 1, 1) == ".") {
+                    out = out "::"
+                    i += 2
+                } else {
+                    out = out c
+                    i++
+                }
+            }
+            return out
+        }
+        # A legacy-mangled symbol as a path without its hash; anything else
+        # unchanged.
+        function demangle(sym,   rest, n, len, comp, parts, k, d, name) {
+            if (substr(sym, 1, 3) != "_ZN") return sym
+            rest = substr(sym, 4)
+            n = 0
+            while (match(rest, /^[0-9]+/)) {
+                len = substr(rest, 1, RLENGTH) + 0
+                comp = substr(rest, RLENGTH + 1, len)
+                if (length(comp) != len) return sym
+                parts[++n] = comp
+                rest = substr(rest, RLENGTH + 1 + len)
+            }
+            # `E`, then an optional LTO/clone suffix such as `.12`.
+            if (n == 0 || rest !~ /^E(\.[0-9A-Za-z_.$]+)?$/) return sym
+            if (n > 1 && parts[n] ~ /^h[0-9a-f]+$/ && length(parts[n]) == 17) n--
+            name = ""
+            for (k = 1; k <= n; k++) {
+                d = unescape(parts[k])
+                if (d == "") return sym
+                name = name (k > 1 ? "::" : "") d
+            }
+            return name
+        }
+        BEGIN {
+            esc["SP"] = "@"; esc["BP"] = "*"; esc["RF"] = "&"; esc["LT"] = "<"
+            esc["GT"] = ">"; esc["LP"] = "("; esc["RP"] = ")"; esc["C"] = ","
+            prefix = "# ram-func-flash-call: "
+        }
+        index($0, prefix) == 1 {
+            print prefix demangle(substr($0, length(prefix) + 1))
+            next
+        }
+        # `demangle_report all`: every line is a symbol (tools/test-run-qemu).
+        mode == "all" { print demangle($0); next }
+        { print }' mode="${1:-report}"
+}
+
+# report_firmware ELF: TAP comments naming the artifact, then elf_report's
+# size metrics (flash-bytes, ram-static-bytes, ram-code-bytes,
+# ram-func-flash-calls, sections), which budgets and humans read.
+report_firmware() {
+    local -a readelf_cmd
+    echo "# firmware: ${1#"$root"/}"
+    if ! find_readelf; then
+        echo "# size: unknown (no readelf, llvm-readelf or Rust llvm-tools found)"
+    elif ! (set -o pipefail; elf_report "$1" | demangle_report); then
+        echo "# size: unknown (could not read the ELF program headers)"
+    fi
+}
+
+# unexpected_ram_calls REPORT ALLOW: prints, once each, every
+# `# ram-func-flash-call:` target in the REPORT file that the ALLOW file
+# (one demangled name per line, `#` comments) does not list.
+unexpected_ram_calls() {
+    awk '
+        FILENAME == ARGV[1] {
+            sub(/#.*/, ""); gsub(/^[ \t]+|[ \t]+$/, "")
+            if ($0 != "") allow[$0] = 1
+            next
+        }
+        /^# ram-func-flash-call: / {
+            t = substr($0, length("# ram-func-flash-call: ") + 1)
+            if (!(t in allow) && !(t in seen)) { seen[t] = 1; print t }
+        }' "$2" "$1"
+}
+
+# stale_ram_calls REPORT ALLOW: prints every name the ALLOW file lists that
+# the REPORT no longer calls (the list can be tightened).
+stale_ram_calls() {
+    awk '
+        FILENAME == ARGV[1] {
+            if (/^# ram-func-flash-call: /)
+                used[substr($0, length("# ram-func-flash-call: ") + 1)] = 1
+            next
+        }
+        {
+            sub(/#.*/, ""); gsub(/^[ \t]+|[ \t]+$/, "")
+            if ($0 != "" && !($0 in used)) print
+        }' "$1" "$2"
+}
+
+# tap_verdict LOG: prints "ok" when LOG holds exactly one plan, as many test
+# lines as planned, no "not ok" and no "Bail out!"; otherwise the reason.
+tap_verdict() {
+    awk '
+        /^1\.\.[0-9]+/  { plans++; planned = substr($1, 4) + 0 }
+        /^ok( |$)/      { run++ }
+        /^not ok( |$)/  { run++; failed++ }
+        /^Bail out!/    { bailed = 1 }
+        END {
+            if (bailed)              print "bailed out"
+            else if (plans != 1)     print "expected one TAP plan, saw " plans + 0
+            else if (run != planned) print "planned " planned " tests, ran " run + 0
+            else if (failed)         print failed " of " run " tests failed"
+            else                     print "ok"
+        }' "$1"
+}

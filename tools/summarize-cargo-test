@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# Filter `cargo test` output down to failing tests, their panic messages and
+# the final counts.
+#
+#   cargo test --workspace 2>&1 | tools/summarize-cargo-test    # filter mode
+#   tools/summarize-cargo-test cargo test --workspace            # command mode
+#
+# Prints `FAIL unit:<crate>:<test>` (or `unit:<test>` when the crate is not
+# known) with up to 4 lines of the panic message, compile errors, and
+# `# unit: P passed, F failed, I ignored`. Failures listed in flaky-tests.txt
+# (as `unit:<crate>:<test>`, `unit:<test>` or a `*` prefix) print as FLAKY.
+# A test binary that fails without a failing test of its own (killed by a
+# signal such as SIGSEGV, aborted) prints `FAIL unit:<crate>:<target>  test
+# binary crashed (signal ...)`, where <target> is `lib`, `doc` or the test
+# name from cargo's rerun hint; crashes are never treated as flaky.
+# Exit status: 0 when nothing but flaky tests failed, else 1. In command mode
+# a failing command with nothing recognisable in its output also exits 1.
+# Prefer command mode in recipes: in filter mode under `set -o pipefail`
+# cargo's own non-zero status fails the pipeline even when every failure is
+# flaky.
+# Run without `--quiet` (or with it) — the `Running ...` lines, when present,
+# attribute tests to crates.
+set -uo pipefail
+root="${MICRORAKU_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+flaky="${MICRORAKU_FLAKY_FILE:-$root/flaky-tests.txt}"
+[[ -f $flaky ]] || flaky=/dev/null
+
+summarize() {
+    awk -v flakyfile="$flaky" -v cmdstatus="$1" '
+function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+function strip_comment(s,   i, c) {
+    for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (c == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t]/)) return substr(s, 1, i - 1)
+    }
+    return s
+}
+function is_flaky(id, test,   e) {
+    for (e in flaky) {
+        if (e == id || e == "unit:" test) return 1
+        if (e ~ /\*$/ && index(id, substr(e, 1, length(e) - 1)) == 1) return 1
+    }
+    return 0
+}
+function add_failure(name) {
+    if (!(name in seen)) { seen[name] = 1; order[++nfail] = name; crate[name] = cur_crate }
+}
+BEGIN {
+    while ((getline line < flakyfile) > 0) {
+        line = trim(strip_comment(line))
+        if (line != "") flaky[line] = 1
+    }
+    cur_crate = ""; capture = ""; nfail = 0; nerr = 0; build_error = 0
+}
+# Crate attribution.
+/^[ \t]*Running (unittests |tests\/|benches\/)?.*\(.*deps\/[^)]*\)/ {
+    s = $0; sub(/.*deps\//, "", s); sub(/\).*/, "", s); sub(/-[0-9a-f]+$/, "", s)
+    gsub(/_/, "-", s); cur_crate = s; capture = ""; bin_start = nfail; next
+}
+/^[ \t]*Doc-tests / { cur_crate = trim(substr(trim($0), 11)); gsub(/_/, "-", cur_crate); capture = ""; bin_start = nfail; next }
+# A test binary failed. Not anchored: in quiet mode a progress dot can precede
+# it on the same line. Assigns pending failures without a crate (quiet mode)
+# to the crate cargo names, and records a crash when the binary failed without
+# any failing test of its own (killed by a signal, aborted, exit(..)).
+/error: (doc)?test failed, to rerun pass `/ {
+    s = $0; sub(/.*to rerun pass `/, "", s); sub(/`.*/, "", s)    # "-p gc --lib"
+    c = ""; if (s ~ /^-p /) { c = s; sub(/^-p /, "", c); sub(/ .*/, "", c); sub(/^-p [^ ]+ ?/, "", s) }
+    sub(/^--/, "", s); sub(/^(test|bin|bench|example) /, "", s)      # "lib", "doc", "<name>"
+    if (s == "") s = "tests"
+    for (i = 1; i <= nfail; i++) if (crate[order[i]] == "") crate[order[i]] = c
+    last_target = (c != "" ? c ":" : "") s
+    pending_crash = 0
+    if (nfail == bin_start) {
+        crash_id[++ncrash] = last_target; crash_msg[ncrash] = "test binary failed without a failing test"
+        pending_crash = ncrash
+    }
+    bin_start = nfail; capture = ""; next
+}
+# `Caused by:` detail of the failure above: `... (signal: 11, SIGSEGV: ...)`.
+/process didn.t exit successfully: / {
+    d = $0; sub(/.*\(/, "", d); sub(/\)[ \t\r]*$/, "", d)
+    if (pending_crash) crash_msg[pending_crash] = (d ~ /^signal/ ? "test binary crashed" : "test binary failed") " (" d ")"
+    else if (d ~ /^signal/) { crash_id[++ncrash] = last_target; crash_msg[ncrash] = "test binary crashed (" d ")" }
+    pending_crash = 0; next
+}
+/^test [^ ]+ \.\.\. FAILED/ { add_failure($2); next }
+/^[^ ]+ --- FAILED$/ { add_failure($1); next }
+/^---- .* stdout ----$/ {
+    capture = $2; add_failure(capture); nmsg[capture] = 0; next
+}
+/^failures:$/ { capture = ""; in_list = 1; next }
+in_list && /^    [^ ]/ { add_failure(trim($0)); next }
+in_list && !/^    / { in_list = 0 }
+/^test result: / {
+    capture = ""
+    if (match($0, /[0-9]+ passed/)) passed += substr($0, RSTART, RLENGTH) + 0
+    if (match($0, /[0-9]+ failed/)) failed += substr($0, RSTART, RLENGTH) + 0
+    if (match($0, /[0-9]+ ignored/)) ignored += substr($0, RSTART, RLENGTH) + 0
+    if ($0 ~ /FAILED/) saw_failed_result = 1
+    next
+}
+capture != "" {
+    if ($0 ~ /^note: run with `RUST_BACKTRACE/) { capture = ""; next }
+    if ($0 ~ /^thread .* panicked at /) { s = $0; sub(/^thread .* panicked at /, "panicked at ", s); msg[capture, ++nmsg[capture]] = s; next }
+    if (trim($0) != "" && nmsg[capture] > 0 && nmsg[capture] < 4) msg[capture, ++nmsg[capture]] = $0
+    next
+}
+# Compile errors (not the summary errors cargo/just print after test failures).
+/^error(\[E[0-9]+\])?: / && !/^error: test failed/ && !/^error: [0-9]+ targets? failed/ && !/^error: Recipe / {
+    build_error = 1; if (nerr < 20) err[++nerr] = $0; want_loc = 1; next
+}
+want_loc && /^ *--> / { if (nerr < 20) err[++nerr] = $0; want_loc = 0; next }
+END {
+    blocking = 0
+    for (i = 1; i <= nerr; i++) print err[i]
+    for (i = 1; i <= nfail; i++) {
+        t = order[i]
+        id = (crate[t] != "") ? "unit:" crate[t] ":" t : "unit:" t
+        if (is_flaky(id, t)) tag = "FLAKY"; else { tag = "FAIL"; blocking = 1 }
+        first = (nmsg[t] > 0) ? "  " msg[t, 1] : ""
+        print tag " " id first
+        for (j = 2; j <= nmsg[t]; j++) print "    " msg[t, j]
+    }
+    # A crashed binary always blocks, even when flaky-tests.txt lists its tests.
+    for (i = 1; i <= ncrash; i++) { print "FAIL unit:" crash_id[i] "  " crash_msg[i]; blocking = 1 }
+    if (nfail == 0 && ncrash == 0 && !build_error && (saw_failed_result || (cmdstatus != "" && cmdstatus != 0))) {
+        print "FAIL unit:cargo-test  " (cmdstatus != "" ? "command exited " cmdstatus : "test result FAILED") " with no recognisable failure"
+        blocking = 1
+    }
+    printf "# unit: %d passed, %d failed, %d ignored\n", passed, failed, ignored
+    exit (blocking || build_error) ? 1 : 0
+}'
+}
+
+if [[ $# -gt 0 ]]; then
+    out="$("$@" 2>&1)"
+    status=$?
+    printf '%s\n' "$out" | summarize "$status"
+else
+    summarize ""
+fi

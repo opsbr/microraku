@@ -1,0 +1,9 @@
+/target
+**/target
+/third_party/
+/result
+agent-blocked.md
+.gate-state
+*.profraw
+.direnv/
+.gate-disabled

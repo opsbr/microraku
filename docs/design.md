@@ -1,0 +1,319 @@
+# microraku design doc (draft)
+
+Dec 1, 2026 · @Ryosuke Iwanaga
+
+## Goals and scope
+
+microraku is a Raku-subset implementation whose VM runs on microcontrollers such as the Raspberry Pi Pico 2 (RP2350). Like PicoRuby and MicroPython, programs run on the board itself and can be driven interactively from a REPL.
+
+- **Positioning**: not a "Raku implementation" that passes all of roast, but a Raku-family subset with a defined profile (like mruby vs. Ruby). The README says so up front.
+- **Differentiators**: Raku's `react` / `whenever` wired directly to interrupts and timers, and native types plus `repr` for describing peripheral register maps (MMIO).
+- **Prior art**: Raku++'s `--target=arduino` / `--target=microbit` transpile to C++, so no Raku runtime lives on the board. microraku runs a VM on the board, with a REPL and code reloading without reflashing firmware.
+
+**Non-goals**
+
+- Passing all of roast, NFG strings, slangs and macros, compatibility with the Rakudo module ecosystem
+- A JIT
+- RP2040 (264 KB SRAM) support at first; revisit once RP2350 is stable
+
+## Architecture
+
+The compiler and the VM are separate, and both are Rust crates shared by the host and the board. The bytecode format (`bytecode` crate) is the contract between them.
+
+&#91;embedded content: Architecture · host and board\]
+
+At first, bytecode compiled on the host is sent to the board over USB. Later, the same compiler crate runs on the board, so the REPL works standalone.
+
+- **Read-only, position-independent bytecode**: bytecode, constants and the prelude execute in place from flash (XIP). Anything mutable (inline caches, dispatch caches, globals) lives in RAM side tables keyed by code offset.
+- **Flash layout**: a raw program partition holds XIP-able bytecode images (the prelude and the user's installed program), written contiguously and aligned. littlefs holds files and modules; they are loaded into RAM, or copied into the program partition on install, before they run. REPL input always lives in RAM.
+- **Power-loss-safe install**: a new image is written to a spare slot, verified, and only then made current by flipping a header. A failed or interrupted install leaves the old program running.
+- **Load-time verification**: every image, whether from flash, USB or (later) Wi-Fi, passes a verifier before it runs: format version, checksum, and register, jump-target and constant indices in range. The interpreter's unsafe code may then assume a valid image.
+- **Tethered REPL**: until the compiler fits on the board, the host compiles each input line and sends the bytecode. The goal is MicroPython-like REPL ergonomics.
+- **First target**: Pico 2 (RP2350, 520 KB SRAM, 4 MB flash).
+
+## Language profile
+
+The supported scope is pinned as the "Pico profile" in `PROFILE.md`, and only tests inside the profile are expected to pass. Changing the boundary needs an ADR.
+
+| Status | Feature | Approach |
+| --- | --- | --- |
+| In | sub, blocks, closures, pointy blocks | As in Raku |
+| In | class, attributes, methods, roles | Roles flattened at compile time |
+| In | multi dispatch | Resolved at compile time where types are known |
+| In | Native types (int8–uint32, num32/num64) | The main tool for MCU code; wraparound semantics |
+| In | Array, Hash, Pair, Range, given/when, junctions, hyper operators | Simplified smartmatch |
+| In | try/CATCH, string interpolation | — |
+| In | Failure (soft failures such as `"abc".Int`), X:: exceptions | Failures throw when sunk, as in Raku; only the exception classes the profile needs |
+| In | gather/take, start/await, react/whenever | All built on one coroutine mechanism |
+| Simplified | Int | 31-bit small int; bignum is a build option. Without bignum, overflow throws an exception and never wraps silently |
+| Simplified | Num | double or float32, chosen at build time (RP2040 has no FPU) |
+| Simplified | Str | UTF-8, codepoint-level (no NFG); `.chars` counts codepoints |
+| Simplified | Regexes, grammars | Compiled to bytecode on the host; the board carries only a small matcher. Regex literals in the on-device REPL are decided in M4 |
+| Simplified | BEGIN, constant | Evaluated at compile time through the compiler's `Evaluator` trait (see VM and runtime); constant-foldable expressions only until the evaluator lands |
+| Simplified | Unicode properties | ASCII and Latin-1 only |
+| Later | Rat, FatRat | Optional module |
+| Later | EVAL on the board | Once the compiler runs on the board |
+| Out | Slangs, macros, full MOP introspection | — |
+
+## VM and runtime
+
+The VM is register-based (in the style of Lua and mruby). Bytecode is read-only and runs from flash; RAM holds only the heap, stacks and side tables.
+
+**Value representation**
+
+- Every value is a 32-bit tagged word: a 31-bit small int, a heap reference, an image reference, or an immediate (Nil, True/False). Tags live in the low bits; the exact scheme goes in an ADR.
+- Heap references are 32-bit offsets from the heap base, not machine pointers. The 64-bit host and the 32-bit board therefore use the identical representation, and heap dumps are position-independent, which helps debugging and snapshot comparison.
+- Image references (an image id plus an offset) point into a loaded bytecode image, in flash or RAM. String literals, constants and code are used in place without copying them to the heap, and the GC skips image references.
+- Type objects (`Int` vs. `Int:D`) are a reference to the class descriptor with an "undefined" bit.
+
+**Containers**
+
+- No per-element Scalar as in Rakudo. Values sit directly in slots.
+- A Scalar container is created only for `is rw`, `\$x` and closures that capture by reference, decided at compile time.
+- Element aliasing (`for @a { $_ *= 2 }`, `<->` blocks, `is rw` parameters bound to elements) must write back. For these the VM creates a lightweight slot reference (an array or hash plus an index or key) on demand; assigning through it writes the element.
+- Itemization (`$@a`) is a flag bit on the value.
+
+**Dispatch**
+
+- Calls whose types are known are resolved at compile time.
+- Otherwise, a candidate table (sorted by narrowness on the host) plus a per-call-site inline cache, held in a RAM side table.
+- REPL redefinitions: adding a multi candidate or redefining a class bumps a per-name generation counter. Caches and compile-time resolutions guarded by that counter fall back to the runtime path.
+
+**GC**
+
+- Mark-and-sweep over fixed 16-byte blocks with a bitmap (MicroPython style). No reference counting: Raku's DESTROY has no timing guarantee anyway.
+- Rooting: Rust code that holds a value across any allocation registers it on a scoped root stack (like mruby's GC arena), popped on scope exit. Interpreter registers and frames are roots automatically.
+- CI runs a debug mode that collects on every allocation, to flush out missing roots.
+- Heap exhaustion: run a full collection, then throw an out-of-memory exception allocated from a small reserved block. The REPL survives it.
+- Collection is stop-the-world. The maximum pause is measured on the board and tracked as a budget.
+- The host build can cap the heap and records peak usage and allocation counts.
+
+**Coroutines and concurrency**
+
+- Frames live on the heap. One coroutine mechanism underlies `gather/take`, `start/await` and `whenever`.
+- Rust never calls Raku code directly. A builtin that needs user code (a user `.gist` for `say`, a user multi behind `==`, a coercion method, a closure) returns a call request to the interpreter: call this, then resume me with the result. Suspension therefore never crosses a Rust frame, by construction, and deep user recursion grows heap frames rather than the Rust stack.
+- Builtins that loop over closures (`map`, `grep`, `sort` with a comparator, `first` and so on) are still simplest to write in the Raku prelude.
+- The scheduler is cooperative. The RP2350's second core is unused at first.
+- No hard real-time guarantee: cooperative scheduling plus stop-the-world GC means `whenever` blocks jitter. Timing-critical work belongs in PIO programs or in Rust drivers inside the port.
+
+**react / whenever and interrupts**
+
+- ISRs only push events into a fixed-size ring buffer. They neither allocate nor run Raku code.
+- The main scheduler drains events and runs the matching `whenever` blocks.
+- When the buffer is full, new events are dropped and a per-source overflow counter goes up; Raku code can read it (for example `$button.dropped`).
+- The queue synchronises through `critical-section` (and `portable-atomic` where needed), never compare-and-swap from `core::sync`, so it also works on cores without atomic CAS such as the ESP32-C3.
+
+```raku
+use Board;
+
+my $led    = Pin.new(25, :out);
+my $button = Pin.new(15, :in, :pull-up);
+
+react {
+    whenever Supply.interval(0.5) { $led.toggle }
+    whenever $button.falling       { say "pressed at {now}" }
+}
+```
+
+**HAL and MMIO**
+
+- The VM-facing HAL is a synchronous trait: non-blocking calls (set a pin, read a pin, start a timer) plus `poll_event()`, which drains the event queue. Neither the VM nor `hal-fake` uses async; only `port-rp2350` bridges to Embassy tasks.
+- Peripheral register maps can be written with `repr('MMIO')`.
+
+```raku
+class SIO is repr('MMIO') is address(0xD000_0000) {
+    has uint32 $.cpuid;
+    has uint32 $.gpio-in;
+}
+```
+
+**Interpreter placement**
+
+- On the RP2350 the dispatch loop should run from SRAM, not through the flash cache, or cache misses dominate.
+- `vm-core` exposes the loop as a generic `#[inline]` function. Each port instantiates it inside its own RAM-placed function, so the core crates stay free of target-specific attributes.
+
+**Compile-time evaluation**
+
+- The `compiler` crate defines an `Evaluator` trait and never depends on `vm-core`. `port-host` (and later the on-device port) injects the VM as the evaluator for `BEGIN` and `constant`.
+
+**Builtins (prelude)**
+
+- As many builtins as possible (`.sum`, `.join`, and every builtin that calls a closure) live in a prelude written in Raku.
+- The host build loads the prelude at startup, so editing it needs no Rust rebuild. For the board, the build step compiles it on the host and bakes it into the program partition.
+- A builtin moves to Rust only when measurement shows a need, and it still reaches user code only through call requests.
+
+## Implementation language and repository layout
+
+The implementation language is Rust (`no_std + alloc`). The same crates run on the host and the board, compiler errors give agents fast and specific feedback, and Embassy, probe-rs and defmt are all Rust.
+
+**Cargo workspace crates** (top rows are the stable foundation; lower rows change more often)
+
+| Crate | Role | Depends on |
+| --- | --- | --- |
+| `bytecode` | Instruction set, image format, constant tables | — |
+| `parser` | Pratt parser for the Raku subset, producing an AST | — |
+| `compiler` | AST to bytecode; defines the `Evaluator` trait for BEGIN and constant | `parser`, `bytecode` |
+| `gc` | Heap, allocator, mark-and-sweep, root stack | — |
+| `vm-core` | Value representation, interpreter loop, dispatch, coroutines | `bytecode`, `gc` |
+| `builtins` | Builtin types and methods written in Rust | `vm-core` |
+| `prelude` | Builtins written in Raku (`.raku` files) | Loaded at runtime |
+| `hal` | Synchronous HAL trait (Pin, Timer, UART, event queue) and the Console trait for test output | — |
+| `hal-fake` | Host HAL with a virtual clock and event scripts | `hal` |
+| `port-host` | Host CLI and REPL; injects the VM as the `Evaluator` | All of the above |
+| `port-rp2350` | Pico 2 firmware on Embassy | All of the above except `hal-fake` |
+| `vm-capi` | C ABI for ports written in C (ESP-IDF, pico-sdk, Zephyr); the port passes in the HAL as a C function table | `vm-core`, `builtins` |
+
+**Build profiles**
+
+- `dev`: `opt-level=1` for our crates, `opt-level=3` for dependencies
+- `test-fast`: `opt-level=2`, `codegen-units=16`, incremental on, no LTO. Used for the roast subset.
+- `release` / `size`: LTO, `opt-level="z"`, `panic=abort`. Used for size measurement and firmware.
+
+**Build speed rules**
+
+- No heavy proc-macros (serde and the like) in the core crates (`bytecode`, `parser`, `gc`, `vm-core`). Avoid heavy use of `core::fmt` and derived `Debug`, which also helps code size.
+- Share build artifacts between parallel agents with sccache and link with mold. Both are optional accelerators, used only when found.
+- Measure the incremental test-cycle time and manage it as a budget (see ratchets).
+
+**Development environment**
+
+- A Nix flake devShell (the reference environment, not a requirement) with the Rust toolchain (including the `thumbv8m.main-none-eabihf` target), probe-rs, qemu, just, sccache and mold.
+- udev rules for the Debug Probe live in the NixOS configuration.
+
+## Toolchain swappability
+
+Every tool outside the core crates sits behind a narrow interface. Swapping a compiler fork, flasher, emulator, executor or agent harness touches one port crate or one config line, never the VM.
+
+| Layer | Default | Alternatives | Swap point |
+| --- | --- | --- | --- |
+| Rust toolchain | Stable upstream, pinned MSRV | Espressif's Xtensa fork, nightly (ports only) | Per-port `rust-toolchain.toml` |
+| Async runtime / SDK | Embassy | RTIC, bare `cortex-m-rt`, esp-hal, ESP-IDF / pico-sdk / Zephyr via C | `port-*` crates, or a C port over `vm-capi` |
+| Flashing and debug | probe-rs | picotool (UF2), espflash, OpenOCD | Runner script |
+| Emulator | QEMU `mps2-an505` | Espressif QEMU, Renode, picoem, Wokwi | Runner script |
+| Test output transport | Semihosting (QEMU), UART / USB CDC (hardware) | RTT | `Console` trait |
+| Debug logging | defmt (optional) | Plain text | Cargo feature |
+| Build accelerators | sccache, mold | None | Detected at run time |
+| Dev environment | Nix flake | rustup + system packages | Tools found on PATH |
+| Agent harness | Claude Code | opencode and others | `AGENTS.md` + `just gate` |
+| Reference implementations | mutsu, Rakudo | Any subset that is installed | Differential-test config |
+
+**Rules**
+
+- **Core crates stay toolchain-neutral.** `bytecode`, `parser`, `compiler`, `gc`, `vm-core`, `builtins` and `hal` build on stable upstream Rust: no nightly features, no target-specific `cfg` or attributes, no dependency on Embassy, defmt or any chip HAL. Synchronisation uses `critical-section` / `portable-atomic`, never compare-and-swap from `core::sync`. CI builds the core crates for `x86_64`, `thumbv8m.main-none-eabihf`, `riscv32imac-unknown-none-elf` and `riscv32imc-unknown-none-elf` (no atomic CAS, like the ESP32-C3) to keep that honest.
+- **Ports may bring their own toolchain.** A port that needs a different toolchain (for example Xtensa for ESP32-S3) lives outside the root workspace with its own `rust-toolchain.toml` and depends on the core crates by path.
+- **A C ABI for C-based ports.** `vm-capi` exposes a small C interface (create a VM, load an image, run, push an event, poll) and takes the HAL from the port as a C function table (pins, timers, console). A port can then be written in C on ESP-IDF, pico-sdk or Zephyr without touching the Rust ports.
+- **Images are ours, not the flasher's.** Firmware and bytecode images are separate artifacts in our own format (`bytecode` crate), so any tool that can write a partition or a UF2 file can install a program.
+- **Runner interface.** `tools/run-<tier>` takes an artifact and prints TAP to stdout. The runner is chosen by `MICRORAKU_RUNNER` or `runners.toml`; `just` recipes call runners, never a specific tool.
+- **Test results never depend on defmt.** The test console emits plain-text TAP over whatever transport the runner reads. defmt stays an optional feature for debug logs.
+- **No hard-coded tool paths.** Scripts call tools by name from PATH, never `/nix/store` paths. The flake is the reference environment, but every script must also run outside it.
+- **Harness-neutral agent setup.** `AGENTS.md` is the single source of agent instructions; `CLAUDE.md` only points to it. Gate logic lives in `just gate`, and harness hooks (Claude Code's Stop hook or an opencode plugin) are thin wrappers that call it.
+
+## Development and test environment
+
+Testing has three tiers. More than 90% of agent iterations run on tier 0 (host); QEMU and real hardware act as gates that confirm the code really runs on an MCU.
+
+| Tier | Runs on | Typical time | What it guarantees | When |
+| --- | --- | --- | --- | --- |
+| 0: Host | `port-host` + `hal-fake` (x86\_64) | Milliseconds to seconds | Semantics, roast subset, GC, react behaviour | After every edit (just gate) |
+| 1: QEMU | VM core only on `qemu-system-arm -M mps2-an505` (Cortex-M33), heap sized like the RP2350 | Seconds | Thumb build, code size, stack depth, instruction counts | Before each commit |
+| 2: Hardware | Pico 2 + Raspberry Pi Debug Probe + `probe-rs run` | Tens of seconds | Interrupts, timing, USB CDC, XIP speed | Through a queue; before merge and nightly |
+
+**Roast with fudging**
+
+- Whole-file whitelisting won't work: most roast files use `EVAL`, features outside the profile, or `Test.rakumod` itself.
+- Use roast's fudge mechanism instead. Mark tests outside the profile with `#?microraku skip` / `todo` (as Rakudo does with `#?rakudo`), fudge before running, and count passes per test, not per file. `roast-whitelist.txt` lists the files that run after fudging.
+- Getting `Test.rakumod` (`plan`, `ok`, `is`, `is-deeply`, `throws-like`, `subtest`) running inside the profile is a prerequisite of M1.
+
+**Differential testing**
+
+- Run the same `.raku` on every reference implementation that is installed (mutsu, Rakudo) and on the microraku host build, and compare the output. Agents generate large numbers of in-profile programs to compare.
+- Normalise before comparing: sort hash output (Raku's hash order is randomised) and match `.gist`, `.raku` and Num formatting to Rakudo exactly.
+- Neither reference is required. With only one installed, it is the oracle. When references disagree, Rakudo decides if it is present; otherwise the case is parked in `known-divergences.txt` for a human.
+- Intended differences (no NFG and so on) also go in `known-divergences.txt`.
+
+**Tier 0 details**
+
+- MCU-like limits: an allocator with a configurable heap cap (for example 400 KB) that records peak usage and allocation counts.
+- Fake HAL with a virtual clock: event scripts such as "pin 15 falls at t=500ms" make `react` / `whenever` tests deterministic.
+
+**Tier 1 details**
+
+- Peripherals stay on the fake HAL. The point is that the VM core runs on an M33 and fits the budgets.
+- `-icount` makes instruction counts deterministic, so performance regressions in the benchmark set show up without noise.
+
+**Tier 2 operation**
+
+- probe-rs is the default tier-2 runner (picotool with UF2 works too): `cargo run` flashes, resets and streams defmt logs.
+- Flashing over SWD recovers a hung firmware. A uhubctl-capable USB hub can power-cycle boards, so unattended runs recover.
+- One lock per board. Several Pico 2 boards serve parallel agents.
+- Wokwi (cloud) is not used for high-frequency agent runs. Consider it only for peripheral-level regression tests in CI.
+
+**Ratchets**
+
+`budgets.toml` holds limits for the metrics below. CI fails when one gets worse, and agents see the numeric diff.
+
+- Passing roast tests after fudging (never decreases)
+- Flash usage: VM alone and VM with the compiler (provisional, unmeasured targets: about 100 KB and 300 KB)
+- Peak heap across the benchmark set
+- Maximum GC pause on the board (tier 2)
+- QEMU instruction counts per benchmark
+- Incremental test-cycle time (target: under 10 seconds)
+
+## Agent workflow
+
+Most development is done by coding agents, so the entry points and pass/fail criteria are fixed. mutsu's setup (`AGENTS.md`, `CLAUDE.md`, `.agents/skills`, `roast-whitelist.txt`, `flaky-tests.txt`) is the model.
+
+**Entry commands (just)**
+
+```
+just check        # cargo check (type errors only)
+just test-host    # tier 0: unit tests + fudged roast subset + differential tests
+just test-qemu    # tier 1: VM core on M33, size and instruction counts
+just test-hw      # tier 2: real hardware (takes a board lock, runs serially)
+just budgets      # measure ratchet metrics and print the diff
+just gate         # check + test-host; what every harness hook calls
+```
+
+- Output is machine-readable (TAP or JSON) and short. On failure, print only the failing test names and diffs.
+- Agents clear type errors with `just check` first, then run only the tests related to the change.
+
+**Files in the repository**
+
+- `AGENTS.md`: entry commands, crate dependency rules, keeping `no_std` intact, no features outside the profile without an ADR.
+- `docs/adr/`: design decisions. Changes to the profile boundary, the bytecode format, the value tag scheme, or new dependency crates always get an ADR.
+- `PROFILE.md`: the formal language profile (the table in this doc is the first version), plus the roast file list for each milestone.
+- `roast-whitelist.txt`, `flaky-tests.txt`, `known-divergences.txt`, `budgets.toml`.
+
+**Parallel runs**
+
+- One git worktree per agent. Build artifacts are shared through sccache.
+- Tiers 0 and 1 may run in parallel. Tier 2 takes a per-board lock (`flock`) and runs serially.
+- The harness's stop hook calls just gate, which runs `just check` and `just test-host` and blocks the stop on failure, with two escapes: failures listed in `flaky-tests.txt` never block, and after 3 consecutive blocked stops the agent stops anyway and writes a failure summary to `agent-blocked.md` for a human.
+
+## Milestones
+
+Milestones have exit criteria, not dates. The first big one is M2: a blink program written in Raku running on the board.
+
+&#91;embedded content: Milestones · six stages and their exit criteria\]
+
+Work through M1 needs no hardware, so getting boards and a Debug Probe can happen in parallel with M1. A second port (ESP32) can start any time after M2; see open questions.
+
+## Open questions
+
+- [ ] Parser: our own `no_std` Pratt parser from day one (default), or start from mutsu's front end to move faster. If the latter, ask the mutsu author about splitting the parser into its own crate.
+- [ ] When to put the compiler on the board, and its flash budget.
+- [ ] Whether bignum is on by default or a build option.
+- [ ] How much of the `.chars`-style divergence from dropping NFG to accept, and how to document it.
+- [ ] The value tag scheme (low-bit layout) and the sizes of the flash program partition and littlefs.
+- [ ] Bytecode format versioning, so a host compiler and a board VM of different versions fail cleanly.
+- [ ] Tethered REPL protocol over USB CDC (framing, retransmission on errors).
+- [ ] License: Artistic-2.0 (matches mutsu, roast and the Raku ecosystem) or MIT / Apache-2.0 (the Rust embedded norm). Vendoring roast or mutsu code constrains the choice.
+- [ ] Second target after M2. Recommended: ESP32-C6 or C3 (RISC-V, upstream Rust targets, esp-hal with Embassy, Espressif's QEMU fork for tier 1). ESP32-S3 (Xtensa) needs Espressif's forked toolchain but brings PSRAM. Port work in either case: mapping the program partition into the flash cache window for XIP, the ESP partition table, flash writes with the cache disabled, and USB-serial for the REPL.
+
+## References
+
+- [mutsu (GitHub)](https://github.com/tokuhirom/mutsu): a Raku implementation in Rust; parser, compiler and VM pipeline; roast whitelist and agent-facing files
+- [Raku on Arduino](https://andrewshitov.com/2026/11/05/raku-on-arduino/): Raku++'s `--target=arduino` (transpiles to C++)
+- [Raku++ install and board targets](https://raku.online/install/): Arduino and micro:bit output, simulators
+- [Early Raku++ adopters](https://andrewshitov.com/?p=7417)
+- [Raku (Wikipedia)](<https://en.wikipedia.org/wiki/Raku_(programming_language)>): the three current implementations (Rakudo, Raku++, mutsu)

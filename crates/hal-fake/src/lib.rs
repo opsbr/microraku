@@ -1,0 +1,28 @@
+//! Host implementation of the microraku HAL with a virtual clock and
+//! deterministic event scripts, for tier-0 tests and the host REPL.
+//!
+//! * [`FakeHal`] implements every [`hal`] trait, so the VM can hold it as
+//!   `&mut dyn hal::Hal`. Its clock is virtual: `wait_for_event` jumps to the
+//!   next scripted stimulus or timer instead of sleeping, so a ten-minute
+//!   `react` test runs in microseconds and always produces the same result.
+//! * [`Script`] parses event scripts such as `at 500ms pin 15 falling` or
+//!   `at 1.2s uart0 rx 'a'` (format in [`script`]).
+//! * Tests inspect simulated pins ([`FakeHal::pin_history`]), UART and console
+//!   output, the simulated MMIO map ([`MmioMap`], [`sio`]) and a trace log
+//!   ([`FakeHal::trace_text`], [`FakeHal::trace_jsonl`]).
+//!
+//! See `docs/adr/0005-hal-and-event-queue.md`.
+
+pub mod mmio;
+pub mod script;
+pub mod trace;
+
+mod fake;
+
+pub use fake::{ConsoleMode, FakeConfig, FakeHal, PinWrite};
+pub use mmio::{sio, Access, MmioMap};
+pub use script::{Action, Script, ScriptEntry, ScriptError};
+pub use trace::{TraceEntry, TraceOp};
+
+#[cfg(test)]
+mod tests;

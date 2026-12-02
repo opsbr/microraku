@@ -1,0 +1,333 @@
+# Testing
+
+How microraku is tested, what each tool does, and the file formats the tools
+read. The tiers and the reasons behind them are in `docs/design.md`
+("Development and test environment"); the entry commands are in `AGENTS.md`.
+
+All tooling is in `crates/xtask` (std only, no dependencies, unit-tested)
+plus thin shell wrappers in `tools/`. Run it through the flake environment
+(`direnv exec . <cmd>` or `nix develop --command <cmd>`); scripts find tools
+on `PATH` and never use `/nix/store` paths.
+
+## Output conventions
+
+Every tool prints short, machine-readable output:
+
+| Line | Meaning |
+| --- | --- |
+| `FAIL <suite>:<id>  <summary>` | a blocking failure; indented excerpt lines follow |
+| `FLAKY <suite>:<id>  ...` | failure listed in `flaky-tests.txt`; does not fail |
+| `KNOWN difftest:<id>  ...` | divergence listed in `known-divergences.txt`; does not fail |
+| `note <suite>:<id>  ...` | information, never a failure |
+| `SKIP <suite>: <reason>` | the suite cannot run yet (exit 0) |
+| `# ...` | summary lines |
+
+Excerpt lines: `#N description (line L)` names a failing test, `- ...` is the
+expected value, `+ ...` what we got, `! ...` non-TAP output (usually the
+uncaught exception).
+
+Test ids: `spec:t/spec/a.raku#adds two numbers` (a test of a spec file, by
+description) or `spec:t/spec/a.raku#3` (the same test by number),
+`spec:t/spec/a.raku` (the file, for file-level problems such as a crash or
+plan mismatch), `roast:S02-types/array.t`, `difftest:t/diff/hashes.raku`,
+`unit:<crate>:<test path>` (or `unit:<test path>` when cargo did not name the
+crate; `unit:<crate>:<lib|doc|test name>` for a crashed test binary),
+`budgets:<metric>`.
+
+Exit status: 0 success (or SKIP), 1 failures, 2 usage or setup errors.
+
+## Tier 0 on the host
+
+`just test-host` runs `unit`, `spec`, `roast` and `difftest`. `just gate` is
+`just check` + `just test-host`.
+
+### Unit tests: `tools/summarize-cargo-test`
+
+Filters `cargo test` output to failing test names, the first lines of their
+panic messages, compile errors, and `# unit: P passed, F failed, I ignored`.
+
+```
+cargo test --workspace 2>&1 | tools/summarize-cargo-test    # filter mode
+tools/summarize-cargo-test cargo test --workspace            # command mode
+```
+
+Failures listed in `flaky-tests.txt` print as `FLAKY` and do not count. The
+exit status is 0 when nothing but flaky tests failed. In filter mode under
+`set -o pipefail` the pipeline still fails when cargo does, so command mode is
+the one to use in recipes (the gate's stop hook relies on it: see below). The
+crate of a failing test comes from cargo's `Running ... (deps/<crate>-<hash>)`
+lines (printed without `--quiet`) or its `to rerun pass -p <crate>` hint.
+
+A test binary that fails without a failing test of its own, typically killed
+by a signal (a SIGSEGV in unsafe GC code, an abort), prints
+`FAIL unit:<crate>:<target>  test binary crashed (signal: 11, SIGSEGV: ...)`,
+where `<target>` is `lib`, `doc` or the test/bin name from cargo's rerun hint.
+A crash is never treated as flaky.
+
+### Spec tests: `tools/run-host` / `xtask spec`
+
+```
+tools/run-host [--json] [--timeout SECS] [-j N] [--bin PATH] [PATHS...]
+cargo run -p xtask -- spec ...                 # same thing
+just spec [files]                              # builds port-host first
+just spec-stress [files]                       # MICRORAKU_GC_STRESS=1
+```
+
+- Runs every `.raku` (also `.rakutest`, `.t`) file under `PATHS` (default
+  `t/spec`), in parallel, as `microraku [args] FILE` from the repo root, with
+  stdout and stderr merged, and parses the TAP. Paths may be given relative to
+  any directory; they are made absolute before the run.
+- Binary: `--bin`, else `$MICRORAKU_BIN`, else `test-fast/microraku` then
+  `debug/microraku` under `$CARGO_TARGET_DIR` (when set) and under `target/`.
+- Per-file timeout: `--timeout`, else `$MICRORAKU_TEST_TIMEOUT`, else 30 s.
+- Per-file arguments: `# microraku-args: ...` lines in the first 20 lines of a
+  test, plus `--events <name>.events` when that hal-fake event script exists
+  next to the test.
+- The TAP parser understands the plan (before or after the tests,
+  `1..0 # Skipped: reason`), `ok`/`not ok`, `# TODO` / `# SKIP` (Raku escapes
+  `#` in descriptions as `\#`), diagnostics, subtests (4-space indentation;
+  the parent's summary line is what counts, failing inner tests are named as
+  `outer > inner`), and `Bail out!`. Any other output, indented or not, is
+  kept as non-TAP output for the `!` excerpt lines.
+- A file fails when a test fails, the plan does not match, it bails out, it
+  times out, or it exits non-zero with no failing test.
+- Output: a `FAIL` line per failing file plus the excerpt, then
+  `# files: X passed, Y failed; tests: A passed, B failed, T todo, S skipped`.
+  `--json` prints one object with per-file status, counts, failures and
+  problems, and totals.
+
+### Roast
+
+Roast (the Raku spec suite) is fetched into `third_party/roast` (gitignored)
+at the commit pinned in `roast.lock`:
+
+```
+cargo run -p xtask -- roast-fetch            # shallow clone/fetch the pinned commit
+cargo run -p xtask -- roast-fetch --update   # pin the current upstream HEAD
+cargo run -p xtask -- fudge [--stdout] [FILES...]
+cargo run -p xtask -- roast [--ratchet]      # = just roast
+```
+
+`roast` fudges every file in `roast-whitelist.txt` into `target/roast-fudged/`
+(with a `packages` link to the checkout so roast's test helpers resolve), runs
+them, and counts results **per test**, not per file. The number of passing
+tests (plain `ok`, not TODO or SKIP) is compared with `[roast] passing_min` in
+`budgets.toml`: lower is a `FAIL roast:passing-count`, higher prints a hint to
+raise the budget (`--ratchet` writes it). Files with failures are listed as
+`note` lines.
+
+It prints `SKIP roast: ...` and exits 0 without a roast checkout, without a
+`microraku` binary, or when the binary is not functional yet: before running
+anything, `roast` and `difftest` probe it with `microraku -e 'say 1'` (10 s
+timeout) and skip unless it prints `1` and exits 0. `just spec` always builds
+`port-host`, so the probe, not the binary's absence, is what keeps the gate
+green while port-host is a placeholder (before M1).
+
+`roast-whitelist.txt`: one roast-relative path per line (a leading `./` is
+ignored); `#` starts a comment (milestone sections are headed `# M1`,
+`# M2`, ...).
+
+#### Fudging roast
+
+`xtask fudge` is a line-for-line port of roast's Perl `fudge` script for the
+implementation name `microraku` and language version `v6.d`; directives for
+other implementations (`#?rakudo`, `#?rakudo.jvm`) are ignored. Directives
+apply to the next statement(s) or column-0 `{ ... }` block(s):
+
+| Directive | Effect |
+| --- | --- |
+| `#?microraku [N] skip 'reason'` | comment out the next N test statements/blocks and emit `skip('reason', count)`; a block's count is its number of test-function calls (`is`, `ok`, `is-deeply`, `throws-like`, ...) |
+| `#?microraku [N] todo 'reason'` | prefix the next N test calls with `todo('reason');` (a column-0 block counts as one and every test call in it is marked) |
+| `#?microraku [N] try 'reason'` / `eval 'reason'` | wrap in `try` / `EVAL` (kept for completeness) |
+| `#?microraku emit CODE` | replace the directive with `CODE` and no newline, so `emit #` comments out the next line |
+| `#?DOES N` | the next statement or block counts as N tests; before a `sub`, registers that sub as a test function counting N |
+| `#!microraku ...` | negated: applies to every implementation except microraku |
+| `#?v6.e+ [N] [verb] ['reason']` | language-version gating (skip by default when the version does not match) |
+| `#?NAME ...` (uppercase) | applies when environment variable `NAME` is true |
+
+Quirks of the Perl script are kept on purpose because roast's counts depend
+on them: a statement directive only consumes statements that start with a test
+function (others pass through); `#?DOES` inside a block counts only in
+column 0; a version directive takes the first number anywhere in its
+arguments as N; a column-0 `}` while a directive is pending ends processing.
+Unlike the Perl script's default, a fudged file does not end with `exit(1)`
+(the equivalent of `--keep-exit-code`), since we count per test.
+
+#### `roast-fudges.txt`
+
+Roast is upstream, so microraku's directives live in a side file and are
+injected into the source before fudging:
+
+```
+<file> <anchor> skip|todo [count] "reason"
+
+S02-types/array.t  42                  skip 2 "needs Rat"
+S02-types/array.t  /is-deeply @a.sort/ todo   "sort stability"
+S02-types/array.t  /EVAL/g             skip   "EVAL is out of profile"
+```
+
+- `<file>`: roast-relative path, as in the whitelist (a leading `./` is
+  ignored). `roast` and `fudge` reject an entry whose file does not exist in
+  the checkout (a typo, or a file moved upstream) and warn about an entry
+  whose file is not whitelisted, since such an entry is never used.
+- `<anchor>`: a 1-based line number of the original file, `/text/` (first line
+  containing the literal text, not a regex), or `/text/g` (every such line).
+  Point it at the first line of a test statement, or at a column-0 `{` to
+  cover the block.
+- `count`: statements/blocks covered (default 1). `reason`: a quoted string.
+- Each entry becomes `#?microraku [count] verb reason` (indented like the
+  anchored line) right before the anchor. Use one directive per anchor: a
+  directive read while another is pending is ignored, as in roast.
+- An anchor that matches nothing is an error, so stale entries surface when
+  `roast.lock` moves.
+
+### Differential tests: `xtask difftest`
+
+```
+cargo run -p xtask -- difftest [--check-refs] [--no-cache] [--ref NAME=PATH]... [FILES...]
+just difftest
+```
+
+Each program in `t/diff/*.raku` runs on every installed reference
+(`rakudo` or `raku`, and `mutsu`, found on `PATH`; `--ref` overrides) and on
+microraku. Stdout and success/failure are compared after normalisation.
+
+- One reference installed: it is the oracle. References agreeing: their output
+  is the oracle. References disagreeing: Rakudo decides if present (a `note`
+  says who dissented); otherwise the case is *parked* and fails until a human
+  lists it in `known-divergences.txt`.
+- Mismatches listed in `known-divergences.txt` print as `KNOWN` and do not fail.
+- No reference installed, no microraku binary, or a binary that fails the
+  `say 1` probe (see Roast): `SKIP difftest: ...`, exit 0.
+- `--check-refs` runs only the references and checks they succeed: use it when
+  writing a new program.
+- Reference outputs are cached in `target/difftest-cache/`, keyed by the
+  program and the reference binary (`--no-cache` to bypass).
+
+Normalisation: CRLF to LF, trailing whitespace and trailing blank lines
+dropped. Programs opt into more with header lines:
+
+- `# difftest: sort-lines` — sort output lines (for hash iteration order).
+- `# difftest: num-digits=N` — round every number with a fraction or exponent
+  to N significant digits (integers and dotted versions are left alone).
+
+Unknown options are errors. Programs must be in-profile and deterministic.
+
+### List files
+
+`flaky-tests.txt` and `known-divergences.txt` hold one id per line; `#` at the
+start of a line or after whitespace starts a comment (so `a.raku#3` is an id).
+An entry matches an id when equal, when it names the file of a per-test id
+(`spec:t/spec/a.raku` covers `spec:t/spec/a.raku#3`), or as a prefix when it
+ends in `*` (`unit:gc:*`). The `<suite>:` part may be omitted
+(`t/diff/strings.raku`).
+
+List a single TAP test by its description, `spec:t/spec/timer.raku#fires once
+after 500ms  # races the virtual clock`: the entry is matched against the TAP
+description, which stays put when tests are added above it. The number form
+(`spec:t/spec/timer.raku#3`) also works but silently moves to another test
+when the file is renumbered. A description containing ` #` cannot be listed
+(it would start a comment); use a `*` prefix entry instead.
+
+## Budgets: `xtask budgets`
+
+```
+cargo run -p xtask -- budgets [--skip GROUP]... [--qemu-log FILE] [--ratchet]
+just budgets
+```
+
+Measures what it can, diffs it against `budgets.toml` and prints a table
+(`metric budget measured delta status`), a `FAIL budgets:<metric>` line per
+regression and a summary; exits 1 on any regression. A key ending in `_min`
+must not drop below its budget; every other key must not rise above it; a
+`_max` of 0 means "no budget yet". Unmeasurable metrics show
+`not measured: <why>`. `--ratchet` writes improved values (and values for
+metrics without a budget) back into `budgets.toml`, except the noisy `cycle.*`
+timing. Groups for `--skip`: `cycle roast heap flash qemu`.
+
+| Metric | How it is measured |
+| --- | --- |
+| `roast.passing_min` | the roast run above |
+| `cycle.incremental_test_seconds_max` | in a dedicated target directory (`<$CARGO_TARGET_DIR or target>/budgets-cycle`): build `port-host` (profile `test-fast`), `cargo clean -p vm-core` (as if vm-core had been edited), then time the rebuild plus the spec suite. No source file is touched |
+| `heap.peak_bytes_max` | `microraku --stats FILE` for each `t/bench/*.raku`; the largest `"peak_bytes"` in the JSON printed on stderr |
+| `flash.vm_bytes_max` | the `# flash-bytes` line of `tools/run-qemu` (`PT_LOAD` file sizes of the firmware it just built and ran: VM core only) when the qemu group runs; otherwise the ELF sections that occupy flash (`SHF_ALLOC`, not `NOBITS`) of the newest `microraku-qemu`, `vm` or `*-vm` under `ports/*/target/<triple>/{size,release}/` or `$CARGO_TARGET_DIR/<triple>/{size,release}/` |
+| `flash.vm_compiler_bytes_max` | same for `vm-compiler` / `*-vm-compiler` (none until the compiler runs on the board) |
+| `flash.<name>_bytes` | other firmware ELFs, reported without a budget |
+| `qemu.<bench>` | `# icount <bench> <n>` TAP comments printed by `tools/run-qemu` (or read from `--qemu-log`) |
+| `gc.max_pause_us` | tier 2 only; not measured here |
+
+`budgets.toml` is parsed by a small TOML subset parser (tables, `key = value`
+with integers, floats, booleans and strings, comments).
+
+`just budgets` is a whole-machine measurement: the cycle timing builds in its
+own target directory (a full build the first time) and competes for CPU, and
+roast and the heap benches run the interpreter. Do not use it for numbers
+while other agents are building in the same checkout; the timing will be
+noisy (it is never ratcheted for that reason).
+
+## Gate and stop hook: `tools/stop-hook`
+
+The harness-neutral wrapper that Claude Code's Stop hook runs
+(`.claude/settings.json`; other harnesses call the same script):
+
+1. Runs `just gate` (falling back to `nix develop --command just gate`).
+2. Success: exit 0 and reset the counter in `.gate-state`.
+3. Failure: block the stop: exit 2 with the `FAIL`/`FLAKY` lines, their
+   excerpts, compile errors, `xtask:` errors and the recipe `just` stopped at
+   on stderr (plus the output tail when none of those explains the failure),
+   and increment `.gate-state`.
+4. After 3 consecutive blocked stops the next stop is allowed, the summary is
+   written to `agent-blocked.md` for a human, and the counter resets.
+
+Flaky tests are handled inside the gate: every gate tool exits 0 when only
+tests listed in `flaky-tests.txt` failed. The hook does not second-guess a
+failing gate from its output, because `just` stops at the first failing
+recipe: a gate that failed with only `FLAKY` lines stopped before its later
+stages ran. This is why the `unit` recipe must use
+`tools/summarize-cargo-test` in command mode (in filter mode cargo's own exit
+status fails the recipe even when every failure is flaky).
+
+It exits 0 immediately when `MICRORAKU_NO_STOP_HOOK=1` or when a
+`.gate-disabled` file exists at the repo root (used while the tree is being
+bootstrapped). `.gate-disabled` is a local switch: never commit it (it would
+disable the hook in every clone); delete it once the gate is green.
+`MICRORAKU_GATE_CMD`, `MICRORAKU_ROOT` and `MICRORAKU_STOP_HOOK_MAX_BLOCKS`
+exist for tests.
+
+## Interface expected from the interpreter
+
+The tools are written against this `microraku` CLI (crate `port-host`):
+
+- `microraku FILE.raku` runs a file, output on stdout; `microraku -e CODE`.
+- Exit 0 on success, 1 on an uncaught exception (message on stderr).
+- `MICRORAKU_GC_STRESS=1` collects before every allocation.
+- `--heap-limit BYTES`, `--events FILE` (hal-fake event script).
+- `--stats` prints one line of JSON heap statistics to stderr, including
+  `"peak_bytes": N` and `"rust_heap_peak_bytes": N` (the Rust-heap growth
+  while the program ran: natives must keep big data on the GC heap, because
+  a board's Rust heap is small).
+- `--rust-heap-limit BYTES` (or `MICRORAKU_RUST_HEAP_LIMIT`) makes Rust-heap
+  growth beyond BYTES abort, as on the board; `just spec` runs with 32 KiB,
+  the Rust heap a booted VM leaves free on the board minus slack
+  (`runners.toml [qemu] rust_heap_limit`, which `tools/run-qemu` also
+  applies to its host reference runs).
+- `--compile FILE -o OUT.mrbc` writes the verified bytecode image of a program,
+  `--compile-prelude -o OUT.mrbc` the prelude image bundle, and
+  `--run-image IMAGE...` runs precompiled images (`--no-prelude` when the
+  bundle supplies the prelude); see `docs/adr/0007-bytecode-and-image-format.md`.
+- `MICRORAKU_PRELUDE_DIR=dir` reads the prelude sources from disk instead of
+  the embedded copies (no Rust rebuild when editing the prelude).
+
+## Testing the tooling
+
+`cargo test -p xtask` covers the TAP parser, the runner (timeouts, merged
+output), spec judging and reports (with fake interpreters written as shell
+scripts), the fudger (unit tests, the golden fixture
+`crates/xtask/tests/fixtures/fudge/roast-style.t`, and, when
+`third_party/roast` is fetched, every case of roast's own golden tests for the
+Perl script, `t/fudge.t`), the side file, roast counting, the difftest
+normaliser and oracle rules, the TOML subset and budget comparison, ELF
+sizing, the `xtask` binary end to end (`tests/cli.rs`: relative paths, the
+`say 1` probe, side-file checks), and the shell tools (`tests/tools.rs` runs
+`summarize-cargo-test` on captured cargo output, including crashed test
+binaries, and `stop-hook` against fake gates).

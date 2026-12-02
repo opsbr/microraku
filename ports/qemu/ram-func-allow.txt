@@ -1,0 +1,101 @@
+# Flash functions the RAM-placed interpreter loop (`vm::run_slice`) may call.
+#
+# `tools/run-qemu` lists every function in flash that code in SRAM calls
+# directly (through a linker long-branch thunk; see
+# docs/adr/0006-ports-and-runners.md, "RAM placement is enforced") and fails
+# when one is missing here. Each call is a flash (XIP cache) access on the
+# board, so only slow paths belong here: allocation, errors, Num and Str
+# arithmetic, container operations, calls into natives. A new entry is a
+# decision: either it is cold, or the callee should become
+# `#[inline(always)]` in the core crates instead.
+#
+# One demangled Rust path per line, without the `::h<hash>` suffix.
+# `tools/run-qemu` also names entries that are no longer called, so the list
+# can be tightened.
+
+# ---- Hot: called per call/return or per closure access ----------------------
+# Candidates for `#[inline(always)]` in vm-core (see the port report).
+vm_core::vm::Vm::code_view
+vm_core::interp::arg_op
+vm_core::interp::upval_op
+vm_core::class::<impl vm_core::vm::Vm>::class_of
+vm_core::object::<impl vm_core::vm::Vm>::list_get
+vm_core::ops::<impl vm_core::vm::Vm>::truthy
+
+# ---- Calls, methods, dispatch -----------------------------------------------
+vm_core::interp::call_value
+vm_core::interp::do_request
+vm_core::interp::is_callable
+vm_core::interp::make_closure
+vm_core::interp::resolve_method_slow
+vm_core::interp::attr_op
+vm_core::interp::type_check
+vm_core::interp::type_assign
+vm_core::interp::rw_param_check
+vm_core::interp::flat_args_ok
+vm_core::interp::smartmatch
+vm_core::interp::to_str_or_call
+vm_core::vm::Vm::image_of_slow
+
+# ---- Allocation and GC --------------------------------------------------------
+vm_core::vm::Vm::alloc
+gc::heap::Heap::free
+gc::roots::<impl gc::heap::Heap>::push
+alloc::raw_vec::RawVec<T,A>::grow_one
+vm_core::object::<impl vm_core::vm::Vm>::new_list_cap
+vm_core::object::<impl vm_core::vm::Vm>::new_list_from
+vm_core::object::<impl vm_core::vm::Vm>::new_pair
+vm_core::object::<impl vm_core::vm::Vm>::new_range
+vm_core::object::<impl vm_core::vm::Vm>::new_slip
+vm_core::hash::<impl vm_core::vm::Vm>::new_hash
+__aeabi_memcpy
+
+# ---- Containers --------------------------------------------------------------
+vm_core::interp::<impl vm_core::vm::Vm>::index_value
+vm_core::interp::<impl vm_core::vm::Vm>::set_index
+vm_core::interp::<impl vm_core::vm::Vm>::key_value
+vm_core::interp::<impl vm_core::vm::Vm>::set_key
+vm_core::interp::<impl vm_core::vm::Vm>::store
+vm_core::interp::<impl vm_core::vm::Vm>::assign_items
+vm_core::interp::<impl vm_core::vm::Vm>::append_slipping
+vm_core::interp::<impl vm_core::vm::Vm>::hash_store_items
+
+# ---- Operators beyond the small-Int fast paths --------------------------------
+vm_core::ops::<impl vm_core::vm::Vm>::arith
+vm_core::ops::<impl vm_core::vm::Vm>::num_cmp
+vm_core::ops::<impl vm_core::vm::Vm>::str_cmp
+vm_core::ops::<impl vm_core::vm::Vm>::smart_cmp_depth
+vm_core::ops::<impl vm_core::vm::Vm>::eqv_depth
+vm_core::ops::<impl vm_core::vm::Vm>::identical
+vm_core::ops::<impl vm_core::vm::Vm>::divisible
+vm_core::ops::<impl vm_core::vm::Vm>::negate
+vm_core::ops::<impl vm_core::vm::Vm>::numify
+vm_core::ops::<impl vm_core::vm::Vm>::to_numeric
+vm_core::ops::<impl vm_core::vm::Vm>::defined
+vm_core::ops::<impl vm_core::vm::Vm>::step
+vm_core::ops::<impl vm_core::vm::Vm>::range_bounds
+vm_core::ops::<impl vm_core::vm::Vm>::repeat
+vm_core::ops::<impl vm_core::vm::Vm>::overflow
+vm_core::interp::concat_op
+# f64 on the M33's single-precision FPU: compiler-builtins soft-float.
+__aeabi_d2lz
+__aeabi_dcmpge
+__aeabi_dcmpgt
+__aeabi_dcmpun
+
+# ---- Exceptions and failures --------------------------------------------------
+vm_core::exc::<impl vm_core::vm::Vm>::die_value
+vm_core::exc::<impl vm_core::vm::Vm>::die_str
+vm_core::interp::unwind
+vm_core::interp::deliver
+vm_core::interp::internal_error
+vm_core::interp::soften
+vm_core::interp::bad_flat_args
+vm_core::object::<impl vm_core::vm::Vm>::failure_handle
+core::result::Result<T,E>::map
+
+# ---- Panics (unreachable for verified images; they end in `Bail out!`) -------
+core::panicking::panic_bounds_check
+core::panicking::panic_fmt
+core::slice::index::slice_end_index_len_fail
+core::slice::index::slice_index_order_fail

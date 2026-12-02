@@ -1,0 +1,35 @@
+# List methods, including the closure-calling ones from the prelude.
+use Test;
+plan 30;
+
+my @a = 3, 1, 2, 5;
+is @a.sort.join(','), '1,2,3,5', 'sort';
+is @a.sort({ $^b <=> $^a }).join(','), '5,3,2,1', 'sort with comparator';
+is <b c a>.sort.join, 'abc', 'sort strings';
+is (10, 9, 100).sort.join(','), '9,10,100', 'sort numbers numerically';
+is <apple fig kiwi>.sort(*.chars).join(','), 'fig,kiwi,apple', 'sort by key';
+is @a.map(* * 2).join(','), '6,2,4,10', 'map';
+is @a.map({ $_, $_ }).elems, 4, 'map returning lists keeps them';
+is @a.map({ slip($_, $_) }).elems, 8, 'map returning slips flattens';
+is @a.grep(* > 2).join(','), '3,5', 'grep';
+is @a.grep(Int).elems, 4, 'grep by type';
+is @a.first(* > 2), 3, 'first';
+is @a.first(* > 2, :end), 5, 'first :end';
+nok @a.first(* > 100).defined, 'first not found';
+is @a.sum, 11, 'sum';
+is @a.max, 5, 'max';
+is @a.min, 1, 'min';
+is <aa b ccc>.max(*.chars), 'ccc', 'max by';
+is @a.join('-'), '3-1-2-5', 'join';
+is @a.reverse.join, '5213', 'reverse';
+is (1, 2, 2, 3, 1).unique.join, '123', 'unique';
+is (1, 1, 2, 2, 1).squish.join, '121', 'squish';
+is @a.head(2).join, '31', 'head';
+is @a.tail(2).join, '25', 'tail';
+is (1..4).reduce(&infix:<+>), 10, 'reduce with an operator';
+is (1, 2, 3).elems, 3, 'elems';
+is <a b c>.kv.join(','), '0,a,1,b,2,c', 'kv';
+is (1..6).classify({ $_ %% 2 ?? 'even' !! 'odd' })<even>.join, '246', 'classify';
+is (1..7).batch(3).map(*.join).join('|'), '123|456|7', 'batch';
+is (1, 2, 3).combinations(2).map(*.join).join(' '), '12 13 23', 'combinations';
+is (1, (2, (3, 4))).flat.elems, 4, 'flat';

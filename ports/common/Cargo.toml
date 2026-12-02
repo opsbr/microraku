@@ -1,0 +1,21 @@
+[package]
+name = "port-common"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+license = "Artistic-2.0 OR MIT OR Apache-2.0"
+description = "Target-neutral pieces shared by the microraku firmware ports: TAP output and smoke tests"
+publish = false
+
+# Shared by the `ports/qemu` and `ports/rp2350` workspaces through a path
+# dependency. It has its own (empty) workspace so `cargo test` here runs the
+# host unit tests without touching either firmware workspace.
+[workspace]
+# MSRV-aware resolution: lock only versions that support `rust-version`.
+resolver = "3"
+
+[dependencies]
+# No dependencies: this crate must build for every embedded target.
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

@@ -1,0 +1,5 @@
+# Pinned Raku/roast checkout used by `cargo run -p xtask -- roast-fetch`.
+# Update with `cargo run -p xtask -- roast-fetch --update` (then re-check
+# roast-fudges.txt anchors and the roast budget).
+url = "https://github.com/Raku/roast"
+commit = "8a08413a1609a4a54a1d6e3998d2ae02cde96fc1"

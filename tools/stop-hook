@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Harness-neutral stop hook (AGENTS.md, "Gate and stop hook").
+#
+# Runs `just gate`. On success it allows the stop (exit 0). On failure it
+# blocks the stop: exit 2 with a short failure summary on stderr (Claude Code's
+# Stop hook treats exit 2 as "block and show stderr to the agent"; other
+# harnesses wrap the same contract). Escape: after 3 consecutive blocked
+# stops the next stop is allowed and the failure summary is written to
+# agent-blocked.md for a human. The consecutive-block counter lives in
+# .gate-state and resets on success.
+#
+# Flaky tests are handled inside the gate, not here: every gate tool
+# (summarize-cargo-test in command mode, xtask spec/roast/difftest) exits 0
+# when only tests listed in flaky-tests.txt fail. A non-zero gate status thus
+# means a real failure, or a gate that stopped early (`just` aborts at the
+# first failing recipe, so later stages never ran); both must block. FLAKY
+# lines are only shown for context.
+#
+# No-ops (exit 0 at once): MICRORAKU_NO_STOP_HOOK=1, or a .gate-disabled file
+# at the repo root.
+#
+# Environment (mainly for tests): MICRORAKU_ROOT (repo root),
+# MICRORAKU_GATE_CMD (command instead of `just gate`),
+# MICRORAKU_STOP_HOOK_MAX_BLOCKS (default 3).
+set -uo pipefail
+
+root="${MICRORAKU_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+[[ ${MICRORAKU_NO_STOP_HOOK:-} == 1 ]] && exit 0
+[[ -e $root/.gate-disabled ]] && exit 0
+
+state="$root/.gate-state"
+blocked_file="$root/agent-blocked.md"
+max_blocks="${MICRORAKU_STOP_HOOK_MAX_BLOCKS:-3}"
+
+run_gate() {
+    if [[ -n ${MICRORAKU_GATE_CMD:-} ]]; then
+        bash -c "$MICRORAKU_GATE_CMD"
+    elif command -v just >/dev/null 2>&1; then
+        just gate
+    elif command -v nix >/dev/null 2>&1; then
+        nix develop "$root" --command just gate
+    else
+        echo "error: stop-hook: neither just nor nix found on PATH"
+        return 2
+    fi
+}
+
+cd "$root" || exit 0
+out="$(run_gate 2>&1)"
+status=$?
+
+if [[ $status -eq 0 ]]; then
+    rm -f "$state"
+    exit 0
+fi
+
+# Failure lines: FAIL/FLAKY lines with their indented excerpts, compile errors
+# with their location, bail-outs, tool errors (`xtask: ...`) and the recipe
+# `just` stopped at.
+summary="$(printf '%s\n' "$out" | awk '
+    /^(FAIL|FLAKY) / { print; keep = 1; next }
+    keep && /^    / { print; next }
+    { keep = 0 }
+    /^error(\[E[0-9]+\])?: / { print; loc = 1; next }
+    loc && /^ *--> / { print; loc = 0; next }
+    { loc = 0 }
+    /^(Bail out!|xtask: )/ { print }
+' | head -n 60)"
+# Nothing blocking recognised (for example only FLAKY lines before `just`
+# gave up on a recipe): show the end of the output so the cause is visible.
+if [[ -z $summary ]]; then
+    summary="$(printf '%s\n' "$out" | tail -n 40)"
+elif ! printf '%s\n' "$summary" | grep -qE '^(FAIL |error(\[E[0-9]+\])?: [^R]|Bail out!|xtask: )'; then
+    summary="$(printf '%s\n' "$summary"; echo '--- last lines of gate output:'; printf '%s\n' "$out" | tail -n 20)"
+fi
+
+prev="$(cat "$state" 2>/dev/null || true)"
+[[ $prev =~ ^[0-9]+$ ]] || prev=0
+if (( prev >= max_blocks )); then
+    {
+        echo "# Agent blocked: the gate kept failing"
+        echo
+        echo "Written by tools/stop-hook on $(date -u '+%Y-%m-%d %H:%M:%S UTC')."
+        echo "\`just gate\` failed (exit $status) on $((prev + 1)) consecutive stop attempts;"
+        echo "the stop hook let the agent stop so a human can look."
+        echo
+        echo "## Failures"
+        echo
+        echo '```'
+        printf '%s\n' "$summary"
+        echo '```'
+        echo
+        echo "## Last lines of gate output"
+        echo
+        echo '```'
+        printf '%s\n' "$out" | tail -n 40
+        echo '```'
+    } > "$blocked_file"
+    rm -f "$state"
+    echo "stop-hook: gate still failing after $prev blocked stops; allowing stop (see agent-blocked.md)" >&2
+    exit 0
+fi
+
+echo $((prev + 1)) > "$state"
+{
+    echo "stop-hook: \`just gate\` failed (exit $status); stop blocked ($((prev + 1))/$max_blocks). Fix these, then stop again:"
+    printf '%s\n' "$summary"
+} >&2
+exit 2

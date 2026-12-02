@@ -1,0 +1,24 @@
+[package]
+name = "port-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "microraku"
+path = "src/main.rs"
+
+[dependencies]
+bytecode = { workspace = true }
+parser = { workspace = true }
+compiler = { workspace = true }
+gc = { workspace = true }
+vm-core = { workspace = true }
+builtins = { workspace = true }
+prelude = { workspace = true }
+hal = { workspace = true }
+hal-fake = { workspace = true }
+
+[lints]
+workspace = true

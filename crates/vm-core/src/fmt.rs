@@ -1,0 +1,672 @@
+//! `.Str`, `.gist` and `.raku` of builtin values, Rakudo-compatible.
+//!
+//! Formatting is done in Rust for every builtin type. When a value (or an
+//! element of a list) is an object whose class defines its own
+//! `Str`/`gist`/`raku` (or an exception with its own `message`), Rust must
+//! not call it: [`Vm::format`] instead returns a call request, either for
+//! that method on the object itself or for the prelude's `&__fmt-slow`,
+//! which formats containers element by element in Raku. Those requests
+//! are tail calls: the formatted string is the caller's final result.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::class::{cw, Bt};
+use crate::native::{CallReq, Ctl};
+use crate::numfmt;
+use crate::object::{kind, LF_ARRAY, RF_EXMAX, RF_EXMIN};
+use crate::value::Value;
+use crate::vm::{Vm, VmResult};
+
+/// Which stringification.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// `.Str` / `~`
+    Str,
+    /// `.gist` / `say`
+    Gist,
+    /// `.raku`
+    Raku,
+}
+
+impl Mode {
+    /// The method name.
+    pub fn method(self) -> &'static str {
+        match self {
+            Mode::Str => "Str",
+            Mode::Gist => "gist",
+            Mode::Raku => "raku",
+        }
+    }
+}
+
+enum FmtErr {
+    /// User code is needed for `.0` (an object).
+    User(Value),
+    Ctl(Ctl),
+}
+
+impl From<Ctl> for FmtErr {
+    fn from(c: Ctl) -> Self {
+        FmtErr::Ctl(c)
+    }
+}
+
+/// Maximum nesting printed before `...` (cycles).
+const MAX_DEPTH: u32 = 64;
+/// Lists longer than this are cut in `.gist` (as Rakudo does).
+const GIST_MAX_ELEMS: usize = 100;
+
+impl Vm {
+    /// Formats `v`. See the module documentation for the call-request
+    /// behaviour.
+    pub fn format(&mut self, v: Value, mode: Mode) -> VmResult<String> {
+        let mut out = String::new();
+        match self.fmt_into(v, mode, &mut out, 0) {
+            Ok(()) => Ok(out),
+            Err(FmtErr::Ctl(c)) => Err(c),
+            Err(FmtErr::User(obj)) => {
+                if obj.same(v) {
+                    Err(Ctl::Call(CallReq::method(v, mode.method(), &[], None)))
+                } else {
+                    let f = self.global("&__fmt-slow").unwrap_or(Value::NIL);
+                    Err(Ctl::Call(CallReq::call(
+                        f,
+                        &[v, Value::int(mode as i32)],
+                        None,
+                    )))
+                }
+            }
+        }
+    }
+
+    /// `.Str` of a value without calling user code: objects with their own
+    /// `Str` render as `Name<id>`. For messages and diagnostics.
+    pub fn plain_str(&self, v: Value) -> String {
+        let mut out = String::new();
+        // `self` is only read: build a throwaway formatter over a shared
+        // borrow by handling the common cases here.
+        if let Some((b, _)) = self.str_parts(v) {
+            out.push_str(core::str::from_utf8(b).unwrap_or(""));
+        } else if v.is_int() {
+            numfmt::push_i64(&mut out, v.as_int() as i64);
+        } else if let Some(f) = self.num_of(v) {
+            numfmt::push_num(&mut out, f);
+        } else if v == Value::TRUE {
+            out.push_str("True");
+        } else if v == Value::FALSE {
+            out.push_str("False");
+        } else if v == Value::NIL {
+            out.push_str("Nil");
+        } else if v.is_type_object() {
+            out.push('(');
+            out.push_str(self.class_name(self.class_of(v)));
+            out.push(')');
+        } else if self.kind_of(v) == kind::LIST {
+            for i in 0..self.list_len(v) {
+                if i > 0 {
+                    out.push(' ');
+                }
+                out.push_str(&self.plain_str(self.list_get(v, i)));
+            }
+        } else if self.kind_of(v) == kind::INSTANCE && self.is_exception(v) {
+            out.push_str(&self.builtin_message(v));
+        } else {
+            out.push_str(self.class_name(self.class_of(v)));
+        }
+        out
+    }
+
+    fn user_method(&self, v: Value, name: &[u8]) -> bool {
+        match self.find_method(self.class_of(v), name) {
+            Some(m) => self.kind_of(m) != kind::NATIVE,
+            None => false,
+        }
+    }
+
+    fn fmt_into(
+        &mut self,
+        v: Value,
+        mode: Mode,
+        out: &mut String,
+        depth: u32,
+    ) -> Result<(), FmtErr> {
+        if depth > MAX_DEPTH {
+            out.push_str("...");
+            return Ok(());
+        }
+        // An unset element (array hole) reads as Any.
+        let v = if v.is_empty() {
+            self.type_object(crate::class::Bt::Any)
+        } else {
+            v
+        };
+        // Scalars first.
+        if let Some((b, _)) = self.str_parts(v) {
+            if mode == Mode::Raku {
+                push_raku_str(out, core::str::from_utf8(b).unwrap_or(""));
+            } else {
+                out.push_str(core::str::from_utf8(b).unwrap_or(""));
+            }
+            return Ok(());
+        }
+        if v.is_int() {
+            numfmt::push_i64(out, v.as_int() as i64);
+            return Ok(());
+        }
+        if let Some(f) = self.num_of(v) {
+            if mode == Mode::Raku {
+                numfmt::push_num_raku(out, f);
+            } else {
+                numfmt::push_num(out, f);
+            }
+            return Ok(());
+        }
+        match v {
+            Value::TRUE | Value::FALSE => {
+                if mode == Mode::Raku {
+                    out.push_str("Bool::");
+                }
+                out.push_str(if v == Value::TRUE { "True" } else { "False" });
+                return Ok(());
+            }
+            Value::NIL | Value::EMPTY => {
+                if mode != Mode::Str {
+                    out.push_str("Nil");
+                }
+                return Ok(());
+            }
+            Value::EMPTY_SLIP => {
+                out.push_str(match mode {
+                    Mode::Str => "",
+                    Mode::Gist => "()",
+                    Mode::Raku => "Empty",
+                });
+                return Ok(());
+            }
+            _ => {}
+        }
+        if v.is_type_object() {
+            let name = String::from(self.class_name(self.class_of(v)));
+            match mode {
+                Mode::Str => {}
+                Mode::Gist => {
+                    // Rakudo shows the short name: `(AdHoc)` for X::AdHoc.
+                    out.push('(');
+                    out.push_str(name.rsplit("::").next().unwrap_or(&name));
+                    out.push(')');
+                }
+                Mode::Raku => out.push_str(&name),
+            }
+            return Ok(());
+        }
+        match self.kind_of(v) {
+            kind::LIST => self.fmt_list(v, mode, out, depth),
+            kind::SLIP => {
+                let l = self.field(v, 0);
+                if mode == Mode::Raku {
+                    out.push_str("slip");
+                }
+                self.fmt_list_as(l, mode, out, depth, false)
+            }
+            kind::HASH => self.fmt_hash(v, mode, out, depth),
+            kind::PAIR => {
+                let (k, val) = (self.field(v, 0), self.field(v, 1));
+                match mode {
+                    Mode::Str => {
+                        self.fmt_into(k, Mode::Str, out, depth + 1)?;
+                        out.push('\t');
+                        self.fmt_into(val, Mode::Str, out, depth + 1)?;
+                    }
+                    Mode::Gist => {
+                        self.fmt_into(k, Mode::Gist, out, depth + 1)?;
+                        out.push_str(" => ");
+                        self.fmt_into(val, Mode::Gist, out, depth + 1)?;
+                    }
+                    Mode::Raku => self.fmt_pair_raku(k, val, out, depth)?,
+                }
+                Ok(())
+            }
+            kind::RANGE => {
+                if mode == Mode::Str {
+                    if let Some((lo, hi)) = self.int_range_bounds(v) {
+                        // Int ranges are streamed: no temporaries, no roots.
+                        let mut i = lo;
+                        while i <= hi {
+                            if i > lo {
+                                out.push(' ');
+                            }
+                            crate::numfmt::push_i64(out, i);
+                            i += 1;
+                        }
+                        return Ok(());
+                    }
+                    // Other ranges: one rooted list of the elements.
+                    let items = self.range_list(v)?;
+                    let mark = self.heap.save();
+                    self.heap.push(items.0);
+                    let mut r = Ok(());
+                    for i in 0..self.list_len(items) {
+                        if i > 0 {
+                            out.push(' ');
+                        }
+                        let x = self.list_get(items, i);
+                        r = self.fmt_into(x, Mode::Str, out, depth + 1);
+                        if r.is_err() {
+                            break;
+                        }
+                    }
+                    self.heap.restore(mark);
+                    return r;
+                }
+                self.fmt_range(v, out, depth)
+            }
+            kind::CLOSURE | kind::NATIVE => {
+                self.fmt_code(v, mode, out);
+                Ok(())
+            }
+            kind::ENUM => {
+                if mode == Mode::Raku {
+                    out.push_str(self.class_name(self.field(v, 0)));
+                    out.push_str("::");
+                }
+                let n = String::from(self.str_of(self.field(v, 1)));
+                out.push_str(&n);
+                Ok(())
+            }
+            kind::FAILURE => {
+                if mode == Mode::Raku {
+                    out.push_str("Failure.new(exception => ");
+                    let e = self.field(v, 0);
+                    self.fmt_into(e, Mode::Raku, out, depth + 1)?;
+                    out.push(')');
+                    return Ok(());
+                }
+                self.failure_handle(v);
+                Err(FmtErr::Ctl(Ctl::Throw(self.field(v, 0))))
+            }
+            kind::BOX => {
+                let inner = self.field(v, 0);
+                self.fmt_into(inner, mode, out, depth + 1)
+            }
+            kind::INSTANCE => self.fmt_instance(v, mode, out, depth),
+            kind::CLASS => {
+                out.push('(');
+                out.push_str(self.class_name(v));
+                out.push(')');
+                Ok(())
+            }
+            kind::ITER => {
+                out.push_str("Iterator");
+                Ok(())
+            }
+            _ => {
+                if v.is_image() {
+                    self.fmt_code(v, mode, out);
+                } else {
+                    out.push_str("(Mu)");
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn fmt_code(&self, v: Value, mode: Mode, out: &mut String) {
+        let name = if self.kind_of(v) == kind::NATIVE {
+            Some(self.native_name(v))
+        } else {
+            self.code_view(v).and_then(|(_, c)| c.name())
+        };
+        match (mode, name) {
+            (Mode::Str, Some(n)) => out.push_str(n),
+            (Mode::Str, None) => {}
+            (_, Some(n)) => {
+                out.push('&');
+                out.push_str(n);
+            }
+            (_, None) => out.push_str("-> { #`(Block) ... }"),
+        }
+    }
+
+    fn fmt_list(
+        &mut self,
+        v: Value,
+        mode: Mode,
+        out: &mut String,
+        depth: u32,
+    ) -> Result<(), FmtErr> {
+        let is_array = self.heap.header(v.heap_ref()).flags() & LF_ARRAY != 0;
+        self.fmt_list_as(v, mode, out, depth, is_array)
+    }
+
+    fn fmt_list_as(
+        &mut self,
+        v: Value,
+        mode: Mode,
+        out: &mut String,
+        depth: u32,
+        is_array: bool,
+    ) -> Result<(), FmtErr> {
+        let n = self.list_len(v);
+        match mode {
+            Mode::Str => {
+                for i in 0..n {
+                    if i > 0 {
+                        out.push(' ');
+                    }
+                    let x = self.list_get(v, i);
+                    self.fmt_into(x, Mode::Str, out, depth + 1)?;
+                }
+            }
+            Mode::Gist => {
+                out.push(if is_array { '[' } else { '(' });
+                for i in 0..n.min(GIST_MAX_ELEMS) {
+                    if i > 0 {
+                        out.push(' ');
+                    }
+                    let x = self.list_get(v, i);
+                    self.fmt_into(x, Mode::Gist, out, depth + 1)?;
+                }
+                if n > GIST_MAX_ELEMS {
+                    out.push_str(" ...");
+                }
+                out.push(if is_array { ']' } else { ')' });
+            }
+            Mode::Raku => {
+                if v.is_itemized() && !is_array {
+                    out.push('$');
+                }
+                out.push(if is_array { '[' } else { '(' });
+                for i in 0..n {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    let x = self.list_get(v, i);
+                    self.fmt_into(x, Mode::Raku, out, depth + 1)?;
+                }
+                if n == 1 && !is_array {
+                    out.push(',');
+                }
+                out.push(if is_array { ']' } else { ')' });
+                if !is_array
+                    && v.is_heap()
+                    && self.heap.header(v.heap_ref()).flags() & crate::object::LF_SEQ != 0
+                {
+                    out.push_str(".Seq");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Live entries of a hash sorted by key.
+    pub fn hash_sorted_entries(&self, h: Value) -> Vec<(Value, Value)> {
+        let mut e: Vec<(Value, Value)> = (0..self.hash_used(h))
+            .map(|i| self.hash_slot(h, i))
+            .filter(|(k, _)| !k.is_empty())
+            .collect();
+        e.sort_by(|a, b| self.str_bytes(a.0).cmp(self.str_bytes(b.0)));
+        e
+    }
+
+    fn fmt_hash(
+        &mut self,
+        h: Value,
+        mode: Mode,
+        out: &mut String,
+        depth: u32,
+    ) -> Result<(), FmtErr> {
+        let entries = self.hash_sorted_entries(h);
+        match mode {
+            Mode::Str => {
+                for (i, (k, v)) in entries.iter().enumerate() {
+                    if i > 0 {
+                        out.push('\n');
+                    }
+                    self.fmt_into(*k, Mode::Str, out, depth + 1)?;
+                    out.push('\t');
+                    self.fmt_into(*v, Mode::Str, out, depth + 1)?;
+                }
+            }
+            Mode::Gist => {
+                out.push('{');
+                for (i, (k, v)) in entries.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    self.fmt_into(*k, Mode::Gist, out, depth + 1)?;
+                    out.push_str(" => ");
+                    self.fmt_into(*v, Mode::Gist, out, depth + 1)?;
+                }
+                out.push('}');
+            }
+            Mode::Raku => {
+                out.push('{');
+                for (i, (k, v)) in entries.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    self.fmt_pair_raku(*k, *v, out, depth)?;
+                }
+                out.push('}');
+            }
+        }
+        Ok(())
+    }
+
+    fn fmt_pair_raku(
+        &mut self,
+        k: Value,
+        v: Value,
+        out: &mut String,
+        depth: u32,
+    ) -> Result<(), FmtErr> {
+        // Container values of hashes show their item container (`$[1, 2]`).
+        let show_item = |vm: &Self, v: Value| {
+            v.is_itemized() && matches!(vm.kind_of(v), kind::LIST | kind::HASH)
+        };
+        let key_ident = self
+            .str_parts(k)
+            .map(|(b, _)| is_identifier(core::str::from_utf8(b).unwrap_or("")))
+            .unwrap_or(false);
+        if key_ident {
+            out.push(':');
+            if v == Value::FALSE {
+                out.push('!');
+                out.push_str(self.str_of(k));
+                return Ok(());
+            }
+            out.push_str(self.str_of(k));
+            if v == Value::TRUE {
+                return Ok(());
+            }
+            out.push('(');
+            if show_item(self, v) {
+                out.push('$');
+            }
+            self.fmt_into(v, Mode::Raku, out, depth + 1)?;
+            out.push(')');
+            return Ok(());
+        }
+        self.fmt_into(k, Mode::Raku, out, depth + 1)?;
+        out.push_str(" => ");
+        if show_item(self, v) {
+            out.push('$');
+        }
+        self.fmt_into(v, Mode::Raku, out, depth + 1)
+    }
+
+    fn fmt_range(&mut self, r: Value, out: &mut String, depth: u32) -> Result<(), FmtErr> {
+        let (min, max) = (self.field(r, 0), self.field(r, 1));
+        let flags = self.field(r, 2).as_int();
+        if min == Value::int(0) && flags == RF_EXMAX && max.is_int() {
+            out.push('^');
+            numfmt::push_i64(out, max.as_int() as i64);
+            return Ok(());
+        }
+        self.fmt_endpoint(min, out, depth)?;
+        if flags & RF_EXMIN != 0 {
+            out.push('^');
+        }
+        out.push_str("..");
+        if flags & RF_EXMAX != 0 {
+            out.push('^');
+        }
+        self.fmt_endpoint(max, out, depth)
+    }
+
+    fn fmt_endpoint(&mut self, v: Value, out: &mut String, depth: u32) -> Result<(), FmtErr> {
+        if v == self.wk.whatever {
+            out.push_str("Inf");
+            return Ok(());
+        }
+        if let Some(f) = self.num_of(v) {
+            numfmt::push_num(out, f);
+            return Ok(());
+        }
+        self.fmt_into(v, Mode::Raku, out, depth + 1)
+    }
+
+    fn fmt_instance(
+        &mut self,
+        v: Value,
+        mode: Mode,
+        out: &mut String,
+        depth: u32,
+    ) -> Result<(), FmtErr> {
+        if v.same(self.wk.whatever) {
+            out.push('*');
+            return Ok(());
+        }
+        let cls = self.class_of(v);
+        let own = match mode {
+            Mode::Str => b"Str".as_slice(),
+            Mode::Gist => b"gist".as_slice(),
+            Mode::Raku => b"raku".as_slice(),
+        };
+        if self.user_method(v, own) {
+            return Err(FmtErr::User(v));
+        }
+        if self.is_exception(v) && mode != Mode::Raku {
+            if self.user_method(v, b"message") {
+                return Err(FmtErr::User(v));
+            }
+            out.push_str(&self.builtin_message(v));
+            return Ok(());
+        }
+        if mode == Mode::Str {
+            if mode == Mode::Str && self.user_method(v, b"gist") {
+                // Mu.Str does not use gist; fall through to the default.
+            }
+            out.push_str(self.class_name(cls));
+            out.push('<');
+            numfmt::push_u64(out, v.heap_ref().offset() as u64);
+            out.push('>');
+            return Ok(());
+        }
+        // Default gist/raku: Foo.new(attr => value, ...) over public
+        // attributes.
+        let name = String::from(self.class_name(cls));
+        out.push_str(&name);
+        out.push_str(".new");
+        // Most-derived class first, each in declaration order (as Rakudo).
+        let mut order: Vec<(Value, usize)> = Vec::new();
+        let mro = self.field(cls, cw::MRO);
+        for c in 0..self.list_len(mro) {
+            let attrs = self.field(self.list_get(mro, c), cw::ATTRS);
+            for j in 0..self.list_len(attrs) {
+                let d = self.list_get(attrs, j);
+                if self.list_get(d, 1) != Value::TRUE {
+                    continue;
+                }
+                let aname = self.list_get(d, 0);
+                let slot = {
+                    let ab: Vec<u8> = self.str_bytes(aname).to_vec();
+                    self.attr_slot(cls, &ab)
+                };
+                if let Some(i) = slot {
+                    if !order.iter().any(|&(_, s)| s == i) {
+                        order.push((aname, i));
+                    }
+                }
+            }
+        }
+        let mut first = true;
+        let mut any = false;
+        for (aname, i) in order {
+            if first {
+                out.push('(');
+                first = false;
+            } else {
+                out.push_str(", ");
+            }
+            any = true;
+            let an = String::from(self.str_of(aname));
+            out.push_str(an.get(1..).unwrap_or(""));
+            out.push_str(" => ");
+            let val = self.field(v, 1 + i);
+            let val = if val.is_empty() {
+                self.type_object(Bt::Any)
+            } else {
+                val
+            };
+            self.fmt_into(val, Mode::Raku, out, depth + 1)?;
+        }
+        if any {
+            out.push(')');
+        }
+        Ok(())
+    }
+}
+
+/// True for a Raku identifier (`a`, `foo-bar`, `x1`).
+pub fn is_identifier(s: &str) -> bool {
+    let mut chars = s.chars().peekable();
+    let Some(c) = chars.next() else {
+        return false;
+    };
+    if !(c.is_alphabetic() || c == '_') {
+        return false;
+    }
+    let b = s.as_bytes();
+    for (i, ch) in s.char_indices().skip(1) {
+        let ok = ch.is_alphanumeric()
+            || ch == '_'
+            || ((ch == '-' || ch == '\'')
+                && i + 1 < b.len()
+                && (b[i + 1] as char).is_alphabetic()
+                && i > 0);
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+/// Appends a double-quoted Raku string literal.
+pub fn push_raku_str(out: &mut String, s: &str) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '$' => out.push_str("\\$"),
+            '@' => out.push_str("\\@"),
+            '%' => out.push_str("\\%"),
+            '&' => out.push_str("\\&"),
+            '{' => out.push_str("\\{"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '\u{1b}' => out.push_str("\\e"),
+            '\0' => out.push_str("\\0"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7F => {
+                out.push_str("\\x[");
+                numfmt::push_radix(out, c as i64, 16, true);
+                out.push(']');
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}

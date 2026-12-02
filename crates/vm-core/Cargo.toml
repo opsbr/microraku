@@ -1,0 +1,27 @@
+[package]
+name = "vm-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "microraku virtual machine: values, heap frames, interpreter, object model"
+
+[features]
+default = []
+# Collect before every allocation from the start (also a runtime flag:
+# VmConfig::gc_stress).
+gc-stress = []
+# Num is f32 (boards without a double-precision FPU). Not implemented yet:
+# images carry the flag so a mismatch fails cleanly at load time.
+num32 = []
+# Promote Int overflow to bignum instead of throwing X::Numeric::Overflow.
+# Not implemented yet: `Vm::int_result` is the hook.
+bignum = []
+
+[dependencies]
+bytecode = { workspace = true }
+gc = { workspace = true }
+hal = { workspace = true }
+
+[lints]
+workspace = true

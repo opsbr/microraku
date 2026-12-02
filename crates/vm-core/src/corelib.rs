@@ -1,0 +1,508 @@
+//! Natives the object model and the compiler rely on: class construction
+//! (`&__class-*`), `Mu.new`/`bless` with attribute defaults, the universal
+//! `Mu` methods (`gist`, `Str`, `raku`, `WHAT`, `^name`, `defined`, ...),
+//! `Exception` and `Failure` basics. The general library lives in the
+//! `builtins` crate.
+
+use alloc::string::String;
+use hal::Hal;
+
+use crate::class::{cw, Bt, CF_COMPOSED, CF_ROLE};
+use crate::fmt::Mode;
+use crate::interp::{cont_concat_l, cont_concat_r, CONT_CONCAT_L, CONT_CONCAT_R};
+use crate::native::{Args, CallReq, Ctl};
+use crate::object::{kind, LF_ARRAY};
+use crate::value::Value;
+use crate::vm::{Vm, VmResult};
+
+/// Continuation ids registered by [`install`] (in this order).
+const CONT_BUILD: u16 = 2;
+const CONT_TWEAK: u16 = 3;
+const CONT_CALL_REQ_RESULT: u16 = 4;
+
+/// Registers the core natives and continuations.
+pub(crate) fn install(vm: &mut Vm) {
+    // Continuation ids are fixed: keep this order in sync with the consts.
+    assert_eq!(vm.register_cont(cont_concat_l), CONT_CONCAT_L);
+    assert_eq!(vm.register_cont(cont_concat_r), CONT_CONCAT_R);
+    assert_eq!(vm.register_cont(cont_build), CONT_BUILD);
+    assert_eq!(vm.register_cont(cont_tweak), CONT_TWEAK);
+    assert_eq!(vm.register_cont(cont_identity), CONT_CALL_REQ_RESULT);
+
+    vm.register_sub("__class-new", class_new);
+    vm.register_sub("__class-parent", class_parent);
+    vm.register_sub("__class-role", class_role);
+    vm.register_sub("__class-attr", class_attr);
+    vm.register_sub("__class-method", class_method);
+    vm.register_sub("__class-compose", class_compose);
+
+    vm.register_method(Bt::Mu, "new", mu_new);
+    vm.register_method(Bt::Mu, "bless", mu_bless);
+    vm.register_method(Bt::Mu, "gist", mu_gist);
+    vm.register_method(Bt::Mu, "Str", mu_str);
+    vm.register_method(Bt::Mu, "raku", mu_raku);
+    vm.register_method(Bt::Mu, "perl", mu_raku);
+    vm.register_method(Bt::Mu, "WHAT", mu_what);
+    vm.register_method(Bt::Mu, "^name", mu_name);
+    vm.register_method(Bt::Mu, "defined", mu_defined);
+    vm.register_method(Bt::Mu, "Bool", mu_bool);
+    vm.register_method(Bt::Mu, "so", mu_bool);
+    vm.register_method(Bt::Mu, "not", mu_not);
+    vm.register_method(Bt::Mu, "isa", mu_isa);
+    vm.register_method(Bt::Mu, "item", mu_item);
+    vm.register_method(Bt::Mu, "self", mu_self);
+    vm.register_method(Bt::Mu, "WHICH", mu_which);
+    vm.register_method(Bt::Mu, "sink", mu_sink);
+    vm.register_method(Bt::Mu, "can", mu_can);
+    vm.register_method(Bt::Mu, "^methods", mu_methods);
+    vm.register_method(Bt::Mu, "^parents", mu_parents);
+    vm.register_method(Bt::Mu, "^attributes", mu_attributes);
+
+    vm.register_method(Bt::Exception, "message", exc_message);
+    vm.register_method(Bt::Exception, "throw", exc_throw);
+    vm.register_method(Bt::Exception, "rethrow", exc_throw);
+    vm.register_method(Bt::Exception, "Str", exc_message);
+    vm.register_method(Bt::X_AdHoc, "payload", adhoc_payload);
+    vm.register_method(Bt::Failure, "exception", failure_exception);
+    vm.register_method(Bt::Failure, "handled", failure_handled);
+}
+
+fn str_arg(vm: &Vm, args: &Args, i: usize) -> String {
+    String::from(vm.str_of(args.pos(vm, i)))
+}
+
+// ---- class construction ------------------------------------------------------
+
+/// `__class-new(name, is-role)`: a new class (or role) type object.
+fn class_new(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    let name = args.pos(vm, 0);
+    let role = vm.truthy(args.pos(vm, 1));
+    let c = vm.new_class(name, -1, if role { CF_ROLE } else { 0 })?;
+    vm.bump_generation();
+    Ok(c.with_u(true))
+}
+
+fn class_arg(vm: &mut Vm, v: Value) -> VmResult<Value> {
+    let c = v.with_u(false);
+    if vm.kind_of(c) != kind::CLASS {
+        return Err(vm.die_str("internal error: not a class"));
+    }
+    Ok(c)
+}
+
+/// `__class-parent(class, parent)`
+fn class_parent(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    let c = class_arg(vm, args.pos(vm, 0))?;
+    let p = class_arg(vm, args.pos(vm, 1))?;
+    if vm.class_flags(p) & CF_ROLE != 0 {
+        return class_role(vm, _h, args);
+    }
+    let parents = vm.field(c, cw::PARENTS);
+    vm.list_push(parents, p)?;
+    Ok(Value::NIL)
+}
+
+/// `__class-role(class, role)`
+fn class_role(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    let c = class_arg(vm, args.pos(vm, 0))?;
+    let r = class_arg(vm, args.pos(vm, 1))?;
+    let roles = vm.field(c, cw::ROLES);
+    vm.list_push(roles, r)?;
+    Ok(Value::NIL)
+}
+
+/// `__class-attr(class, name, public, default, type)`
+fn class_attr(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    let c = class_arg(vm, args.pos(vm, 0))?;
+    let name = args.pos(vm, 1);
+    let public = Value::bool(vm.truthy(args.pos(vm, 2)));
+    let mut default = args.pos(vm, 3);
+    if default == Value::NIL {
+        default = Value::EMPTY;
+    }
+    let mut ty = args.pos(vm, 4);
+    if ty.is_empty() || ty == Value::NIL {
+        ty = vm.type_object(Bt::Any);
+    }
+    let d = vm.new_list_from(0, &[name, public, default, ty])?;
+    let mark = vm.heap.save();
+    vm.heap.push(d.0);
+    let attrs = vm.field(c, cw::ATTRS);
+    let r = vm.list_push(attrs, d);
+    vm.heap.restore(mark);
+    r?;
+    Ok(Value::NIL)
+}
+
+/// `__class-method(class, name, code)`
+fn class_method(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    let c = class_arg(vm, args.pos(vm, 0))?;
+    let name = args.pos(vm, 1);
+    let code = args.pos(vm, 2);
+    vm.add_method(c, name, code)?;
+    Ok(Value::NIL)
+}
+
+/// `__class-compose(class)`: computes the MRO and layout; returns the type
+/// object.
+fn class_compose(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    let t = args.pos(vm, 0);
+    let c = class_arg(vm, t)?;
+    if vm.class_flags(c) & CF_ROLE != 0 {
+        // Roles: no MRO of their own beyond themselves.
+        let l = vm.new_list_from(LF_ARRAY, &[c])?;
+        vm.set_field(c, cw::MRO, l);
+        let f = vm.class_flags(c);
+        vm.set_class_flags(c, f | CF_COMPOSED);
+        return Ok(c.with_u(true));
+    }
+    let parents = vm.field(c, cw::PARENTS);
+    if vm.list_len(parents) == 0 {
+        let any = vm.class_ref(Bt::Any);
+        vm.list_push(parents, any)?;
+    }
+    vm.compose(c)?;
+    Ok(c.with_u(true))
+}
+
+// ---- construction ----------------------------------------------------------------
+
+fn mu_new(vm: &mut Vm, h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    if args.len(vm) > 1 {
+        let mut m = String::from("Default constructor for '");
+        m.push_str(vm.class_name(vm.class_of(args.pos(vm, 0))));
+        m.push_str("' only takes named arguments");
+        return Err(vm.die_str(&m));
+    }
+    mu_bless(vm, h, args)
+}
+
+fn mu_bless(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    let inv = args.pos(vm, 0);
+    let cls = vm.class_of(inv);
+    if vm.class_flags(cls) & CF_COMPOSED == 0 {
+        vm.compose(cls)?;
+    }
+    let inst = vm.new_instance(cls)?;
+    let mark = vm.heap.save();
+    vm.heap.push(inst.0);
+    let r = bless_named(vm, args, inst, cls);
+    vm.heap.restore(mark);
+    r?;
+    continue_build(vm, inst, 0)
+}
+
+fn bless_named(vm: &mut Vm, args: &Args, inst: Value, cls: Value) -> VmResult<()> {
+    let layout = vm.field(cls, cw::LAYOUT);
+    for j in 0..args.named_len(vm) {
+        let (k, v) = args.named_at(vm, j);
+        if k.is_empty() {
+            continue;
+        }
+        let kb: alloc::vec::Vec<u8> = vm.str_bytes(k).to_vec();
+        for i in 0..vm.list_len(layout) {
+            let an = vm.list_get(layout, i);
+            let ab = vm.str_bytes(an);
+            if ab.len() != kb.len() + 1 || ab[1..] != kb[..] {
+                continue;
+            }
+            let sigil = ab[0];
+            let public = vm
+                .attr_desc(cls, &ab.to_vec())
+                .map(|d| vm.list_get(d, 1) == Value::TRUE)
+                .unwrap_or(false);
+            if !public {
+                continue;
+            }
+            let val = match sigil {
+                b'@' => {
+                    let a = vm.new_array()?;
+                    vm.heap.push(a.0);
+                    vm.store(a, v)?;
+                    a
+                }
+                b'%' => {
+                    let h = vm.new_hash(4)?;
+                    vm.heap.push(h.0);
+                    vm.store(h, v)?;
+                    h
+                }
+                _ => v.itemized(),
+            };
+            vm.set_field(inst, 1 + i, val);
+        }
+    }
+    Ok(())
+}
+
+/// Fills attributes still EMPTY from slot `start` on: calls default
+/// closures through call requests, then runs a user `TWEAK`.
+fn continue_build(vm: &mut Vm, inst: Value, start: usize) -> VmResult<Value> {
+    let mark = vm.heap.save();
+    vm.heap.push(inst.0);
+    let r = continue_build_rooted(vm, inst, start);
+    vm.heap.restore(mark);
+    r
+}
+
+fn continue_build_rooted(vm: &mut Vm, inst: Value, start: usize) -> VmResult<Value> {
+    let cls = vm.class_of(inst);
+    let layout = vm.field(cls, cw::LAYOUT);
+    let n = vm.list_len(layout);
+    for i in start..n {
+        if !vm.field(inst, 1 + i).is_empty() {
+            continue;
+        }
+        let an = vm.list_get(layout, i);
+        let ab: alloc::vec::Vec<u8> = vm.str_bytes(an).to_vec();
+        let desc = vm.attr_desc(cls, &ab);
+        let default = desc.map(|d| vm.list_get(d, 2)).unwrap_or(Value::EMPTY);
+        if !default.is_empty() {
+            let state = vm.new_list_from(0, &[inst, Value::int(i as i32)])?;
+            return Err(Ctl::Call(CallReq::call(
+                default,
+                &[inst],
+                Some((CONT_BUILD, state)),
+            )));
+        }
+        let fill = match ab.first() {
+            Some(b'@') => vm.new_array()?,
+            Some(b'%') => vm.new_hash(4)?,
+            _ => desc
+                .map(|d| vm.list_get(d, 3))
+                .unwrap_or(vm.type_object(Bt::Any)),
+        };
+        vm.set_field(inst, 1 + i, fill);
+    }
+    // TWEAK (user submethod), if any.
+    if let Some(t) = vm.find_method(cls, b"TWEAK") {
+        if vm.kind_of(t) != kind::NATIVE {
+            return Err(Ctl::Call(CallReq::call(
+                t,
+                &[inst],
+                Some((CONT_TWEAK, inst)),
+            )));
+        }
+    }
+    Ok(inst)
+}
+
+fn cont_build(vm: &mut Vm, _h: &mut dyn Hal, state: Value, result: Value) -> VmResult<Value> {
+    let inst = vm.list_get(state, 0);
+    let i = vm.list_get(state, 1).as_int() as usize;
+    let cls = vm.class_of(inst);
+    let layout = vm.field(cls, cw::LAYOUT);
+    let an = vm.list_get(layout, i);
+    let sigil = vm.str_bytes(an).first().copied().unwrap_or(b'$');
+    let val = match sigil {
+        b'@' => {
+            let a = vm.new_array()?;
+            let mark = vm.heap.save();
+            vm.heap.push(a.0);
+            let r = vm.store(a, result);
+            vm.heap.restore(mark);
+            r?;
+            a
+        }
+        b'%' => {
+            let h = vm.new_hash(4)?;
+            let mark = vm.heap.save();
+            vm.heap.push(h.0);
+            let r = vm.store(h, result);
+            vm.heap.restore(mark);
+            r?;
+            h
+        }
+        _ => result.itemized(),
+    };
+    vm.set_field(inst, 1 + i, val);
+    continue_build(vm, inst, i + 1)
+}
+
+fn cont_tweak(_vm: &mut Vm, _h: &mut dyn Hal, state: Value, _result: Value) -> VmResult<Value> {
+    Ok(state)
+}
+
+fn cont_identity(_vm: &mut Vm, _h: &mut dyn Hal, _state: Value, result: Value) -> VmResult<Value> {
+    Ok(result)
+}
+
+// ---- universal methods ---------------------------------------------------------
+
+fn fmt_native(vm: &mut Vm, args: &Args, mode: Mode) -> VmResult<Value> {
+    let v = args.pos(vm, 0);
+    if mode != Mode::Raku && vm.is_str(v) {
+        return Ok(v);
+    }
+    if mode == Mode::Str && vm.kind_of(v) == crate::object::kind::RANGE {
+        return vm.str_value(v);
+    }
+    let s = vm.format(v, mode)?;
+    vm.new_string(s)
+}
+
+fn mu_gist(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    fmt_native(vm, args, Mode::Gist)
+}
+
+fn mu_str(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    fmt_native(vm, args, Mode::Str)
+}
+
+fn mu_raku(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    fmt_native(vm, args, Mode::Raku)
+}
+
+fn mu_what(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    let v = args.pos(vm, 0);
+    Ok(vm.class_of(v).with_u(true))
+}
+
+fn mu_name(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    let v = args.pos(vm, 0);
+    let c = vm.class_of(v);
+    Ok(vm.field(c, cw::NAME))
+}
+
+fn mu_defined(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    let v = args.pos(vm, 0);
+    Ok(Value::bool(vm.defined(v)))
+}
+
+fn mu_bool(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    let v = args.pos(vm, 0);
+    Ok(Value::bool(vm.truthy(v)))
+}
+
+fn mu_not(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    let v = args.pos(vm, 0);
+    Ok(Value::bool(!vm.truthy(v)))
+}
+
+fn mu_isa(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    let v = args.pos(vm, 0);
+    let t = args.pos(vm, 1);
+    if vm.is_str(t) {
+        let name = str_arg(vm, args, 1);
+        let mro = vm.field(vm.class_of(v), cw::MRO);
+        let found = (0..vm.list_len(mro)).any(|i| vm.class_name(vm.list_get(mro, i)) == name);
+        return Ok(Value::bool(found));
+    }
+    Ok(Value::bool(vm.type_matches(v, t)))
+}
+
+fn mu_item(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    Ok(args.pos(vm, 0).itemized())
+}
+
+fn mu_self(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    Ok(args.pos(vm, 0))
+}
+
+fn mu_which(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    let v = args.pos(vm, 0);
+    let mut s = String::from(vm.class_name(vm.class_of(v)));
+    s.push('|');
+    if v.is_heap() {
+        crate::numfmt::push_u64(&mut s, v.heap_ref().offset() as u64);
+    } else {
+        let p = vm.plain_str(v);
+        s.push_str(&p);
+    }
+    vm.new_string(s)
+}
+
+fn mu_can(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    let v = args.pos(vm, 0);
+    let name = str_arg(vm, args, 1);
+    let m = vm.find_method(vm.class_of(v), name.as_bytes());
+    Ok(Value::bool(m.is_some()))
+}
+
+fn mu_methods(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    let v = args.pos(vm, 0);
+    let c = vm.class_of(v);
+    let m = vm.field(c, cw::METHODS);
+    let names: alloc::vec::Vec<Value> = (0..vm.hash_used(m))
+        .map(|i| vm.hash_slot(m, i).0)
+        .filter(|k| !k.is_empty())
+        .collect();
+    vm.new_list_from(0, &names)
+}
+
+fn mu_parents(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    let v = args.pos(vm, 0);
+    let c = vm.class_of(v);
+    let ps: alloc::vec::Vec<Value> = vm
+        .list_items(vm.field(c, cw::PARENTS))
+        .into_iter()
+        .map(|p| p.with_u(true))
+        .collect();
+    vm.new_list_from(0, &ps)
+}
+
+fn mu_attributes(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    let v = args.pos(vm, 0);
+    let c = vm.class_of(v);
+    let names = vm.list_items(vm.field(c, cw::LAYOUT));
+    vm.new_list_from(0, &names)
+}
+
+// ---- exceptions and failures ---------------------------------------------------
+
+fn exc_message(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    let e = args.pos(vm, 0);
+    if e.is_type_object() {
+        return Ok(vm.type_object(Bt::Any));
+    }
+    let cls = vm.class_of(e);
+    if let Some(i) = vm.attr_slot(cls, b"$message") {
+        let m = vm.field(e, 1 + i);
+        if vm.is_str(m) {
+            return Ok(m);
+        }
+    }
+    let s = vm.builtin_message(e);
+    vm.new_string(s)
+}
+
+fn exc_throw(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    let e = args.pos(vm, 0);
+    if e.is_type_object() {
+        // `X::Foo.throw` on the type object: make an instance first.
+        let inst = vm.new_instance(vm.class_of(e))?;
+        return Err(Ctl::Throw(inst));
+    }
+    Err(Ctl::Throw(e))
+}
+
+fn adhoc_payload(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    let e = args.pos(vm, 0);
+    Ok(vm.field(e, 1))
+}
+
+fn failure_exception(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    let f = args.pos(vm, 0);
+    if vm.is_failure(f) {
+        Ok(vm.field(f, 0))
+    } else {
+        Ok(Value::NIL)
+    }
+}
+
+fn failure_handled(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    let f = args.pos(vm, 0);
+    Ok(Value::bool(
+        vm.is_failure(f) && vm.field(f, 1).as_int() != 0,
+    ))
+}
+
+/// `.sink`: an unhandled Failure throws its exception.
+fn mu_sink(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    let v = args.pos(vm, 0);
+    if vm.is_failure(v) && vm.field(v, 1).as_int() == 0 {
+        vm.failure_handle(v);
+        return Err(Ctl::Throw(vm.field(v, 0)));
+    }
+    Ok(Value::NIL)
+}

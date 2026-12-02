@@ -1,0 +1,22 @@
+[package]
+name = "hal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Synchronous VM-facing HAL traits, event types and the interrupt-safe event ring for microraku"
+
+[features]
+# Derive `Debug` on the public types. Off by default to keep `core::fmt` out of
+# firmware; host-only crates (hal-fake, tests) turn it on.
+debug = []
+
+[dependencies]
+critical-section = { workspace = true }
+
+[dev-dependencies]
+# Host tests and doctests need a critical-section implementation.
+critical-section = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

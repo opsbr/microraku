@@ -1,0 +1,245 @@
+#!/usr/bin/env bash
+# Tier-2 runner: flash microraku firmware onto a real Pico 2 and print the TAP
+# it reports over its USB CDC serial console.
+#
+#   tools/run-hw [ELF]
+#
+# Without ELF, builds ports/rp2350 first. Then:
+#   1. picks a board from runners.toml [hw.boards.*] (or auto-detects a single
+#      attached one) and takes its lock, so one run uses a board at a time;
+#   2. flashes and resets it with the selected runner (probe-rs or picotool);
+#   3. opens the firmware's console (/dev/serial/by-id/usb-microraku_*),
+#      sends `tap`, and reads the TAP stream until the plan is complete, a
+#      `Bail out!`, or the timeout. If the console drops mid-stream (USB
+#      re-enumeration), the attempt is discarded (its lines go to stderr) and
+#      a fresh one starts; only the final attempt is printed on stdout and
+#      judged, so stdout always carries a single TAP stream.
+# Exits 0 only for a complete, passing TAP stream (1 = tests failed or timed
+# out, 2 = could not run, e.g. no board found).
+#
+# Settings come from runners.toml [hw]; the environment overrides them, the
+# tier-specific variable first (tools/lib/runner.bash):
+#   MICRORAKU_HW_RUNNER   probe-rs | picotool; MICRORAKU_RUNNER is used only
+#                         if it names a tier-2 runner
+#   MICRORAKU_HW_TIMEOUT  seconds for flash + enumeration + TAP (or MICRORAKU_TIMEOUT)
+#   MICRORAKU_HW_PROFILE  cargo profile for the default build (or MICRORAKU_PROFILE)
+#   MICRORAKU_BOARD       use only this [hw.boards.NAME]
+#   CARGO_TARGET_DIR      where the default build puts the ELF
+#
+# Tools are called by name from PATH: cargo, flock, stty, probe-rs or
+# picotool, and readelf (or llvm-readelf / Rust llvm-tools) for the size
+# report. The serial console lookup uses Linux's /dev/serial/by-id.
+set -euo pipefail
+
+runner_name="run-hw"
+runner_tier=hw
+# shellcheck source=lib/runner.bash source-path=SCRIPTDIR
+source "$(dirname "${BASH_SOURCE[0]}")/lib/runner.bash"
+
+pick_runner probe-rs probe-rs picotool
+timeout_s="$(tier_env TIMEOUT || setting timeout 60)"
+profile="$(tier_env PROFILE || setting profile release)"
+chip="$(setting chip RP235x)"
+lock_dir="$(setting lock_dir /tmp)"
+lock_wait="$(setting lock_wait 600)"
+by_id=/dev/serial/by-id
+# Must match USB_MANUFACTURER and USB_PRODUCT in ports/rp2350/src/main.rs.
+usb_prefix="usb-microraku_microraku-pico2_"
+
+[[ $timeout_s =~ ^[0-9]+$ ]] || die "timeout must be whole seconds, got '$timeout_s'"
+[[ $lock_wait =~ ^[0-9]+$ ]] || die "lock_wait must be whole seconds, got '$lock_wait'"
+
+case $# in
+    0) build_port "$root/ports/rp2350" microraku-rp2350 thumbv8m.main-none-eabihf "$profile" ;;
+    1) elf="$1" ;;
+    *) die "usage: tools/run-hw [ELF]" ;;
+esac
+[[ -f $elf ]] || die "no such firmware: $elf"
+require "$runner" flock stty
+
+# --- Board selection ----------------------------------------------------------
+# Each candidate is "NAME PROBE USB_SERIAL TTY"; unset fields are "-".
+candidates=()
+add_board() {
+    local name="$1" probe usb tty
+    probe="$(toml_get "hw.boards.$name" probe || true)"
+    usb="$(toml_get "hw.boards.$name" usb_serial || true)"
+    tty="$(toml_get "hw.boards.$name" tty || true)"
+    [[ $runner == probe-rs && -z $probe ]] &&
+        die "board '$name' has no probe" "set probe = \"VID:PID:SERIAL\" in runners.toml [hw.boards.$name] (see: probe-rs list)"
+    candidates+=("$name ${probe:--} ${usb:--} ${tty:--}")
+}
+
+mapfile -t boards < <(toml_subtables hw.boards)
+if [[ -n ${MICRORAKU_BOARD:-} ]]; then
+    printf '%s\n' "${boards[@]}" | grep -qxF "$MICRORAKU_BOARD" ||
+        die "no board '$MICRORAKU_BOARD' in runners.toml" "configured boards: ${boards[*]:-none}"
+    add_board "$MICRORAKU_BOARD"
+elif [[ ${#boards[@]} -gt 0 ]]; then
+    for b in "${boards[@]}"; do add_board "$b"; done
+elif [[ $runner == probe-rs ]]; then
+    # No boards configured: use the one attached probe, if there is exactly one.
+    mapfile -t probes < <(probe-rs list 2>/dev/null | sed -n 's/^.* -- \([0-9a-fA-F]\{4\}:[0-9a-fA-F]\{4\}[^ ]*\).*$/\1/p')
+    case ${#probes[@]} in
+        0) die "no board found: probe-rs lists no debug probe" \
+            "connect a Pico 2 through a Raspberry Pi Debug Probe (check udev permissions with: probe-rs list)," \
+            "or use MICRORAKU_HW_RUNNER=picotool with the board in BOOTSEL mode" ;;
+        1) candidates+=("${probes[0]//:/-} ${probes[0]} - -") ;;
+        *) die "several debug probes found; pick one" "add [hw.boards.NAME] tables to runners.toml or set MICRORAKU_BOARD; probes: ${probes[*]}" ;;
+    esac
+else
+    candidates+=("default - - -")
+fi
+
+# Take the first free board lock; if all are busy, wait for the first one.
+mkdir -p "$lock_dir"
+exec 9>&-
+board=""
+for c in "${candidates[@]}"; do
+    name="${c%% *}"
+    lock="$lock_dir/microraku-board-${name//[^A-Za-z0-9._-]/_}.lock"
+    exec 9>>"$lock"
+    if flock -n 9; then board="$c"; break; fi
+    exec 9>&-
+done
+if [[ -z $board ]]; then
+    board="${candidates[0]}"
+    name="${board%% *}"
+    lock="$lock_dir/microraku-board-${name//[^A-Za-z0-9._-]/_}.lock"
+    echo "run-hw: all boards busy; waiting up to ${lock_wait}s for $name" >&2
+    exec 9>>"$lock"
+    flock -w "$lock_wait" 9 || die "timed out after ${lock_wait}s waiting for board lock $lock"
+fi
+read -r name probe usb_serial tty_path <<<"$board"
+echo "# board: $name"
+report_firmware "$elf"
+
+deadline=$((SECONDS + timeout_s))
+
+# --- Flash and reset ----------------------------------------------------------
+flash_log="$(mktemp "${TMPDIR:-/tmp}/run-hw.XXXXXX")"
+trap 'rm -f "$flash_log"' EXIT
+case "$runner" in
+    probe-rs)
+        probe_args=(--chip "$chip" --non-interactive)
+        [[ $probe != - ]] && probe_args+=(--probe "$probe")
+        if ! probe-rs download "${probe_args[@]}" "$elf" >"$flash_log" 2>&1 ||
+            ! probe-rs reset "${probe_args[@]}" >>"$flash_log" 2>&1; then
+            cat "$flash_log" >&2
+            die "probe-rs could not flash board $name" "is the board powered and wired to the probe's SWD port?"
+        fi
+        ;;
+    picotool)
+        # Needs the board in BOOTSEL mode (hold BOOTSEL while plugging in):
+        # the firmware has no picotool reset interface yet. picotool's usage
+        # is `load [-v] [-x] <filename> [-t <type>] [device-selection]`: the
+        # file type follows the file (cargo's ELF has no .elf extension), and
+        # device selection comes last.
+        pico_args=(load -v -x "$elf" -t elf)
+        [[ $usb_serial != - ]] && pico_args+=(--ser "$usb_serial")
+        if ! picotool "${pico_args[@]}" >"$flash_log" 2>&1; then
+            cat "$flash_log" >&2
+            die "no board found: picotool could not load $name" "put the Pico 2 in BOOTSEL mode (hold BOOTSEL while plugging it in)"
+        fi
+        ;;
+esac
+
+# --- Read TAP from the USB console --------------------------------------------
+# find_tty: sets `tty` to the board's console device, or "" if it is not there
+# (yet). Dies if several unconfigured microraku boards are attached.
+find_tty() {
+    local matches
+    tty=""
+    if [[ $tty_path != - ]]; then
+        [[ -e $tty_path ]] && tty="$tty_path"
+    elif [[ $usb_serial != - ]]; then
+        [[ -e $by_id/$usb_prefix$usb_serial-if00 ]] && tty="$by_id/$usb_prefix$usb_serial-if00"
+    else
+        shopt -s nullglob
+        matches=("$by_id/$usb_prefix"*-if00)
+        shopt -u nullglob
+        [[ ${#matches[@]} -gt 1 ]] &&
+            die "several microraku boards on USB" "set usb_serial in runners.toml [hw.boards.$name]: ${matches[*]}"
+        [[ ${#matches[@]} -eq 1 ]] && tty="${matches[0]}"
+    fi
+    return 0
+}
+
+# One attempt: open the console, request TAP and print the stream from its
+# plan line on. Returns 0 when the attempt is over: the plan is complete, the
+# firmware bailed out, or the deadline passed (the caller judges what was
+# printed). Returns 1 to retry: the console could not be opened or dropped
+# before the stream was complete (the device re-enumerated under us).
+read_tap() {
+    local tty="$1" line planned=-1 run=0 remaining rc
+    exec 3<>"$tty" || return 1
+    stty raw -echo <&3 2>/dev/null || { exec 3<&-; return 1; }
+    printf 'tap\r' >&3 || { exec 3<&-; return 1; }
+    while :; do
+        remaining=$((deadline - SECONDS))
+        [[ $remaining -gt 0 ]] || { rc=0; break; }
+        rc=0
+        IFS= read -r -t "$remaining" line <&3 || rc=$?
+        if [[ $rc -ne 0 ]]; then
+            # Status > 128 is read's timeout, i.e. the deadline: the attempt
+            # is over. Anything else (EOF, EIO) means the device went away.
+            if [[ $rc -gt 128 ]]; then rc=0; else rc=1; fi
+            break
+        fi
+        line="${line%$'\r'}"
+        if [[ $planned -lt 0 ]]; then
+            # Skip the echoed command and anything else before the plan.
+            [[ $line =~ ^1\.\.([0-9]+) ]] || continue
+            planned="${BASH_REMATCH[1]}"
+            echo "$line"
+            [[ $planned -eq 0 ]] && { rc=0; break; }
+            continue
+        fi
+        echo "$line"
+        [[ $line == "Bail out!"* ]] && { rc=0; break; }
+        [[ $line =~ ^(not\ )?ok($|\ ) ]] && run=$((run + 1))
+        [[ $run -ge $planned ]] && { rc=0; break; }
+    done
+    exec 3<&-
+    return "$rc"
+}
+
+log="$(mktemp "${TMPDIR:-/tmp}/run-hw-tap.XXXXXX")"
+trap 'rm -f "$flash_log" "$log"' EXIT
+# Retry until the deadline: right after reset the device re-enumerates, so the
+# node may be missing, stale, or not answering yet. Each attempt starts with
+# an empty log; a dropped attempt's lines go to stderr for humans, so stdout
+# and the verdict only ever see one stream.
+tty=""
+seen_tty=""
+while [[ $SECONDS -lt $deadline ]]; do
+    find_tty
+    if [[ -n $tty ]]; then
+        seen_tty="$tty"
+        status=0
+        read_tap "$tty" >"$log" || status=$?
+        [[ $status -eq 0 ]] && break
+        if [[ -s $log ]]; then
+            echo "run-hw: console $tty dropped mid-stream; retrying. Discarded output:" >&2
+            sed 's/^/run-hw:   /' "$log" >&2
+        fi
+        : >"$log"
+    fi
+    sleep 0.5
+done
+cat "$log"
+
+if [[ -z $seen_tty ]]; then
+    echo "Bail out! run-hw: no board found: board $name has no USB console after ${timeout_s}s"
+    echo "the firmware did not enumerate over USB; is the board's USB port connected to this host?" >&2
+    exit 2
+fi
+verdict="$(tap_verdict "$log")"
+if [[ $SECONDS -ge $deadline && $verdict != ok ]]; then
+    echo "Bail out! run-hw: timed out after ${timeout_s}s ($verdict)"
+    exit 1
+fi
+if [[ $verdict != ok ]]; then
+    echo "# run-hw: FAILED ($verdict)"
+    exit 1
+fi

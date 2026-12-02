@@ -1,0 +1,24 @@
+# String operations (codepoint-level, ASCII only).
+my $s = "Hello, World";
+say $s.chars;
+say $s.uc;
+say $s.lc;
+say $s.flip;
+say $s.substr(0, 5);
+say $s.substr(7);
+say $s.index("World");
+say $s.contains("lo, W");
+say $s.starts-with("Hell"), ' ', $s.ends-with("x");
+say "ab" x 3;
+say "a" ~ "b" ~ "c";
+my $name = "Raku";
+say "Hi $name, {1 + 2} times";
+say 'single $name';
+say "a,b,,c".split(",").elems;
+say <x y z>.join("-");
+say "  trim me  ".trim, "|";
+say "abc".comb.join(" ");
+say "Perl" lt "Raku", ' ', "b" cmp "a";
+say "%03d|%-4s|%x".sprintf(7, "ab", 255);
+say "word " x 2 ~ "end";
+say "tc".tc, ' ', "ORD".ord, ' ', 65.chr;

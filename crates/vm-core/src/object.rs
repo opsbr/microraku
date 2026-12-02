@@ -1,0 +1,557 @@
+//! Heap object kinds and layouts (ADR 0003 headers: `kind`, `flags`,
+//! `scan`), with constructors and accessors.
+//!
+//! Every count or index stored in a traced payload word is a small Int, so
+//! the collector ignores it; raw data (string bytes, `f64`) sits in objects
+//! with `scan = 0`.
+//!
+//! | Kind | Payload words | Notes |
+//! | --- | --- | --- |
+//! | `STR` | `len, chars, bytes..` | scan 0; UTF-8 |
+//! | `NUM` | `lo, hi` | scan 0; `f64` bits |
+//! | `LIST` | `buf, len, cap` | scan 1; flags: [`LF_ARRAY`], [`LF_SEQ`] |
+//! | `BUF` | `v0..` | element storage of a list or hash |
+//! | `HASH` | `entries, index, count, used, cap` | see [`crate::hash`] |
+//! | `RAW` | raw `u32`s | scan 0 (hash index) |
+//! | `PAIR` | `key, value` | |
+//! | `RANGE` | `min, max, flags` | flags: [`RF_EXMIN`], [`RF_EXMAX`] |
+//! | `CLOSURE` | `code, upvals.., states..` | code is an image reference |
+//! | `BOX` | `value` | Scalar container for captured mutable variables |
+//! | `FRAME` | `callable, caller, meta, regs..` | see [`crate::interp`] |
+//! | `CLASS` | see [`crate::class`] | type objects carry the U flag |
+//! | `INSTANCE` | `class, attrs..` | |
+//! | `ITER` | `source, pos, end, mode` | |
+//! | `ARGS` | `positional list, named hash, matched` | complex-signature calls |
+//! | `FAILURE` | `exception, handled` | |
+//! | `SLIP` | `list` | flattens into enclosing lists |
+//! | `NATIVE` | `id, name` | a Rust builtin as a callable value |
+//! | `ENUM` | `class, name, value` | enum values (Order) |
+
+use alloc::vec::Vec;
+use gc::{Header, Ref, SCAN_ALL};
+
+use crate::value::Value;
+use crate::vm::{Vm, VmResult};
+
+/// Object kinds.
+pub mod kind {
+    #![allow(missing_docs)]
+    pub const STR: u8 = 1;
+    pub const NUM: u8 = 2;
+    pub const LIST: u8 = 3;
+    pub const BUF: u8 = 4;
+    pub const HASH: u8 = 5;
+    pub const RAW: u8 = 6;
+    pub const PAIR: u8 = 7;
+    pub const RANGE: u8 = 8;
+    pub const CLOSURE: u8 = 9;
+    pub const BOX: u8 = 10;
+    pub const FRAME: u8 = 11;
+    pub const CLASS: u8 = 12;
+    pub const INSTANCE: u8 = 13;
+    pub const ITER: u8 = 14;
+    pub const ARGS: u8 = 15;
+    pub const FAILURE: u8 = 16;
+    pub const SLIP: u8 = 17;
+    pub const NATIVE: u8 = 18;
+    pub const ENUM: u8 = 19;
+}
+
+/// LIST flag: a mutable Array (else an immutable List).
+pub const LF_ARRAY: u8 = 1;
+/// LIST flag: produced by a Seq-returning operation (gist as a List).
+pub const LF_SEQ: u8 = 2;
+
+/// RANGE flag: `^..`
+pub const RF_EXMIN: i32 = 1;
+/// RANGE flag: `..^`
+pub const RF_EXMAX: i32 = 2;
+
+/// ITER modes.
+pub mod iter_mode {
+    #![allow(missing_docs)]
+    /// `source` is a list; `pos` the next index.
+    pub const LIST: i32 = 0;
+    /// Integer range: `pos` next value, `end` last value (inclusive).
+    pub const INT_RANGE: i32 = 1;
+    /// Integer range without an upper end.
+    pub const INT_INF: i32 = 2;
+    /// One item (`source`); `pos` 0 or 1.
+    pub const ONE: i32 = 3;
+    /// Hash pairs: `source` the hash, `pos` the next entry slot.
+    pub const HASH: i32 = 4;
+    /// String range: `source` the current string (or EMPTY when done),
+    /// `end` the last string.
+    pub const STR_RANGE: i32 = 5;
+    /// Num range: `source` the current Num, `end` the limit.
+    pub const NUM_RANGE: i32 = 6;
+}
+
+impl Vm {
+    // ---- strings ----------------------------------------------------------
+
+    /// A new heap string from UTF-8 bytes (the caller guarantees validity).
+    pub fn new_str_bytes(&mut self, s: &[u8], chars: usize) -> VmResult<Value> {
+        let r = self.alloc(Header::new(kind::STR, 0, 0), 8 + s.len())?;
+        self.heap.set_word(r, 0, s.len() as u32);
+        self.heap.set_word(r, 1, chars as u32);
+        self.heap.payload_mut(r, 8, s.len()).copy_from_slice(s);
+        Ok(Value::from_ref(r))
+    }
+
+    /// A new heap string of `len` zero bytes and `chars` codepoints, to be
+    /// filled with [`str_copy_into`](Self::str_copy_into). Builds large
+    /// strings directly on the GC heap (no Rust-heap temporaries, so a
+    /// too-large result is a clean out-of-memory exception).
+    pub fn new_str_zeroed(&mut self, len: usize, chars: usize) -> VmResult<Value> {
+        if len > (1 << 26) {
+            return Err(self.oom());
+        }
+        let r = self.alloc(Header::new(kind::STR, 0, 0), 8 + len)?;
+        self.heap.set_word(r, 0, len as u32);
+        self.heap.set_word(r, 1, chars as u32);
+        Ok(Value::from_ref(r))
+    }
+
+    /// Copies the bytes of the Str `src` into the heap string `dst` (from
+    /// [`new_str_zeroed`](Self::new_str_zeroed)) at byte offset `at`;
+    /// returns the offset after them. Copies through a small stack buffer,
+    /// since both may live in the heap.
+    pub fn str_copy_into(&mut self, dst: Value, at: usize, src: Value) -> usize {
+        let n = self.str_bytes(src).len();
+        let mut buf = [0u8; 64];
+        let mut done = 0;
+        while done < n {
+            let k = (n - done).min(buf.len());
+            buf[..k].copy_from_slice(&self.str_bytes(src)[done..done + k]);
+            self.heap
+                .payload_mut(dst.heap_ref(), 8 + at + done, k)
+                .copy_from_slice(&buf[..k]);
+            done += k;
+        }
+        at + n
+    }
+
+    /// Copies `bytes` (valid UTF-8, outside the GC heap) into the heap
+    /// string `dst` (from [`new_str_zeroed`](Self::new_str_zeroed)) at byte
+    /// offset `at`; returns the offset after them, or `None` (writing
+    /// nothing) when they would not fit in the string's length, so a
+    /// miscounted size can never write past the object.
+    pub fn str_write_bytes(&mut self, dst: Value, at: usize, bytes: &[u8]) -> Option<usize> {
+        let r = dst.heap_ref();
+        let end = at.checked_add(bytes.len())?;
+        if end > self.heap.word(r, 0) as usize {
+            return None;
+        }
+        self.heap
+            .payload_mut(r, 8 + at, bytes.len())
+            .copy_from_slice(bytes);
+        Some(end)
+    }
+
+    /// A new heap string holding bytes `from..to` of the Str `src` (on char
+    /// boundaries), copied without a Rust-heap temporary. `src` must be
+    /// rooted.
+    pub fn str_slice(&mut self, src: Value, from: usize, to: usize) -> VmResult<Value> {
+        let chars = count_chars(&self.str_bytes(src)[from..to]);
+        let d = self.new_str_zeroed(to - from, chars)?;
+        let mut buf = [0u8; 64];
+        let mut at = from;
+        while at < to {
+            let k = (to - at).min(buf.len());
+            buf[..k].copy_from_slice(&self.str_bytes(src)[at..at + k]);
+            self.heap
+                .payload_mut(d.heap_ref(), 8 + at - from, k)
+                .copy_from_slice(&buf[..k]);
+            at += k;
+        }
+        Ok(d)
+    }
+
+    /// For an all-ASCII Str `src` (rooted): a new heap string with every
+    /// byte mapped by `f` (which must map ASCII to ASCII), built in place on
+    /// the GC heap. `None` for non-ASCII strings.
+    pub fn str_map_ascii(&mut self, src: Value, f: fn(u8) -> u8) -> VmResult<Option<Value>> {
+        let n = {
+            let b = self.str_bytes(src);
+            if !b.is_ascii() {
+                return Ok(None);
+            }
+            b.len()
+        };
+        let d = self.new_str_zeroed(n, n)?;
+        let mut buf = [0u8; 64];
+        let mut at = 0;
+        while at < n {
+            let k = (n - at).min(buf.len());
+            buf[..k].copy_from_slice(&self.str_bytes(src)[at..at + k]);
+            for x in &mut buf[..k] {
+                *x = f(*x);
+            }
+            self.heap
+                .payload_mut(d.heap_ref(), 8 + at, k)
+                .copy_from_slice(&buf[..k]);
+            at += k;
+        }
+        Ok(Some(d))
+    }
+
+    /// A new heap string.
+    pub fn new_str(&mut self, s: &str) -> VmResult<Value> {
+        let chars = count_chars(s.as_bytes());
+        self.new_str_bytes(s.as_bytes(), chars)
+    }
+
+    /// The bytes and codepoint count of a Str value (image or heap), or
+    /// `None` if `v` is not a string.
+    #[inline]
+    pub fn str_parts(&self, v: Value) -> Option<(&[u8], usize)> {
+        if v.is_heap() {
+            let r = v.heap_ref();
+            if v.is_type_object() || self.heap.header(r).kind() != kind::STR {
+                return None;
+            }
+            let len = self.heap.word(r, 0) as usize;
+            let chars = self.heap.word(r, 1) as usize;
+            Some((self.heap.payload(r, 8, len), chars))
+        } else if v.is_image() {
+            let (img, off) = self.image_of(v)?;
+            let view = self.images[img].view;
+            if view.kind_at(off) != bytecode::image::kind::STR {
+                return None;
+            }
+            let s = view.str_at(off);
+            Some((s.bytes, s.chars as usize))
+        } else {
+            None
+        }
+    }
+
+    /// The bytes of a Str value; empty for non-strings.
+    #[inline]
+    pub fn str_bytes(&self, v: Value) -> &[u8] {
+        self.str_parts(v).map(|p| p.0).unwrap_or(b"")
+    }
+
+    /// The text of a Str value; empty for non-strings.
+    pub fn str_of(&self, v: Value) -> &str {
+        // Strings are valid UTF-8 by construction (verified images, and
+        // every heap string is built from `&str` data).
+        core::str::from_utf8(self.str_bytes(v)).unwrap_or("")
+    }
+
+    /// True if `v` is a (defined) Str.
+    #[inline]
+    pub fn is_str(&self, v: Value) -> bool {
+        self.str_parts(v).is_some()
+    }
+
+    // ---- numbers ----------------------------------------------------------
+
+    /// A new boxed Num.
+    pub fn new_num(&mut self, f: f64) -> VmResult<Value> {
+        let r = self.alloc(Header::new(kind::NUM, 0, 0), 8)?;
+        let bits = f.to_bits();
+        self.heap.set_word(r, 0, bits as u32);
+        self.heap.set_word(r, 1, (bits >> 32) as u32);
+        Ok(Value::from_ref(r))
+    }
+
+    /// The value of a Num (heap or image), or `None`.
+    #[inline]
+    pub fn num_of(&self, v: Value) -> Option<f64> {
+        if v.is_heap() {
+            let r = v.heap_ref();
+            if v.is_type_object() || self.heap.header(r).kind() != kind::NUM {
+                return None;
+            }
+            let lo = self.heap.word(r, 0) as u64;
+            let hi = self.heap.word(r, 1) as u64;
+            Some(f64::from_bits(hi << 32 | lo))
+        } else if v.is_image() {
+            let (img, off) = self.image_of(v)?;
+            let view = self.images[img].view;
+            if view.kind_at(off) != bytecode::image::kind::NUM {
+                return None;
+            }
+            Some(view.num_at(off))
+        } else {
+            None
+        }
+    }
+
+    // ---- generic object access -------------------------------------------
+
+    /// The heap kind of `v` (0 for non-heap values and type objects).
+    #[inline]
+    pub fn kind_of(&self, v: Value) -> u8 {
+        if v.is_heap() && !v.is_type_object() {
+            self.heap.header(v.heap_ref()).kind()
+        } else {
+            0
+        }
+    }
+
+    /// Payload word `i` of the heap object `v`.
+    #[inline]
+    pub fn field(&self, v: Value, i: usize) -> Value {
+        Value(self.heap.word(v.heap_ref(), i))
+    }
+
+    /// Stores payload word `i` of the heap object `v`.
+    #[inline]
+    pub fn set_field(&mut self, v: Value, i: usize, x: Value) {
+        self.heap.set_word(v.heap_ref(), i, x.0)
+    }
+
+    /// Allocates an object of `kind` with `n` payload words, all traced
+    /// (or `scan` given explicitly).
+    pub fn alloc_obj(&mut self, kind: u8, flags: u8, n: usize) -> VmResult<Ref> {
+        // Bounded before the byte size is computed (no overflow on 32-bit
+        // targets): such objects could never fit the heap anyway.
+        if n > (1 << 26) {
+            return Err(self.oom());
+        }
+        let scan = if n >= SCAN_ALL as usize {
+            SCAN_ALL
+        } else {
+            n as u16
+        };
+        self.alloc(Header::new(kind, flags, scan), n * 4)
+    }
+
+    // ---- lists -------------------------------------------------------------
+
+    /// A new empty list (`LF_ARRAY` for an Array) with room for `cap`.
+    pub fn new_list_cap(&mut self, flags: u8, cap: usize) -> VmResult<Value> {
+        let cap = cap.max(1);
+        let buf = self.alloc_obj(kind::BUF, 0, cap)?;
+        let mark = self.heap.save();
+        self.heap.push(buf.to_word());
+        let r = self.alloc_obj(kind::LIST, flags, 3);
+        self.heap.restore(mark);
+        let r = r?;
+        self.heap.set_word(r, 0, buf.to_word());
+        self.heap.set_word(r, 1, Value::int(0).0);
+        self.heap.set_word(r, 2, Value::int(cap as i32).0);
+        Ok(Value::from_ref(r))
+    }
+
+    /// A new empty Array.
+    pub fn new_array(&mut self) -> VmResult<Value> {
+        self.new_list_cap(LF_ARRAY, 4)
+    }
+
+    /// A new list holding `items` (which the caller keeps rooted, e.g. in
+    /// registers, or which are not heap values).
+    pub fn new_list_from(&mut self, flags: u8, items: &[Value]) -> VmResult<Value> {
+        let l = self.new_list_cap(flags, items.len())?;
+        let buf = self.field(l, 0);
+        for (i, v) in items.iter().enumerate() {
+            self.set_field(buf, i, *v);
+        }
+        self.set_field(l, 1, Value::int(items.len() as i32));
+        Ok(l)
+    }
+
+    /// True for a List or Array (defined).
+    #[inline]
+    pub fn is_list(&self, v: Value) -> bool {
+        self.kind_of(v) == kind::LIST
+    }
+
+    /// True for an Array.
+    #[inline]
+    pub fn is_array(&self, v: Value) -> bool {
+        self.kind_of(v) == kind::LIST && self.heap.header(v.heap_ref()).flags() & LF_ARRAY != 0
+    }
+
+    /// Number of elements of a list.
+    #[inline]
+    pub fn list_len(&self, l: Value) -> usize {
+        self.field(l, 1).as_int() as usize
+    }
+
+    /// Element `i` of a list (EMPTY slots read as EMPTY).
+    #[inline]
+    pub fn list_get(&self, l: Value, i: usize) -> Value {
+        let buf = self.field(l, 0);
+        self.field(buf, i)
+    }
+
+    /// Stores element `i < len` of a list.
+    #[inline]
+    pub fn list_set_raw(&mut self, l: Value, i: usize, v: Value) {
+        let buf = self.field(l, 0);
+        self.set_field(buf, i, v)
+    }
+
+    /// Ensures capacity for `need` elements (the list must be rooted by the
+    /// caller).
+    pub fn list_reserve(&mut self, l: Value, need: usize) -> VmResult<()> {
+        let cap = self.field(l, 2).as_int() as usize;
+        if need <= cap {
+            return Ok(());
+        }
+        let mut new_cap = cap.max(4);
+        while new_cap < need {
+            new_cap = new_cap * 2;
+        }
+        if new_cap > (1 << 24) {
+            return Err(self.die_str("List too large"));
+        }
+        if self.heap.stress() {
+            // GC stress: growing may move or reuse memory like any
+            // allocation, so collect here too (the caller must have rooted
+            // `l` and anything else it holds).
+            self.collect_garbage();
+        }
+        let buf = self.field(l, 0).heap_ref();
+        let grown = match self.heap.grow(buf, new_cap * 4) {
+            Ok(r) => r,
+            Err(_) => {
+                self.collect_garbage();
+                match self.heap.grow(self.field(l, 0).heap_ref(), new_cap * 4) {
+                    Ok(r) => r,
+                    Err(_) => return Err(self.oom()),
+                }
+            }
+        };
+        let scan = if new_cap >= SCAN_ALL as usize {
+            SCAN_ALL
+        } else {
+            new_cap as u16
+        };
+        self.heap.set_scan(grown, scan);
+        self.set_field(l, 0, Value::from_ref(grown));
+        self.set_field(l, 2, Value::int(new_cap as i32));
+        Ok(())
+    }
+
+    /// Appends `v` (both must be rooted by the caller or be non-heap).
+    pub fn list_push(&mut self, l: Value, v: Value) -> VmResult<()> {
+        let len = self.list_len(l);
+        if len + 1 > self.field(l, 2).as_int() as usize {
+            let mark = self.heap.save();
+            self.heap.push(l.0);
+            self.heap.push(v.0);
+            let r = self.list_reserve(l, len + 1);
+            self.heap.restore(mark);
+            r?;
+        }
+        self.list_set_raw(l, len, v);
+        self.set_field(l, 1, Value::int(len as i32 + 1));
+        Ok(())
+    }
+
+    /// Sets the length (shrinking clears the dropped slots; growing fills
+    /// with `fill`).
+    pub fn list_set_len(&mut self, l: Value, n: usize, fill: Value) -> VmResult<()> {
+        let len = self.list_len(l);
+        if n > len {
+            let mark = self.heap.save();
+            self.heap.push(l.0);
+            self.heap.push(fill.0);
+            let r = self.list_reserve(l, n);
+            self.heap.restore(mark);
+            r?;
+            for i in len..n {
+                self.list_set_raw(l, i, fill);
+            }
+        } else {
+            for i in n..len {
+                self.list_set_raw(l, i, Value::EMPTY);
+            }
+        }
+        self.set_field(l, 1, Value::int(n as i32));
+        Ok(())
+    }
+
+    /// Copies the elements of a list into a Rust vector.
+    pub fn list_items(&self, l: Value) -> Vec<Value> {
+        let n = self.list_len(l);
+        let buf = self.field(l, 0);
+        (0..n).map(|i| self.field(buf, i)).collect()
+    }
+
+    // ---- pairs, ranges, boxes, slips, failures -----------------------------
+
+    /// A new Pair.
+    pub fn new_pair(&mut self, k: Value, v: Value) -> VmResult<Value> {
+        let mark = self.heap.save();
+        self.heap.push(k.0);
+        self.heap.push(v.0);
+        let r = self.alloc_obj(kind::PAIR, 0, 2);
+        self.heap.restore(mark);
+        let r = Value::from_ref(r?);
+        self.set_field(r, 0, k);
+        self.set_field(r, 1, v);
+        Ok(r)
+    }
+
+    /// A new Range.
+    pub fn new_range(&mut self, min: Value, max: Value, flags: i32) -> VmResult<Value> {
+        let mark = self.heap.save();
+        self.heap.push(min.0);
+        self.heap.push(max.0);
+        let r = self.alloc_obj(kind::RANGE, 0, 3);
+        self.heap.restore(mark);
+        let r = Value::from_ref(r?);
+        self.set_field(r, 0, min);
+        self.set_field(r, 1, max);
+        self.set_field(r, 2, Value::int(flags));
+        Ok(r)
+    }
+
+    /// A new Scalar box holding `v`.
+    pub fn new_box(&mut self, v: Value) -> VmResult<Value> {
+        let mark = self.heap.save();
+        self.heap.push(v.0);
+        let r = self.alloc_obj(kind::BOX, 0, 1);
+        self.heap.restore(mark);
+        let r = Value::from_ref(r?);
+        self.set_field(r, 0, v);
+        Ok(r)
+    }
+
+    /// A new Slip of the list `l`.
+    pub fn new_slip(&mut self, l: Value) -> VmResult<Value> {
+        let mark = self.heap.save();
+        self.heap.push(l.0);
+        let r = self.alloc_obj(kind::SLIP, 0, 1);
+        self.heap.restore(mark);
+        let r = Value::from_ref(r?);
+        self.set_field(r, 0, l);
+        Ok(r)
+    }
+
+    /// A new (unhandled) Failure wrapping the exception `e`.
+    pub fn new_failure(&mut self, e: Value) -> VmResult<Value> {
+        let mark = self.heap.save();
+        self.heap.push(e.0);
+        let r = self.alloc_obj(kind::FAILURE, 0, 2);
+        self.heap.restore(mark);
+        let r = Value::from_ref(r?);
+        self.set_field(r, 0, e);
+        self.set_field(r, 1, Value::int(0));
+        Ok(r)
+    }
+
+    /// True for a Failure.
+    #[inline]
+    pub fn is_failure(&self, v: Value) -> bool {
+        self.kind_of(v) == kind::FAILURE
+    }
+
+    /// Marks a Failure handled.
+    pub fn failure_handle(&mut self, v: Value) {
+        if self.is_failure(v) {
+            self.set_field(v, 1, Value::int(1));
+        }
+    }
+}
+
+/// Number of codepoints in UTF-8 bytes.
+pub fn count_chars(s: &[u8]) -> usize {
+    s.iter().filter(|&&b| b & 0xC0 != 0x80).count()
+}

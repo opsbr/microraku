@@ -1,0 +1,27 @@
+[package]
+name = "parser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "no_std Pratt parser for the microraku Raku subset (Pico profile)"
+
+[features]
+default = []
+# S-expression AST dump (`parser::dump`) for host tools and tests. Off in
+# the board build.
+dump = []
+
+[dependencies]
+
+[dev-dependencies]
+# Integration tests (tests/*.rs) need the `dump` module; unit tests get it
+# through cfg(test).
+parser = { path = ".", features = ["dump"] }
+
+[lints]
+workspace = true
+
+[[example]]
+name = "dump"
+required-features = ["dump"]

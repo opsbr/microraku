@@ -1,0 +1,20 @@
+# Integer arithmetic within the 31-bit small-int range.
+say 1 + 2 * 3;
+say (1 + 2) * 3;
+say 17 div 5;
+say 17 % 5;
+say -17 div 5;
+say -17 % 5;
+say 2 ** 10;
+say 7 - 10;
+say abs(-42);
+say 10 max 3, ' ', 10 min 3;
+say 6 gcd 4, ' ', 6 lcm 4;
+say 100.sqrt.Int;
+say [+] 1..100;
+say [*] 1..10;
+say 255.base(16), ' ', 255.base(2);
+say 0x1F + 0b101 + 0o17;
+say 1_000_000 + 1;
+say 5 <=> 3, ' ', 3 <=> 5, ' ', 4 <=> 4;
+say 3 == 3, ' ', 3 != 3, ' ', 2 < 3 < 4;

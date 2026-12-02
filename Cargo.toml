@@ -1,0 +1,69 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/bytecode",
+    "crates/parser",
+    "crates/compiler",
+    "crates/gc",
+    "crates/vm-core",
+    "crates/builtins",
+    "crates/prelude",
+    "crates/hal",
+    "crates/hal-fake",
+    "crates/port-host",
+    "crates/vm-capi",
+    "crates/xtask",
+]
+# Ports with target-specific build configuration (linker scripts, runners,
+# chip HALs) are separate workspaces that depend on the core crates by path.
+exclude = ["ports"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+license = "Artistic-2.0 OR MIT OR Apache-2.0" # placeholder: see open question in docs/design.md
+repository = "https://github.com/riywo/microraku"
+
+[workspace.dependencies]
+bytecode = { path = "crates/bytecode" }
+parser = { path = "crates/parser" }
+compiler = { path = "crates/compiler" }
+gc = { path = "crates/gc" }
+vm-core = { path = "crates/vm-core" }
+builtins = { path = "crates/builtins" }
+prelude = { path = "crates/prelude" }
+hal = { path = "crates/hal" }
+hal-fake = { path = "crates/hal-fake" }
+critical-section = "1.2"
+portable-atomic = { version = "1.11", default-features = false }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+# dev: our crates at opt-level 1, dependencies at 3.
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3
+
+# test-fast: used for the roast subset and differential tests.
+[profile.test-fast]
+inherits = "dev"
+opt-level = 2
+codegen-units = 16
+incremental = true
+lto = false
+debug-assertions = true
+overflow-checks = true
+
+[profile.release]
+lto = true
+opt-level = "z"
+panic = "abort"
+codegen-units = 1
+debug = false
+
+# size: same as release; kept separate so budgets can diverge later.
+[profile.size]
+inherits = "release"

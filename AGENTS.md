@@ -1,0 +1,99 @@
+# AGENTS.md — instructions for coding agents
+
+This is the single source of agent instructions (`CLAUDE.md` only points here).
+The design lives in `docs/design.md`; decisions live in `docs/adr/`. The
+language scope lives in `PROFILE.md`.
+
+## Environment
+
+- Reference environment: `nix develop` (flake at the repo root). Everything also
+  works with rustup + tools on PATH. Never hard-code `/nix/store` paths.
+- If `cargo` is not on PATH, prefix commands with `nix develop --command`.
+- Rust toolchain is pinned in `rust-toolchain.toml` (stable, no nightly features
+  in the root workspace).
+
+## Entry commands
+
+```
+just check        # cargo check: host + every core crate for the embedded targets
+just test-host    # tier 0: unit tests + spec tests + fudged roast subset + difftests
+just test-qemu    # tier 1: VM core on Cortex-M33 (QEMU mps2-an505), size and icount
+just test-hw      # tier 2: real Pico 2 (takes a per-board lock, runs serially)
+just budgets      # measure ratchet metrics and print the diff against budgets.toml
+just gate         # check + test-host; what every harness hook calls
+```
+
+Clear type errors with `just check` first, then run only the tests related to
+your change (`cargo test -p <crate>`, `just spec <file>`), then `just gate`
+before you stop.
+
+## Crate layout and dependency rules
+
+| Crate | Role | May depend on |
+| --- | --- | --- |
+| `bytecode` | ISA, image format, constant tables, verifier | — |
+| `parser` | Pratt parser for the Raku subset → AST | — |
+| `compiler` | AST → bytecode; defines the `Evaluator` trait | `parser`, `bytecode` |
+| `gc` | Heap, allocator, mark-and-sweep, root stack | — |
+| `hal` | Synchronous HAL traits, event types, `Console`, ISR event ring | `critical-section` |
+| `vm-core` | Values, interpreter loop, dispatch, coroutines, scheduler | `bytecode`, `gc`, `hal` |
+| `builtins` | Builtin types/methods written in Rust | `vm-core`, `hal` |
+| `prelude` | Builtins written in Raku (`.raku`), embedded as text | — |
+| `hal-fake` | Host HAL with virtual clock and event scripts (std) | `hal` |
+| `port-host` | Host CLI + REPL; injects the VM as the `Evaluator` (std) | all of the above |
+| `vm-capi` | C ABI for C-based ports | `vm-core`, `builtins`, `hal` |
+| `xtask` | Dev tooling: fudge, difftest, budgets (std) | anything |
+| `ports/*` | Separate workspaces (target config, linker scripts) | core crates by path |
+
+Rules (enforced by `just check`):
+
+- **Core crates** (`bytecode`, `parser`, `compiler`, `gc`, `hal`, `vm-core`,
+  `builtins`, `prelude`) are `#![no_std]` + `alloc`. They must build for
+  `thumbv8m.main-none-eabihf`, `riscv32imac-unknown-none-elf` and
+  `riscv32imc-unknown-none-elf` (no atomic CAS).
+- No nightly features, no target-specific `cfg`/attributes, no Embassy, defmt or
+  chip HAL in core crates. Synchronisation uses `critical-section` /
+  `portable-atomic`, never CAS from `core::sync::atomic`.
+- `compiler` never depends on `vm-core` (compile-time evaluation goes through the
+  `Evaluator` trait).
+- No heavy proc-macros (serde, thiserror, ...) in core crates. Avoid derived
+  `Debug` and `core::fmt` on hot or size-sensitive paths; `Debug` derives in
+  test-only code or behind `cfg(test)` are fine.
+- New dependency crates need an ADR (`docs/adr/`).
+- Rust code never calls Raku code directly: builtins that need user code return
+  a *call request* to the interpreter (see `docs/design.md`, "Coroutines").
+- Any Rust code that holds a heap `Value` across an allocation must root it on
+  the GC root stack (`docs/adr/0003-heap-layout-and-gc.md`).
+
+## Language scope
+
+Only features listed as In/Simplified in `PROFILE.md` are implemented. Adding a
+feature outside the profile, changing the bytecode format, the value tag scheme
+(`docs/adr/0002-value-representation.md`) or adding a dependency needs an ADR.
+
+## Tests
+
+- `t/spec/**/*.raku`: our own spec tests, TAP via the Raku-side `Test` module.
+  Each file runs on `port-host`; all must pass.
+- Roast: fudged with `#?microraku skip|todo` directives (see `xtask fudge`);
+  `roast-whitelist.txt` lists files that run after fudging. The passing count is
+  a ratchet.
+- Differential tests (`xtask difftest`): the same program on Rakudo (if
+  installed) and on microraku; normalised output must match, except entries in
+  `known-divergences.txt`.
+- `flaky-tests.txt`: tests whose failure never blocks the gate.
+- Output is machine-readable (TAP/JSON) and short; on failure print only failing
+  names and diffs.
+
+## Gate and stop hook
+
+`just gate` = `just check` + `just test-host`. Harness stop hooks call
+`tools/stop-hook`, which runs the gate and blocks the stop on failure, except:
+failures listed in `flaky-tests.txt` never block, and after 3 consecutive
+blocked stops the agent stops anyway and writes `agent-blocked.md`.
+
+## Parallel work
+
+One git worktree per agent. Tier 0 and 1 may run in parallel; tier 2 takes a
+per-board `flock` and runs serially. Do not edit files owned by another
+in-flight task.

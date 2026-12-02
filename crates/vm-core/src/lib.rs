@@ -1,0 +1,51 @@
+//! `vm-core`: microraku's virtual machine.
+//!
+//! * [`Value`]: the 32-bit tagged word of ADR 0002 (small Int, heap
+//!   reference with U/I flags, image reference, immediate).
+//! * [`Vm`]: the heap (the `gc` crate, ADR 0003), loaded bytecode images
+//!   (verified, linked, executed in place; their mutable state — global
+//!   slots and inline caches — lives in RAM side tables), globals, builtin
+//!   classes and natives.
+//! * The interpreter ([`interp`]): register machine over heap-allocated
+//!   frames (no Rust recursion per Raku call), a step-budgeted
+//!   [`Vm::run`] returning [`Status`], exceptions with handler tables,
+//!   and call requests so Rust builtins never call Raku code directly.
+//!   [`run_loop`] is the `#[inline(always)]` entry a port instantiates in a
+//!   RAM-placed function.
+//! * The object model ([`class`]): class descriptors, type objects (U
+//!   flag), C3 MRO, per-call-site inline caches.
+//! * Formatting ([`fmt`], [`numfmt`]): Rakudo-compatible `.Str`, `.gist`,
+//!   `.raku` and shortest round-trip Num output, without `core::fmt`.
+//!
+//! Builds `no_std` + `alloc` for the host, Cortex-M33 and RISC-V.
+#![no_std]
+#![warn(missing_docs)]
+
+extern crate alloc;
+#[cfg(test)]
+extern crate std;
+
+pub mod class;
+mod corelib;
+mod ddmath;
+mod exc;
+pub mod fmath;
+pub mod fmt;
+pub mod hash;
+pub mod interp;
+mod musl;
+pub mod native;
+pub mod numfmt;
+pub mod object;
+pub mod ops;
+pub mod value;
+pub mod vm;
+
+pub use class::Bt;
+pub use interp::{run_loop, Status};
+pub use native::{Args, CallReq, ContFn, Ctl, NativeFn};
+pub use value::Value;
+pub use vm::{BootError, LoadError, Stats, Vm, VmConfig, VmResult};
+
+#[cfg(test)]
+mod tests;

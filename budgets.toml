@@ -1,0 +1,58 @@
+# Ratchets: CI fails when a metric gets worse than its budget.
+# `just budgets` measures and prints the diff. Values are updated (tightened)
+# by committing the new measurement.
+
+[roast]
+passing_min = 0            # never decreases
+
+[flash]
+# Firmware ELF of tier 1 (ports/qemu, release): VM core, builtins, HAL,
+# port; no compiler and no bytecode (programs live in the separate suite
+# ELF). Measured from `tools/run-qemu`'s `# flash-bytes` (the firmware it
+# built and ran). The provisional design target was ~100 KB.
+# Raised deliberately on 2026-12-02 from 225836 (+25,908 B, +11.5%): the
+# core review fixes added the musl/fdlibm-derived math (exp/log/pow and
+# double-double trig, with tables) and new natives (+23,800 B, which
+# `xtask budgets` hid by reading a stale ELF); the QEMU review fixes then
+# added GC-heap string building for join/flip/substr/index/indices and the
+# port's polled timer and suite diagnostics (+2,100 B). Lowering it again
+# needs the math to shrink (e.g. table-free log/exp) or move out of flash.
+vm_bytes_max = 251744  # [225836]
+vm_compiler_bytes_max = 307200  # provisional: VM + compiler, ~300 KB
+
+[heap]
+peak_bytes_max = 0         # 0 = not measured yet
+
+[gc]
+max_pause_us = 0           # tier 2, not measured yet
+
+[qemu]
+# Exact guest instruction counts on the Cortex-M33 (`# icount` lines of
+# tools/run-qemu, -icount shift=7): t/qemu programs, and vm-boot = a fresh
+# VM plus the prelude. Re-measure with
+# `cargo run -p xtask -- budgets --ratchet` after core changes.
+# Re-baselined on 2026-12-02 by the QEMU review fixes (previous values in
+# brackets; they include the core review fixes' +0.4% to +5.4%):
+# - the clock is now a polled 32-bit timer: SysTick's wrap interrupt used
+#   to add ~10 instructions to a measurement per 6.5M-instruction wrap,
+#   depending on what ran before (vm-boot was 3506217 or 3506227);
+# - the GC heap is 384 KiB (was 400 KiB; 16 KiB moved to the Rust heap):
+#   vm-boot zeroes less (-7k), gc-churn collects at a different point
+#   (-10%);
+# - join builds its result on the GC heap in two passes (formatting
+#   non-Str elements twice): arith-strings +0.6%, collections +0.6%.
+vm-boot = 3499112  # [3506217]
+arith-strings = 796797  # [792121]
+blink = 536592  # [536579]
+classes = 6948682  # [6945283]
+collections = 1355703  # [1347716]
+exceptions = 576417  # [576429]
+exit-status = 29859  # [29875]
+gc-churn = 323036604  # [358727607]
+hello = 27989  # [28004]
+subs-closures = 45562463  # [45562768]
+test-module = 865969  # [865972]
+uncaught = 44764  # [44777]
+
+[cycle]
+incremental_test_seconds_max = 10

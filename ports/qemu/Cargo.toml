@@ -1,0 +1,75 @@
+[package]
+name = "microraku-qemu"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+license = "Artistic-2.0 OR MIT OR Apache-2.0"
+description = "microraku tier-1 firmware: the VM on a Cortex-M33 under QEMU mps2-an505, TAP over semihosting"
+publish = false
+default-run = "microraku-qemu"
+
+# A standalone workspace: its target, linker script and runner live in
+# `.cargo/config.toml` here, away from the host workspace at the repo root.
+# `suite/` is the program partition: a data-only ELF holding the bytecode
+# images and expected outputs that `tools/run-qemu` loads next to the
+# firmware (docs/adr/0006-ports-and-runners.md, "Program suites").
+[workspace]
+members = ["suite"]
+# MSRV-aware resolution: lock only versions that support `rust-version`.
+resolver = "3"
+
+[[bin]]
+name = "microraku-qemu"
+test = false
+bench = false
+
+[dependencies]
+port-common = { path = "../common" }
+cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7.5"
+cortex-m-semihosting = "0.6.0"
+embedded-alloc = { version = "0.7.0", default-features = false, features = ["llff"] }
+
+# The VM. Core crates are no_std + alloc and build for this target unchanged.
+bytecode = { path = "../../crates/bytecode" }
+gc = { path = "../../crates/gc" }
+hal = { path = "../../crates/hal" }
+vm-core = { path = "../../crates/vm-core" }
+builtins = { path = "../../crates/builtins" }
+# The prelude is not a dependency: the firmware runs it as precompiled
+# images from the program partition, like any other program.
+
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = "z"
+
+# Matches the root workspace: LTO, size-optimised, abort on panic.
+# Debug info does not reach the target, so it costs no flash.
+[profile.release]
+lto = true
+opt-level = "z"
+panic = "abort"
+codegen-units = 1
+debug = true
+
+# The firmware crate itself (not its dependencies) at "s" rather than "z":
+# the interpreter loop is instantiated here (`src/vm.rs`, `run_slice`), and
+# LLVM sizes its inlining by the *caller's* attributes. At "z" the tiny heap
+# and object accessors the loop calls on every instruction (`Heap::word`,
+# `Heap::set_word`, `Vm::field`, `Vm::kind_of`) stay out of line, i.e. in
+# flash behind long-branch thunks; at "s" they inline into the RAM copy.
+# Measured: +6 KB flash, 84 -> 67 flash calls from the loop, none of them
+# per-instruction accessors (`tools/run-qemu`, `ram-func-allow.txt`).
+[profile.release.package.microraku-qemu]
+opt-level = "s"
+
+# Same as release; kept separate so budgets can diverge later.
+[profile.size]
+inherits = "release"
+
+[profile.size.package.microraku-qemu]
+opt-level = "s"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

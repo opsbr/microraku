@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Tier 0 spec runner: run .raku TAP test files on the microraku host binary
+# and print a short summary.
+#
+#   tools/run-host [--json] [--timeout SECS] [-j N] [--bin PATH] [PATHS...]
+#
+# PATHS are files or directories (walked recursively; default t/spec). The
+# binary is $MICRORAKU_BIN, else target/test-fast/microraku, else
+# target/debug/microraku ($CARGO_TARGET_DIR is searched first when set).
+# Output: one `FAIL spec:<file>` line per failing file with an excerpt, then
+# `# files: X passed, Y failed; tests: A passed, B failed, T todo, S skipped`.
+# Failures listed in flaky-tests.txt print as FLAKY and do not fail.
+# Exit status: 0 pass, 1 failures, 2 usage or setup error.
+#
+# This is a thin wrapper: the logic and its tests live in crates/xtask
+# (`cargo run -p xtask -- spec`). See docs/testing.md.
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+xtask=(cargo run --quiet --manifest-path "$root/Cargo.toml" -p xtask -- spec)
+if command -v cargo >/dev/null 2>&1; then
+    exec "${xtask[@]}" "$@"
+elif command -v nix >/dev/null 2>&1; then
+    exec nix develop "$root" --command "${xtask[@]}" "$@"
+else
+    echo "run-host: cargo not found (enter the flake with \`nix develop\` or install rustup)" >&2
+    exit 2
+fi

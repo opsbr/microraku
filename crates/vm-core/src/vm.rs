@@ -1,0 +1,723 @@
+//! The [`Vm`]: heap, loaded images, globals, builtin classes and natives.
+
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use bytecode::image::{global, is_image_ref};
+use bytecode::{CodeView, Image, ImageView, VerifyError};
+use gc::{Header, Heap, Ref};
+
+use crate::class::{Bt, BT_COUNT, CF_ROLE};
+use crate::native::{ContFn, Ctl, NativeEntry, NativeFn};
+use crate::object::{kind, LF_ARRAY};
+use crate::value::Value;
+
+/// Result of a VM operation that may throw or request a call.
+pub type VmResult<T> = Result<T, Ctl>;
+
+/// Number of image segments that hold exactly one image; images loaded
+/// after them share the last segment ([`LAST_SEG`]) at increasing virtual
+/// bases (ADR 0007, "Segments").
+pub const DIRECT_SEGS: usize = 7;
+/// The shared segment.
+pub const LAST_SEG: usize = 7;
+
+/// VM configuration.
+#[derive(Clone, Copy)]
+pub struct VmConfig {
+    /// Heap size in bytes (the arena; the allocation table comes on top).
+    pub heap_bytes: usize,
+    /// Collect before every allocation (gc-stress mode).
+    pub gc_stress: bool,
+    /// Root-stack capacity.
+    pub root_capacity: usize,
+}
+
+impl Default for VmConfig {
+    fn default() -> Self {
+        VmConfig {
+            heap_bytes: 400 * 1024,
+            gc_stress: cfg!(feature = "gc-stress"),
+            root_capacity: 1024,
+        }
+    }
+}
+
+/// One inline-cache entry (RAM side table of an image).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Cache {
+    pub(crate) class: u32,
+    pub(crate) gen: u32,
+    pub(crate) target: u32,
+}
+
+pub(crate) struct LoadedImage {
+    pub(crate) view: ImageView<'static>,
+    /// Added to image-relative references to make them absolute.
+    pub(crate) rebase: u32,
+    /// Virtual base within the segment.
+    pub(crate) base: usize,
+    /// Globals-table index → VM global slot.
+    pub(crate) link: Vec<u32>,
+    pub(crate) caches: Vec<Cache>,
+}
+
+/// Why an image could not be loaded.
+pub enum LoadError {
+    /// The verifier rejected it.
+    Verify(VerifyError),
+    /// It imports a global nobody exported.
+    Unresolved(String),
+    /// Image limits (segment space, flags) exceeded.
+    Limit(&'static str),
+}
+
+impl LoadError {
+    /// A one-line message.
+    pub fn render(&self) -> String {
+        match self {
+            LoadError::Verify(e) => e.render(),
+            LoadError::Unresolved(n) => {
+                let mut s = String::from("image needs '");
+                s.push_str(n);
+                s.push_str("', which no loaded image or builtin provides");
+                s
+            }
+            LoadError::Limit(m) => String::from(*m),
+        }
+    }
+}
+
+/// Heap statistics for `--stats` and the budgets.
+#[derive(Clone, Copy, Default)]
+pub struct Stats {
+    /// Peak bytes in use.
+    pub peak_bytes: usize,
+    /// Bytes in use now.
+    pub used_bytes: usize,
+    /// Heap capacity.
+    pub capacity: usize,
+    /// Allocations.
+    pub allocs: u64,
+    /// Collections.
+    pub collections: u32,
+    /// Longest collection pause in µs (0 without a pause clock).
+    pub max_pause_us: u32,
+}
+
+/// The virtual machine.
+pub struct Vm {
+    /// The garbage-collected heap.
+    pub heap: Heap,
+    pub(crate) images: Vec<LoadedImage>,
+    pub(crate) globals: Vec<Value>,
+    pub(crate) global_names: BTreeMap<String, u32>,
+    pub(crate) classes: [Value; BT_COUNT],
+    pub(crate) natives: Vec<NativeEntry>,
+    pub(crate) conts: Vec<ContFn>,
+    /// Current frame (EMPTY when idle).
+    pub(crate) frame: Value,
+    /// Values held for a pending call request and other transient roots.
+    pub(crate) req_roots: Vec<Value>,
+    pub(crate) generation: u32,
+    /// The preallocated out-of-memory exception.
+    pub(crate) oom_exc: Value,
+    /// The last uncaught exception (rooted until the next run).
+    pub(crate) last_error: Value,
+    /// Result of the last completed run.
+    pub(crate) last_result: Value,
+    /// `(callable, pc)` of the frames an exception passed through.
+    pub(crate) trace: Vec<(Value, u32)>,
+    pub(crate) stderr: Vec<u8>,
+    /// Natives' and continuations' well-known values: Order enums etc.
+    pub(crate) wk: WellKnown,
+    /// Microsecond clock for GC pause measurement.
+    pub pause_clock: Option<fn() -> u64>,
+    /// Random-number state (xorshift64*), seeded by the port or `srand`.
+    pub rng: u64,
+    /// Set by `exit`: the exit code requested by the program.
+    pub exit_code: Option<i32>,
+    /// `END` phasers registered so far (run last-registered first by the
+    /// port at program end, see [`Vm::take_end_phaser`]).
+    pub(crate) end_phasers: Vec<Value>,
+    /// Set by [`Vm::write_err`]: the run loop yields after the current
+    /// native call returns, so the port can forward standard output and standard
+    /// error in program order.
+    pub(crate) yield_req: bool,
+    /// Set when a string failed to numify, so the interpreter can turn the
+    /// error of a numeric operator into a Failure (`interp::soften`).
+    pub(crate) soft_fail: bool,
+}
+
+/// The heap given to [`Vm::try_new`] is too small to create the builtin
+/// classes.
+pub struct BootError {
+    /// The heap capacity that was too small.
+    pub heap_bytes: usize,
+}
+
+impl BootError {
+    /// A one-line message.
+    pub fn message(&self) -> String {
+        let mut s = String::from("heap too small to bootstrap the VM (");
+        crate::numfmt::push_u64(&mut s, self.heap_bytes as u64);
+        s.push_str(" bytes)");
+        s
+    }
+}
+
+/// Values the VM creates at start-up.
+#[derive(Clone, Copy)]
+pub(crate) struct WellKnown {
+    pub(crate) less: Value,
+    pub(crate) same: Value,
+    pub(crate) more: Value,
+    pub(crate) whatever: Value,
+    pub(crate) empty_str: Value,
+}
+
+impl Vm {
+    /// Creates a VM with its builtin classes. Natives are registered
+    /// afterwards (`builtins::install`).
+    ///
+    /// # Panics
+    ///
+    /// If the heap is too small to bootstrap; see [`try_new`](Self::try_new).
+    pub fn new(config: VmConfig) -> Vm {
+        match Vm::try_new(config) {
+            Ok(vm) => vm,
+            Err(e) => panic!("microraku: {}", e.message()),
+        }
+    }
+
+    /// Like [`new`](Self::new), but a heap too small to bootstrap the VM is
+    /// an error instead of a panic.
+    pub fn try_new(config: VmConfig) -> Result<Vm, BootError> {
+        Vm::try_with_heap(Heap::new(config.heap_bytes), config)
+    }
+
+    /// Creates a VM over an existing heap (boards place it in a dedicated
+    /// RAM region with [`Heap::from_static`]); `config.heap_bytes` is
+    /// ignored.
+    ///
+    /// # Panics
+    ///
+    /// If the heap is too small to bootstrap; see
+    /// [`try_with_heap`](Self::try_with_heap).
+    pub fn with_heap(heap: Heap, config: VmConfig) -> Vm {
+        match Vm::try_with_heap(heap, config) {
+            Ok(vm) => vm,
+            Err(e) => panic!("microraku: {}", e.message()),
+        }
+    }
+
+    /// Like [`with_heap`](Self::with_heap), but a heap too small to bootstrap
+    /// the VM is an error (a board port can report a mis-sized region).
+    pub fn try_with_heap(mut heap: Heap, config: VmConfig) -> Result<Vm, BootError> {
+        heap.set_root_capacity(config.root_capacity);
+        heap.set_stress(config.gc_stress);
+        let mut vm = Vm {
+            heap,
+            images: Vec::new(),
+            globals: Vec::new(),
+            global_names: BTreeMap::new(),
+            classes: [Value::EMPTY; BT_COUNT],
+            natives: Vec::new(),
+            conts: Vec::new(),
+            frame: Value::EMPTY,
+            req_roots: Vec::new(),
+            generation: 1,
+            oom_exc: Value::EMPTY,
+            last_error: Value::EMPTY,
+            last_result: Value::EMPTY,
+            trace: Vec::new(),
+            stderr: Vec::new(),
+            wk: WellKnown {
+                less: Value::EMPTY,
+                same: Value::EMPTY,
+                more: Value::EMPTY,
+                whatever: Value::EMPTY,
+                empty_str: Value::EMPTY,
+            },
+            pause_clock: None,
+            exit_code: None,
+            end_phasers: Vec::new(),
+            yield_req: false,
+            soft_fail: false,
+            rng: 0x9E37_79B9_7F4A_7C15,
+        };
+        // Start-up allocations never fail on a sane heap size; stress mode
+        // is off while bootstrapping so that nothing half-built is swept.
+        let stress = vm.heap.stress();
+        vm.heap.set_stress(false);
+        if vm.bootstrap().is_err() {
+            return Err(BootError {
+                heap_bytes: vm.heap.capacity(),
+            });
+        }
+        vm.heap.set_stress(stress);
+        crate::corelib::install(&mut vm);
+        Ok(vm)
+    }
+
+    fn bootstrap(&mut self) -> VmResult<()> {
+        let mark0 = self.heap.save();
+        for &bt in Bt::ALL {
+            let name = self.new_str(bt.name())?;
+            let flags = if bt.is_role() { CF_ROLE } else { 0 };
+            let c = self.new_class(name, bt as i32, flags)?;
+            self.classes[bt as usize] = c;
+            for &p in bt.parents() {
+                let parents = self.field(c, crate::class::cw::PARENTS);
+                let pv = self.classes[p as usize];
+                self.list_push(parents, pv)?;
+            }
+            for &r in bt.roles() {
+                let roles = self.field(c, crate::class::cw::ROLES);
+                let rv = self.classes[r as usize];
+                self.list_push(roles, rv)?;
+            }
+        }
+        for &bt in Bt::ALL {
+            let c = self.classes[bt as usize];
+            if bt.is_role() {
+                // Roles get a trivial MRO so isa checks work on them.
+                let l = self.new_list_from(LF_ARRAY, &[c])?;
+                self.set_field(c, crate::class::cw::MRO, l);
+                let tobj = self.type_object(bt);
+                self.define_global(bt.name(), tobj);
+                continue;
+            }
+            // Attribute layout of builtin exceptions.
+            let attr = if bt == Bt::X_AdHoc {
+                Some("$payload")
+            } else if bt.has_message_attr() {
+                Some("$message")
+            } else {
+                None
+            };
+            if let Some(a) = attr {
+                let name = self.new_str(a)?;
+                self.heap.push(name.0);
+                let d = self.new_list_from(
+                    0,
+                    &[name, Value::TRUE, Value::EMPTY, self.type_object(Bt::Any)],
+                )?;
+                let attrs = self.field(c, crate::class::cw::ATTRS);
+                self.list_push(attrs, d)?;
+                self.heap.restore(mark0);
+            }
+            self.compose(c)?;
+            let tname: String = self.str_of(self.field(c, 0)).into();
+            let tobj = self.type_object(bt);
+            self.define_global(&tname, tobj);
+        }
+        // Order enum values, Whatever, OOM exception.
+        let order = self.classes[Bt::Order as usize];
+        let mut enums = [Value::EMPTY; 3];
+        for (i, (n, v)) in [("Less", -1), ("Same", 0), ("More", 1)].iter().enumerate() {
+            let name = self.new_str(n)?;
+            self.heap.push(name.0);
+            let e = Value::from_ref(self.alloc_obj(kind::ENUM, 0, 3)?);
+            self.heap.restore(mark0);
+            self.set_field(e, 0, order);
+            self.set_field(e, 1, name);
+            self.set_field(e, 2, Value::int(*v));
+            enums[i] = e;
+            self.define_global(n, e);
+        }
+        self.wk.less = enums[0];
+        self.wk.same = enums[1];
+        self.wk.more = enums[2];
+        let w = self.new_instance(self.classes[Bt::Whatever as usize])?;
+        self.wk.whatever = w;
+        self.wk.empty_str = self.new_str("")?;
+        self.oom_exc = self.new_exception(Bt::X_OutOfMemory, "Out of memory")?;
+        // Reserve room for the emergency path (an exception message).
+        let _ = self.heap.reserve_emergency(256);
+        Ok(())
+    }
+
+    // ---- allocation and collection ----------------------------------------
+
+    /// Allocates through the GC: collects in stress mode, collects and
+    /// retries on failure, and throws the preallocated out-of-memory
+    /// exception if that fails too. Values held across the call must be
+    /// rooted (registers, globals, the root stack).
+    pub fn alloc(&mut self, header: Header, payload_bytes: usize) -> VmResult<Ref> {
+        if self.heap.stress() {
+            self.collect_garbage();
+        }
+        match self.heap.alloc(header, payload_bytes) {
+            Ok(r) => Ok(r),
+            Err(_) => {
+                self.collect_garbage();
+                match self.heap.alloc(header, payload_bytes) {
+                    Ok(r) => Ok(r),
+                    Err(_) => Err(self.oom()),
+                }
+            }
+        }
+    }
+
+    /// The out-of-memory exception, as a throw.
+    pub fn oom(&mut self) -> Ctl {
+        Ctl::Throw(self.oom_exc)
+    }
+
+    /// Runs a full collection with the VM's roots.
+    pub fn collect_garbage(&mut self) {
+        let t0 = self.pause_clock.map(|c| c());
+        let mut c = self.heap.begin_collection();
+        c.mark(self.frame.0);
+        c.mark(self.oom_exc.0);
+        c.mark(self.last_error.0);
+        c.mark(self.last_result.0);
+        for v in &self.classes {
+            c.mark(v.0);
+        }
+        for v in &self.globals {
+            c.mark(v.0);
+        }
+        for v in &self.req_roots {
+            c.mark(v.0);
+        }
+        for v in &self.end_phasers {
+            c.mark(v.0);
+        }
+        for (v, _) in &self.trace {
+            c.mark(v.0);
+        }
+        let wk = self.wk;
+        for v in [wk.less, wk.same, wk.more, wk.whatever, wk.empty_str] {
+            c.mark(v.0);
+        }
+        for img in &self.images {
+            for e in &img.caches {
+                c.mark(e.class);
+                c.mark(e.target);
+            }
+        }
+        c.finish();
+        if let (Some(t0), Some(clock)) = (t0, self.pause_clock) {
+            let dt = clock().saturating_sub(t0);
+            self.heap.record_pause(dt.min(u32::MAX as u64) as u32);
+        }
+    }
+
+    /// Heap statistics.
+    pub fn stats(&self) -> Stats {
+        let s = self.heap.stats();
+        Stats {
+            peak_bytes: s.peak,
+            used_bytes: s.used,
+            capacity: s.capacity,
+            allocs: s.allocs,
+            collections: s.collections,
+            max_pause_us: s.max_pause_us,
+        }
+    }
+
+    /// Takes the bytes written to standard error (`note`, warnings, test
+    /// diagnostics) since the last call. Ports forward them to their error
+    /// stream (on boards: the console).
+    pub fn take_stderr(&mut self) -> Vec<u8> {
+        core::mem::take(&mut self.stderr)
+    }
+
+    /// Appends to the standard-error buffer. The run loop then yields as
+    /// soon as the current call returns, so a port that drains standard
+    /// output before [`take_stderr`](Self::take_stderr) keeps both streams
+    /// in program order.
+    pub fn write_err(&mut self, b: &[u8]) {
+        self.stderr.extend_from_slice(b);
+        self.yield_req = true;
+    }
+
+    /// Registers an `END` phaser (a callable).
+    pub fn add_end_phaser(&mut self, code: Value) {
+        self.end_phasers.push(code);
+    }
+
+    /// The next `END` phaser to run at program end (the last registered
+    /// first), removing it. A port calls each with [`Vm::start_call`] and
+    /// runs it to completion, also after an uncaught exception or `exit`.
+    pub fn take_end_phaser(&mut self) -> Option<Value> {
+        self.end_phasers.pop()
+    }
+
+    // ---- natives ------------------------------------------------------------
+
+    /// Registers a native and returns its callable value (rooted by the
+    /// caller storing it in a global or method table).
+    pub fn new_native(&mut self, name: &'static str, f: NativeFn) -> VmResult<Value> {
+        let id = self.natives.len();
+        self.natives.push(NativeEntry { name, f });
+        let r = Value::from_ref(self.alloc_obj(kind::NATIVE, 0, 1)?);
+        self.set_field(r, 0, Value::int(id as i32));
+        Ok(r)
+    }
+
+    /// Registers a native sub as the global `&name`.
+    pub fn register_sub(&mut self, name: &'static str, f: NativeFn) {
+        if let Ok(v) = self.new_native(name, f) {
+            let mut g = String::from("&");
+            g.push_str(name);
+            self.define_global(&g, v);
+        }
+    }
+
+    /// Registers a native method `name` on builtin class `bt`.
+    pub fn register_method(&mut self, bt: Bt, name: &'static str, f: NativeFn) {
+        let Ok(v) = self.new_native(name, f) else {
+            return;
+        };
+        let mark = self.heap.save();
+        self.heap.push(v.0);
+        if let Ok(n) = self.new_str(name) {
+            self.heap.push(n.0);
+            let c = self.classes[bt as usize];
+            let _ = self.add_method(c, n, v);
+        }
+        self.heap.restore(mark);
+    }
+
+    /// Registers a continuation function; returns its id for
+    /// [`CallReq`] continuations.
+    pub fn register_cont(&mut self, f: ContFn) -> u16 {
+        self.conts.push(f);
+        (self.conts.len() - 1) as u16
+    }
+
+    /// The name of a native callable.
+    pub fn native_name(&self, v: Value) -> &'static str {
+        let id = self.field(v, 0).as_int() as usize;
+        self.natives.get(id).map(|n| n.name).unwrap_or("?")
+    }
+
+    // ---- globals ------------------------------------------------------------
+
+    /// Defines (or redefines) an exported global.
+    pub fn define_global(&mut self, name: &str, v: Value) -> u32 {
+        let slot = self.globals.len() as u32;
+        self.globals.push(v);
+        self.global_names.insert(String::from(name), slot);
+        slot
+    }
+
+    /// The value of an exported global, if defined.
+    pub fn global(&self, name: &str) -> Option<Value> {
+        self.global_names
+            .get(name)
+            .map(|&s| self.globals[s as usize])
+    }
+
+    /// Names of every exported global (for the compiler's environment).
+    pub fn global_names(&self) -> impl Iterator<Item = &str> {
+        self.global_names.keys().map(|k| k.as_str())
+    }
+
+    // ---- images -------------------------------------------------------------
+
+    /// Verifies and links an image; returns its index. Images live for the
+    /// rest of the VM's life (`'static`: flash, or leaked RAM buffers).
+    pub fn load_image(&mut self, bytes: &'static [u8]) -> Result<usize, LoadError> {
+        let view = Image::from_bytes(bytes).map_err(LoadError::Verify)?;
+        let num32 = view.flags() & bytecode::image::FLAG_NUM32 != 0;
+        if num32 != cfg!(feature = "num32") {
+            return Err(LoadError::Limit(
+                "image was compiled for a different Num width (num32 build mismatch)",
+            ));
+        }
+        let idx = self.images.len();
+        let (seg, base) = if idx < DIRECT_SEGS {
+            (idx, 0)
+        } else {
+            let last = &self.images[idx - 1];
+            let base = if idx == DIRECT_SEGS {
+                0
+            } else {
+                (last.base + last.view.bytes().len() + 15) & !15
+            };
+            (LAST_SEG, base)
+        };
+        if base + bytes.len() >= bytecode::image::MAX_IMAGE_BYTES {
+            return Err(LoadError::Limit("image segment space exhausted"));
+        }
+        // Link globals: definitions first, then imports.
+        let n = view.global_count();
+        let globals_before = self.globals.len();
+        let mut link = alloc::vec![0u32; n];
+        let mut exports = Vec::new();
+        for (i, slot) in link.iter_mut().enumerate() {
+            let g = view.global(i);
+            if g.flags & global::DEFINE != 0 {
+                *slot = self.globals.len() as u32;
+                self.globals.push(Value::NIL);
+                if g.flags & global::EXPORT != 0 {
+                    exports.push((g.name, *slot));
+                }
+            }
+        }
+        for (i, slot) in link.iter_mut().enumerate() {
+            let g = view.global(i);
+            if g.flags & global::DEFINE == 0 {
+                match self.global_names.get(g.name) {
+                    Some(&s) => *slot = s,
+                    None => {
+                        // Roll back the slots this image defined.
+                        self.globals.truncate(globals_before);
+                        return Err(LoadError::Unresolved(String::from(g.name)));
+                    }
+                }
+            }
+        }
+        for (name, slot) in exports {
+            self.global_names.insert(String::from(name), slot);
+        }
+        let rebase = ((seg as u32) << 29).wrapping_add((base as u32) << 3);
+        self.images.push(LoadedImage {
+            view,
+            rebase,
+            base,
+            link,
+            caches: alloc::vec![Cache::default(); view.ncache()],
+        });
+        Ok(idx)
+    }
+
+    /// The verified view of a loaded image.
+    pub fn image_view(&self, idx: usize) -> ImageView<'static> {
+        self.images[idx].view
+    }
+
+    /// Number of loaded images.
+    pub fn image_count(&self) -> usize {
+        self.images.len()
+    }
+
+    /// Resolves an image reference to `(image index, local offset)`.
+    #[inline]
+    pub(crate) fn image_of(&self, v: Value) -> Option<(usize, usize)> {
+        let seg = v.image_seg();
+        let off = v.image_off();
+        if seg < DIRECT_SEGS {
+            if seg < self.images.len() {
+                return Some((seg, off));
+            }
+            return None;
+        }
+        self.image_of_slow(off)
+    }
+
+    #[inline(never)]
+    fn image_of_slow(&self, off: usize) -> Option<(usize, usize)> {
+        let shared = self.images.get(DIRECT_SEGS..)?;
+        // Last image whose base is <= off.
+        let i = shared.partition_point(|im| im.base <= off);
+        if i == 0 {
+            return None;
+        }
+        let idx = DIRECT_SEGS + i - 1;
+        Some((idx, off - self.images[idx].base))
+    }
+
+    /// Kind byte of the image object `v` refers to (0 if not an image ref).
+    pub fn image_kind(&self, v: Value) -> u8 {
+        match self.image_of(v) {
+            Some((i, off)) if off < self.images[i].view.bytes().len() => {
+                self.images[i].view.kind_at(off)
+            }
+            _ => 0,
+        }
+    }
+
+    /// Makes an image-relative constant absolute for image `img`.
+    #[inline(always)]
+    pub(crate) fn rebase(&self, img: usize, k: u32) -> Value {
+        if is_image_ref(k) {
+            Value(k.wrapping_add(self.images[img].rebase))
+        } else {
+            Value(k)
+        }
+    }
+
+    /// An absolute reference to an object at local `off` in image `img`.
+    pub(crate) fn image_value(&self, img: usize, off: usize) -> Value {
+        self.rebase(img, bytecode::image::image_ref(off as u32))
+    }
+
+    /// The code object behind a callable (an image code reference or a
+    /// closure): `(image index, code view)`.
+    #[inline]
+    pub fn code_view(&self, callable: Value) -> Option<(usize, CodeView<'static>)> {
+        let code = if callable.is_heap() {
+            if self.kind_of(callable) != kind::CLOSURE {
+                return None;
+            }
+            self.field(callable, 0)
+        } else {
+            callable
+        };
+        if !code.is_image() {
+            return None;
+        }
+        let (img, off) = self.image_of(code)?;
+        let view = self.images[img].view;
+        if view.kind_at(off) != bytecode::image::kind::CODE {
+            return None;
+        }
+        Some((img, view.code_at(off)))
+    }
+
+    /// The main code of image `idx` as a callable value.
+    pub fn image_main(&self, idx: usize) -> Option<Value> {
+        let off = self.images[idx].view.main()?;
+        Some(self.image_value(idx, off))
+    }
+
+    /// Converts an image constant word to a value (absolute).
+    pub fn image_const(&self, idx: usize, k: usize) -> Value {
+        self.rebase(idx, self.images[idx].view.constant(k))
+    }
+
+    /// The source line and routine name for a `(callable, pc)` trace entry.
+    pub fn trace_info(
+        &self,
+        callable: Value,
+        pc: u32,
+    ) -> Option<(u32, Option<&'static str>, Option<&'static str>)> {
+        let (img, code) = self.code_view(callable)?;
+        let line = code.line_of(pc as usize);
+        Some((line, code.name(), self.images[img].view.source_name()))
+    }
+
+    /// The trace of the last uncaught exception, innermost first.
+    pub fn last_trace(&self) -> &[(Value, u32)] {
+        &self.trace
+    }
+}
+
+impl Vm {
+    /// The Whatever instance (`*`).
+    pub fn whatever(&self) -> Value {
+        self.wk.whatever
+    }
+
+    /// The empty string value.
+    pub fn empty_str(&self) -> Value {
+        self.wk.empty_str
+    }
+
+    /// Next pseudo-random number in `[0, 1)`.
+    pub fn rand_f64(&mut self) -> f64 {
+        let mut x = self.rng;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.rng = x;
+        let r = x.wrapping_mul(0x2545_F491_4F6C_DD1D);
+        (r >> 11) as f64 / (1u64 << 53) as f64
+    }
+}

@@ -1,0 +1,16 @@
+# Tier-1 firmware: Cortex-M33 on QEMU's mps2-an505 (Arm AN505, SSE-200).
+#
+# `cargo run --release` boots the firmware alone under QEMU and prints the
+# smoke tests' TAP over semihosting; with no program suite loaded, the suite
+# test is skipped. `tools/run-qemu` is the full equivalent: it builds the
+# suite (programs compiled on the host) and loads it into the program
+# partition, adds the size report and the TAP check. `just test-qemu` calls
+# that, never this runner directly.
+
+[build]
+target = "thumbv8m.main-none-eabihf"
+
+[target.thumbv8m.main-none-eabihf]
+# Linker scripts are passed from build.rs (`cargo:rustc-link-arg`), not as
+# rustflags here, so they survive a RUSTFLAGS set in the environment.
+runner = "qemu-system-arm -M mps2-an505 -nographic -monitor none -serial none -semihosting-config enable=on,target=native -icount shift=7 -kernel"

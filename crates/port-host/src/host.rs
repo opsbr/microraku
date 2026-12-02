@@ -1,0 +1,529 @@
+//! The host port: a VM with the fake HAL, the prelude, the compiler as
+//! front end, and the evaluator for compile-time code.
+
+use std::io::{BufWriter, Write};
+use std::sync::OnceLock;
+use std::time::Instant;
+
+use bytecode::Image;
+use compiler::{CompileError, CompileOptions, ConstVal, Env, Evaluator, UnitKind};
+use hal_fake::{ConsoleMode, FakeConfig, FakeHal};
+use vm_core::{Status, Value, Vm, VmConfig};
+
+/// Command-line options.
+pub struct Opts {
+    pub heap: usize,
+    /// Allowed Rust-heap growth while the program runs (see `rheap`).
+    pub rust_heap_limit: Option<usize>,
+    pub stats: bool,
+    pub disasm: bool,
+    pub no_prelude: bool,
+    pub gc_stress: bool,
+    pub events: Option<String>,
+    pub program_args: Vec<String>,
+}
+
+impl Default for Opts {
+    fn default() -> Self {
+        Opts {
+            heap: 400 * 1024,
+            rust_heap_limit: None,
+            stats: false,
+            disasm: false,
+            no_prelude: false,
+            gc_stress: false,
+            events: None,
+            program_args: Vec::new(),
+        }
+    }
+}
+
+fn clock_us() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_micros() as u64
+}
+
+/// Instructions per run slice (output is flushed between slices).
+const SLICE: u32 = 200_000;
+
+pub struct Host {
+    pub vm: Vm,
+    pub hal: FakeHal,
+    pub env: Env,
+    pub opts: Opts,
+    out: BufWriter<std::io::Stdout>,
+    /// Bytes written to the console so far (for the REPL).
+    pub written: usize,
+}
+
+/// The result of running code to completion.
+pub enum Outcome {
+    Done(Value),
+    Died,
+}
+
+impl Host {
+    pub fn new(opts: Opts) -> Result<Host, String> {
+        let mut vm = Vm::try_new(VmConfig {
+            heap_bytes: opts.heap,
+            gc_stress: opts.gc_stress,
+            root_capacity: 4096,
+        })
+        .map_err(|e| format!("microraku: {}", e.message()))?;
+        vm.pause_clock = Some(clock_us);
+        builtins::install(&mut vm);
+        // When measuring the Rust heap (`--stats`, `--rust-heap-limit`) the
+        // console goes straight to stdout, as on a board (a capture buffer
+        // would count as VM memory).
+        let measuring = opts.stats || opts.rust_heap_limit.is_some();
+        let mut hal = FakeHal::with_config(FakeConfig {
+            console: if measuring {
+                ConsoleMode::Stdout
+            } else {
+                ConsoleMode::Capture
+            },
+            trace: false,
+            ..FakeConfig::default()
+        });
+        if let Some(ev) = &opts.events {
+            hal.load_script_file(ev)
+                .map_err(|e| format!("microraku: bad event script {ev}: {e}"))?;
+        }
+        let mut env = Env::new();
+        for n in vm.global_names() {
+            env.add(n);
+        }
+        let mut host = Host {
+            vm,
+            hal,
+            env,
+            opts,
+            out: BufWriter::new(std::io::stdout()),
+            written: 0,
+        };
+        if !host.opts.no_prelude {
+            host.load_prelude()?;
+        }
+        Ok(host)
+    }
+
+    /// Prelude sources: from `MICRORAKU_PRELUDE_DIR` when set, else the
+    /// embedded copies.
+    fn prelude_sources() -> Result<Vec<(String, String)>, String> {
+        let mut v = Vec::new();
+        let dir = std::env::var("MICRORAKU_PRELUDE_DIR").ok();
+        for s in prelude::SOURCES {
+            let text = match &dir {
+                Some(d) => {
+                    let p = std::path::Path::new(d).join(s.name);
+                    std::fs::read_to_string(&p).map_err(|e| {
+                        format!("microraku: cannot read prelude {}: {e}", p.display())
+                    })?
+                }
+                None => String::from(s.text),
+            };
+            v.push((format!("prelude/{}", s.name), text));
+        }
+        Ok(v)
+    }
+
+    /// Compiles the prelude (library units, in order).
+    pub fn compile_prelude(&mut self) -> Result<Vec<Vec<u8>>, String> {
+        let mut images = Vec::new();
+        for (name, text) in Self::prelude_sources()? {
+            let opts = CompileOptions {
+                source_name: name.clone(),
+                kind: UnitKind::Library,
+            };
+            let img = compiler::compile_str(&text, &self.env, &opts, None)
+                .map_err(|e| sorry(&name, &e))?;
+            // Later prelude files see the exports of earlier ones.
+            self.env.add_exports(&img);
+            images.push(img);
+        }
+        Ok(images)
+    }
+
+    fn load_prelude(&mut self) -> Result<(), String> {
+        let saved = self.env.clone();
+        let images = self.compile_prelude()?;
+        self.env = saved;
+        for img in images {
+            self.load_and_run(img, "prelude")
+                .map_err(|_| String::from("microraku: the prelude failed to initialise"))?;
+        }
+        Ok(())
+    }
+
+    /// Loads an image (leaked: images live as long as the VM) and runs its
+    /// main code.
+    fn load_and_run(&mut self, img: Vec<u8>, what: &str) -> Result<Value, ()> {
+        let bytes: &'static [u8] = Box::leak(img.into_boxed_slice());
+        let idx = match self.vm.load_image(bytes) {
+            Ok(i) => i,
+            Err(e) => {
+                eprintln!("microraku: cannot load {what}: {}", e.render());
+                return Err(());
+            }
+        };
+        self.env.add_exports(bytes);
+        if let Err(m) = self.vm.start_main(idx) {
+            eprintln!("microraku: {m}");
+            return Err(());
+        }
+        if what != "prelude" {
+            // The program starts: measure the Rust heap from here.
+            crate::rheap::mark_baseline();
+            if let Some(l) = self.opts.rust_heap_limit {
+                crate::rheap::set_limit(l);
+            }
+        }
+        match self.run_to_end() {
+            Outcome::Done(v) => Ok(v),
+            Outcome::Died => Err(()),
+        }
+    }
+
+    /// Runs until the started code finishes; reports uncaught exceptions.
+    pub fn run_to_end(&mut self) -> Outcome {
+        loop {
+            let st = self.vm.run(&mut self.hal, SLICE);
+            self.drain();
+            match st {
+                Status::Yielded => continue,
+                Status::Done(v) => return Outcome::Done(v),
+                Status::NeedsEvent => continue,
+                Status::Error(e) => {
+                    if self.vm.exit_code.is_some() {
+                        return Outcome::Died;
+                    }
+                    self.report_exception(e);
+                    return Outcome::Died;
+                }
+            }
+        }
+    }
+
+    /// Writes captured console output and the VM's stderr buffer.
+    pub fn drain(&mut self) {
+        let out = self.hal.take_console_output();
+        if !out.is_empty() {
+            self.written += out.len();
+            let _ = self.out.write_all(&out);
+        }
+        let err = self.vm.take_stderr();
+        if !err.is_empty() {
+            let _ = self.out.flush();
+            let _ = std::io::stdout().flush();
+            let _ = std::io::stderr().write_all(&err);
+        }
+    }
+
+    pub fn flush(&mut self) {
+        self.drain();
+        let _ = self.out.flush();
+    }
+
+    /// The message of an exception, calling a user `message` method if the
+    /// class defines one.
+    pub fn exception_message(&mut self, e: Value) -> String {
+        let cls = self.vm.class_of(e);
+        if let Some(m) = self.vm.find_method(cls, b"message") {
+            if self.vm.kind_of(m) != vm_core::object::kind::NATIVE {
+                let root = self.vm.heap.save();
+                self.vm.heap.push(e.0);
+                let ok = self.vm.start_call(m, &[e]).is_ok();
+                let r = if ok {
+                    loop {
+                        match self.vm.run(&mut self.hal, SLICE) {
+                            Status::Yielded | Status::NeedsEvent => continue,
+                            Status::Done(v) => break Some(self.vm.plain_str(v)),
+                            Status::Error(_) => break None,
+                        }
+                    }
+                } else {
+                    None
+                };
+                self.vm.heap.restore(root);
+                if let Some(s) = r {
+                    return s;
+                }
+            }
+        }
+        self.vm.builtin_message(e)
+    }
+
+    fn report_exception(&mut self, e: Value) {
+        let trace: Vec<(Value, u32)> = self.vm.last_trace().to_vec();
+        let mut msg = self.exception_message(e);
+        self.flush();
+        if !msg.ends_with('\n') {
+            msg.push('\n');
+        }
+        let mut last = String::new();
+        let mut repeats = 0;
+        for (callable, pc) in trace {
+            if let Some((line, name, src)) = self.vm.trace_info(callable, pc) {
+                let file = src.unwrap_or("<unknown>");
+                if file.starts_with("prelude/") {
+                    continue;
+                }
+                let l = match name {
+                    Some(n) => format!("  in sub {n} at {file} line {line}\n"),
+                    None => format!("  in block <unit> at {file} line {line}\n"),
+                };
+                if l == last {
+                    repeats += 1;
+                    continue;
+                }
+                if repeats > 0 {
+                    msg.push_str(&format!("  ... (repeated {repeats} more times)\n"));
+                    repeats = 0;
+                }
+                msg.push_str(&l);
+                last = l;
+            }
+        }
+        if repeats > 0 {
+            msg.push_str(&format!("  ... (repeated {repeats} more times)\n"));
+        }
+        let _ = std::io::stderr().write_all(msg.as_bytes());
+        self.vm.reset();
+    }
+
+    /// Compiles a program (with the evaluator for BEGIN/constant).
+    pub fn compile(&mut self, name: &str, src: &str, kind: UnitKind) -> Result<Vec<u8>, String> {
+        let opts = CompileOptions {
+            source_name: String::from(name),
+            kind,
+        };
+        let env = self.env.clone();
+        let mut ev = HostEval { host: self };
+        compiler::compile_str(src, &env, &opts, Some(&mut ev)).map_err(|e| sorry(name, &e))
+    }
+
+    pub fn run_source(&mut self, name: &str, src: &str) -> u8 {
+        let img = match self.compile(name, src, UnitKind::Program) {
+            Ok(i) => i,
+            Err(m) => {
+                self.flush();
+                eprintln!("{m}");
+                return 1;
+            }
+        };
+        if self.opts.disasm {
+            if let Ok(view) = Image::from_bytes(&img) {
+                eprint!("{}", bytecode::disasm::disassemble(&view));
+            }
+        }
+        let code = self.run_image(img, name);
+        self.finish(code)
+    }
+
+    /// Program end: runs the `END` phasers (last registered first), also
+    /// after `exit` or an uncaught exception, and returns the exit code: an
+    /// explicit `exit` of the program wins, else one from an `END` phaser
+    /// (Test reports failures that way), else `code`.
+    pub fn finish(&mut self, code: u8) -> u8 {
+        let prior = self.vm.exit_code.take();
+        while let Some(b) = self.vm.take_end_phaser() {
+            self.vm.reset();
+            if self.vm.start_call(b, &[]).is_ok() {
+                let _ = self.run_to_end();
+            }
+        }
+        self.flush();
+        let from_end = self.vm.exit_code;
+        self.vm.exit_code = prior.or(from_end);
+        match self.vm.exit_code {
+            Some(c) => c.clamp(0, 255) as u8,
+            None => code,
+        }
+    }
+
+    fn run_image(&mut self, img: Vec<u8>, what: &str) -> u8 {
+        let r = self.load_and_run(img, what);
+        self.flush();
+        if let Some(c) = self.vm.exit_code {
+            return c.clamp(0, 255) as u8;
+        }
+        match r {
+            Ok(_) => 0,
+            Err(()) => 1,
+        }
+    }
+
+    pub fn compile_to_file(&mut self, file: &str, out: &str) -> u8 {
+        let src = match std::fs::read_to_string(file) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("microraku: cannot read {file}: {e}");
+                return 2;
+            }
+        };
+        match self.compile(file, &src, UnitKind::Program) {
+            Ok(img) => write_file(out, &img),
+            Err(m) => {
+                eprintln!("{m}");
+                1
+            }
+        }
+    }
+
+    pub fn compile_prelude_to_file(&mut self, out: &str) -> u8 {
+        // Compile against the bare VM environment (natives and types only).
+        let mut env = Env::new();
+        for n in self.vm.global_names() {
+            if !n.starts_with("&__") || builtin_native(n) {
+                env.add(n);
+            }
+        }
+        let saved = std::mem::replace(&mut self.env, env);
+        let r = self.compile_prelude();
+        self.env = saved;
+        match r {
+            Ok(images) => write_file(out, &images.concat()),
+            Err(m) => {
+                eprintln!("{m}");
+                1
+            }
+        }
+    }
+
+    /// Runs precompiled images (each file may hold several, concatenated).
+    pub fn run_image_files(&mut self, files: &[String]) -> u8 {
+        for f in files {
+            let bytes = match std::fs::read(f) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("microraku: cannot read {f}: {e}");
+                    return 2;
+                }
+            };
+            for img in split_bundle(&bytes) {
+                let code = self.run_image(img, f);
+                if code != 0 {
+                    return self.finish(code);
+                }
+            }
+        }
+        self.finish(0)
+    }
+
+    pub fn print_stats(&self) {
+        let s = self.vm.stats();
+        eprintln!(
+            "{{\"peak_bytes\": {}, \"used_bytes\": {}, \"capacity\": {}, \"allocs\": {}, \"collections\": {}, \"max_pause_us\": {}, \"rust_heap_peak_bytes\": {}}}",
+            s.peak_bytes,
+            s.used_bytes,
+            s.capacity,
+            s.allocs,
+            s.collections,
+            s.max_pause_us,
+            crate::rheap::peak_above_baseline()
+        );
+    }
+}
+
+/// Natives the prelude may import even though they start with `&__`.
+fn builtin_native(_n: &str) -> bool {
+    true
+}
+
+fn write_file(path: &str, bytes: &[u8]) -> u8 {
+    match std::fs::write(path, bytes) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("microraku: cannot write {path}: {e}");
+            2
+        }
+    }
+}
+
+/// Splits concatenated images by their header length field.
+pub fn split_bundle(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut off = 0;
+    while off + bytecode::image::HEADER_BYTES <= bytes.len() {
+        let len = bytecode::image::word_at(bytes, off + bytecode::image::hdr::LENGTH * 4) as usize;
+        if len < bytecode::image::HEADER_BYTES || off + len > bytes.len() {
+            // Let the verifier report the problem.
+            out.push(bytes[off..].to_vec());
+            return out;
+        }
+        out.push(bytes[off..off + len].to_vec());
+        off += len;
+    }
+    if off < bytes.len() {
+        out.push(bytes[off..].to_vec());
+    }
+    out
+}
+
+/// Rakudo-style compile error report.
+pub fn sorry(name: &str, e: &CompileError) -> String {
+    format!(
+        "===SORRY!=== Error while compiling {name}\n{}\nat {name}:{}",
+        e.message, e.line
+    )
+}
+
+/// The VM as the compiler's evaluator.
+struct HostEval<'h> {
+    host: &'h mut Host,
+}
+
+impl Evaluator for HostEval<'_> {
+    fn eval(&mut self, image: Vec<u8>) -> Result<ConstVal, String> {
+        let h = &mut *self.host;
+        let bytes: &'static [u8] = Box::leak(image.into_boxed_slice());
+        let idx = h.vm.load_image(bytes).map_err(|e| e.render())?;
+        h.vm.start_main(idx)?;
+        loop {
+            let st = h.vm.run(&mut h.hal, SLICE);
+            h.drain();
+            match st {
+                Status::Yielded | Status::NeedsEvent => continue,
+                Status::Done(v) => return to_const(&h.vm, v, 0),
+                Status::Error(e) => {
+                    let m = h.exception_message(e);
+                    h.vm.reset();
+                    return Err(m);
+                }
+            }
+        }
+    }
+}
+
+fn to_const(vm: &Vm, v: Value, depth: u32) -> Result<ConstVal, String> {
+    if depth > 16 {
+        return Err(String::from("constant nested too deeply"));
+    }
+    if v.is_int() {
+        return Ok(ConstVal::Int(v.as_int() as i64));
+    }
+    if let Some(f) = vm.num_of(v) {
+        return Ok(ConstVal::Num(f));
+    }
+    if vm.is_str(v) {
+        return Ok(ConstVal::Str(String::from(vm.str_of(v))));
+    }
+    match v {
+        Value::TRUE => return Ok(ConstVal::Bool(true)),
+        Value::FALSE => return Ok(ConstVal::Bool(false)),
+        Value::NIL => return Ok(ConstVal::Nil),
+        _ => {}
+    }
+    if vm.is_list(v) {
+        let mut items = Vec::new();
+        for i in 0..vm.list_len(v) {
+            match to_const(vm, vm.list_get(v, i), depth + 1)? {
+                ConstVal::Runtime => return Ok(ConstVal::Runtime),
+                c => items.push(c),
+            }
+        }
+        return Ok(ConstVal::List(items));
+    }
+    // Pairs, hashes, objects ...: evaluated again at run time.
+    Ok(ConstVal::Runtime)
+}

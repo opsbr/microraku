@@ -1,0 +1,17 @@
+[package]
+name = "gc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[features]
+default = []
+# gc-stress mode on by default at run time: `Heap::stress()` starts `true`,
+# telling the VM to collect before every allocation (ADR 0003).
+stress = []
+
+[lints]
+workspace = true

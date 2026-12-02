@@ -1,0 +1,82 @@
+[package]
+name = "microraku-rp2350"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+license = "Artistic-2.0 OR MIT OR Apache-2.0"
+description = "microraku tier-2 firmware: Raspberry Pi Pico 2 (RP2350) on Embassy"
+publish = false
+
+# A standalone workspace: target, linker script and probe-rs runner live in
+# `.cargo/config.toml` here, away from the host workspace at the repo root.
+[workspace]
+# MSRV-aware resolution: lock only versions that support `rust-version`.
+resolver = "3"
+
+[[bin]]
+name = "microraku-rp2350"
+test = false
+bench = false
+
+[features]
+default = []
+# Debug logging over RTT with defmt. Off by default: test output (TAP over USB
+# CDC) never depends on it (docs/design.md, "Test results never depend on
+# defmt").
+defmt = [
+    "dep:defmt",
+    "dep:defmt-rtt",
+    "panic-probe/print-defmt",
+    "embassy-rp/defmt",
+    "embassy-executor/defmt",
+    "embassy-time/defmt",
+    "embassy-usb/defmt",
+]
+
+[dependencies]
+port-common = { path = "../common" }
+
+embassy-rp = { version = "0.10.0", features = ["rp235xa", "time-driver", "critical-section-impl"] }
+embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread"] }
+embassy-time = "0.5.1"
+embassy-usb = "0.6.0"
+
+cortex-m = "0.7.7"
+cortex-m-rt = "0.7.5"
+embedded-alloc = { version = "0.7.0", default-features = false, features = ["llff"] }
+panic-probe = "1.0.0"
+static_cell = "2.1.1"
+
+defmt = { version = "1.0.1", optional = true }
+defmt-rtt = { version = "1.0.0", optional = true }
+
+# --- VM integration point -------------------------------------------------
+# The core crates are no_std + alloc and build for this target unchanged.
+# Uncomment as they become usable; see `src/vm.rs`.
+# bytecode = { path = "../../crates/bytecode" }
+# gc = { path = "../../crates/gc" }
+# hal = { path = "../../crates/hal" }
+# vm-core = { path = "../../crates/vm-core" }
+# builtins = { path = "../../crates/builtins" }
+# prelude = { path = "../../crates/prelude" }
+
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = "z"
+
+# Matches the root workspace: LTO, size-optimised, abort on panic. Debug info
+# stays in the ELF for probe-rs and costs no flash.
+[profile.release]
+lto = true
+opt-level = "z"
+panic = "abort"
+codegen-units = 1
+debug = true
+
+# Same as release; kept separate so budgets can diverge later.
+[profile.size]
+inherits = "release"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

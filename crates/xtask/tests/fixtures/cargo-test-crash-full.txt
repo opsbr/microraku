@@ -1,0 +1,55 @@
+   Compiling demo-crate v0.1.0 (/work/demo)
+   Compiling other v0.1.0 (/work/other)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.18s
+     Running unittests src/lib.rs (target/debug/deps/demo_crate-188e417183b56976)
+
+running 2 tests
+test tests::fine ... ok
+test tests::flaky_one ... FAILED
+
+failures:
+
+---- tests::flaky_one stdout ----
+
+thread 'tests::flaky_one' panicked at demo/src/lib.rs:6:22:
+assertion `left == right` failed: flaky
+  left: 1
+ right: 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::flaky_one
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p demo-crate --lib`
+     Running tests/crash.rs (target/debug/deps/crash-1bb84ff68642c9f9)
+
+running 2 tests
+error: test failed, to rerun pass `-p demo-crate --test crash`
+
+Caused by:
+  process didn't exit successfully: `/work/target/debug/deps/crash-1bb84ff68642c9f9` (signal: 6, SIGABRT: process abort signal)
+     Running unittests src/lib.rs (target/debug/deps/other-b692d09fb4c0c398)
+
+running 1 test
+test ok ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests demo_crate
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests other
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: 2 targets failed:
+    `-p demo-crate --lib`
+    `-p demo-crate --test crash`

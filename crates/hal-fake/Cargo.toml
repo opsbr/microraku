@@ -1,0 +1,13 @@
+[package]
+name = "hal-fake"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Host HAL for microraku with a virtual clock and deterministic event scripts"
+
+[dependencies]
+hal = { workspace = true, features = ["debug"] }
+
+[lints]
+workspace = true

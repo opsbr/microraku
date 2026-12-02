@@ -1,0 +1,48 @@
+# Intended or parked differences from the reference implementations.
+# Format: <test path or id>  # reason
+#
+# Intended differences of the Pico profile (documented here; the spec and
+# diff tests are written around them):
+# - Rat is out of profile: decimal literals (0.1) and `/` on Ints produce Num,
+#   so `say 0.1 + 0.2` prints 0.30000000000000004 and `say 1/3` prints
+#   0.3333333333333333 (Rakudo: 0.3 and 0.333333).
+# - Int is a 31-bit small Int without bignum; overflow throws
+#   X::Numeric::Overflow instead of promoting.
+# - Hash iteration is insertion ordered (Rakudo's order is unspecified).
+# - Seq is eager: map/grep/sort return a List flagged as Seq (`.WHAT` says
+#   Seq only for such results); no lazy lists yet, so `1, 2 ... *` dies.
+# - `return` inside a block passed to a builtin (map, grep, ...) returns
+#   from the block, not from the enclosing routine; `last`/`next` there are
+#   compile errors.
+# - Words in `< >` that look like Ints are Ints (no IntStr allomorphs).
+# - Structural operations (eqv, cmp/sort of nested lists, flattening)
+#   recurse in Rust and throw "nested too deeply" past 64 levels instead of
+#   overflowing the board's small stack (Rakudo has no such limit).
+# - sin/cos/tan/atan/atan2/asin/acos are correctly rounded (double-double
+#   kernels); glibc, which Rakudo uses, is 1 ulp off for a few arguments
+#   (about 1 in 1000), e.g. 0.7747e0.tan. exp/log/pow use the same
+#   algorithms as glibc and match it; log10 is log(x)/log(10) like Rakudo.
+# - sprintf: %g/%e follow C (Rakudo 2026.09 prints %e of 1000000 as
+#   10.000000e+05 and %g of 1000000 as 1000000); %u of a negative number
+#   prints it instead of dying; Rakudo's rounding of Nums (shortest digits,
+#   half away from zero) and %0Ns zero padding are matched.
+# - `is rw` parameters are supported for subs declared in the same unit
+#   (copy-in/copy-out of the caller's variable); calling one through a
+#   reference (`&f`) with a variable dies like passing a literal.
+# - END phasers are registered when execution reaches them (Rakudo
+#   registers them at compile time, so an END after a `die` still runs
+#   there); they run at program end, last registered first, also after
+#   `exit` or an uncaught exception.
+# - In the REPL, redeclaring a top-level variable or sub reuses the
+#   earlier line's global slot (so a long session does not keep every
+#   shadowed value alive): closures from earlier lines see the new value.
+# - `xx` returns a List (Rakudo: a Seq).
+# - Parser: `(* > 3).WHAT` curries the method call into the WhateverCode;
+#   `* ~~ Type` is not curried; `{;}` is an empty Hash.
+# - `say $!` / `.gist` of an exception print the message without a
+#   backtrace; `dd` does not print the variable name; `Bool.pick` is Nil.
+# - `fail` inside a bare block or pointy block returns from that block,
+#   not from the enclosing routine (in the mainline it throws).
+#
+# Out of scope for the current stage (next stage: gather/take, regexes):
+t/diff/gather-take.raku  # gather/take is not implemented yet

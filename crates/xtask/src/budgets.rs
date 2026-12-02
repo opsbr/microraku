@@ -1,0 +1,812 @@
+//! `xtask budgets`: measure the ratchet metrics and diff them against
+//! `budgets.toml`.
+//!
+//! Direction is taken from the key: `*_min` must not fall below its budget,
+//! everything else (`*_max`, `[qemu]` per-benchmark instruction counts) must
+//! not rise above it. A `*_max` budget of 0 means "not set yet".
+//!
+//! | Key | Measured by |
+//! | --- | --- |
+//! | `roast.passing_min` | the roast run (`xtask roast`) |
+//! | `flash.vm_bytes_max` | the `# flash-bytes` line of `tools/run-qemu` (the firmware it built and ran) when the qemu group runs; else the newest ELF `microraku-qemu` (tier 1, VM core only), `vm` or `*-vm` under `ports/*/target/<triple>/{size,release}/` or `$CARGO_TARGET_DIR/<triple>/{size,release}/` |
+//! | `flash.vm_compiler_bytes_max` | same, `vm-compiler` or `*-vm-compiler` |
+//! | `heap.peak_bytes_max` | max `"peak_bytes"` of `microraku --stats` over `t/bench/*.raku` |
+//! | `gc.max_pause_us` | tier 2 only: not measured here |
+//! | `qemu.<bench>` | `# icount <bench> <n>` lines printed by `tools/run-qemu` |
+//! | `cycle.incremental_test_seconds_max` | rebuild of `port-host` after dropping the compiled `vm-core` (dedicated target dir) + the spec suite |
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use crate::toml::{self, Value};
+use crate::{json, runner, util};
+
+/// Whether larger or smaller is better.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    /// Must stay at or above the budget (`*_min`).
+    Min,
+    /// Must stay at or below the budget.
+    Max,
+}
+
+/// The direction for a budget key.
+pub fn direction(key: &str) -> Direction {
+    if key.ends_with("_min") {
+        Direction::Min
+    } else {
+        Direction::Max
+    }
+}
+
+/// One measured metric.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Measurement {
+    /// `table.key` as in `budgets.toml`.
+    pub key: String,
+    /// The value, or `None` if it could not be measured.
+    pub value: Option<f64>,
+    /// Why it was not measured, or extra context.
+    pub note: String,
+}
+
+impl Measurement {
+    /// A measured value.
+    pub fn value(key: &str, v: f64, note: impl Into<String>) -> Measurement {
+        Measurement {
+            key: key.to_string(),
+            value: Some(v),
+            note: note.into(),
+        }
+    }
+
+    /// A metric that could not be measured.
+    pub fn missing(key: &str, why: impl Into<String>) -> Measurement {
+        Measurement {
+            key: key.to_string(),
+            value: None,
+            note: why.into(),
+        }
+    }
+}
+
+/// Comparison status of one row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// Within budget and not better.
+    Ok,
+    /// Better than the budget: the budget can be tightened.
+    Improved,
+    /// Worse than the budget.
+    Regressed,
+    /// No budget set (missing key or a `*_max` of 0).
+    NoBudget,
+    /// Could not be measured.
+    NotMeasured,
+}
+
+/// One row of the diff table.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    /// `table.key`.
+    pub key: String,
+    /// The budget, if set.
+    pub budget: Option<f64>,
+    /// The measured value.
+    pub measured: Option<f64>,
+    /// The verdict.
+    pub status: Status,
+    /// Note from the measurement.
+    pub note: String,
+}
+
+/// Compares measurements against the budgets. Every numeric budget gets a
+/// row (unmeasured ones say so); measurements without a budget get a row too.
+pub fn compare(doc: &toml::Doc, measurements: &[Measurement]) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let mut seen = Vec::new();
+    for e in &doc.entries {
+        let Some(budget) = e.value.as_f64() else {
+            continue;
+        };
+        let key = format!("{}.{}", e.table, e.key);
+        let m = measurements.iter().find(|m| m.key == key);
+        rows.push(row(&key, Some(budget), m));
+        seen.push(key);
+    }
+    for m in measurements {
+        if !seen.contains(&m.key) {
+            rows.push(row(&m.key, None, Some(m)));
+            seen.push(m.key.clone());
+        }
+    }
+    rows
+}
+
+fn row(key: &str, budget: Option<f64>, m: Option<&Measurement>) -> Row {
+    let dir = direction(key);
+    let budget = budget.filter(|b| !(dir == Direction::Max && *b == 0.0));
+    let measured = m.and_then(|m| m.value);
+    let note = m.map_or_else(|| "no measurement".to_string(), |m| m.note.clone());
+    let status = match (budget, measured) {
+        (_, None) => Status::NotMeasured,
+        (None, Some(_)) => Status::NoBudget,
+        (Some(b), Some(v)) => {
+            let worse = match dir {
+                Direction::Max => v > b,
+                Direction::Min => v < b,
+            };
+            if worse {
+                Status::Regressed
+            } else if v == b {
+                Status::Ok
+            } else {
+                Status::Improved
+            }
+        }
+    };
+    Row {
+        key: key.to_string(),
+        budget,
+        measured,
+        status,
+        note,
+    }
+}
+
+fn fmt_num(v: f64) -> String {
+    if v.fract() == 0.0 && v.abs() < 1e15 {
+        format!("{}", v as i64)
+    } else {
+        format!("{v:.2}")
+    }
+}
+
+/// Renders the numeric diff table plus a summary line.
+pub fn render(rows: &[Row]) -> String {
+    let mut out = format!(
+        "{:<38} {:>12} {:>12} {:>10}  {}\n",
+        "metric", "budget", "measured", "delta", "status"
+    );
+    for r in rows {
+        let budget = r.budget.map_or("-".to_string(), fmt_num);
+        let measured = r.measured.map_or("-".to_string(), fmt_num);
+        let delta = match (r.budget, r.measured) {
+            (Some(b), Some(v)) => {
+                let d = v - b;
+                if d > 0.0 {
+                    format!("+{}", fmt_num(d))
+                } else {
+                    fmt_num(d)
+                }
+            }
+            _ => "-".to_string(),
+        };
+        let status = match r.status {
+            Status::Ok => "ok".to_string(),
+            Status::Improved => "improved (tighten the budget)".to_string(),
+            Status::Regressed => "REGRESSED".to_string(),
+            Status::NoBudget => "no budget".to_string(),
+            Status::NotMeasured => format!("not measured: {}", r.note),
+        };
+        let status = if matches!(r.status, Status::Ok | Status::Improved | Status::NoBudget)
+            && !r.note.is_empty()
+        {
+            format!("{status} ({})", r.note)
+        } else {
+            status
+        };
+        out.push_str(&format!(
+            "{:<38} {budget:>12} {measured:>12} {delta:>10}  {status}\n",
+            r.key
+        ));
+    }
+    for r in rows.iter().filter(|r| r.status == Status::Regressed) {
+        out.push_str(&format!(
+            "FAIL budgets:{}  measured {} vs budget {}\n",
+            r.key,
+            r.measured.map_or("-".into(), fmt_num),
+            r.budget.map_or("-".into(), fmt_num)
+        ));
+    }
+    let count = |s: Status| rows.iter().filter(|r| r.status == s).count();
+    out.push_str(&format!(
+        "# budgets: {} ok, {} improved, {} regressed, {} without budget, {} not measured\n",
+        count(Status::Ok),
+        count(Status::Improved),
+        count(Status::Regressed),
+        count(Status::NoBudget),
+        count(Status::NotMeasured)
+    ));
+    out
+}
+
+/// Exit code: 1 if anything regressed.
+pub fn exit_code(rows: &[Row]) -> i32 {
+    i32::from(rows.iter().any(|r| r.status == Status::Regressed))
+}
+
+/// Ratchets `budgets.toml`: writes measured values for improved metrics and
+/// for metrics without a budget. `cycle.*` timings are noisy and never
+/// written automatically.
+pub fn ratchet(text: &str, rows: &[Row]) -> String {
+    let mut text = text.to_string();
+    for r in rows {
+        let Some(v) = r.measured else { continue };
+        if r.key.starts_with("cycle.") || !matches!(r.status, Status::Improved | Status::NoBudget) {
+            continue;
+        }
+        let Some((table, key)) = r.key.split_once('.') else {
+            continue;
+        };
+        let value = if v.fract() == 0.0 {
+            Value::Int(v as i64)
+        } else {
+            Value::Float(v)
+        };
+        text = toml::set_value(&text, table, key, &value);
+    }
+    text
+}
+
+// ---------------------------------------------------------------------------
+// Measurements
+
+/// Parses `# icount <bench> <n>` lines into `qemu.<bench>` measurements.
+/// Benchmark names are sanitised into bare TOML keys.
+pub fn parse_icounts(output: &str) -> Vec<Measurement> {
+    let mut out: Vec<Measurement> = Vec::new();
+    for line in output.lines() {
+        let Some(rest) = line.trim_start().strip_prefix('#') else {
+            continue;
+        };
+        let mut it = rest.split_whitespace();
+        if it.next() != Some("icount") {
+            continue;
+        }
+        let (Some(bench), Some(n)) = (it.next(), it.next()) else {
+            continue;
+        };
+        let Ok(n) = n.parse::<u64>() else { continue };
+        let key: String = bench
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let key = format!("qemu.{key}");
+        out.retain(|m| m.key != key);
+        out.push(Measurement::value(&key, n as f64, ""));
+    }
+    out
+}
+
+/// Maps a firmware ELF name to its budget key: the tier-1 image
+/// `microraku-qemu` (VM core only) and `vm` / `*-vm` count as the VM alone;
+/// `vm-compiler` / `*-vm-compiler` as VM plus compiler; anything else is
+/// reported as `flash.<name>_bytes` without a budget.
+pub fn flash_key(name: &str) -> String {
+    if name == "vm-compiler" || name.ends_with("-vm-compiler") {
+        "flash.vm_compiler_bytes_max".to_string()
+    } else if name == "vm" || name.ends_with("-vm") || name == "microraku-qemu" {
+        "flash.vm_bytes_max".to_string()
+    } else {
+        format!(
+            "flash.{}_bytes",
+            name.replace(|c: char| !c.is_ascii_alphanumeric(), "_")
+        )
+    }
+}
+
+/// Measures flash usage from firmware ELFs: the newest per budget key among
+/// `ports/*/target/<triple>/{size,release}/` and, when `CARGO_TARGET_DIR`
+/// is set (as AGENTS.md asks agents to do), `$CARGO_TARGET_DIR/<triple>/
+/// {size,release}/`. Newest, not largest: a stale ELF left in one target
+/// directory must not shadow the build that was just made in another.
+/// `measure_qemu`'s `# flash-bytes` line, when present, supersedes this
+/// (see [`supersede`]).
+pub fn measure_flash(root: &Path) -> Vec<Measurement> {
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR").map(|d| {
+        let d = PathBuf::from(d);
+        if d.is_absolute() {
+            d
+        } else {
+            root.join(d)
+        }
+    });
+    measure_flash_in(root, target_dir.as_deref())
+}
+
+/// [`measure_flash`] with an explicit extra target directory.
+pub fn measure_flash_in(root: &Path, target_dir: Option<&Path>) -> Vec<Measurement> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(ports) = fs::read_dir(root.join("ports")) {
+        let mut ports: Vec<PathBuf> = ports.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        ports.sort();
+        dirs.extend(ports.into_iter().map(|p| p.join("target")));
+    }
+    dirs.extend(target_dir.map(Path::to_path_buf));
+
+    // (key, bytes, source, modified)
+    let mut best: Vec<(String, u64, String, std::time::SystemTime)> = Vec::new();
+    for target in dirs {
+        let Ok(triples) = fs::read_dir(&target) else {
+            continue;
+        };
+        let mut triples: Vec<PathBuf> = triples.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        triples.sort();
+        for triple in triples {
+            // Prefer the `size` profile over `release`.
+            for profile in ["size", "release"] {
+                let dir = triple.join(profile);
+                let Ok(entries) = fs::read_dir(&dir) else {
+                    continue;
+                };
+                let mut found = false;
+                for f in entries.filter_map(|e| e.ok().map(|e| e.path())) {
+                    if f.extension().is_some() || !f.is_file() {
+                        continue;
+                    }
+                    let Ok(bytes) = fs::read(&f) else { continue };
+                    let Ok(size) = crate::elf::flash_bytes(&bytes) else {
+                        continue;
+                    };
+                    let modified = fs::metadata(&f)
+                        .and_then(|m| m.modified())
+                        .unwrap_or(std::time::UNIX_EPOCH);
+                    let name = f
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let key = flash_key(&name);
+                    let src = util::display_rel(root, &f);
+                    match best.iter_mut().find(|(k, ..)| *k == key) {
+                        Some(b) if b.3 >= modified => {}
+                        Some(b) => *b = (key, size, src, modified),
+                        None => best.push((key, size, src, modified)),
+                    }
+                    found = true;
+                }
+                if found {
+                    break;
+                }
+            }
+        }
+    }
+    let mut out: Vec<Measurement> = Vec::new();
+    for key in ["flash.vm_bytes_max", "flash.vm_compiler_bytes_max"] {
+        if !best.iter().any(|(k, ..)| k == key) {
+            out.push(Measurement::missing(
+                key,
+                "no matching ELF under ports/*/target or $CARGO_TARGET_DIR",
+            ));
+        }
+    }
+    for (key, bytes, src, _) in best {
+        out.push(Measurement::value(&key, bytes as f64, src));
+    }
+    out
+}
+
+/// Parses the `# flash-bytes: N` line `tools/run-qemu` prints for the
+/// firmware it built and ran (the tier-1 VM alone) into
+/// `flash.vm_bytes_max`, naming the ELF from its `# firmware: PATH` line.
+pub fn parse_run_qemu_flash(output: &str) -> Option<Measurement> {
+    let mut firmware = "";
+    let mut bytes = None;
+    for line in output.lines() {
+        if let Some(p) = line.strip_prefix("# firmware: ") {
+            firmware = p.trim();
+        } else if let Some(n) = line.strip_prefix("# flash-bytes: ") {
+            bytes = n.trim().parse::<u64>().ok();
+        }
+    }
+    let note = if firmware.is_empty() {
+        "tools/run-qemu".to_string()
+    } else {
+        format!("tools/run-qemu: {firmware}")
+    };
+    bytes.map(|b| Measurement::value("flash.vm_bytes_max", b as f64, note))
+}
+
+/// Adds `newer` to `measurements`, replacing earlier measurements of the
+/// same key when the newer one has a value (an unmeasured newer entry never
+/// hides a measured one).
+pub fn supersede(measurements: &mut Vec<Measurement>, newer: Vec<Measurement>) {
+    for m in newer {
+        if m.value.is_some() {
+            measurements.retain(|old| old.key != m.key);
+            measurements.push(m);
+        } else if !measurements.iter().any(|old| old.key == m.key) {
+            measurements.push(m);
+        }
+    }
+}
+
+/// Measures peak heap over `t/bench/*.raku` with `microraku --stats`.
+pub fn measure_heap(root: &Path, binary: Option<&Path>) -> Measurement {
+    const KEY: &str = "heap.peak_bytes_max";
+    let Some(bin) = binary else {
+        return Measurement::missing(KEY, "microraku binary not found");
+    };
+    let benches = util::collect_files(&[root.join("t/bench")], &["raku"]).unwrap_or_default();
+    if benches.is_empty() {
+        return Measurement::missing(KEY, "no t/bench/*.raku");
+    }
+    let mut worst: Option<(f64, String)> = None;
+    for b in &benches {
+        let mut cmd = Command::new(bin);
+        cmd.arg("--stats").arg(b).current_dir(root);
+        let out = runner::run_split(cmd, Duration::from_secs(120));
+        let name = util::display_rel(root, b);
+        let Some(peak) = json::number_field(&out.stderr, "peak_bytes") else {
+            return Measurement::missing(
+                KEY,
+                format!(
+                    "{name}: no \"peak_bytes\" in --stats output ({})",
+                    out.describe_exit()
+                ),
+            );
+        };
+        if worst.as_ref().is_none_or(|(w, _)| peak > *w) {
+            worst = Some((peak, name));
+        }
+    }
+    let (v, name) = worst.expect("at least one bench");
+    Measurement::value(KEY, v, format!("worst: {name}"))
+}
+
+/// Runs `tools/run-qemu` (if present) and collects instruction counts, plus
+/// the firmware's `flash.vm_bytes_max` from the same run
+/// ([`parse_run_qemu_flash`]).
+pub fn measure_qemu(root: &Path, log: Option<&Path>) -> Vec<Measurement> {
+    let text = if let Some(log) = log {
+        match fs::read_to_string(log) {
+            Ok(t) => t,
+            Err(e) => {
+                return vec![Measurement::missing(
+                    "qemu.*",
+                    format!("{}: {e}", log.display()),
+                )]
+            }
+        }
+    } else {
+        let runner_path = root.join("tools/run-qemu");
+        if !util::is_executable(&runner_path) {
+            return vec![Measurement::missing("qemu.*", "tools/run-qemu not found")];
+        }
+        let mut cmd = Command::new(&runner_path);
+        cmd.current_dir(root);
+        let out = runner::run_merged(cmd, Duration::from_secs(900));
+        if !out.success() {
+            return vec![Measurement::missing(
+                "qemu.*",
+                format!("tools/run-qemu: {}", out.describe_exit()),
+            )];
+        }
+        out.stdout
+    };
+    measure_qemu_text(&text)
+}
+
+/// The measurements in `tools/run-qemu` output: `qemu.*` instruction counts
+/// and the firmware's `flash.vm_bytes_max`.
+pub fn measure_qemu_text(text: &str) -> Vec<Measurement> {
+    let mut m = parse_icounts(text);
+    if m.is_empty() {
+        m.push(Measurement::missing("qemu.*", "no `# icount` lines"));
+    }
+    // The firmware that produced these counts: its size is the flash
+    // measurement of record (same build, whatever `CARGO_TARGET_DIR` is).
+    m.extend(parse_run_qemu_flash(text));
+    m
+}
+
+/// Measures the incremental test cycle: build `port-host` (warm-up), drop
+/// the compiled `vm-core` artifacts (as if `vm-core` had been edited), then
+/// time the rebuild plus the spec suite.
+///
+/// Everything happens in a dedicated target directory,
+/// `<$CARGO_TARGET_DIR or target>/budgets-cycle`, and no source file is
+/// touched, so the measurement does not invalidate anyone else's build in a
+/// shared checkout. The first run pays for a full build there (untimed).
+pub fn measure_cycle(root: &Path, flaky: &crate::idlist::IdList) -> Measurement {
+    const KEY: &str = "cycle.incremental_test_seconds_max";
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .map_or_else(|| root.join("target"), |d| util::absolute(Path::new(&d)))
+        .join("budgets-cycle");
+    let cargo_run = |args: &[&str]| {
+        let mut cmd = Command::new(&cargo);
+        cmd.args(args)
+            .arg("--target-dir")
+            .arg(&target_dir)
+            .current_dir(root);
+        runner::run_merged(cmd, Duration::from_secs(1800))
+    };
+    let build = || {
+        cargo_run(&[
+            "build",
+            "--quiet",
+            "--profile",
+            "test-fast",
+            "-p",
+            "port-host",
+        ])
+    };
+    let warm = build();
+    if !warm.success() {
+        return Measurement::missing(
+            KEY,
+            format!("port-host build failed ({})", warm.describe_exit()),
+        );
+    }
+    let clean = cargo_run(&[
+        "clean",
+        "--quiet",
+        "--profile",
+        "test-fast",
+        "-p",
+        "vm-core",
+    ]);
+    if !clean.success() {
+        return Measurement::missing(
+            KEY,
+            format!("cargo clean -p vm-core failed ({})", clean.describe_exit()),
+        );
+    }
+    let start = Instant::now();
+    let rebuilt = build();
+    if !rebuilt.success() {
+        return Measurement::missing(KEY, format!("rebuild failed ({})", rebuilt.describe_exit()));
+    }
+    let binary = target_dir.join("test-fast").join(format!(
+        "{}{}",
+        util::MICRORAKU_BIN,
+        std::env::consts::EXE_SUFFIX
+    ));
+    if !util::is_executable(&binary) {
+        return Measurement::missing(KEY, "microraku binary not found after build");
+    }
+    let opts = crate::spec::SpecOptions {
+        paths: vec![root.join("t/spec")],
+        json: false,
+        run: crate::spec::RunConfig {
+            binary,
+            cwd: root.to_path_buf(),
+            timeout: Duration::from_secs(60),
+            jobs: util::default_jobs(),
+        },
+        flaky: flaky.clone(),
+        root: root.to_path_buf(),
+    };
+    let (_, code) = crate::spec::run_spec(&opts);
+    let secs = start.elapsed().as_secs_f64();
+    let note = if code == 0 {
+        "vm-core rebuild + spec"
+    } else {
+        "vm-core rebuild + spec (spec failed)"
+    };
+    Measurement::value(KEY, (secs * 100.0).round() / 100.0, note)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BUDGETS: &str = "[roast]\npassing_min = 10\n\n[flash]\nvm_bytes_max = 1000\nvm_compiler_bytes_max = 3000\n\n[heap]\npeak_bytes_max = 0\n\n[qemu]\nfib = 500\n\n[cycle]\nincremental_test_seconds_max = 10\n";
+
+    #[test]
+    fn directions() {
+        assert_eq!(direction("passing_min"), Direction::Min);
+        assert_eq!(direction("vm_bytes_max"), Direction::Max);
+        assert_eq!(direction("fib"), Direction::Max);
+    }
+
+    #[test]
+    fn compare_and_render() {
+        let doc = toml::parse(BUDGETS).unwrap();
+        let m = vec![
+            Measurement::value("roast.passing_min", 12.0, ""),
+            Measurement::value("flash.vm_bytes_max", 1200.0, "ports/qemu/target/x/size/vm"),
+            Measurement::missing("flash.vm_compiler_bytes_max", "no ELF"),
+            Measurement::value("heap.peak_bytes_max", 4096.0, ""),
+            Measurement::value("qemu.fib", 500.0, ""),
+            Measurement::value("qemu.sieve", 900.0, ""),
+            Measurement::value("cycle.incremental_test_seconds_max", 3.5, ""),
+        ];
+        let rows = compare(&doc, &m);
+        let st: Vec<(&str, Status)> = rows.iter().map(|r| (r.key.as_str(), r.status)).collect();
+        assert_eq!(
+            st,
+            [
+                ("roast.passing_min", Status::Improved),
+                ("flash.vm_bytes_max", Status::Regressed),
+                ("flash.vm_compiler_bytes_max", Status::NotMeasured),
+                ("heap.peak_bytes_max", Status::NoBudget),
+                ("qemu.fib", Status::Ok),
+                ("cycle.incremental_test_seconds_max", Status::Improved),
+                ("qemu.sieve", Status::NoBudget),
+            ]
+        );
+        assert_eq!(exit_code(&rows), 1);
+        let out = render(&rows);
+        assert!(out.contains("flash.vm_bytes_max                             1000         1200       +200  REGRESSED\n"), "{out}");
+        assert!(out.contains("not measured: no ELF\n"));
+        assert!(out.contains("3.50"));
+        assert!(out.contains("FAIL budgets:flash.vm_bytes_max  measured 1200 vs budget 1000\n"));
+        assert!(out.ends_with(
+            "# budgets: 1 ok, 2 improved, 1 regressed, 2 without budget, 1 not measured\n"
+        ));
+    }
+
+    #[test]
+    fn regressing_min() {
+        let doc = toml::parse(BUDGETS).unwrap();
+        let rows = compare(&doc, &[Measurement::value("roast.passing_min", 9.0, "")]);
+        assert_eq!(rows[0].status, Status::Regressed);
+        let rows = compare(&doc, &[]);
+        assert_eq!(exit_code(&rows), 0);
+        assert!(rows
+            .iter()
+            .all(|r| r.status == Status::NotMeasured || r.key == "heap.peak_bytes_max"));
+    }
+
+    #[test]
+    fn ratchet_writes_improvements() {
+        let doc = toml::parse(BUDGETS).unwrap();
+        let m = vec![
+            Measurement::value("roast.passing_min", 12.0, ""),
+            Measurement::value("flash.vm_bytes_max", 1200.0, ""),
+            Measurement::value("heap.peak_bytes_max", 4096.0, ""),
+            Measurement::value("qemu.sieve", 900.0, ""),
+            Measurement::value("cycle.incremental_test_seconds_max", 3.5, ""),
+        ];
+        let out = ratchet(BUDGETS, &compare(&doc, &m));
+        let d = toml::parse(&out).unwrap();
+        assert_eq!(d.get("roast", "passing_min"), Some(&Value::Int(12)));
+        assert_eq!(
+            d.get("flash", "vm_bytes_max"),
+            Some(&Value::Int(1000)),
+            "regressions are not written"
+        );
+        assert_eq!(d.get("heap", "peak_bytes_max"), Some(&Value::Int(4096)));
+        assert_eq!(d.get("qemu", "sieve"), Some(&Value::Int(900)));
+        assert_eq!(
+            d.get("cycle", "incremental_test_seconds_max"),
+            Some(&Value::Int(10))
+        );
+    }
+
+    #[test]
+    fn flash_keys() {
+        assert_eq!(flash_key("microraku-qemu"), "flash.vm_bytes_max");
+        assert_eq!(flash_key("vm"), "flash.vm_bytes_max");
+        assert_eq!(flash_key("x-vm-compiler"), "flash.vm_compiler_bytes_max");
+        assert_eq!(
+            flash_key("microraku-rp2350"),
+            "flash.microraku_rp2350_bytes"
+        );
+    }
+
+    #[test]
+    fn icount_parsing() {
+        let out = "ok 1 - fib\n# icount fib 12345\n#icount sieve.raku 99\n# icount bad x\n# other 1 2\n# icount fib 12000\n";
+        let m = parse_icounts(out);
+        assert_eq!(
+            m,
+            vec![
+                Measurement::value("qemu.sieve_raku", 99.0, ""),
+                Measurement::value("qemu.fib", 12000.0, "")
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn heap_and_flash_measurement() {
+        use crate::util::testutil::TempDir;
+        let t = TempDir::new("budgets");
+        let bin = t.script(
+            "bin/microraku",
+            r#"case "$2" in *big*) echo '{"peak_bytes": 9000, "allocs": 3}' >&2;; *) echo '{"peak_bytes":100}' >&2;; esac"#,
+        );
+        assert_eq!(measure_heap(t.path(), Some(&bin)).value, None);
+        t.write("t/bench/small.raku", "");
+        t.write("t/bench/big.raku", "");
+        let m = measure_heap(t.path(), Some(&bin));
+        assert_eq!(m.value, Some(9000.0));
+        assert_eq!(m.note, "worst: t/bench/big.raku");
+        assert_eq!(measure_heap(t.path(), None).value, None);
+
+        assert!(measure_flash_in(t.path(), None)
+            .iter()
+            .all(|m| m.value.is_none()));
+        let mut elf = vec![0u8; 0x34];
+        elf[..6].copy_from_slice(b"\x7fELF\x01\x01");
+        elf[0x20..0x24].copy_from_slice(&0x34u32.to_le_bytes());
+        elf[0x2e] = 40;
+        elf[0x30] = 1;
+        let mut sh = [0u8; 40];
+        sh[4] = 1; // PROGBITS
+        sh[8] = 6; // ALLOC|EXEC
+        sh[20..24].copy_from_slice(&777u32.to_le_bytes());
+        elf.extend_from_slice(&sh);
+        let p = t
+            .path()
+            .join("ports/qemu/target/thumbv8m.main-none-eabihf/size/microraku-vm");
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, &elf).unwrap();
+        let m = measure_flash_in(t.path(), None);
+        let vm = m.iter().find(|m| m.key == "flash.vm_bytes_max").unwrap();
+        assert_eq!(vm.value, Some(777.0));
+        assert!(m
+            .iter()
+            .any(|m| m.key == "flash.vm_compiler_bytes_max" && m.value.is_none()));
+
+        // Regression: agents build with CARGO_TARGET_DIR, and a stale ELF
+        // under ports/*/target used to be the only one measured. The newest
+        // ELF wins, wherever it is (even when it is smaller).
+        let elf_of = |size: u32| {
+            let mut e = elf.clone();
+            let at = e.len() - 40 + 20;
+            e[at..at + 4].copy_from_slice(&size.to_le_bytes());
+            e
+        };
+        let agent = t.path().join("target/agent");
+        let fresh = agent.join("thumbv8m.main-none-eabihf/release/microraku-qemu");
+        fs::create_dir_all(fresh.parent().unwrap()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&fresh, elf_of(999)).unwrap();
+        let m = measure_flash_in(t.path(), Some(&agent));
+        let vm = m.iter().find(|m| m.key == "flash.vm_bytes_max").unwrap();
+        assert_eq!(vm.value, Some(999.0));
+        assert_eq!(
+            vm.note,
+            "target/agent/thumbv8m.main-none-eabihf/release/microraku-qemu"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&p, elf_of(500)).unwrap();
+        let m = measure_flash_in(t.path(), Some(&agent));
+        let vm = m.iter().find(|m| m.key == "flash.vm_bytes_max").unwrap();
+        assert_eq!(vm.value, Some(500.0));
+    }
+
+    #[test]
+    fn run_qemu_flash_supersedes_the_scan() {
+        let out = "# firmware: target/x/microraku-qemu\n# flash-bytes: 249636\n# ram-static-bytes: 1\n1..1\nok 1 - boot\n# icount vm-boot 10\n";
+        let m = measure_qemu_text(out);
+        assert!(m.contains(&Measurement::value("qemu.vm-boot", 10.0, "")));
+        assert!(m.contains(&Measurement::value(
+            "flash.vm_bytes_max",
+            249636.0,
+            "tools/run-qemu: target/x/microraku-qemu"
+        )));
+        assert_eq!(parse_run_qemu_flash("1..0\n"), None);
+
+        // A stale scan result is replaced by run-qemu's; a missing
+        // newer entry never hides a measured one.
+        let mut all = vec![
+            Measurement::value("flash.vm_bytes_max", 225836.0, "ports/qemu/target/stale"),
+            Measurement::missing("flash.vm_compiler_bytes_max", "no ELF"),
+        ];
+        supersede(&mut all, m);
+        supersede(
+            &mut all,
+            vec![Measurement::missing("flash.vm_bytes_max", "skipped")],
+        );
+        let vm: Vec<_> = all.iter().filter(|m| m.key == "flash.vm_bytes_max").collect();
+        assert_eq!(vm.len(), 1);
+        assert_eq!(vm[0].value, Some(249636.0));
+        let doc = toml::parse("[flash]\nvm_bytes_max = 225836\n").unwrap();
+        let rows = compare(&doc, &all);
+        assert_eq!(rows[0].status, Status::Regressed);
+    }
+}

@@ -1,0 +1,220 @@
+#!/usr/bin/env bash
+# Self-test of the tier-1 runner (tools/run-qemu): regression tests for the
+# checks that make tier 1 trustworthy, each of which once let a broken run
+# pass. Prints TAP; exit status 0 when every check passed, 1 otherwise.
+#
+#   tools/test-run-qemu        (`just test-qemu` runs it after the suite)
+#
+# Checks:
+#  1. programs that fail identically on the host and on QEMU (a failing
+#     Test-module test, an unexpected exit status) fail the run;
+#  2. a program that needs more Rust heap than the board leaves free is
+#     rejected on the host and not packed, and the rest of the suite runs;
+#  3. a host Rust-heap limit above the board's free Rust heap fails the run;
+#  4. `# icount` lines do not depend on which programs ran before;
+#  5. a verifier rejection names the entry, the image and the reason;
+#  6. the spec selection list: globs, `!` exclusions, unmatched patterns;
+#  7. the awk demangler agrees with c++filt on every function symbol of the
+#     firmware (skipped without c++filt).
+#
+# Uses CARGO_TARGET_DIR like tools/run-qemu; builds are shared with it.
+set -uo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+run_qemu="$root/tools/run-qemu"
+work="$(mktemp -d "${TMPDIR:-/tmp}/test-run-qemu.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+
+n=0
+failed=0
+plan=7
+echo "1..$plan"
+
+# ok STATUS NAME: one TAP line, passing when STATUS is 0.
+ok() {
+    n=$((n + 1))
+    if [[ $1 == 0 ]]; then
+        echo "ok $n - $2"
+    else
+        echo "not ok $n - $2"
+        failed=$((failed + 1))
+    fi
+}
+
+# has FILE REGEX...: every extended regex matches a line of FILE; prints the
+# first that does not.
+has() {
+    local file="$1" re
+    shift
+    for re in "$@"; do
+        if ! grep -Eq -- "$re" "$file"; then
+            echo "#   missing: $re"
+            return 1
+        fi
+    done
+}
+
+# run LOG ARGS...: tools/run-qemu ARGS > LOG (stderr too); returns its status.
+run() {
+    local log="$1"
+    shift
+    (cd "$root" && "$run_qemu" "$@") >"$log" 2>&1
+}
+
+# detail LOG: the runner's own failure lines, as diagnostics.
+detail() {
+    grep -E '^(# run-qemu|Bail out)' "$1" | sed 's/^/#   /' | head -10
+}
+
+# 1 + 2: rejected programs, and the suite carries on without the hog.
+log="$work/reject.log"
+run "$log" t/qemu/selftest/failing-test.raku t/qemu/selftest/wrong-exit.raku \
+    t/qemu/selftest/rust-heap-hog.raku t/qemu/hello.raku
+status=$?
+r=0
+[[ $status -eq 1 ]] || { echo "#   run-qemu exited $status, expected 1"; r=1; }
+has "$log" \
+    '^# run-qemu: t/qemu/selftest/failing-test.raku: fails on the host: not ok 2 - fails everywhere$' \
+    '^# run-qemu: t/qemu/selftest/wrong-exit.raku: exits 2 on the host, expected 0 ' \
+    '^ok [0-9]+ - t/qemu/selftest/failing-test.raku$' \
+    '^ok [0-9]+ - t/qemu/selftest/wrong-exit.raku$' || r=1
+# The TODO failure (`not ok 3 ... # TODO`) is not reported.
+if grep -q 'fails on the host:.*not ok 3' "$log"; then
+    echo "#   a TODO test was counted as a failure"
+    r=1
+fi
+[[ $r -eq 0 ]] || detail "$log"
+ok $r "programs failing the same way on host and QEMU fail the run"
+
+r=0
+has "$log" \
+    '^# run-qemu: t/qemu/selftest/rust-heap-hog.raku: needs more Rust heap than the board leaves free .*memory allocation of [0-9]+ bytes failed.*; not run on QEMU$' \
+    '^ok [0-9]+ - t/qemu/hello.raku$' \
+    '^# vm-boot-rust-heap-free: [0-9]+$' || r=1
+if grep -Eq '^(not )?ok [0-9]+ - t/qemu/selftest/rust-heap-hog.raku' "$log" ||
+    grep -q '^Bail out!' "$log"; then
+    echo "#   the Rust-heap hog reached the firmware"
+    r=1
+fi
+[[ $r -eq 0 ]] || detail "$log"
+ok $r "a program over the board's Rust-heap headroom is rejected on the host"
+
+# 3: a host limit above what the board leaves free.
+log="$work/limit.log"
+MICRORAKU_QEMU_RUST_HEAP_LIMIT=1000000 run "$log" t/qemu/hello.raku
+status=$?
+r=0
+[[ $status -eq 1 ]] || { echo "#   run-qemu exited $status, expected 1"; r=1; }
+has "$log" '^# run-qemu: runners.toml \[qemu\] rust_heap_limit = 1000000, but a booted VM leaves only [0-9]+ bytes of Rust heap free' || r=1
+[[ $r -eq 0 ]] || detail "$log"
+ok $r "a host Rust-heap limit above the board's free Rust heap fails the run"
+
+# 4: instruction counts independent of what ran before (once broken by
+# SysTick interrupts landing in measured regions).
+alone="$work/alone.log"
+after="$work/after.log"
+run "$alone" t/qemu/hello.raku
+s1=$?
+run "$after" t/qemu/subs-closures.raku t/qemu/gc-churn.raku t/qemu/blink.raku t/qemu/hello.raku
+s2=$?
+r=0
+[[ $s1 -eq 0 && $s2 -eq 0 ]] || { echo "#   run-qemu exited $s1 / $s2"; r=1; }
+for key in vm-boot hello; do
+    a="$(sed -n "s/^# icount $key //p" "$alone")"
+    b="$(sed -n "s/^# icount $key //p" "$after")"
+    if [[ -z $a || $a != "$b" ]]; then
+        echo "#   icount $key: '$a' alone, '$b' after other programs"
+        r=1
+    fi
+done
+ok $r "icounts do not depend on the programs before them"
+
+# 5: a corrupted image: the diagnostic names entry, image and reason.
+fw="$(sed -n 's/^# firmware: //p' "$alone")"
+suite="$(sed -n 's/^# suite: //p' "$alone")"
+[[ $fw == /* ]] || fw="$root/$fw"
+[[ $suite == /* ]] || suite="$root/$suite"
+r=0
+if [[ -f $fw && -f $suite ]]; then
+    bad="$work/bad-suite"
+    cp "$suite" "$bad"
+    # The last image in the partition is hello's (the prelude bundle comes
+    # first): flip a byte 100 bytes into it, past the 64-byte header.
+    off="$(grep -obUa 'MRBC' "$bad" | tail -1 | cut -d: -f1)"
+    if [[ -n $off ]]; then
+        at=$((off + 100))
+        byte="$(od -An -tu1 -j "$at" -N1 "$bad" | tr -d ' ')"
+        printf "$(printf '\\%03o' $((byte ^ 0xff)))" |
+            dd of="$bad" bs=1 seek="$at" conv=notrunc status=none
+        log="$work/verify.log"
+        run "$log" "$fw" "$bad"
+        status=$?
+        [[ $status -eq 1 ]] || { echo "#   run-qemu exited $status, expected 1"; r=1; }
+        has "$log" '^not ok [0-9]+ - program suite$' \
+            '^# an image fails the bytecode verifier$' \
+            '^#   entry: t/qemu/hello.raku, image 1$' \
+            '^#   verifier: .+' || r=1
+        [[ $r -eq 0 ]] || sed 's/^/#   /' "$log" | grep -A4 'program suite' | head -8
+    else
+        echo "#   no image magic in $suite"
+        r=1
+    fi
+else
+    echo "#   no firmware/suite from the previous run ($fw, $suite)"
+    r=1
+fi
+ok $r "a verifier rejection names the entry, image and reason"
+
+# 6: the spec selection list.
+r=0
+list="$work/spec-list.txt"
+printf '# comment\nt/spec/a*.raku\n!t/spec/arrays.raku  # excluded\nt/spec/bool.raku\nt/spec/bool.raku\n' >"$list"
+got="$(MICRORAKU_QEMU_SPEC_LIST="$list" "$run_qemu" --list 2>&1 | grep '^t/spec/' | tr '\n' ' ')"
+want=""
+for f in "$root"/t/spec/a*.raku; do
+    [[ $f == */arrays.raku ]] || want+="${f#"$root"/} "
+done
+want+="t/spec/bool.raku "
+if [[ $got != "$want" ]]; then
+    echo "#   selected: $got"
+    echo "#   expected: $want"
+    r=1
+fi
+printf 't/spec/no-such-file.raku\n' >"$list"
+out="$(MICRORAKU_QEMU_SPEC_LIST="$list" "$run_qemu" --list 2>&1)"
+status=$?
+if [[ $status -ne 2 || $out != *"'t/spec/no-such-file.raku' matches no file"* ]]; then
+    echo "#   an unmatched pattern gave status $status: $out"
+    r=1
+fi
+# The real list selects every spec file (the default today).
+n_spec="$("$run_qemu" --list | grep -c '^t/spec/')"
+n_files="$(find "$root/t/spec" -maxdepth 1 -name '*.raku' | wc -l)"
+excluded="$(grep -c '^!' "$root/t/qemu/spec-list.txt" || true)"
+if [[ $excluded -eq 0 && $n_spec -ne $n_files ]]; then
+    echo "#   t/qemu/spec-list.txt selects $n_spec of $n_files spec files"
+    r=1
+fi
+ok $r "spec-list globs, exclusions and unmatched patterns"
+
+# 7: demangler vs c++filt.
+if command -v c++filt >/dev/null && command -v readelf >/dev/null && [[ -f $fw ]]; then
+    # shellcheck source=lib/runner.bash
+    runner_name=test-run-qemu runner_tier=qemu source "$root/tools/lib/runner.bash"
+    readelf -sW "$fw" | awk '$4 == "FUNC" && $8 ~ /^_ZN/ { print $8 }' | sort -u >"$work/syms"
+    sed -E 's/(E)\.[0-9]+$/\1/' "$work/syms" | c++filt |
+        sed -E 's/::h[0-9a-f]{16}$//' >"$work/cxxfilt"
+    demangle_report all <"$work/syms" >"$work/awk"
+    if diff -q "$work/cxxfilt" "$work/awk" >/dev/null; then
+        ok 0 "demangler agrees with c++filt on $(wc -l <"$work/syms") symbols"
+    else
+        diff "$work/cxxfilt" "$work/awk" | head -6 | sed 's/^/#   /'
+        ok 1 "demangler agrees with c++filt"
+    fi
+else
+    n=$((n + 1))
+    echo "ok $n - demangler agrees with c++filt # SKIP no c++filt/readelf"
+fi
+
+[[ $n -eq $plan ]] || { echo "Bail out! test-run-qemu: ran $n of $plan checks"; exit 1; }
+[[ $failed -eq 0 ]]

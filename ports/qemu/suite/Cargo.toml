@@ -1,0 +1,25 @@
+[package]
+name = "microraku-qemu-suite"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+license = "Artistic-2.0 OR MIT OR Apache-2.0"
+description = "microraku tier-1 program partition: bytecode images and expected outputs as a data-only ELF"
+publish = false
+build = "build.rs"
+
+# Data only: the build script packs the suite that `tools/run-qemu` staged
+# (MICRORAKU_QEMU_SUITE=<manifest>) and `src/main.rs` places it at the start
+# of the PROGRAM region of `../memory.x`. QEMU loads this ELF next to the
+# firmware with `-device loader`. Rebuilding it never relinks the VM.
+
+[[bin]]
+name = "microraku-qemu-suite"
+test = false
+bench = false
+
+[build-dependencies]
+port-common = { path = "../../common" }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

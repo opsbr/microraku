@@ -1,0 +1,1325 @@
+extern crate std;
+
+use std::collections::BTreeSet;
+use std::vec::Vec;
+use std::{println, vec};
+
+use crate::heap::{FREE, HEAD, TAIL};
+use crate::*;
+
+const K_NODE: u8 = 1;
+const K_RAW: u8 = 2;
+
+fn heap(bytes: usize) -> Heap {
+    let h = Heap::new(bytes);
+    h.verify().unwrap();
+    h
+}
+
+/// A node whose first `scan` words are traced, with `words` payload words.
+fn node(h: &mut Heap, scan: u16, words: usize) -> Ref {
+    h.alloc(Header::new(K_NODE, 0, scan), words * 4).unwrap()
+}
+
+fn live(h: &Heap) -> usize {
+    h.objects().count()
+}
+
+/// Tiny deterministic PRNG (xorshift32).
+struct Rng(u32);
+impl Rng {
+    fn next(&mut self) -> u32 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.0 = x;
+        x
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() as usize) % n
+    }
+}
+
+// ---- value representation -------------------------------------------------
+
+#[test]
+fn heap_ref_predicate_matches_adr_0002() {
+    assert!(!is_heap_ref(0)); // EMPTY
+    assert!(!is_heap_ref(0x4)); // offset 0 with U
+    assert!(!is_heap_ref(0xC)); // offset 0 with U+I
+    assert!(is_heap_ref(0x10));
+    assert!(is_heap_ref(0x14)); // U set
+    assert!(is_heap_ref(0x18)); // I set
+    assert!(is_heap_ref(0xFFFF_FFF0));
+    assert!(!is_heap_ref(0x11)); // small int
+    assert!(!is_heap_ref(0x12)); // image ref (.010)
+    assert!(!is_heap_ref(0x16)); // immediate (.110)
+    assert!(!is_heap_ref((3 << 3) | 0b110));
+    assert_eq!(ref_of(0x1C), ref_of(0x10));
+    assert_eq!(ref_of(0x1C).offset(), 0x10);
+    assert_eq!(Ref::from_word(0x24).map(Ref::offset), Some(0x20));
+    assert_eq!(Ref::from_word(0x21), None);
+    assert_eq!(Ref::from_word(0), None);
+}
+
+#[test]
+fn header_packing() {
+    let h = Header::new(0xAB, 0xCD, 0x1234);
+    assert_eq!(h.bits(), 0x1234_CDAB);
+    assert_eq!((h.kind(), h.flags(), h.scan()), (0xAB, 0xCD, 0x1234));
+    let h2 = h.with_flags(0x01).with_scan(SCAN_ALL);
+    assert_eq!((h2.kind(), h2.flags(), h2.scan()), (0xAB, 0x01, 0xFFFF));
+    assert_eq!(Header::from_bits(h.bits()), h);
+}
+
+#[test]
+fn block_rounding() {
+    assert_eq!(blocks_for(0), Some(1));
+    assert_eq!(blocks_for(12), Some(1));
+    assert_eq!(blocks_for(13), Some(2));
+    assert_eq!(blocks_for(28), Some(2));
+    assert_eq!(blocks_for(29), Some(3));
+    assert_eq!(blocks_for(usize::MAX), None);
+}
+
+// ---- allocation and access -------------------------------------------------
+
+#[test]
+fn new_heap_reserves_block_zero() {
+    let mut h = heap(1024);
+    assert_eq!(h.capacity(), 1024 - 16);
+    assert_eq!(h.used(), 0);
+    assert_eq!(h.limit(), h.capacity());
+    let r = node(&mut h, 0, 0);
+    assert_eq!(r.offset(), 16);
+    assert_eq!(h.size_bytes(r), 16);
+    assert_eq!(h.used(), 16);
+    assert!(!h.is_object(ref_of(0)));
+    assert_eq!(h.try_header(ref_of(0)), None);
+    h.verify().unwrap();
+}
+
+#[test]
+fn tiny_heaps_fail_cleanly() {
+    for cap in [0, 15, 16, 31] {
+        let mut h = Heap::new(cap);
+        assert_eq!(h.capacity(), 0);
+        assert_eq!(h.alloc(Header::new(1, 0, 0), 0), Err(AllocError::NoSpace));
+        h.collect([]);
+        h.verify().unwrap();
+    }
+    let mut h = Heap::new(32);
+    assert!(h.alloc(Header::new(1, 0, 0), 12).is_ok());
+    assert!(h.alloc(Header::new(1, 0, 0), 0).is_err());
+}
+
+#[test]
+fn header_and_payload_access() {
+    let mut h = heap(1024);
+    let r = h.alloc(Header::new(7, 3, 2), 40).unwrap();
+    assert_eq!(h.size_blocks(r), 3);
+    assert_eq!(h.size_bytes(r), 48);
+    assert_eq!(h.payload_words(r), 11);
+    assert_eq!(h.kind(r), 7);
+    assert_eq!(h.header(r).flags(), 3);
+    h.set_flags(r, 9);
+    h.set_scan(r, 1);
+    assert_eq!(
+        (h.kind(r), h.header(r).flags(), h.header(r).scan()),
+        (7, 9, 1)
+    );
+    for i in 0..11 {
+        assert_eq!(h.word(r, i), 0, "fresh payload is zeroed");
+        h.set_word(r, i, 100 + i as u32);
+    }
+    assert_eq!(h.word(r, 10), 110);
+    assert_eq!(h.bytes(r).len(), 44);
+    assert_eq!(&h.bytes(r)[..4], &100u32.to_ne_bytes());
+    h.bytes_mut(r)[40..44].copy_from_slice(&0xDEAD_BEEFu32.to_ne_bytes());
+    assert_eq!(h.word(r, 10), 0xDEAD_BEEF);
+    // The header is not part of the payload.
+    assert_eq!(h.kind(r), 7);
+}
+
+#[test]
+fn checked_accessors_reject_bad_refs() {
+    let mut h = heap(1024);
+    let a = node(&mut h, 0, 5); // 2 blocks
+    let tail = ref_of(a.offset() + 16);
+    let outside = ref_of(1 << 20);
+    for bad in [ref_of(0), tail, outside, ref_of(0x200)] {
+        assert!(!h.is_object(bad));
+        assert_eq!(h.try_header(bad), None);
+        assert_eq!(h.try_word(bad, 0), None);
+        assert!(!h.try_set_word(bad, 0, 1));
+        assert!(!h.free(bad));
+    }
+    assert_eq!(h.try_word(a, 6), Some(0));
+    assert_eq!(h.try_word(a, 7), None);
+    assert!(h.try_set_word(a, 6, 5));
+    assert!(!h.try_set_word(a, 7, 5));
+    assert!(h.free(a));
+    assert_eq!(h.try_word(a, 0), None);
+    h.verify().unwrap();
+}
+
+#[test]
+#[should_panic]
+fn word_outside_arena_panics() {
+    let h = heap(256);
+    let _ = h.word(ref_of(0x10_0000), 0);
+}
+
+#[test]
+#[should_panic]
+fn bytes_outside_arena_panics() {
+    let h = heap(256);
+    let _ = h.bytes(ref_of(0x10_0000));
+}
+
+#[test]
+fn reuse_is_zeroed_and_first_fit() {
+    let mut h = heap(1024);
+    let a = node(&mut h, 0, 3);
+    let b = node(&mut h, 0, 3);
+    let c = node(&mut h, 0, 3);
+    h.set_word(a, 2, 77);
+    assert!(h.free(a));
+    let d = node(&mut h, 0, 3);
+    assert_eq!(d, a, "first fit reuses the lowest hole");
+    assert_eq!(h.word(d, 2), 0);
+    assert!(h.free(b));
+    let e = node(&mut h, 0, 7); // 2 blocks: does not fit in b's hole
+    assert_eq!(e.offset(), c.offset() + 16);
+    let f = node(&mut h, 0, 0);
+    assert_eq!(f, b);
+    h.verify().unwrap();
+}
+
+#[test]
+fn large_objects() {
+    let mut h = heap(64 * 1024);
+    let cap = h.capacity();
+    assert_eq!(
+        h.alloc(Header::new(K_RAW, 0, 0), cap),
+        Err(AllocError::NoSpace)
+    );
+    assert_eq!(
+        h.alloc(Header::new(K_RAW, 0, 0), usize::MAX),
+        Err(AllocError::NoSpace)
+    );
+    assert_eq!(
+        h.alloc(Header::new(K_RAW, 0, 0), usize::MAX - 3),
+        Err(AllocError::NoSpace)
+    );
+    let r = h.alloc(Header::new(K_RAW, 0, 0), cap - 4).unwrap();
+    assert_eq!(h.size_bytes(r), cap);
+    assert_eq!(h.used(), cap);
+    assert_eq!(h.alloc(Header::new(K_RAW, 0, 0), 0), Err(AllocError::Limit));
+    h.bytes_mut(r).fill(0xA5);
+    h.verify().unwrap();
+    h.collect([r.to_word()]);
+    assert!(h.is_object(r));
+    assert!(h.bytes(r).iter().all(|&b| b == 0xA5));
+    h.collect([]);
+    assert_eq!(h.used(), 0);
+    h.verify().unwrap();
+}
+
+#[test]
+fn fragmentation() {
+    let mut h = heap(16 * 65); // 64 usable blocks
+    let objs: Vec<Ref> = (0..64).map(|_| node(&mut h, 0, 0)).collect();
+    assert_eq!(h.alloc(Header::new(1, 0, 0), 0), Err(AllocError::Limit));
+    let keep: Vec<u32> = objs.iter().step_by(2).map(|r| r.to_word()).collect();
+    let s = h.collect(keep.iter().copied());
+    assert_eq!(s.freed_objects, 32);
+    assert_eq!(h.used(), 32 * 16);
+    assert_eq!(h.largest_free_bytes(), 16);
+    // Plenty of free bytes, but no two adjacent free blocks.
+    assert_eq!(h.alloc(Header::new(1, 0, 0), 16), Err(AllocError::NoSpace));
+    // Single blocks still fit, filling the holes in order.
+    let r = node(&mut h, 0, 0);
+    assert_eq!(r, objs[1]);
+    h.collect([]);
+    assert_eq!(h.largest_free_bytes(), h.capacity());
+    assert!(h.alloc(Header::new(1, 0, 0), 500).is_ok());
+    h.verify().unwrap();
+}
+
+#[test]
+fn limit_enforcement() {
+    let mut h = heap(4096);
+    h.set_limit(100); // rounds to block granularity in effect: 6 blocks fit
+    assert_eq!(h.limit(), 100);
+    let mut n = 0;
+    while h.alloc(Header::new(1, 0, 0), 0).is_ok() {
+        n += 1;
+    }
+    assert_eq!(n, 6);
+    assert!(h.used() <= h.limit());
+    assert_eq!(h.alloc(Header::new(1, 0, 0), 0), Err(AllocError::Limit));
+    assert!(
+        h.largest_free_bytes() > 1000,
+        "limit, not space, is the constraint"
+    );
+    h.set_limit(usize::MAX);
+    assert_eq!(h.limit(), h.capacity());
+    assert!(h.alloc(Header::new(1, 0, 0), 0).is_ok());
+    // A limit below current use blocks allocation but keeps objects.
+    h.set_limit(16);
+    assert_eq!(h.alloc(Header::new(1, 0, 0), 0), Err(AllocError::Limit));
+    assert_eq!(h.objects().count(), 7);
+    h.verify().unwrap();
+}
+
+#[test]
+fn grow_and_shrink() {
+    let mut h = heap(1024);
+    let a = node(&mut h, SCAN_ALL, 3);
+    for i in 0..3 {
+        h.set_word(a, i, 1 + 2 * i as u32);
+    }
+    // In place: the following blocks are free.
+    let a2 = h.grow(a, 40).unwrap();
+    assert_eq!(a2, a);
+    assert_eq!(h.size_blocks(a), 3);
+    assert_eq!(
+        (h.word(a, 0), h.word(a, 2), h.word(a, 3), h.word(a, 10)),
+        (1, 5, 0, 0)
+    );
+    assert_eq!(h.used(), 48);
+    h.verify().unwrap();
+    // Blocked by a neighbour: relocates and frees the old object.
+    let blocker = node(&mut h, 0, 0);
+    h.set_word(a, 10, 99);
+    let a3 = h.grow(a, 100).unwrap();
+    assert_ne!(a3, a);
+    assert!(!h.is_object(a));
+    assert_eq!(h.size_blocks(a3), 7);
+    assert_eq!(h.header(a3).scan(), SCAN_ALL);
+    assert_eq!(
+        (
+            h.word(a3, 0),
+            h.word(a3, 10),
+            h.word(a3, 11),
+            h.word(a3, 26)
+        ),
+        (1, 99, 0, 0)
+    );
+    assert_eq!(h.used(), (7 + 1) * 16);
+    h.verify().unwrap();
+    // Shrink in place frees the tail; the hole is reusable.
+    assert_eq!(h.grow(a3, 4).unwrap(), a3);
+    assert_eq!(h.size_blocks(a3), 1);
+    assert_eq!(h.word(a3, 0), 1);
+    assert_eq!(h.used(), 32);
+    h.verify().unwrap();
+    let small = node(&mut h, 0, 0);
+    assert_eq!(small, a, "old location is free again");
+    let _ = blocker;
+    // Growth that cannot fit leaves the object untouched.
+    assert_eq!(h.grow(a3, 4096), Err(AllocError::NoSpace));
+    h.set_limit(h.used());
+    assert_eq!(h.grow(a3, 40), Err(AllocError::Limit));
+    assert_eq!(h.size_blocks(a3), 1);
+    h.verify().unwrap();
+}
+
+/// Regression: a relocating `grow` of the emergency reserve must move the
+/// heap's record of it, or `release_emergency` frees whatever reuses the
+/// old blocks.
+#[test]
+fn grow_relocating_the_emergency_reserve_tracks_it() {
+    let mut h = heap(1024);
+    h.reserve_emergency(12).unwrap();
+    let e = h.emergency().unwrap();
+    let _blocker = node(&mut h, 0, 0);
+    let e2 = h.grow(e, 60).unwrap();
+    assert_ne!(e2, e);
+    assert_eq!(h.emergency(), Some(e2));
+    let victim = node(&mut h, 0, 0);
+    assert_eq!(victim, e, "old reserve blocks reused");
+    h.verify().unwrap();
+    assert!(h.release_emergency());
+    assert!(h.is_object(victim));
+    assert!(!h.is_object(e2));
+    assert_eq!(h.emergency(), None);
+    h.verify().unwrap();
+}
+
+/// `size_blocks` takes the 4-blocks-per-ATB-byte fast path; check it at
+/// every alignment and size around the byte boundaries, with neighbours.
+#[test]
+fn object_sizes_at_every_alignment() {
+    for pad in 0..4 {
+        for n in 1..=21 {
+            let mut h = heap(1024);
+            for _ in 0..pad {
+                node(&mut h, 0, 0);
+            }
+            let r = h.alloc(Header::new(K_RAW, 0, 0), n * 16 - 4).unwrap();
+            let after = node(&mut h, 0, 0);
+            assert_eq!(h.size_blocks(r), n, "pad={pad} n={n}");
+            assert_eq!(h.size_blocks(after), 1);
+            assert_eq!(h.payload_words(r), n * 4 - 1);
+            assert_eq!(h.try_word(r, n * 4 - 2), Some(0));
+            assert_eq!(h.try_word(r, n * 4 - 1), None);
+        }
+    }
+    // An object that ends exactly at the end of the arena.
+    let mut h = heap(16 * 13);
+    let r = h.alloc(Header::new(K_RAW, 0, 0), h.capacity() - 4).unwrap();
+    assert_eq!(h.size_blocks(r), 12);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "bad word access")]
+fn word_past_object_debug_asserts() {
+    let mut h = heap(1024);
+    let r = node(&mut h, 0, 3); // one block: payload words 0..3
+    let _ = h.word(r, 3);
+}
+
+#[test]
+#[should_panic(expected = "grow of a non-object")]
+fn grow_of_non_object_panics() {
+    let mut h = heap(256);
+    let _ = h.grow(ref_of(0x40), 8);
+}
+
+// ---- collection -------------------------------------------------------------
+
+#[test]
+fn collect_frees_unreachable_and_keeps_reachable() {
+    let mut h = heap(4096);
+    let a = node(&mut h, 2, 2);
+    let b = node(&mut h, 0, 1);
+    let c = node(&mut h, 0, 1);
+    let garbage = node(&mut h, 2, 2);
+    h.set_word(a, 0, b.to_word());
+    h.set_word(a, 1, 0x8 | c.to_word()); // itemized ref still traced
+    h.set_word(garbage, 0, a.to_word());
+    let s = h.collect([a.to_word() | 0x4]); // U flag set on the root
+    assert_eq!((s.freed_objects, s.live_objects), (1, 3));
+    assert_eq!(s.freed_bytes, 16);
+    assert_eq!(s.live_bytes, 48);
+    assert!(h.is_object(a) && h.is_object(b) && h.is_object(c));
+    assert!(!h.is_object(garbage));
+    let stats = h.stats();
+    assert_eq!((stats.collections, stats.freed_last), (1, 16));
+    h.verify().unwrap();
+    let s = h.collect([]);
+    assert_eq!(s.freed_objects, 3);
+    assert_eq!(h.used(), 0);
+}
+
+#[test]
+fn non_reference_words_are_ignored() {
+    let mut h = heap(1024);
+    let a = node(&mut h, SCAN_ALL, 7);
+    let victim = node(&mut h, 0, 0);
+    let v = victim.offset();
+    // Small int, image ref, immediates, EMPTY, all with victim's bit pattern.
+    for (i, w) in [v | 1, v | 2, v | 6, 0, 0x4, 0xC, 0x8 | 2]
+        .into_iter()
+        .enumerate()
+    {
+        h.set_word(a, i, w);
+    }
+    h.collect([a.to_word(), 0x13, 0x16, 0]);
+    assert!(!h.is_object(victim));
+    h.verify().unwrap();
+}
+
+#[test]
+fn stale_and_bogus_roots_are_ignored() {
+    let mut h = heap(1024);
+    let a = node(&mut h, 0, 5); // 2 blocks
+    let interior = a.offset() + 16;
+    let s = h.collect([interior, 0x7FFF_FFF0, 0x400]);
+    assert_eq!(s.freed_objects, 1);
+    assert!(!h.is_object(a));
+    h.verify().unwrap();
+}
+
+#[test]
+fn scan_limits_tracing() {
+    let mut h = heap(4096);
+    let a = node(&mut h, 1, 3);
+    let traced = node(&mut h, 0, 0);
+    let untraced = node(&mut h, 0, 0);
+    h.set_word(a, 0, traced.to_word());
+    h.set_word(a, 1, untraced.to_word());
+    h.collect([a.to_word()]);
+    assert!(h.is_object(traced));
+    assert!(!h.is_object(untraced));
+    // Raw data after the traced words is never treated as references.
+    h.verify().unwrap();
+}
+
+#[test]
+fn scan_all_traces_every_word_of_a_multi_block_object() {
+    let mut h = heap(8192);
+    let arr = node(&mut h, SCAN_ALL, 40);
+    let words = h.payload_words(arr);
+    assert_eq!(words, 43);
+    let kids: Vec<Ref> = (0..words).map(|_| node(&mut h, 0, 0)).collect();
+    for (i, k) in kids.iter().enumerate() {
+        h.set_word(arr, i, k.to_word());
+    }
+    let s = h.collect([arr.to_word()]);
+    assert_eq!(s.freed_objects, 0);
+    assert!(kids.iter().all(|&k| h.is_object(k)));
+    // Explicit scan larger than the object is clamped, not an overrun.
+    let big = node(&mut h, 0xFFFE, 2);
+    let s = h.collect([big.to_word()]);
+    assert_eq!(s.live_objects, 1);
+    h.verify().unwrap();
+}
+
+#[test]
+fn cycles() {
+    let mut h = heap(4096);
+    // Reachable 3-cycle plus a self loop.
+    let a = node(&mut h, 1, 1);
+    let b = node(&mut h, 1, 1);
+    let c = node(&mut h, 1, 1);
+    h.set_word(a, 0, b.to_word());
+    h.set_word(b, 0, c.to_word());
+    h.set_word(c, 0, a.to_word());
+    let s = node(&mut h, 1, 1);
+    h.set_word(s, 0, s.to_word());
+    // Unreachable 2-cycle.
+    let x = node(&mut h, 1, 1);
+    let y = node(&mut h, 1, 1);
+    h.set_word(x, 0, y.to_word());
+    h.set_word(y, 0, x.to_word());
+    let st = h.collect([b.to_word(), s.to_word()]);
+    assert_eq!((st.freed_objects, st.live_objects), (2, 4));
+    assert!(!h.is_object(x) && !h.is_object(y));
+    h.verify().unwrap();
+    let st = h.collect([]);
+    assert_eq!(st.freed_objects, 4);
+}
+
+/// A linked list whose nodes also point at a traced leaf: DFS keeps pushing
+/// leaves, so the mark stack overflows and the rescan path runs.
+fn deep_list(h: &mut Heap, n: usize) -> Ref {
+    let mark = h.save();
+    let head = h.push(0);
+    for i in 0..n {
+        let inner = h.save();
+        let leaf = h.alloc(Header::new(K_NODE, 0, 1), 4).unwrap();
+        h.set_word(leaf, 0, ((i as u32) << 1) | 1);
+        h.push(leaf.to_word()); // held across the next allocation
+        let nd = node(h, 2, 2);
+        h.set_word(nd, 0, leaf.to_word());
+        h.set_word(nd, 1, h.root(head));
+        h.set_root(head, nd.to_word());
+        h.restore(inner);
+    }
+    let r = ref_of(h.root(head));
+    h.restore(mark);
+    r
+}
+
+#[test]
+fn deep_list_overflows_mark_stack_and_survives() {
+    let n = 5000;
+    let mut h = heap(n * 2 * 16 + 1024);
+    let list = deep_list(&mut h, n);
+    assert_eq!(h.root_depth(), 0);
+    let s = h.collect([list.to_word()]);
+    assert!(s.mark_overflows > 0, "expected the overflow path");
+    assert_eq!(s.live_objects, 2 * n);
+    assert_eq!(s.freed_objects, 0);
+    h.verify().unwrap();
+    // Walk the list: every node and leaf intact, in order.
+    let mut cur = Some(list);
+    let mut i = n;
+    while let Some(nd) = cur {
+        i -= 1;
+        let leaf = ref_of(h.word(nd, 0));
+        assert_eq!(h.word(leaf, 0), ((i as u32) << 1) | 1);
+        cur = Ref::from_word(h.word(nd, 1));
+    }
+    assert_eq!(i, 0);
+    let s = h.collect([]);
+    assert_eq!(s.freed_objects, 2 * n);
+    assert_eq!(h.used(), 0);
+}
+
+/// Heap-frame-like chain: each frame has two traced leaves (themselves
+/// traced, so they occupy mark-stack slots) and, traced *last*, a link to
+/// its caller, which was allocated earlier and so sits at a lower address.
+/// With `link_first` the link is word 0 instead.
+fn frame_chain(h: &mut Heap, n: usize, link_first: bool) -> Ref {
+    let (link, l0, l1) = if link_first { (0, 1, 2) } else { (2, 0, 1) };
+    let mark = h.save();
+    let top = h.push(0);
+    for i in 0..n {
+        let f = node(h, 3, 3);
+        h.set_word(f, link, h.root(top));
+        h.set_root(top, f.to_word());
+        for (j, slot) in [l0, l1].into_iter().enumerate() {
+            let leaf = node(h, 1, 1);
+            h.set_word(leaf, 0, (((2 * i + j) as u32) << 1) | 1);
+            h.set_word(f, slot, leaf.to_word());
+        }
+    }
+    let r = ref_of(h.root(top));
+    h.restore(mark);
+    r
+}
+
+/// Regression: the overflow rescan used to restart from block 1 each pass,
+/// so a chain pointing to lower addresses advanced only ~one mark stack per
+/// pass (quadratic). It must now examine O(heap) blocks in total.
+#[test]
+fn downward_chain_rescan_is_linear() {
+    for &n in &[1000usize, 5000, 20_000] {
+        for link_first in [false, true] {
+            let mut h = Heap::new(n * 3 * 16 + 1024);
+            let top = frame_chain(&mut h, n, link_first);
+            let blocks = (h.capacity() / BLOCK_BYTES) as u32;
+            let s = h.collect([top.to_word()]);
+            assert_eq!(s.live_objects, 3 * n);
+            assert_eq!(s.freed_objects, 0);
+            println!(
+                "frame chain n={n} link_first={link_first}: overflows={} rescan_blocks={} heap_blocks={blocks}",
+                s.mark_overflows, s.rescan_blocks
+            );
+            assert!(
+                s.rescan_blocks <= 2 * blocks,
+                "n={n} link_first={link_first}: rescan examined {} blocks of {blocks}",
+                s.rescan_blocks
+            );
+            if !link_first {
+                assert!(s.mark_overflows > 0, "expected the overflow path");
+            }
+            h.verify().unwrap();
+            // Every frame and leaf intact.
+            let mut cur = Some(top);
+            let mut i = n;
+            let link = if link_first { 0 } else { 2 };
+            while let Some(f) = cur {
+                i -= 1;
+                let leaf = ref_of(h.word(f, if link_first { 2 } else { 1 }));
+                assert_eq!(h.word(leaf, 0), (((2 * i + 1) as u32) << 1) | 1);
+                cur = Ref::from_word(h.word(f, link));
+            }
+            assert_eq!(i, 0);
+            assert_eq!(h.collect([]).freed_objects, 3 * n);
+        }
+    }
+}
+
+/// Overflowed objects both above and below the rescan cursor, repeatedly:
+/// several interleaved downward chains hanging off one wide root. The
+/// single-cursor rescan sweeps the span about once per interleaved chain,
+/// so the cost is O(chains * heap): linear in the chain length.
+#[test]
+fn interleaved_chains_overflow_in_both_directions() {
+    for len in [400, 1600] {
+        interleaved_chains(8, len);
+    }
+}
+
+fn interleaved_chains(chains: usize, len: usize) {
+    let mut h = heap(chains * len * 3 * 16 + 4096);
+    let mark = h.save();
+    let tops: Vec<RootSlot> = (0..chains).map(|_| h.push(0)).collect();
+    let mut rng = Rng(7);
+    for _ in 0..chains * len {
+        let c = rng.below(chains);
+        let f = node(&mut h, 3, 3);
+        h.set_word(f, 2, h.root(tops[c]));
+        h.set_root(tops[c], f.to_word());
+        for slot in 0..2 {
+            let leaf = node(&mut h, 1, 1);
+            h.set_word(f, slot, leaf.to_word());
+        }
+    }
+    let words: Vec<u32> = tops.iter().map(|&t| h.root(t)).collect();
+    h.restore(mark);
+    let arr = h
+        .alloc(Header::new(K_NODE, 0, SCAN_ALL), chains * 4)
+        .unwrap();
+    for (i, &w) in words.iter().enumerate() {
+        h.set_word(arr, i, w);
+    }
+    let blocks = (h.capacity() / BLOCK_BYTES) as u32;
+    let s = h.collect([arr.to_word()]);
+    assert_eq!(s.live_objects, 1 + 3 * chains * len);
+    assert!(s.mark_overflows > 0);
+    let bound = (chains as u32 + 1) * blocks;
+    assert!(
+        s.rescan_blocks <= bound,
+        "len={len}: rescan examined {} blocks, bound {bound}",
+        s.rescan_blocks
+    );
+    h.verify().unwrap();
+}
+
+#[test]
+fn long_plain_list_does_not_need_rescan() {
+    let mut h = heap(64 * 1024);
+    let mut prev = 0;
+    for _ in 0..2000 {
+        let nd = node(&mut h, 1, 1);
+        h.set_word(nd, 0, prev);
+        prev = nd.to_word();
+    }
+    let s = h.collect([prev]);
+    assert_eq!((s.mark_overflows, s.rescan_blocks), (0, 0));
+    assert_eq!(s.live_objects, 2000);
+}
+
+#[test]
+fn wide_object_overflows_mark_stack() {
+    let mut h = heap(64 * 1024);
+    let n = 600;
+    let arr = h.alloc(Header::new(K_NODE, 0, SCAN_ALL), n * 4).unwrap();
+    for i in 0..n {
+        let child = node(&mut h, 1, 1);
+        let grandchild = node(&mut h, 0, 0);
+        h.set_word(child, 0, grandchild.to_word());
+        h.set_word(arr, i, child.to_word());
+    }
+    let s = h.collect([arr.to_word()]);
+    assert!(s.mark_overflows > 0);
+    assert_eq!(s.live_objects, 1 + 2 * n);
+    h.verify().unwrap();
+}
+
+// ---- roots -------------------------------------------------------------------
+
+#[test]
+fn root_stack_save_push_restore() {
+    let mut h = heap(1024);
+    let outer = h.save();
+    let a = node(&mut h, 0, 0);
+    h.push(a.to_word());
+    let inner = h.save();
+    let b = node(&mut h, 0, 0);
+    let slot = h.push(b.to_word());
+    assert_eq!(h.root(slot), b.to_word());
+    assert_eq!(h.root_depth(), 2);
+    h.collect([]);
+    assert!(h.is_object(a) && h.is_object(b));
+    h.restore(inner);
+    h.collect([]);
+    assert!(h.is_object(a) && !h.is_object(b));
+    h.restore(outer);
+    h.collect([]);
+    assert!(!h.is_object(a));
+    assert_eq!(h.root_depth(), 0);
+}
+
+/// mruby's idiom: save once, restore at the end of every iteration.
+#[test]
+fn root_mark_is_reusable() {
+    let mut h = heap(1024);
+    let keep = node(&mut h, 0, 0);
+    h.push(keep.to_word());
+    let mark = h.save();
+    for _ in 0..20 {
+        let t = node(&mut h, 0, 0);
+        h.push(t.to_word());
+        h.collect([]);
+        assert!(h.is_object(t));
+        h.restore(mark);
+        assert_eq!(h.root_depth(), 1);
+    }
+    h.collect([]);
+    assert_eq!(live(&h), 1);
+    let m2 = mark; // Copy
+    h.restore(m2);
+    h.restore(mark);
+    assert_eq!(h.root_depth(), 1);
+}
+
+#[test]
+fn set_root_updates_an_accumulator() {
+    let mut h = heap(1024);
+    let m = h.save();
+    let acc = h.push(0);
+    for _ in 0..10 {
+        let nd = node(&mut h, 1, 1);
+        h.set_word(nd, 0, h.root(acc));
+        h.set_root(acc, nd.to_word());
+        h.collect([]);
+    }
+    assert_eq!(live(&h), 10);
+    h.restore(m);
+    h.collect([]);
+    assert_eq!(live(&h), 0);
+}
+
+#[test]
+fn root_stack_capacity() {
+    let mut h = heap(1024);
+    assert_eq!(h.root_capacity(), DEFAULT_ROOT_CAPACITY);
+    h.set_root_capacity(3);
+    let m = h.save();
+    for i in 0..3 {
+        h.try_push(i).unwrap();
+    }
+    assert_eq!(h.try_push(9), Err(RootStackFull));
+    assert_eq!(h.root_depth(), 3);
+    h.set_root_capacity(5);
+    assert!(h.try_push(9).is_ok());
+    h.restore(m);
+}
+
+#[test]
+#[should_panic(expected = "root stack overflow")]
+fn root_stack_overflow_panics() {
+    let mut h = heap(256);
+    h.set_root_capacity(1);
+    h.push(1);
+    h.push(1);
+}
+
+#[test]
+fn root_scope_guard() {
+    let mut h = heap(1024);
+    let a;
+    {
+        let mut s = h.scope();
+        a = node(&mut s, 0, 0);
+        s.push(a.to_word());
+        {
+            let mut s2 = s.scope();
+            let b = node(&mut s2, 0, 0);
+            s2.push(b.to_word());
+            assert_eq!(s2.root_depth(), 2);
+            s2.collect([]);
+            assert!(s2.is_object(b));
+        }
+        assert_eq!(s.root_depth(), 1);
+        let st = s.collect([]);
+        assert_eq!(st.freed_objects, 1);
+        assert!(s.is_object(a));
+    }
+    assert_eq!(h.root_depth(), 0);
+    h.collect([]);
+    assert!(!h.is_object(a));
+}
+
+// ---- collection API variants ------------------------------------------------
+
+#[test]
+fn phased_collection_and_drop_aborts() {
+    let mut h = heap(1024);
+    let a = node(&mut h, 1, 1);
+    let b = node(&mut h, 0, 0);
+    let c0 = node(&mut h, 0, 0);
+    h.set_word(a, 0, c0.to_word());
+    {
+        let mut c = h.begin_collection();
+        assert!(c.heap().is_object(a));
+        c.mark(a.to_word());
+        c.heap().verify().unwrap(); // MARK bits allowed mid-collection
+                                    // Dropped without finish(): aborted, nothing freed.
+    }
+    assert!(h.is_object(a) && h.is_object(b) && h.is_object(c0));
+    assert_eq!(h.stats().collections, 0);
+    h.verify().unwrap(); // and no stray MARK bits left
+    let c = h.begin_collection();
+    c.abort();
+    assert_eq!(live(&h), 3);
+    h.verify().unwrap();
+    let st = {
+        let mut c = h.begin_collection();
+        c.mark_all([a.to_word()]);
+        c.finish()
+    };
+    assert_eq!(st.live_objects, 2);
+    assert!(!h.is_object(b));
+    assert_eq!(h.stats().collections, 1);
+    h.verify().unwrap();
+}
+
+/// Root enumeration that bails out with `?` part-way must not free the
+/// objects reachable only from the roots it never got to.
+#[test]
+fn early_return_during_root_enumeration_frees_nothing() {
+    fn enumerate(h: &mut Heap, roots: &[u32], fail_at: usize) -> Result<CollectStats, ()> {
+        let mut c = h.begin_collection();
+        for (i, &w) in roots.iter().enumerate() {
+            if i == fail_at {
+                Err(())?;
+            }
+            c.mark(w);
+        }
+        Ok(c.finish())
+    }
+    let mut h = heap(1024);
+    let a = node(&mut h, 0, 0);
+    let b = node(&mut h, 0, 0);
+    let roots = [a.to_word(), b.to_word()];
+    assert!(enumerate(&mut h, &roots, 1).is_err());
+    assert!(h.is_object(a) && h.is_object(b));
+    h.verify().unwrap();
+    let s = enumerate(&mut h, &roots, usize::MAX).unwrap();
+    assert_eq!((s.live_objects, s.freed_objects), (2, 0));
+}
+
+#[test]
+fn leaked_collection_is_recovered() {
+    let mut h = heap(1024);
+    let a = node(&mut h, 0, 0);
+    let mut c = h.begin_collection();
+    c.mark(a.to_word());
+    core::mem::forget(c);
+    assert!(h.verify().is_ok(), "marking flag still set; MARK tolerated");
+    let st = h.collect([]);
+    assert_eq!(st.freed_objects, 1, "stale marks are cleared, not trusted");
+    h.verify().unwrap();
+}
+
+// ---- emergency reserve -------------------------------------------------------
+
+#[test]
+fn emergency_reserve() {
+    let mut h = heap(16 * 33); // 32 usable blocks
+    h.reserve_emergency(28).unwrap(); // 2 blocks
+    let e = h.emergency().unwrap();
+    assert_eq!(h.used(), 32);
+    h.collect([]);
+    assert_eq!(h.emergency(), Some(e), "reserve survives collection");
+    // Fill the heap.
+    let mut n = 0;
+    while h.alloc(Header::new(1, 0, 0), 0).is_ok() {
+        n += 1;
+    }
+    assert_eq!(n, 30);
+    assert!(h.release_emergency());
+    assert!(!h.release_emergency());
+    assert_eq!(h.emergency(), None);
+    let exc = h.alloc(Header::new(9, 0, 0), 20).unwrap();
+    assert_eq!(exc, e, "the exception lands in the released block");
+    h.verify().unwrap();
+    // Re-reserving after OOM fails until memory is freed.
+    assert!(h.reserve_emergency(0).is_err());
+    h.collect([]);
+    h.reserve_emergency(0).unwrap();
+    h.reserve_emergency(12).unwrap(); // replaces, no leak
+    assert_eq!(h.used(), 16);
+    h.verify().unwrap();
+}
+
+// ---- static region ----------------------------------------------------------
+
+#[test]
+fn from_static_unaligned_buffer() {
+    let buf: &'static mut [u8] = std::boxed::Box::leak(vec![0xEEu8; 4099].into_boxed_slice());
+    let mut h = Heap::from_static(&mut buf[3..]);
+    // 4096 bytes minus alignment slack: ~1/65 goes to the ATB.
+    let blocks = h.capacity() / 16 + 1;
+    assert!(blocks * 16 + blocks.div_ceil(4) <= 4096);
+    assert!(blocks >= 250, "{blocks}");
+    h.verify().unwrap();
+    let mut objs = Vec::new();
+    while let Ok(r) = h.alloc(Header::new(1, 0, 1), 0) {
+        assert_eq!(h.word(r, 0), 0, "garbage in the buffer never leaks out");
+        objs.push(r);
+    }
+    assert_eq!(objs.len(), blocks - 1);
+    h.collect(objs.iter().take(10).map(|r| r.to_word()));
+    assert_eq!(live(&h), 10);
+    h.verify().unwrap();
+}
+
+#[test]
+#[should_panic(expected = "too small")]
+fn from_static_too_small() {
+    let buf: &'static mut [u8] = std::boxed::Box::leak(vec![0u8; 20].into_boxed_slice());
+    let _ = Heap::from_static(buf);
+}
+
+// ---- accounting, stress flag, debug helpers --------------------------------
+
+#[test]
+fn accounting() {
+    let mut h = heap(4096);
+    let a = node(&mut h, 0, 10); // 3 blocks
+    let _b = node(&mut h, 0, 0);
+    let st = h.stats();
+    assert_eq!(
+        (st.used, st.peak, st.allocs, st.collections),
+        (64, 64, 2, 0)
+    );
+    h.collect([a.to_word()]);
+    let st = h.stats();
+    assert_eq!(
+        (st.used, st.peak, st.collections, st.freed_last),
+        (48, 64, 1, 16)
+    );
+    h.reset_peak();
+    assert_eq!(h.peak(), 48);
+    h.record_pause(120);
+    h.record_pause(80);
+    assert_eq!(h.stats().max_pause_us, 120);
+    assert_eq!(st.capacity, 4096 - 16);
+}
+
+#[test]
+fn stress_flag() {
+    let mut h = heap(256);
+    assert_eq!(h.stress(), cfg!(feature = "stress"));
+    h.set_stress(true);
+    assert!(h.stress());
+    h.set_stress(false);
+    assert!(!h.stress());
+}
+
+#[test]
+fn objects_iteration_is_a_position_independent_dump() {
+    let mut h = heap(1024);
+    let a = h.alloc(Header::new(5, 0, 0), 0).unwrap();
+    let b = h.alloc(Header::new(6, 1, 0), 20).unwrap();
+    let c = h.alloc(Header::new(7, 0, 0), 60).unwrap();
+    h.free(b);
+    let dump: Vec<(u32, u8, usize)> = h
+        .objects()
+        .map(|o| (o.r.offset(), o.header.kind(), o.size_bytes))
+        .collect();
+    assert_eq!(dump, vec![(a.offset(), 5, 16), (c.offset(), 7, 64)]);
+    assert_eq!((a.offset(), c.offset()), (16, 64));
+}
+
+#[test]
+fn verify_detects_corruption() {
+    let mut h = heap(1024);
+    let a = node(&mut h, 1, 1);
+    let b = node(&mut h, 0, 0);
+    h.set_word(a, 0, b.to_word());
+    h.free(b); // a now holds a dangling reference
+    assert_eq!(
+        h.verify(),
+        Err(VerifyError::DanglingRef {
+            object: a,
+            index: 0,
+            word: b.to_word()
+        })
+    );
+    h.set_word(a, 0, 0);
+    h.verify().unwrap();
+
+    let m = h.save();
+    h.push(0x300);
+    assert_eq!(
+        h.verify(),
+        Err(VerifyError::DanglingRoot {
+            slot: 0,
+            word: 0x300
+        })
+    );
+    h.restore(m);
+
+    let t = a.block() + 2;
+    h.atb_set(t, TAIL);
+    assert_eq!(h.verify(), Err(VerifyError::OrphanTail(t as u32)));
+    h.atb_set(t, HEAD);
+    assert!(matches!(h.verify(), Err(VerifyError::UsedMismatch { .. })));
+    h.atb_set(t, crate::heap::MARK);
+    assert_eq!(h.verify(), Err(VerifyError::StrayMark(t as u32)));
+    h.atb_set(t, FREE);
+    h.verify().unwrap();
+    h.atb_set(0, HEAD);
+    assert_eq!(h.verify(), Err(VerifyError::Block0Used));
+    h.atb_set(0, FREE);
+    h.hint = 3;
+    assert!(matches!(h.verify(), Err(VerifyError::BadHint { .. })));
+}
+
+// ---- randomized stress ------------------------------------------------------
+
+/// Random alloc / link / unroot / free / grow / collect against a model.
+/// After every collection: `verify()` passes, the live set equals the set
+/// reachable from the roots (computed independently), and every object's
+/// identity tag (an untraced word) is intact.
+#[test]
+fn randomized_stress() {
+    for seed in [1u32, 0xC0FFEE, 0xDEAD_BEEF, 12345] {
+        stress_run(seed, 3000, 32 * 1024);
+    }
+}
+
+fn stress_run(seed: u32, steps: usize, cap: usize) {
+    let mut rng = Rng(seed);
+    let mut h = heap(cap);
+    h.set_root_capacity(64);
+    h.reserve_emergency(16).unwrap();
+    let mut roots: Vec<u32> = Vec::new(); // VM roots
+    let mut tag = 0u32;
+    // Object layout: words [0, scan) traced refs; last word = tag (untraced).
+    fn alloc_obj(h: &mut Heap, rng: &mut Rng, tag: &mut u32) -> Option<Ref> {
+        let scan = rng.below(6) as u16;
+        let big = rng.below(10) == 0;
+        let words = scan as usize + 1 + rng.below(if big { 60 } else { 4 });
+        let r = h.alloc(Header::new(K_NODE, 0, scan), words * 4).ok()?;
+        *tag += 1;
+        let last = h.payload_words(r) - 1;
+        h.set_word(r, last, (*tag << 1) | 1);
+        Some(r)
+    }
+    let mut collections = 0;
+    for _ in 0..steps {
+        match rng.below(100) {
+            0..=44 => {
+                let r = match alloc_obj(&mut h, &mut rng, &mut tag) {
+                    Some(r) => r,
+                    None => {
+                        h.collect(roots.iter().copied());
+                        collections += 1;
+                        check_model(&h, &roots);
+                        continue;
+                    }
+                };
+                if rng.below(3) == 0 || roots.is_empty() {
+                    roots.push(r.to_word());
+                } else {
+                    // Link from a random rooted object, which keeps it alive.
+                    let p = ref_of(roots[rng.below(roots.len())]);
+                    let scan = h.header(p).scan() as usize;
+                    if scan > 0 {
+                        h.set_word(
+                            p,
+                            rng.below(scan),
+                            r.to_word() | ((rng.below(4) as u32) << 2),
+                        );
+                    } else {
+                        roots.push(r.to_word());
+                    }
+                }
+            }
+            45..=59 => {
+                // Random link between live reachable objects (may form cycles).
+                let objs: Vec<Ref> = h.objects().map(|o| o.r).collect();
+                if roots.is_empty() || objs.is_empty() {
+                    continue;
+                }
+                let p = ref_of(roots[rng.below(roots.len())]);
+                let scan = h.header(p).scan() as usize;
+                let reach = reachable(&h, &roots);
+                let targets: Vec<&u32> = reach.iter().collect();
+                if scan > 0 && !targets.is_empty() {
+                    let t = *targets[rng.below(targets.len())];
+                    h.set_word(p, rng.below(scan), t);
+                }
+            }
+            60..=74 => {
+                if !roots.is_empty() {
+                    roots.swap_remove(rng.below(roots.len()));
+                }
+            }
+            75..=79 => {
+                // Root-stack churn: temporarily rooted allocation.
+                let m = h.save();
+                if let Some(r) = alloc_obj(&mut h, &mut rng, &mut tag) {
+                    h.push(r.to_word());
+                    h.collect(roots.iter().copied());
+                    collections += 1;
+                    assert!(h.is_object(r));
+                }
+                h.restore(m);
+            }
+            80..=84 => {
+                // Grow a rooted object; only its root refers to it if nothing
+                // else does, so only grow objects with exactly one reference.
+                if roots.is_empty() {
+                    continue;
+                }
+                let i = rng.below(roots.len());
+                let r = ref_of(roots[i]);
+                if count_refs(&h, &roots, r) != 1 {
+                    continue;
+                }
+                let old_tag = h.word(r, h.payload_words(r) - 1);
+                let new_bytes = (h.payload_words(r) + rng.below(20)) * 4;
+                if let Ok(nr) = h.grow(r, new_bytes) {
+                    // Keep the tag in the last word.
+                    let last = h.payload_words(nr) - 1;
+                    h.set_word(nr, last, old_tag);
+                    roots[i] = nr.to_word();
+                }
+            }
+            _ => {
+                h.collect(roots.iter().copied());
+                collections += 1;
+                check_model(&h, &roots);
+            }
+        }
+        if h.stress() {
+            h.verify().unwrap();
+        }
+    }
+    h.collect(roots.iter().copied());
+    check_model(&h, &roots);
+    roots.clear();
+    h.collect([]);
+    assert_eq!(live(&h), 1, "only the emergency reserve is left");
+    assert!(collections > 10, "seed {seed}: {collections}");
+}
+
+fn traced_refs(h: &Heap, r: Ref) -> Vec<u32> {
+    let scan = h.header(r).scan() as usize;
+    let n = if scan == SCAN_ALL as usize {
+        h.payload_words(r)
+    } else {
+        scan.min(h.payload_words(r))
+    };
+    (0..n)
+        .map(|i| h.word(r, i))
+        .filter(|&w| is_heap_ref(w))
+        .map(|w| ref_of(w).to_word())
+        .collect()
+}
+
+fn reachable(h: &Heap, roots: &[u32]) -> BTreeSet<u32> {
+    let mut seen = BTreeSet::new();
+    let mut todo: Vec<u32> = roots.iter().map(|&w| ref_of(w).to_word()).collect();
+    while let Some(w) = todo.pop() {
+        if seen.insert(w) {
+            todo.extend(traced_refs(h, ref_of(w)));
+        }
+    }
+    seen
+}
+
+fn count_refs(h: &Heap, roots: &[u32], target: Ref) -> usize {
+    let t = target.to_word();
+    let from_roots = roots.iter().filter(|&&w| ref_of(w).to_word() == t).count();
+    let from_heap: usize = h
+        .objects()
+        .map(|o| traced_refs(h, o.r).iter().filter(|&&w| w == t).count())
+        .sum();
+    from_roots + from_heap
+}
+
+fn check_model(h: &Heap, roots: &[u32]) {
+    h.verify().unwrap();
+    let mut expect = reachable(h, roots);
+    if let Some(e) = h.emergency() {
+        expect.insert(e.to_word());
+    }
+    let got: BTreeSet<u32> = h.objects().map(|o| o.r.to_word()).collect();
+    assert_eq!(got, expect, "live set == reachable set");
+    for &w in roots {
+        let r = ref_of(w);
+        let tag = h.word(r, h.payload_words(r) - 1);
+        assert_eq!(tag & 1, 1, "tag word intact");
+    }
+}
+
+#[test]
+fn randomized_stress_with_stress_flag_verifies_every_step() {
+    // Same workload, smaller, with per-step verify.
+    let mut rng = Rng(77);
+    let mut h = heap(8 * 1024);
+    h.set_stress(true);
+    let mut roots = Vec::new();
+    for _ in 0..500 {
+        if h.stress() {
+            h.collect(roots.iter().copied());
+        }
+        let scan = rng.below(3) as u16;
+        let r = match h.alloc(Header::new(1, 0, scan), (scan as usize + rng.below(5)) * 4) {
+            Ok(r) => r,
+            Err(_) => {
+                roots.clear();
+                continue;
+            }
+        };
+        if scan > 0 && !roots.is_empty() {
+            h.set_word(r, 0, roots[rng.below(roots.len())]);
+        }
+        if rng.below(4) == 0 {
+            roots.clear();
+        }
+        roots.push(r.to_word());
+        h.verify().unwrap();
+    }
+    assert!(h.stats().collections >= 500);
+}
+
+// ---- benchmark-ish -----------------------------------------------------------
+
+/// Allocation-heavy workload on an MCU-sized heap; prints the counters the
+/// budgets track (run with `--nocapture` to see them).
+#[test]
+fn bench_counts() {
+    let mut h = Heap::new(400 * 1024);
+    h.set_limit(64 * 1024);
+    let mut rng = Rng(2024);
+    let mut window: Vec<u32> = vec![0; 32];
+    let mut total_freed = 0usize;
+    let mut max_overflows = 0u32;
+    for i in 0..100_000 {
+        let scan = 1 + rng.below(3) as u16;
+        let bytes = (scan as usize + rng.below(8)) * 4;
+        let r = match h.alloc(Header::new(1, 0, scan), bytes) {
+            Ok(r) => r,
+            Err(_) => {
+                let s = h.collect(window.iter().copied());
+                total_freed += s.freed_bytes;
+                max_overflows = max_overflows.max(s.mark_overflows);
+                h.alloc(Header::new(1, 0, scan), bytes)
+                    .expect("window fits after collection")
+            }
+        };
+        // Link to a window entry that links nowhere, so chains stay short.
+        let t = window[rng.below(window.len())];
+        if is_heap_ref(t) && !is_heap_ref(h.word(ref_of(t), 0)) {
+            h.set_word(r, 0, t);
+        }
+        window[i % 32] = r.to_word();
+    }
+    let st = h.stats();
+    println!(
+        "gc bench: allocs={} collections={} peak={} used={} freed_total={} max_overflows={}",
+        st.allocs, st.collections, st.peak, st.used, total_freed, max_overflows
+    );
+    assert_eq!(st.allocs, 100_000);
+    assert!(st.collections > 10);
+    assert!(st.peak <= 64 * 1024);
+    h.verify().unwrap();
+}
+
+#[test]
+fn fit_hint_keeps_first_fit_and_skips_small_holes() {
+    // node(_, _, 3) is one block, node(_, _, 7) two blocks.
+    let mut h = heap(4096);
+    let small = node(&mut h, 0, 3);
+    let pad = node(&mut h, 0, 3);
+    let mut keep = Vec::new();
+    for _ in 0..50 {
+        keep.push(node(&mut h, 0, 7));
+    }
+    // A one-block hole at the lowest free position: two-block requests
+    // skip it (using the fit hint) and still land in the lowest fitting
+    // hole.
+    assert!(h.free(small));
+    let x = node(&mut h, 0, 7);
+    let y = node(&mut h, 0, 7);
+    assert_eq!(y.offset(), x.offset() + 32);
+    // Freeing a two-block object below them makes it the first fit again.
+    assert!(h.free(keep[3]));
+    let z = node(&mut h, 0, 7);
+    assert_eq!(z, keep[3], "a release lowers the fit hint");
+    // A one-block request still fills the one-block hole first.
+    let w = node(&mut h, 0, 3);
+    assert_eq!(w, small);
+    // Freeing next to a free run: the merged run is found from either side.
+    assert!(h.free(pad));
+    assert!(h.free(w));
+    let v = node(&mut h, 0, 7);
+    assert_eq!(v, small, "two adjacent one-block holes merge into a fit");
+    h.verify().unwrap();
+}

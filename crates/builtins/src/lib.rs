@@ -1,0 +1,239 @@
+//! `builtins`: microraku's builtin subs and methods written in Rust.
+//!
+//! [`install`] registers every native with a [`Vm`]: subs as exported
+//! globals (`&say`, `&infix:<+>`), methods in the method tables of the
+//! builtin classes (`Str.uc`, `Any.elems`). Closure-calling builtins
+//! (`map`, `grep`, `sort` with a comparator, ...) are written in Raku in
+//! the prelude; a native that meets user code (an object with its own
+//! `gist`, a comparator) hands over to the prelude with a call request
+//! instead of calling it.
+#![no_std]
+#![warn(missing_docs)]
+
+extern crate alloc;
+
+mod io;
+mod list;
+mod num;
+mod ops;
+mod sprintf;
+mod str;
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use vm_core::object::{kind, LF_ARRAY};
+use vm_core::{Bt, CallReq, Ctl, Value, Vm, VmResult};
+
+/// Registers every builtin with the VM.
+pub fn install(vm: &mut Vm) {
+    let whatever = vm.whatever();
+    vm.define_global("*", whatever);
+    vm.define_global("$!", Value::NIL);
+    vm.define_global("$/", Value::NIL);
+    io::install(vm);
+    ops::install(vm);
+    num::install(vm);
+    str::install(vm);
+    list::install(vm);
+    sprintf::install(vm);
+}
+
+// ---- helpers shared by the native modules ---------------------------------------
+
+/// The text of a value's `.Str` (user `Str` methods are not called; use
+/// [`str_or_slow`] where they must be).
+pub(crate) fn text(vm: &mut Vm, v: Value) -> VmResult<String> {
+    if let Some((b, _)) = vm.str_parts(v) {
+        return Ok(String::from(core::str::from_utf8(b).unwrap_or("")));
+    }
+    let s = vm.str_value(v)?;
+    Ok(String::from(vm.str_of(s)))
+}
+
+/// An Int argument (coerced).
+pub(crate) fn int_arg(vm: &mut Vm, v: Value) -> VmResult<i64> {
+    if v.is_int() {
+        return Ok(v.as_int() as i64);
+    }
+    match vm.to_numeric(v)? {
+        vm_core::ops::Numeric::I(i) => Ok(i),
+        vm_core::ops::Numeric::F(f) => {
+            if f.is_nan() {
+                return Err(vm.die_str("Cannot convert NaN to Int"));
+            }
+            if f.is_infinite() {
+                return Ok(if f > 0.0 { i64::MAX } else { i64::MIN });
+            }
+            Ok(vm_core::fmath::trunc(f) as i64)
+        }
+    }
+}
+
+/// An Int argument that must be finite (`Inf`/`NaN` throw like Rakudo's
+/// "Cannot coerce Inf to an Int"), for natives that do arithmetic on it.
+pub(crate) fn int_arg_finite(vm: &mut Vm, v: Value) -> VmResult<i64> {
+    if v.is_int() {
+        return Ok(v.as_int() as i64);
+    }
+    if let vm_core::ops::Numeric::F(f) = vm.to_numeric(v)? {
+        if f.is_infinite() {
+            return Err(vm.die_str("Cannot coerce Inf to an Int"));
+        }
+    }
+    int_arg(vm, v)
+}
+
+/// A Num argument (coerced).
+pub(crate) fn num_arg(vm: &mut Vm, v: Value) -> VmResult<f64> {
+    Ok(vm.to_numeric(v)?.f())
+}
+
+/// The elements of a value in list context, as a List or Array value
+/// (rooted by the caller through the argument registers or the root
+/// stack). Ranges and hashes are reified; a scalar is a one-element list.
+pub(crate) fn as_list(vm: &mut Vm, v: Value) -> VmResult<Value> {
+    let d = v.decont();
+    match vm.kind_of(d) {
+        kind::LIST => Ok(d),
+        kind::SLIP => Ok(vm.field(d, 0)),
+        kind::RANGE | kind::HASH => {
+            let l = vm.new_list_cap(0, 4)?;
+            let mark = vm.heap.save();
+            vm.heap.push(l.0);
+            let r = vm.assign_items(l, d);
+            vm.heap.restore(mark);
+            r.map(|_| l)
+        }
+        _ => {
+            if d == Value::NIL || d == Value::EMPTY_SLIP || d.is_type_object() {
+                return vm.new_list_cap(0, 0);
+            }
+            vm.new_list_from(0, &[d])
+        }
+    }
+}
+
+/// A new List (Seq-flagged: gists like a List) from values that are rooted
+/// elsewhere or are not heap values.
+pub(crate) fn seq_from(vm: &mut Vm, items: &[Value]) -> VmResult<Value> {
+    vm.new_list_from(vm_core::object::LF_SEQ, items)
+}
+
+/// Tail-calls a prelude function (for the slow, user-code-calling path).
+pub(crate) fn prelude_call(vm: &mut Vm, name: &str, args: &[Value]) -> VmResult<Value> {
+    match vm.global(name) {
+        Some(f) => Err(Ctl::Call(CallReq::call(f, args, None))),
+        None => {
+            let mut m = String::from("prelude function ");
+            m.push_str(name);
+            m.push_str(" is missing");
+            Err(vm.die_str(&m))
+        }
+    }
+}
+
+/// Registers the same native for several builtin classes.
+pub(crate) fn methods(vm: &mut Vm, classes: &[Bt], name: &'static str, f: vm_core::NativeFn) {
+    for &c in classes {
+        vm.register_method(c, name, f);
+    }
+}
+
+/// Collects positional arguments from index `from` (used by list-taking
+/// subs such as `push(@a, 1, 2)`).
+pub(crate) fn rest(vm: &Vm, a: &vm_core::Args, from: usize) -> Vec<Value> {
+    (from..a.len(vm)).map(|i| a.pos(vm, i)).collect()
+}
+
+/// True for an Array.
+pub(crate) fn is_array(vm: &Vm, v: Value) -> bool {
+    vm.kind_of(v) == kind::LIST && vm.heap.header(v.heap_ref()).flags() & LF_ARRAY != 0
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+    use vm_core::VmConfig;
+
+    fn vm() -> Vm {
+        let mut vm = Vm::new(VmConfig::default());
+        install(&mut vm);
+        vm
+    }
+
+    #[test]
+    fn registers_subs_methods_and_operators() {
+        let vm = vm();
+        for g in [
+            "&say",
+            "&print",
+            "&sprintf",
+            "&infix:<+>",
+            "&infix:<cmp>",
+            "&elems",
+            "*",
+            "$!",
+        ] {
+            assert!(vm.global(g).is_some(), "{g}");
+        }
+        let s = vm.class_ref(Bt::Str);
+        for m in [b"uc".as_slice(), b"substr", b"split", b"sprintf", b"chars"] {
+            assert!(vm.find_method(s, m).is_some());
+        }
+        let a = vm.class_ref(Bt::Array);
+        for m in [b"push".as_slice(), b"sort", b"join", b"elems", b"reverse"] {
+            assert!(vm.find_method(a, m).is_some());
+        }
+    }
+
+    fn fmt(vm: &mut Vm, f: &str, args: &[Value]) -> String {
+        match sprintf::format(vm, f, args) {
+            Ok(s) => s,
+            Err(_) => String::from("<error>"),
+        }
+    }
+
+    #[test]
+    fn sprintf_directives() {
+        let mut vm = vm();
+        let ab = vm.new_str("ab").ok().unwrap();
+        vm.define_global("$keep", ab);
+        let pi = vm.new_num(3.14159).ok().unwrap();
+        vm.define_global("$pi", pi);
+        assert_eq!(
+            fmt(&mut vm, "%d|%5d|%-5d|%05d", &[Value::int(42); 4]),
+            "42|   42|42   |00042"
+        );
+        assert_eq!(fmt(&mut vm, "%s-%3s-%-3s.", &[ab, ab, ab]), "ab- ab-ab .");
+        assert_eq!(
+            fmt(&mut vm, "%.2f %08.3f %e", &[pi, pi, pi]),
+            "3.14 0003.142 3.141590e+00"
+        );
+        assert_eq!(
+            fmt(
+                &mut vm,
+                "%x %X %#o %b %c %%",
+                &[
+                    Value::int(255),
+                    Value::int(255),
+                    Value::int(8),
+                    Value::int(5),
+                    Value::int(65)
+                ]
+            ),
+            "ff FF 010 101 A %"
+        );
+        assert_eq!(
+            fmt(&mut vm, "%+d % d", &[Value::int(3), Value::int(3)]),
+            "+3  3"
+        );
+        assert_eq!(fmt(&mut vm, "%d", &[]), "<error>");
+        assert_eq!(
+            fmt(&mut vm, "%d", &[Value::int(1), Value::int(2)]),
+            "<error>"
+        );
+    }
+}

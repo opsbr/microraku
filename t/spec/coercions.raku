@@ -1,0 +1,30 @@
+# .Str, .gist, .raku, .Int, .Num, .Bool.
+use Test;
+plan 26;
+
+is 42.Str, '42', 'Int.Str';
+is (1, 2).gist, '(1 2)', 'List.gist';
+is [1, 2].gist, '[1 2]', 'Array.gist';
+is [1, [2, 3]].gist, '[1 [2 3]]', 'nested gist';
+is (1, 'a').raku, '(1, "a")', 'List.raku';
+is [1, 2].raku, '[1, 2]', 'Array.raku';
+is (1,).raku, '(1,)', 'one-element list';
+is 'a"b'.raku, '"a\\"b"', 'Str.raku escapes';
+is Int.gist, '(Int)', 'type object gist';
+is Int.raku, 'Int', 'type object raku';
+is Nil.gist, 'Nil', 'Nil gist';
+is True.gist, 'True', 'Bool gist';
+is True.raku, 'Bool::True', 'Bool raku';
+is '42'.Int + 1, 43, 'Str.Int';
+is '2.5'.Num * 2, 5, 'Str.Num';
+is +'10', 10, 'prefix +';
+is ~42, '42', 'prefix ~';
+is ?0, False, '0 is false';
+is ?'0', True, '"0" is true';
+is ?'', False, 'empty string is false';
+is ?(), False, 'empty list is false';
+is ?[0], True, 'non-empty array is true';
+is (1, 2, 3).Str, '1 2 3', 'List.Str';
+is 3.7e0.Int, 3, 'Num.Int truncates';
+is True + 1, 2, 'Bool numifies';
+is (1..3).Str, '1 2 3', 'Range.Str';

@@ -1,0 +1,18 @@
+# Fudge directives injected into upstream roast files before fudging
+# (roast is upstream, so we cannot add `#?microraku` lines to it directly).
+# See docs/testing.md, "Fudging roast".
+#
+# Format, one directive per line:
+#   <file> <anchor> skip|todo [count] "reason"
+#
+#   <file>    path relative to the roast root, as in roast-whitelist.txt
+#   <anchor>  a 1-based line number of the original file, or /text/ (the first
+#             line containing the literal text), or /text/g (every such line).
+#             Point it at the first line of a test statement, or at a `{`
+#             in column 0 to cover the whole block.
+#   count     how many test statements or blocks the directive covers (default 1)
+#   reason    a quoted string; it becomes the skip()/todo() reason
+#
+# Example:
+#   S02-types/array.t  42                  skip 2 "needs Rat"
+#   S02-types/array.t  /is-deeply @a.sort/ todo   "sort stability"

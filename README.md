@@ -1,0 +1,46 @@
+# microraku
+
+**microraku is not a full Raku implementation.** It is a Raku-family subset
+with a defined profile (the "Pico profile", see [PROFILE.md](PROFILE.md)), in
+the way mruby relates to Ruby. It does not aim to pass all of roast.
+
+microraku's VM runs on microcontrollers, first the Raspberry Pi Pico 2
+(RP2350). Like MicroPython and PicoRuby, programs run on the board itself, with
+a REPL and code reloading that need no firmware reflash.
+
+```raku
+use Board;
+
+my $led    = Pin.new(25, :out);
+my $button = Pin.new(15, :in, :pull-up);
+
+react {
+    whenever Supply.interval(0.5) { $led.toggle }
+    whenever $button.falling       { say "pressed at {now}" }
+}
+```
+
+## Status
+
+Early development. See [docs/milestones.md](docs/milestones.md).
+
+## Getting started
+
+```sh
+direnv allow          # or: nix develop
+just gate             # type check + host tests
+just repl             # host REPL
+cargo run -p port-host -- examples/hello.raku
+```
+
+The Nix flake is the reference environment; rustup plus the tools in
+`flake.nix` on PATH also work.
+
+## Layout
+
+- `crates/`: the core crates (`bytecode`, `parser`, `compiler`, `gc`, `vm-core`,
+  `builtins`, `prelude`, `hal`), host-side crates (`hal-fake`, `port-host`,
+  `xtask`), and `vm-capi` for C-based ports.
+- `ports/`: target firmware (`qemu` for tier-1 tests, `rp2350` for the Pico 2).
+- `docs/design.md`: the design doc. `docs/adr/`: decisions.
+- `AGENTS.md`: instructions for coding agents (and humans).

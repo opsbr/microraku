@@ -1,0 +1,216 @@
+//! `parser`: a `no_std` Pratt parser for microraku's Raku subset (the Pico
+//! profile, see `PROFILE.md`), producing the AST in [`ast`].
+//!
+//! Entry points:
+//!
+//! * [`parse`]: a whole program or module.
+//! * [`parse_repl`]: one REPL input, telling "needs more input" apart from a
+//!   real syntax error.
+//! * [`parse_regex`]: a standalone regex pattern.
+//! * [`ParseContext`]: the same three with state that outlives one call
+//!   (declared terms and user-defined operators, for a REPL session or for
+//!   names imported from the prelude and `use`d modules) and with
+//!   [`ParseOptions`] (the nesting limit that bounds stack use).
+//!
+//! The AST contract and the main decisions are documented in
+//! `docs/adr/0004-parser-and-ast.md`. With the `dump` feature (always on in
+//! tests) the `dump` module renders the AST as S-expressions.
+#![no_std]
+#![warn(missing_docs)]
+
+extern crate alloc;
+#[cfg(test)]
+extern crate std;
+
+pub mod ast;
+mod cursor;
+mod decl;
+#[cfg(any(test, feature = "dump"))]
+pub mod dump;
+pub mod error;
+mod expr;
+mod quote;
+pub mod regex;
+mod sig;
+mod stmt;
+mod term;
+
+#[cfg(test)]
+mod tests;
+
+use alloc::vec::Vec;
+
+pub use ast::CompUnit;
+pub use error::{ErrorKind, ParseError};
+pub use regex::{parse_regex, RxFlags};
+
+use ast::{Name, Regex, Trait};
+use cursor::{PResult, Parser, UserOp};
+
+/// Limits for parsing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "dump"), derive(Debug))]
+pub struct ParseOptions {
+    /// Maximum nesting depth. Input nested deeper fails with "Nesting too
+    /// deep" instead of overflowing the stack. One level is one nested
+    /// bracket, block, signature, regex group or prefix operator, or one
+    /// node of a left-nested operator/postfix chain (`a + b + c` uses two);
+    /// some expensive constructs (argument lists, string interpolation)
+    /// count more than one. The parser's stack use grows linearly with this
+    /// value: see `docs/adr/0004-parser-and-ast.md` for the measured cost
+    /// per level. The returned AST is never nested deeper than this, so
+    /// recursive passes over it are bounded by the same number.
+    pub max_depth: u32,
+}
+
+impl ParseOptions {
+    /// The default nesting limit.
+    pub const DEFAULT_MAX_DEPTH: u32 = 48;
+}
+
+impl Default for ParseOptions {
+    fn default() -> Self {
+        ParseOptions {
+            max_depth: Self::DEFAULT_MAX_DEPTH,
+        }
+    }
+}
+
+/// Parser state that persists across parses: names declared as terms
+/// (constants, enum values, sigilless variables, types) and user-declared
+/// operators (`sub infix:<+++>`). A REPL keeps one context for the session
+/// so a declaration on one line is visible on the next; a compiler seeds one
+/// with the prelude's and imported modules' terms and operators before
+/// parsing a program.
+///
+/// A parse adds the declarations it sees to the context only when it
+/// succeeds ([`ReplParse::Complete`] for [`ParseContext::parse_repl`]);
+/// a failed or incomplete parse leaves the context unchanged.
+#[derive(Clone, Default)]
+pub struct ParseContext {
+    terms: Vec<Name>,
+    user_ops: Vec<UserOp>,
+    /// Options for every parse through this context.
+    pub options: ParseOptions,
+}
+
+impl ParseContext {
+    /// An empty context with default options.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// An empty context with the given options.
+    pub fn with_options(options: ParseOptions) -> Self {
+        ParseContext {
+            options,
+            ..Self::default()
+        }
+    }
+
+    /// Declare `name` as a term: a bare `name` then parses as
+    /// [`ast::ExprKind::Ident`] instead of a listop call (`name + 1` is an
+    /// addition, not `name(+1)`).
+    pub fn declare_term(&mut self, name: &str) {
+        if !self.is_term(name) {
+            self.terms.push(name.into());
+        }
+    }
+
+    /// True if `name` was declared as a term in this context.
+    pub fn is_term(&self, name: &str) -> bool {
+        self.terms.iter().any(|t| &**t == name)
+    }
+
+    /// Declare an operator from a routine name and its traits, exactly as a
+    /// `sub` declaration in the source would: `name` is the full name
+    /// (`infix:<+++>`, `prefix:<√>`, `postfix:<!>`) and `traits` may hold
+    /// `is equiv/tighter/looser(&infix:<op>)`. Returns false (and does
+    /// nothing) if `name` is not an operator name.
+    pub fn declare_operator(&mut self, name: &str, traits: &[Trait]) -> bool {
+        let mut p = Parser::new(
+            "",
+            core::mem::take(&mut self.terms),
+            core::mem::take(&mut self.user_ops),
+            self.options.max_depth,
+        );
+        let ok = p.register_operator(name, traits);
+        self.terms = p.terms;
+        self.user_ops = p.user_ops;
+        ok
+    }
+
+    /// Parse a complete program or module.
+    pub fn parse(&mut self, src: &str) -> Result<CompUnit, ParseError> {
+        self.run(src, |p| {
+            p.placeholders.push(Vec::new());
+            let stmts = p.parse_statements(None, 0)?;
+            if let Some((start, what)) = p.unterminated {
+                return Err(p.unterminated(start, what));
+            }
+            Ok(CompUnit {
+                stmts,
+                span: p.span_range(0, src.len()),
+            })
+        })
+    }
+
+    /// Parse one REPL input (possibly several accumulated lines).
+    pub fn parse_repl(&mut self, src: &str) -> ReplParse {
+        match self.parse(src) {
+            Ok(u) => ReplParse::Complete(u),
+            Err(e) if e.is_incomplete() => ReplParse::Incomplete(e),
+            Err(e) => ReplParse::Error(e),
+        }
+    }
+
+    /// Parse a standalone regex pattern (see [`parse_regex`]); code blocks
+    /// inside it see this context's terms and operators.
+    pub fn parse_regex(&mut self, src: &str, flags: RxFlags) -> Result<Regex, ParseError> {
+        self.run(src, |p| p.parse_regex_until('\0', flags))
+    }
+
+    /// Run `f` on a parser over `src` that owns this context's registries,
+    /// then take them back, dropping what `f` added if it failed.
+    fn run<T>(&mut self, src: &str, f: impl FnOnce(&mut Parser<'_>) -> PResult<T>) -> PResult<T> {
+        let (n_terms, n_ops) = (self.terms.len(), self.user_ops.len());
+        let mut p = Parser::new(
+            src,
+            core::mem::take(&mut self.terms),
+            core::mem::take(&mut self.user_ops),
+            self.options.max_depth,
+        );
+        let r = f(&mut p);
+        self.terms = p.terms;
+        self.user_ops = p.user_ops;
+        if r.is_err() {
+            self.terms.truncate(n_terms);
+            self.user_ops.truncate(n_ops);
+        }
+        r
+    }
+}
+
+/// Parse a complete program or module with a fresh [`ParseContext`].
+pub fn parse(src: &str) -> Result<CompUnit, ParseError> {
+    ParseContext::new().parse(src)
+}
+
+/// The outcome of parsing one REPL input.
+#[cfg_attr(any(test, feature = "dump"), derive(Debug))]
+pub enum ReplParse {
+    /// The input is a complete program.
+    Complete(CompUnit),
+    /// The input ends inside an unfinished construct; read another line,
+    /// append it (with a newline) and parse again.
+    Incomplete(ParseError),
+    /// The input is malformed.
+    Error(ParseError),
+}
+
+/// Parse one REPL input with a fresh [`ParseContext`]. A REPL should keep
+/// one context for the session and call [`ParseContext::parse_repl`], so
+/// that operators and terms declared on earlier lines stay visible.
+pub fn parse_repl(src: &str) -> ReplParse {
+    ParseContext::new().parse_repl(src)
+}

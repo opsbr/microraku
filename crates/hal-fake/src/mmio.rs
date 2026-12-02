@@ -1,0 +1,226 @@
+//! The simulated MMIO register map.
+
+use std::collections::BTreeMap;
+
+use hal::HalError;
+
+/// What a simulated register allows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    /// Reads and writes.
+    ReadWrite,
+    /// Reads only; writes fail with [`HalError::AccessDenied`].
+    ReadOnly,
+    /// Writes only; reads fail with [`HalError::AccessDenied`].
+    WriteOnly,
+}
+
+/// Plain 32-bit registers at fixed addresses. Unmapped addresses fail with
+/// [`HalError::BadAddress`].
+///
+/// The SIO block (see [`sio`]) is not stored here: [`FakeHal`](crate::FakeHal)
+/// computes it from the simulated pins.
+///
+/// ```
+/// use hal_fake::{Access, MmioMap};
+/// let mut map = MmioMap::new();
+/// map.define(0x4000_0000, Access::ReadWrite, 0);
+/// map.write(0x4000_0000, 7).unwrap();
+/// assert_eq!(map.read(0x4000_0000), Ok(7));
+/// ```
+#[derive(Clone, Debug, Default)]
+pub struct MmioMap {
+    regs: BTreeMap<u32, (u32, Access)>,
+}
+
+impl MmioMap {
+    /// An empty map.
+    pub fn new() -> Self {
+        MmioMap::default()
+    }
+
+    /// Maps a register at `addr` (replacing any previous definition).
+    ///
+    /// # Panics
+    /// If `addr` is not 4-byte aligned.
+    pub fn define(&mut self, addr: u32, access: Access, initial: u32) {
+        assert!(
+            addr.is_multiple_of(4),
+            "MMIO register {addr:#x} is not 4-byte aligned"
+        );
+        self.regs.insert(addr, (initial, access));
+    }
+
+    /// Maps `count` consecutive registers starting at `base`.
+    pub fn define_block(&mut self, base: u32, count: u32, access: Access, initial: u32) {
+        for i in 0..count {
+            self.define(base + 4 * i, access, initial);
+        }
+    }
+
+    /// `true` if `addr` is mapped.
+    pub fn contains(&self, addr: u32) -> bool {
+        self.regs.contains_key(&addr)
+    }
+
+    /// The value at `addr` regardless of access rights (for test assertions).
+    pub fn peek(&self, addr: u32) -> Option<u32> {
+        self.regs.get(&addr).map(|r| r.0)
+    }
+
+    /// Sets the value at `addr` regardless of access rights, as hardware would.
+    /// Maps a read-write register if `addr` is unmapped.
+    pub fn poke(&mut self, addr: u32, value: u32) {
+        self.regs
+            .entry(addr)
+            .and_modify(|r| r.0 = value)
+            .or_insert((value, Access::ReadWrite));
+    }
+
+    /// A VM-side read.
+    pub fn read(&self, addr: u32) -> Result<u32, HalError> {
+        match self.regs.get(&addr) {
+            None => Err(HalError::BadAddress),
+            Some((_, Access::WriteOnly)) => Err(HalError::AccessDenied),
+            Some((v, _)) => Ok(*v),
+        }
+    }
+
+    /// A VM-side write.
+    pub fn write(&mut self, addr: u32, value: u32) -> Result<(), HalError> {
+        match self.regs.get_mut(&addr) {
+            None => Err(HalError::BadAddress),
+            Some((_, Access::ReadOnly)) => Err(HalError::AccessDenied),
+            Some((v, _)) => {
+                *v = value;
+                Ok(())
+            }
+        }
+    }
+}
+
+/// The simulated RP2350 SIO block (single-cycle IO) at `0xD000_0000`.
+///
+/// Only the registers below exist. `GPIO_IN`/`GPIO_HI_IN` show the pad levels
+/// of pins 0–31 / 32–47; `GPIO_OUT`/`GPIO_HI_OUT` are the output latches, and
+/// writing them (directly or through the `SET`/`CLR`/`XOR` aliases) drives the
+/// simulated output pins, which shows up in the pin-write log.
+pub mod sio {
+    /// Base address.
+    pub const BASE: u32 = 0xD000_0000;
+    /// Core number (always 0 in the fake). Read-only.
+    pub const CPUID: u32 = BASE;
+    /// Input levels of GPIO 0–31. Read-only.
+    pub const GPIO_IN: u32 = BASE + 0x004;
+    /// Input levels of GPIO 32–47 (bits 0–15). Read-only.
+    pub const GPIO_HI_IN: u32 = BASE + 0x008;
+    /// Output latch of GPIO 0–31. Read-write.
+    pub const GPIO_OUT: u32 = BASE + 0x010;
+    /// Output latch of GPIO 32–47. Read-write.
+    pub const GPIO_HI_OUT: u32 = BASE + 0x014;
+    /// Atomic set alias of `GPIO_OUT`. Write-only.
+    pub const GPIO_OUT_SET: u32 = BASE + 0x018;
+    /// Atomic set alias of `GPIO_HI_OUT`. Write-only.
+    pub const GPIO_HI_OUT_SET: u32 = BASE + 0x01C;
+    /// Atomic clear alias of `GPIO_OUT`. Write-only.
+    pub const GPIO_OUT_CLR: u32 = BASE + 0x020;
+    /// Atomic clear alias of `GPIO_HI_OUT`. Write-only.
+    pub const GPIO_HI_OUT_CLR: u32 = BASE + 0x024;
+    /// Atomic XOR alias of `GPIO_OUT`. Write-only.
+    pub const GPIO_OUT_XOR: u32 = BASE + 0x028;
+    /// Atomic XOR alias of `GPIO_HI_OUT`. Write-only.
+    pub const GPIO_HI_OUT_XOR: u32 = BASE + 0x02C;
+
+    /// The decoded meaning of a SIO address.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Reg {
+        CpuId,
+        /// Input levels of a bank (0 = GPIO 0–31, 1 = GPIO 32–47).
+        In(u16),
+        /// Output latch access of a bank with a write operation.
+        Out(u16, OutOp),
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum OutOp {
+        Assign,
+        Set,
+        Clear,
+        Xor,
+    }
+
+    pub(crate) fn decode(addr: u32) -> Option<Reg> {
+        Some(match addr {
+            CPUID => Reg::CpuId,
+            GPIO_IN => Reg::In(0),
+            GPIO_HI_IN => Reg::In(1),
+            GPIO_OUT => Reg::Out(0, OutOp::Assign),
+            GPIO_HI_OUT => Reg::Out(1, OutOp::Assign),
+            GPIO_OUT_SET => Reg::Out(0, OutOp::Set),
+            GPIO_HI_OUT_SET => Reg::Out(1, OutOp::Set),
+            GPIO_OUT_CLR => Reg::Out(0, OutOp::Clear),
+            GPIO_HI_OUT_CLR => Reg::Out(1, OutOp::Clear),
+            GPIO_OUT_XOR => Reg::Out(0, OutOp::Xor),
+            GPIO_HI_OUT_XOR => Reg::Out(1, OutOp::Xor),
+            _ => return None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn access_rules() {
+        let mut m = MmioMap::new();
+        m.define(0x10, Access::ReadWrite, 1);
+        m.define(0x14, Access::ReadOnly, 2);
+        m.define(0x18, Access::WriteOnly, 3);
+        assert_eq!(m.read(0x10), Ok(1));
+        assert_eq!(m.read(0x14), Ok(2));
+        assert_eq!(m.read(0x18), Err(HalError::AccessDenied));
+        assert_eq!(m.write(0x14, 9), Err(HalError::AccessDenied));
+        assert_eq!(m.write(0x18, 9), Ok(()));
+        assert_eq!(m.peek(0x18), Some(9));
+        assert_eq!(m.read(0x1C), Err(HalError::BadAddress));
+        assert_eq!(m.write(0x1C, 0), Err(HalError::BadAddress));
+    }
+
+    #[test]
+    fn poke_bypasses_access_and_maps() {
+        let mut m = MmioMap::new();
+        m.define(0x20, Access::ReadOnly, 0);
+        m.poke(0x20, 5);
+        assert_eq!(m.read(0x20), Ok(5));
+        assert!(!m.contains(0x24));
+        m.poke(0x24, 6);
+        assert_eq!(m.read(0x24), Ok(6));
+        assert_eq!(m.write(0x24, 7), Ok(()));
+    }
+
+    #[test]
+    fn define_block_maps_consecutive_words() {
+        let mut m = MmioMap::new();
+        m.define_block(0x100, 3, Access::ReadWrite, 0xAA);
+        assert_eq!(m.peek(0x108), Some(0xAA));
+        assert!(!m.contains(0x10C));
+    }
+
+    #[test]
+    #[should_panic(expected = "not 4-byte aligned")]
+    fn misaligned_define_panics() {
+        MmioMap::new().define(0x2, Access::ReadWrite, 0);
+    }
+
+    #[test]
+    fn sio_decoding() {
+        assert_eq!(sio::decode(0xD000_0000), Some(sio::Reg::CpuId));
+        assert_eq!(sio::decode(0xD000_0004), Some(sio::Reg::In(0)));
+        assert_eq!(
+            sio::decode(0xD000_002C),
+            Some(sio::Reg::Out(1, sio::OutOp::Xor))
+        );
+        assert_eq!(sio::decode(0xD000_0030), None);
+    }
+}
