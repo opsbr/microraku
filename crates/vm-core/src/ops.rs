@@ -291,6 +291,16 @@ impl Vm {
         }
     }
 
+    /// Boolean value like [`truthy`](Self::truthy), but a pending lazy list
+    /// with no reified element asks for one first (`Ctl::Reify`).
+    #[inline]
+    pub fn truthy_checked(&mut self, v: Value) -> VmResult<bool> {
+        if self.lazy_pending(v) && self.list_len(v) == 0 {
+            return Err(Ctl::Reify(v, 1));
+        }
+        Ok(self.truthy(v))
+    }
+
     /// `.defined`. Marks Failures handled.
     pub fn defined(&mut self, v: Value) -> bool {
         match v {
@@ -328,7 +338,10 @@ impl Vm {
             return self.str_to_numeric(v);
         }
         match self.kind_of(v) {
-            kind::LIST => Ok(Numeric::I(self.list_len(v) as i64)),
+            kind::LIST => {
+                self.need_all(v)?;
+                Ok(Numeric::I(self.list_len(v) as i64))
+            }
             kind::HASH => Ok(Numeric::I(self.hash_len(v) as i64)),
             kind::RANGE => Ok(Numeric::I(self.range_elems(v)? as i64)),
             kind::ENUM => Ok(Numeric::I(self.field(v, 2).as_int() as i64)),
@@ -341,6 +354,7 @@ impl Vm {
                 Err(Ctl::Throw(self.field(v, 0)))
             }
             kind::SLIP => Ok(Numeric::I(self.list_len(self.field(v, 0)) as i64)),
+            kind::INSTANT => Ok(Numeric::F(self.instant_of(v).map_or(0.0, |t| t.0))),
             _ => {
                 let mut m = String::from("Cannot convert ");
                 m.push_str(self.class_name(self.class_of(v)));
@@ -478,10 +492,47 @@ impl Vm {
         }
         let x = self.to_numeric(a)?;
         let y = self.to_numeric(b)?;
+        if matches!(op, Arith::Add | Arith::Sub)
+            && (self.kind_of(a) == kind::INSTANT || self.kind_of(b) == kind::INSTANT)
+        {
+            return self.arith_time(op, a, b, x.f(), y.f());
+        }
         match (x, y) {
             (Numeric::I(i), Numeric::I(j)) => self.arith_int(op, i, j),
             _ => self.arith_num(op, x, y),
         }
+    }
+
+    /// `+` and `-` with an Instant or Duration operand, as in Rakudo:
+    /// Instant ± Real is an Instant, Instant − Instant a Duration,
+    /// Duration ± Real a Duration; anything else a Num.
+    #[inline(never)]
+    fn arith_time(&mut self, op: Arith, a: Value, b: Value, x: f64, y: f64) -> VmResult<Value> {
+        // 0: a plain number, 1: an Instant, 2: a Duration.
+        let t = |vm: &Vm, v: Value| match vm.instant_of(v) {
+            None => 0,
+            Some((_, false)) => 1,
+            Some((_, true)) => 2,
+        };
+        let (ta, tb) = (t(self, a), t(self, b));
+        let (r, kind) = if matches!(op, Arith::Add) {
+            match (ta, tb) {
+                (1, 1) => (x + y, 0),
+                (1, _) | (_, 1) => (x + y, 1),
+                _ => (x + y, 2),
+            }
+        } else {
+            match (ta, tb) {
+                (1, 1) => (x - y, 2),
+                (1, _) => (x - y, 1),
+                (2, _) => (x - y, 2),
+                _ => (x - y, 0),
+            }
+        };
+        if kind == 0 {
+            return self.new_num(r);
+        }
+        self.new_instant(r, kind == 2)
     }
 
     fn div_zero(&mut self, op: Arith, a: Numeric) -> Ctl {
@@ -746,6 +797,7 @@ impl Vm {
             || v == Value::FALSE
             || self.num_of(v).is_some()
             || self.kind_of(v) == kind::ENUM
+            || self.kind_of(v) == kind::INSTANT
     }
 
     /// `cmp`: numeric for two reals, element-wise for lists, key then value
@@ -770,6 +822,8 @@ impl Vm {
             return self.smart_cmp_depth(self.field(a, 1), self.field(b, 1), depth + 1);
         }
         if ka == kind::LIST && kb == kind::LIST {
+            self.need_all(a)?;
+            self.need_all(b)?;
             let (na, nb) = (self.list_len(a), self.list_len(b));
             for i in 0..na.min(nb) {
                 let o =
@@ -805,6 +859,9 @@ impl Vm {
         if let (Some(x), Some(y)) = (self.num_of(a), self.num_of(b)) {
             return x == y || (x.is_nan() && y.is_nan());
         }
+        if let (Some(x), Some(y)) = (self.instant_of(a), self.instant_of(b)) {
+            return x == y;
+        }
         false
     }
 
@@ -836,11 +893,14 @@ impl Vm {
         if a.is_type_object() {
             return Ok(true);
         }
-        if self.is_str(a) || self.num_of(a).is_some() || a.is_int() {
+        if self.is_str(a) || self.num_of(a).is_some() || a.is_int() || self.instant_of(a).is_some()
+        {
             return Ok(self.identical(a, b));
         }
         match self.kind_of(a) {
             kind::LIST => {
+                self.need_all(a)?;
+                self.need_all(b)?;
                 let n = self.list_len(a);
                 if n != self.list_len(b) {
                     return Ok(false);
@@ -956,7 +1016,9 @@ impl Vm {
     pub fn range_elems(&mut self, r: Value) -> VmResult<usize> {
         if let Some((lo, hi)) = self.range_bounds(r) {
             if hi == i64::MAX {
-                return Err(self.die_str("Cannot .elems a lazy list"));
+                return Err(
+                    self.throw_bt(crate::class::Bt::X_Cannot_Lazy, "Cannot .elems a lazy list")
+                );
             }
             return Ok(if hi < lo { 0 } else { (hi - lo + 1) as usize });
         }

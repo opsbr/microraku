@@ -106,8 +106,11 @@ builtin_types! {
     Whatever = "Whatever", [Any], [];
     Order = "Order", [Int], [];
     Iterator = "Iterator", [Any], [];
+    IterationEnd = "IterationEnd", [Mu], [];
     Scalar = "Scalar", [Any], [];
     Failure = "Failure", [Nil], [];
+    Promise = "Promise", [Any], [];
+    PromiseStatus = "PromiseStatus", [Int], [];
     Exception = "Exception", [Any], [];
     X_AdHoc = "X::AdHoc", [Exception], [];
     X_Numeric_Overflow = "X::Numeric::Overflow", [Exception], [];
@@ -127,6 +130,12 @@ builtin_types! {
     X_NYI = "X::NYI", [Exception], [];
     X_Parameter = "X::Parameter", [Exception], [];
     X_Syntax = "X::Syntax", [Exception], [];
+    X_Cannot_Lazy = "X::Cannot::Lazy", [Exception], [];
+    X_Seq_Consumed = "X::Seq::Consumed", [Exception], [];
+    X_Promise_Vowed = "X::Promise::Vowed", [Exception], [];
+    X_Promise_CauseOnlyValidOnBroken = "X::Promise::CauseOnlyValidOnBroken", [Exception], [];
+    Instant = "Instant", [Cool], [Real, Numeric];
+    Duration = "Duration", [Cool], [Real, Numeric];
 }
 
 impl Bt {
@@ -210,6 +219,14 @@ impl Vm {
                 kind::NATIVE => Bt::Sub,
                 kind::ITER => Bt::Iterator,
                 kind::BOX => Bt::Scalar,
+                kind::PROMISE => Bt::Promise,
+                kind::INSTANT => {
+                    if self.heap.header(v.heap_ref()).flags() & crate::object::TF_DURATION != 0 {
+                        Bt::Duration
+                    } else {
+                        Bt::Instant
+                    }
+                }
                 _ => Bt::Mu,
             }
         } else if v.is_image() {

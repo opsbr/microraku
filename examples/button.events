@@ -1,0 +1,6 @@
+# hal-fake event script for button.raku: two presses of the button on
+# GPIO 15 (see docs/adr/0005-hal-and-event-queue.md for the format).
+at 1.2s    pin 15 falling
+at 1.35s   pin 15 rising
+at 2.4s    pin 15 falling
+at 2.5s    pin 15 rising

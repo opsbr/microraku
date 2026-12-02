@@ -16,26 +16,15 @@ pub(crate) fn install(vm: &mut Vm) {
     let any: &[(&'static str, F)] = &[
         ("elems", elems),
         ("end", end),
-        ("list", list),
-        ("__lazy-list", lazy_list),
         ("List", to_list),
-        ("Array", to_array),
-        ("Seq", to_seq),
-        ("cache", to_list),
-        ("eager", list),
-        ("lazy", list),
-        ("flat", flat),
         ("Slip", slip),
         ("reverse", reverse),
-        ("join", join),
         ("sort", sort),
         ("sum", sum),
         ("min", min),
         ("max", max),
         ("minmax", minmax),
-        ("head", head),
         ("tail", tail),
-        ("unique", unique),
         ("squish", squish),
         ("repeated", repeated),
         ("pick", pick),
@@ -43,8 +32,6 @@ pub(crate) fn install(vm: &mut Vm) {
         ("rotate", rotate),
         ("keys", list_keys),
         ("values", list_values),
-        ("kv", list_kv),
-        ("pairs", list_pairs),
         ("antipairs", list_antipairs),
         ("push", push),
         ("append", append),
@@ -53,7 +40,6 @@ pub(crate) fn install(vm: &mut Vm) {
         ("pop", pop),
         ("shift", shift),
         ("splice", splice),
-        ("EXISTS-POS", exists_pos),
         ("DELETE-POS", delete_pos),
         ("__rest-from", rest_from),
         ("__push-slip", push_slip),
@@ -62,11 +48,26 @@ pub(crate) fn install(vm: &mut Vm) {
         ("Map", to_hash),
         ("item", item),
         ("Capture", list),
-        ("iterator", list),
         ("clone", clone),
     ];
     for &(n, f) in any {
         methods(vm, &[Bt::Any], n, f);
+    }
+    // Reifies only the elements it returns (`(gather loop { ... }).head(3)`).
+    vm.register_method_lazy(Bt::Any, "head", head);
+    // Reifies only up to the index asked about.
+    vm.register_method_lazy(Bt::Any, "EXISTS-POS", exists_pos);
+    // `.is-lazy` invocants get lazy results (or `...` for `join`).
+    let lazy_aware: &[(&'static str, F)] = &[
+        ("Array", to_array_l),
+        ("flat", flat_l),
+        ("join", join_l),
+        ("unique", unique_l),
+        ("kv", kv_l),
+        ("pairs", pairs_l),
+    ];
+    for &(n, f) in lazy_aware {
+        vm.register_method_lazy(Bt::Any, n, f);
     }
     let hash: &[(&'static str, F)] = &[
         ("keys", hash_keys),
@@ -150,6 +151,118 @@ pub(crate) fn install(vm: &mut Vm) {
     for &(n, f) in subs {
         vm.register_sub(n, f);
     }
+    vm.register_sub("__one-arg", one_arg);
+}
+
+/// `&__one-arg(@rest)`: the value of a `+@` parameter from the remaining
+/// arguments (single-argument rule): the elements of one non-itemized
+/// list, range, slip or hash, else the arguments themselves; an Array.
+fn one_arg(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    let rest = a.pos(vm, 0).decont();
+    let n = vm.list_len(rest);
+    let single = n == 1 && {
+        let x = vm.list_get(rest, 0);
+        !x.is_itemized()
+            && matches!(
+                vm.kind_of(x),
+                kind::LIST | kind::RANGE | kind::SLIP | kind::HASH
+            )
+    };
+    let out = vm.new_array()?;
+    let mark = vm.heap.save();
+    vm.heap.push(out.0);
+    let r = (|| {
+        if single {
+            let x = vm.list_get(rest, 0);
+            let items = vm.new_list_cap(0, 4)?;
+            vm.heap.push(items.0);
+            vm.assign_items(items, x)?;
+            for i in 0..vm.list_len(items) {
+                let v = vm.list_get(items, i);
+                vm.list_push(out, v.itemized())?;
+            }
+        } else {
+            for i in 0..n {
+                let v = vm.list_get(rest, i);
+                vm.list_push(out, v.itemized())?;
+            }
+        }
+        Ok(out)
+    })();
+    vm.heap.restore(mark);
+    r
+}
+
+/// True for an `.is-lazy` invocant (an infinite sequence, `.lazy`, an
+/// infinite Range), which list methods must not reify.
+fn lazy_inv(vm: &Vm, v: Value) -> bool {
+    vm.is_lazy_list(v)
+        || (vm.kind_of(v) == kind::RANGE && matches!(vm.range_bounds(v), Some((_, i64::MAX))))
+}
+
+/// Reifies the pending lazy positional arguments of a lazy-ok native that
+/// needs them whole (an `.is-lazy` one throws `X::Cannot::Lazy`).
+fn reify_args(vm: &Vm, a: &Args) -> VmResult<()> {
+    for i in 0..a.len(vm) {
+        vm.need_all(a.pos(vm, i).decont())?;
+    }
+    Ok(())
+}
+
+/// A list method that hands an `.is-lazy` invocant to a lazy prelude
+/// version (`&__lazy-kv`, ...) and reifies anything else.
+macro_rules! lazy_aware {
+    ($name:ident, $eager:ident, $sub:literal) => {
+        fn $name(vm: &mut Vm, h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+            let v = a.pos(vm, 0).decont();
+            if lazy_inv(vm, v) {
+                return prelude_call(vm, $sub, &[v]);
+            }
+            reify_args(vm, a)?;
+            $eager(vm, h, a)
+        }
+    };
+}
+
+lazy_aware!(flat_l, flat, "&__lazy-flat");
+lazy_aware!(kv_l, list_kv, "&__lazy-kv");
+lazy_aware!(pairs_l, list_pairs, "&__lazy-pairs");
+
+/// `.unique` (`:as`, `:with`): lazy for an `.is-lazy` invocant.
+fn unique_l(vm: &mut Vm, h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    let v = a.pos(vm, 0).decont();
+    if lazy_inv(vm, v) {
+        let as_ = a.named(vm, "as").unwrap_or(Value::NIL);
+        let with = a.named(vm, "with").unwrap_or(Value::NIL);
+        return prelude_call(vm, "&__lazy-unique", &[v, as_, with]);
+    }
+    reify_args(vm, a)?;
+    unique(vm, h, a)
+}
+
+/// `.Array`: of an `.is-lazy` invocant, a lazy Array.
+fn to_array_l(vm: &mut Vm, h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    let v = a.pos(vm, 0).decont();
+    if lazy_inv(vm, v) {
+        let arr = vm.new_array()?;
+        let mark = vm.heap.save();
+        vm.heap.push(arr.0);
+        let r = vm.store_lazy_array(arr, v);
+        vm.heap.restore(mark);
+        return r.map(|_| arr);
+    }
+    reify_args(vm, a)?;
+    to_array(vm, h, a)
+}
+
+/// `.join`: of an `.is-lazy` invocant, `...` (as in Rakudo).
+fn join_l(vm: &mut Vm, h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    let v = a.pos(vm, 0).decont();
+    if lazy_inv(vm, v) {
+        return vm.new_str("...");
+    }
+    reify_args(vm, a)?;
+    join(vm, h, a)
 }
 
 /// Runs `f` with the list view of argument 0 rooted.
@@ -216,16 +329,6 @@ fn list(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     as_list(vm, v)
 }
 
-/// `.__lazy-list` (prelude): like `.list`, but an infinite Range stays a
-/// Range so that `for` iterates it lazily.
-fn lazy_list(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
-    let v = a.pos(vm, 0).decont();
-    if vm.kind_of(v) == kind::RANGE && matches!(vm.range_bounds(v), Some((_, i64::MAX))) {
-        return Ok(v);
-    }
-    as_list(vm, v)
-}
-
 /// A copy of the list `l` (rooted by the caller), built on the GC heap.
 fn copy_list(vm: &mut Vm, l: Value, flags: u8) -> VmResult<Value> {
     let n = vm.list_len(l);
@@ -245,10 +348,6 @@ fn copy_list(vm: &mut Vm, l: Value, flags: u8) -> VmResult<Value> {
 
 fn to_list(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     with_list(vm, a, |vm, l| copy_list(vm, l, 0))
-}
-
-fn to_seq(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
-    with_list(vm, a, |vm, l| copy_list(vm, l, LF_SEQ))
 }
 
 fn to_array(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
@@ -625,6 +724,15 @@ fn count_arg(vm: &mut Vm, a: &Args, i: usize, default: i64, len: usize) -> VmRes
 fn head(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     // An infinite Int range (`(1..*).head(3)`) is not reified.
     let r = a.pos(vm, 0).decont();
+    if vm.lazy_pending(r) {
+        // A lazy list: reify just the elements returned.
+        let k = if a.pos(vm, 1).is_empty() {
+            1
+        } else {
+            count_arg(vm, a, 1, 1, vm_core::object::REIFY_ALL as usize)?
+        };
+        vm.need_elems(r, k)?;
+    }
     if vm.kind_of(r) == kind::RANGE {
         if let Some((lo, hi)) = vm.range_bounds(r) {
             if hi == i64::MAX {
@@ -1139,6 +1247,11 @@ fn per_key(
 }
 
 fn exists_pos(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    // Lazy-ok: a lazy invocant is reified only up to the index (in
+    // `exists_pos1`); lazy keys are reified whole.
+    for i in 1..a.len(vm) {
+        vm.need_all(a.pos(vm, i).decont())?;
+    }
     per_key(vm, a, exists_pos1)
 }
 
@@ -1149,6 +1262,7 @@ fn exists_pos1(vm: &mut Vm, l: Value, i: Value) -> VmResult<Value> {
         return Ok(Value::FALSE);
     }
     let i = i as usize;
+    vm.need_elems(l, i + 1)?;
     Ok(Value::bool(
         i < vm.list_len(l) && !vm.list_get(l, i).is_empty(),
     ))

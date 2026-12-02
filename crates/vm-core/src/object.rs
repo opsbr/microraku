@@ -9,7 +9,7 @@
 //! | --- | --- | --- |
 //! | `STR` | `len, chars, bytes..` | scan 0; UTF-8 |
 //! | `NUM` | `lo, hi` | scan 0; `f64` bits |
-//! | `LIST` | `buf, len, cap` | scan 1; flags: [`LF_ARRAY`], [`LF_SEQ`] |
+//! | `LIST` | `buf, len, cap` | scan 1; flags: [`LF_ARRAY`], [`LF_SEQ`], [`LF_LAZY`], [`LF_ISLAZY`], [`LF_CACHED`], [`LF_STREAM`], [`LF_SINK`]; a pending lazy list holds its generator in word 2 (scan 3) |
 //! | `BUF` | `v0..` | element storage of a list or hash |
 //! | `HASH` | `entries, index, count, used, cap` | see [`crate::hash`] |
 //! | `RAW` | raw `u32`s | scan 0 (hash index) |
@@ -25,7 +25,12 @@
 //! | `FAILURE` | `exception, handled` | |
 //! | `SLIP` | `list` | flattens into enclosing lists |
 //! | `NATIVE` | `id, name` | a Rust builtin as a callable value |
-//! | `ENUM` | `class, name, value` | enum values (Order) |
+//! | `ENUM` | `class, name, value` | enum values (Order, PromiseStatus) |
+//! | `CORO` | see [`crate::coro`] | a coroutine: generator, task or root |
+//! | `PROMISE` | `status, value, waiters, flags` | see [`crate::coro`] |
+//! | `TIMER` | `next, target, deadline lo, deadline hi` | scan 2; the scheduler's timer list |
+//! | `EVSUB` | see [`crate::events`] | scan 3; a HAL event subscription (a pin's edges, a HAL timer) |
+//! | `INSTANT` | `lo, hi` | scan 0; `f64` seconds; flag [`TF_DURATION`]: a Duration, else an Instant of the HAL clock |
 
 use alloc::vec::Vec;
 use gc::{Header, Ref, SCAN_ALL};
@@ -55,12 +60,45 @@ pub mod kind {
     pub const SLIP: u8 = 17;
     pub const NATIVE: u8 = 18;
     pub const ENUM: u8 = 19;
+    pub const CORO: u8 = 20;
+    pub const PROMISE: u8 = 21;
+    pub const TIMER: u8 = 22;
+    pub const EVSUB: u8 = 23;
+    pub const INSTANT: u8 = 24;
 }
+
+/// INSTANT flag: a `Duration` (else an `Instant`).
+pub const TF_DURATION: u8 = 1;
 
 /// LIST flag: a mutable Array (else an immutable List).
 pub const LF_ARRAY: u8 = 1;
 /// LIST flag: produced by a Seq-returning operation (gist as a List).
 pub const LF_SEQ: u8 = 2;
+/// LIST flag: lazy and not fully reified. Word 2 holds the generator (a
+/// `CORO`) instead of the capacity, which is then the element buffer's
+/// scan count; the header's scan is 3 so the generator is traced. Cleared
+/// (with the capacity restored) when the generator finishes.
+pub const LF_LAZY: u8 = 4;
+/// LIST flag: `.is-lazy` (infinite sequences, `.lazy`): never reified
+/// eagerly (`.elems` throws `X::Cannot::Lazy`, `.gist` prints `(...)`).
+pub const LF_ISLAZY: u8 = 8;
+/// LIST flag: a lazy Seq that keeps its elements (`.cache`, `.list`, bound
+/// to an `@` parameter): a `for` loop does not consume it.
+pub const LF_CACHED: u8 = 16;
+/// LIST flag: the private list a `for` loop streams a consumed lazy Seq
+/// through; elements it has read are dropped
+/// ([`Vm::steal_lazy`](crate::Vm::steal_lazy)).
+pub const LF_STREAM: u8 = 32;
+/// LIST flag: the private list of a lazy Seq drained in sink context:
+/// `take` discards the values.
+pub const LF_SINK: u8 = 64;
+
+/// [`Ctl::Reify`](crate::Ctl::Reify) target: every element, refused for
+/// `.is-lazy` lists.
+pub const REIFY_ALL: u32 = 0x7FFF_FFFF;
+/// [`Ctl::Reify`](crate::Ctl::Reify) target: every element, even of an
+/// `.is-lazy` list (`.eager`).
+pub const REIFY_EAGER: u32 = u32::MAX;
 
 /// RANGE flag: `^..`
 pub const RF_EXMIN: i32 = 1;
@@ -280,10 +318,40 @@ impl Vm {
         }
     }
 
+    // ---- Instant and Duration ----------------------------------------------
+
+    /// A new `Instant` (seconds of the HAL clock, `now`) or, with
+    /// `duration`, a `Duration` (seconds).
+    pub fn new_instant(&mut self, secs: f64, duration: bool) -> VmResult<Value> {
+        let flags = if duration { TF_DURATION } else { 0 };
+        let r = self.alloc(Header::new(kind::INSTANT, flags, 0), 8)?;
+        let bits = secs.to_bits();
+        self.heap.set_word(r, 0, bits as u32);
+        self.heap.set_word(r, 1, (bits >> 32) as u32);
+        Ok(Value::from_ref(r))
+    }
+
+    /// The seconds of an `Instant` or `Duration`, and whether it is a
+    /// Duration; `None` for anything else.
+    #[inline]
+    pub fn instant_of(&self, v: Value) -> Option<(f64, bool)> {
+        if !v.is_heap() || v.is_type_object() {
+            return None;
+        }
+        let r = v.heap_ref();
+        let h = self.heap.header(r);
+        if h.kind() != kind::INSTANT {
+            return None;
+        }
+        let lo = self.heap.word(r, 0) as u64;
+        let hi = self.heap.word(r, 1) as u64;
+        Some((f64::from_bits(hi << 32 | lo), h.flags() & TF_DURATION != 0))
+    }
+
     // ---- generic object access -------------------------------------------
 
     /// The heap kind of `v` (0 for non-heap values and type objects).
-    #[inline]
+    #[inline(always)]
     pub fn kind_of(&self, v: Value) -> u8 {
         if v.is_heap() && !v.is_type_object() {
             self.heap.header(v.heap_ref()).kind()
@@ -389,7 +457,7 @@ impl Vm {
     /// Ensures capacity for `need` elements (the list must be rooted by the
     /// caller).
     pub fn list_reserve(&mut self, l: Value, need: usize) -> VmResult<()> {
-        let cap = self.field(l, 2).as_int() as usize;
+        let cap = self.list_cap(l);
         if need <= cap {
             return Ok(());
         }
@@ -424,14 +492,33 @@ impl Vm {
         };
         self.heap.set_scan(grown, scan);
         self.set_field(l, 0, Value::from_ref(grown));
-        self.set_field(l, 2, Value::int(new_cap as i32));
+        if self.heap.header(l.heap_ref()).flags() & LF_LAZY == 0 {
+            self.set_field(l, 2, Value::int(new_cap as i32));
+        }
         Ok(())
+    }
+
+    /// Capacity of a list's element buffer. The buffer's scan count always
+    /// equals the capacity (or is `SCAN_ALL`, tracing the whole allocation),
+    /// which is how a lazy list, whose word 2 holds its generator, knows it.
+    #[inline]
+    pub fn list_cap(&self, l: Value) -> usize {
+        if self.heap.header(l.heap_ref()).flags() & LF_LAZY == 0 {
+            return self.field(l, 2).as_int() as usize;
+        }
+        let buf = self.field(l, 0).heap_ref();
+        let scan = self.heap.header(buf).scan();
+        if scan == SCAN_ALL {
+            self.heap.payload_words(buf)
+        } else {
+            scan as usize
+        }
     }
 
     /// Appends `v` (both must be rooted by the caller or be non-heap).
     pub fn list_push(&mut self, l: Value, v: Value) -> VmResult<()> {
         let len = self.list_len(l);
-        if len + 1 > self.field(l, 2).as_int() as usize {
+        if len + 1 > self.list_cap(l) {
             let mark = self.heap.save();
             self.heap.push(l.0);
             self.heap.push(v.0);
@@ -548,6 +635,79 @@ impl Vm {
         if self.is_failure(v) {
             self.set_field(v, 1, Value::int(1));
         }
+    }
+}
+
+// ---- lazy lists ------------------------------------------------------------
+
+impl Vm {
+    /// True for a lazy list whose generator has not finished (more
+    /// elements may still come; [`list_len`](Self::list_len) counts only
+    /// the reified ones).
+    #[inline(always)]
+    pub fn lazy_pending(&self, v: Value) -> bool {
+        self.kind_of(v) == kind::LIST && self.heap.header(v.heap_ref()).flags() & LF_LAZY != 0
+    }
+
+    /// True for an `.is-lazy` list (infinite sequence, `.lazy`).
+    #[inline]
+    pub fn is_lazy_list(&self, v: Value) -> bool {
+        self.kind_of(v) == kind::LIST && self.heap.header(v.heap_ref()).flags() & LF_ISLAZY != 0
+    }
+
+    /// Asks for at least `n` reified elements of `l`: `Err(Ctl::Reify)`
+    /// when `l` is a pending lazy list with fewer. Rust code calls this
+    /// before reading a list it may not have reified and before any side
+    /// effect: the interpreter runs the generator, then retries the whole
+    /// operation (`docs/adr/0008-coroutines-and-scheduler.md`).
+    #[inline(always)]
+    pub fn need_elems(&self, l: Value, n: usize) -> VmResult<()> {
+        if self.lazy_pending(l) && self.list_len(l) < n {
+            return Err(crate::Ctl::Reify(l, n.min(REIFY_ALL as usize) as u32));
+        }
+        Ok(())
+    }
+
+    /// Asks for every element of `l` (see [`need_elems`](Self::need_elems)).
+    #[inline]
+    pub fn need_all(&self, l: Value) -> VmResult<()> {
+        if self.lazy_pending(l) {
+            return Err(crate::Ctl::Reify(l, REIFY_ALL));
+        }
+        Ok(())
+    }
+
+    /// Makes the list `l` lazy with generator `gen` (a `CORO`).
+    pub(crate) fn make_list_lazy(&mut self, l: Value, gen: Value, is_lazy: bool) {
+        let r = l.heap_ref();
+        let mut f = self.heap.header(r).flags() | LF_LAZY;
+        if is_lazy {
+            f |= LF_ISLAZY;
+        }
+        self.heap.set_flags(r, f);
+        self.set_field(l, 2, gen);
+        self.heap.set_scan(r, 3);
+        self.lazy_seen = true;
+    }
+
+    /// The generator of a pending lazy list finished (or was dropped):
+    /// restore the plain list layout. The elements and `.is-lazy` stay.
+    pub(crate) fn finish_lazy(&mut self, l: Value) {
+        if !self.lazy_pending(l) {
+            return;
+        }
+        let cap = self.list_cap(l);
+        let r = l.heap_ref();
+        let f = self.heap.header(r).flags() & !LF_LAZY;
+        self.heap.set_flags(r, f);
+        self.set_field(l, 2, Value::int(cap as i32));
+        self.heap.set_scan(r, 1);
+    }
+
+    /// The generator coroutine of a pending lazy list.
+    #[inline]
+    pub(crate) fn lazy_gen(&self, l: Value) -> Value {
+        self.field(l, 2)
     }
 }
 

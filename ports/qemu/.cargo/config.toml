@@ -13,4 +13,4 @@ target = "thumbv8m.main-none-eabihf"
 [target.thumbv8m.main-none-eabihf]
 # Linker scripts are passed from build.rs (`cargo:rustc-link-arg`), not as
 # rustflags here, so they survive a RUSTFLAGS set in the environment.
-runner = "qemu-system-arm -M mps2-an505 -nographic -monitor none -serial none -semihosting-config enable=on,target=native -icount shift=7 -kernel"
+runner = "qemu-system-arm -M mps2-an505 -nographic -monitor none -serial none -semihosting-config enable=on,target=native -icount shift=7,sleep=off -kernel"

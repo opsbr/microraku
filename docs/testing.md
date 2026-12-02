@@ -253,7 +253,7 @@ timing. Groups for `--skip`: `cycle roast heap flash qemu`.
 | `flash.vm_bytes_max` | the `# flash-bytes` line of `tools/run-qemu` (`PT_LOAD` file sizes of the firmware it just built and ran: VM core only) when the qemu group runs; otherwise the ELF sections that occupy flash (`SHF_ALLOC`, not `NOBITS`) of the newest `microraku-qemu`, `vm` or `*-vm` under `ports/*/target/<triple>/{size,release}/` or `$CARGO_TARGET_DIR/<triple>/{size,release}/` |
 | `flash.vm_compiler_bytes_max` | same for `vm-compiler` / `*-vm-compiler` (none until the compiler runs on the board) |
 | `flash.<name>_bytes` | other firmware ELFs, reported without a budget |
-| `qemu.<bench>` | `# icount <bench> <n>` TAP comments printed by `tools/run-qemu` (or read from `--qemu-log`) |
+| `qemu.<bench>` | `# icount <bench> <n>` TAP comments printed by `tools/run-qemu` (or read from `--qemu-log`): exact instruction counts of the `t/qemu` programs and `vm-boot`, and of the tier-1 event path, `<program>-event-poll-max` (alarm interrupt to the scheduler's drain), `<program>-event-latency-max` (alarm interrupt to the first pin write of a `whenever` body) and `<program>-gc-max-pause` (ADR 0006, "The board's event path") |
 | `gc.max_pause_us` | tier 2 only; not measured here |
 
 `budgets.toml` is parsed by a small TOML subset parser (tables, `key = value`
@@ -301,7 +301,12 @@ The tools are written against this `microraku` CLI (crate `port-host`):
 - `microraku FILE.raku` runs a file, output on stdout; `microraku -e CODE`.
 - Exit 0 on success, 1 on an uncaught exception (message on stderr).
 - `MICRORAKU_GC_STRESS=1` collects before every allocation.
-- `--heap-limit BYTES`, `--events FILE` (hal-fake event script).
+- `--heap-limit BYTES`, `--events FILE` (hal-fake event script),
+  `--event-queue N` (hal-fake's event queue capacity, default 32: a spec
+  file that provokes overflow uses `# microraku-args: --event-queue 8`),
+  `--trace-pins` (the pin write log on stderr at exit, one
+  `<µs> pin.set pin=<n> level=<0|1>` line per write) and
+  `--hal-trace FILE` (hal-fake's full trace, ADR 0005).
 - `--stats` prints one line of JSON heap statistics to stderr, including
   `"peak_bytes": N` and `"rust_heap_peak_bytes": N` (the Rust-heap growth
   while the program ran: natives must keep big data on the GC heap, because

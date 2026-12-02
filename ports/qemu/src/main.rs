@@ -2,14 +2,17 @@
 //!
 //! Boots, sets up the heaps and the stack guard, runs the port smoke cases,
 //! then runs every program of the suite that `tools/run-qemu` loaded into
-//! the program partition (`suite`): fresh VM, prelude, program, output
-//! compared with the host's. Prints TAP over semihosting and exits QEMU with
+//! the program partition (`suite`): fresh VM, prelude, program, output and
+//! pin writes compared with the host's, on a simulated board whose events
+//! arrive through a real interrupt (`board`, `alarm`). Prints TAP over semihosting and exits QEMU with
 //! status 0 (all passed) or 1. See docs/adr/0006-ports-and-runners.md.
 #![no_std]
 #![no_main]
 
 extern crate alloc;
 
+mod alarm;
+mod board;
 mod console;
 mod cycles;
 mod fault;
@@ -50,6 +53,7 @@ fn main() -> ! {
     heap::init();
     let mut tap = Tap::new(Console::open());
     cycles::start();
+    board::init();
     // Virtual time per instruction (`-icount shift`), for instruction counts.
     let clock = cycles::InsnClock::calibrate();
 

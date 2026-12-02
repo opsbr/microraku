@@ -17,7 +17,19 @@ passing_min = 0            # never decreases
 # added GC-heap string building for join/flip/substr/index/indices and the
 # port's polled timer and suite diagnostics (+2,100 B). Lowering it again
 # needs the math to shrink (e.g. table-free log/exp) or move out of flash.
-vm_bytes_max = 251744  # [225836]
+# Raised on 2026-12-02 to the tier-1 event path's firmware, 281,628 B
+# (+29,884): the coroutine stage measured 266,368 (+14,624: coroutines,
+# gather, Promise), the react stage 273,968 (+7,600: Supplies, HAL events,
+# Instant), and the event path +7,660 on top (alarm interrupt, simulated
+# board and HAL ~2.7 KB of code; the rest is the suite runner's event
+# loop, pin-timeline check and diagnostics, and VM code behind the old
+# HAL's constant `Unsupported` answers that LTO could drop; the 5-entry
+# vector table saves 940 B of the default 240-entry one).
+# Raised on 2026-12-02 to 292,800 B (+11,172) by the qemu-fix round: the
+# core review fixes (step generators, Seq consumption, sink context, lazy
+# list methods; measured 290,624 before this round) plus the board's
+# punctuality check, the vm-boot breakdown and their diagnostics (+2,176).
+vm_bytes_max = 292800  # [281628]
 vm_compiler_bytes_max = 307200  # provisional: VM + compiler, ~300 KB
 
 [heap]
@@ -31,8 +43,20 @@ max_pause_us = 0           # tier 2, not measured yet
 # tools/run-qemu, -icount shift=7): t/qemu programs, and vm-boot = a fresh
 # VM plus the prelude. Re-measure with
 # `cargo run -p xtask -- budgets --ratchet` after core changes.
-# Re-baselined on 2026-12-02 by the QEMU review fixes (previous values in
-# brackets; they include the core review fixes' +0.4% to +5.4%):
+# Re-baselined on 2026-12-02 by the qemu-fix round, on the final core
+# crates of the coroutine/gather/react stages (previous values in
+# brackets). vm-boot rose 61% (3,499,112 -> 5,648,822). Its breakdown
+# (`# stats vm-boot`, new in this round; the earlier figures measured the
+# same way on the initial commit): building the VM 1.09M (was 0.94M),
+# installing the builtins 1.02M (was 0.88M; conc/react/time +0.13M),
+# running core.raku 2.59M (was 1.04M: the prelude grew from 463 to 1,126
+# lines with lazy lists, Supplies, react and Promise), Board.raku 0.30M
+# (new), Test.raku 0.64M (unchanged). The other programs moved -5% to
+# +28% (uncaught +28%, blink +10%, collections and test-module +7%,
+# exit-status -5%): their paths through the prelude changed.
+#
+# Earlier re-baseline (2026-12-02, the QEMU review fixes; they included
+# the core review fixes' +0.4% to +5.4%):
 # - the clock is now a polled 32-bit timer: SysTick's wrap interrupt used
 #   to add ~10 instructions to a measurement per 6.5M-instruction wrap,
 #   depending on what ran before (vm-boot was 3506217 or 3506227);
@@ -41,18 +65,50 @@ max_pause_us = 0           # tier 2, not measured yet
 #   (-10%);
 # - join builds its result on the GC heap in two passes (formatting
 #   non-Str elements twice): arith-strings +0.6%, collections +0.6%.
-vm-boot = 3499112  # [3506217]
-arith-strings = 796797  # [792121]
-blink = 536592  # [536579]
-classes = 6948682  # [6945283]
-collections = 1355703  # [1347716]
-exceptions = 576417  # [576429]
-exit-status = 29859  # [29875]
-gc-churn = 323036604  # [358727607]
-hello = 27989  # [28004]
-subs-closures = 45562463  # [45562768]
-test-module = 865969  # [865972]
-uncaught = 44764  # [44777]
+vm-boot = 5648822  # [3499112]
+arith-strings = 824416  # [796797]
+blink = 590253  # [536592]
+classes = 6989552  # [6948682]
+collections = 1452413  # [1355703]
+exceptions = 610207  # [576417]
+exit-status = 28229  # [29859]
+gc-churn = 324424962  # [323036604]
+hello = 27500  # [27989]
+subs-closures = 45066450  # [45562463]
+test-module = 926817  # [865969]
+uncaught = 57292  # [44764]
+
+# The tier-1 event path (ports/qemu/src/board.rs; ADR 0006, "The board's
+# event path"), first measured 2026-12-02 and recorded as ratchets:
+# - *-event-poll-max (added 2026-12-02, qemu-fix round): the TIMER1 alarm
+#   interrupt to the scheduler's drain of the EventRing on an idle board:
+#   interrupt entry, the handler (applying the due timer and recording its
+#   punctuality, +41 instructions), the wake-up from WFI and
+#   `Events::poll_event`. The pure ISR -> ring -> scheduler path.
+# - react-idle-event-latency-max (added 2026-12-02, qemu-fix round): on to
+#   the first pin write of a whenever body that only toggles the LED: the
+#   prelude's Supply pump, the react lock and the body's start.
+# - react-blink-event-latency-max: the same in a GC-heavy loop. It is not
+#   the event path's cost: the start of each body also pays for the
+#   garbage the previous body left. gc::Heap's first-fit allocator walks
+#   the allocation bitmap one block at a time from the lowest hole (the
+#   small storage an array leaves when it grows), across every live and
+#   dead block up to the free tail, so a body's first allocations cost
+#   O(heap in use) until a collection. Measured 2026-12-02: skipping
+#   fully allocated bitmap words in that walk cut this ratchet from 96,720
+#   to 24,567 (react-idle: 18,881) and gc-churn's total by 25%; the
+#   change belongs to the gc crate (not made here).
+# - *-gc-max-pause: the longest collection, timed in timer counts (exact;
+#   `Stats::max_pause_ticks`). react-blink: inside the react loop, 100 KB
+#   live, a 384 KiB heap.
+# A program that polls events has no total here: where its interrupts land
+# depends on the clock phase left by the programs before it (+-64 of 22.6M).
+react-blink-event-poll-max = 1778
+react-idle-event-poll-max = 1778
+react-idle-event-latency-max = 18881
+react-blink-event-latency-max = 96720  # [96819]
+react-blink-gc-max-pause = 2238376  # [2227905]
+gc-churn-gc-max-pause = 3575732  # [3539330]
 
 [cycle]
 incremental_test_seconds_max = 10

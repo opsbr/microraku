@@ -8,6 +8,8 @@
 //! microraku --compile-prelude -o OUT.mrbc  write the prelude image bundle
 //! microraku --run-image OUT.mrbc           run a precompiled image (bundle)
 //! options: --heap-limit BYTES  --rust-heap-limit BYTES  --stats  --events FILE
+//!          --event-queue N (fake HAL event queue capacity, default 32)
+//!          --trace-pins (pin writes on stderr at exit)  --hal-trace FILE
 //!          --disasm  --no-prelude
 //! env: MICRORAKU_GC_STRESS=1, MICRORAKU_PRELUDE_DIR=dir,
 //!      MICRORAKU_RUST_HEAP_LIMIT=BYTES (as --rust-heap-limit)
@@ -30,7 +32,8 @@ const MIN_HEAP: usize = 48 * 1024;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: microraku [--heap-limit BYTES] [--rust-heap-limit BYTES] [--stats] [--events FILE] [--disasm] FILE.raku | -e CODE\n\
+        "usage: microraku [--heap-limit BYTES] [--rust-heap-limit BYTES] [--stats] [--events FILE]\n\
+         \x20      [--event-queue N] [--trace-pins] [--hal-trace FILE] [--disasm] FILE.raku | -e CODE\n\
          \x20      microraku --compile FILE.raku -o OUT.mrbc\n\
          \x20      microraku --compile-prelude -o OUT.mrbc\n\
          \x20      microraku [--no-prelude] --run-image IMAGE.mrbc...\n\
@@ -111,6 +114,25 @@ fn main() -> ExitCode {
                     return usage();
                 };
                 opts.events = Some(v);
+            }
+            "--event-queue" => {
+                let Some(v) = value(&mut i) else {
+                    return usage();
+                };
+                match v.parse::<usize>() {
+                    Ok(n) if n >= 1 => opts.event_queue = Some(n),
+                    _ => {
+                        eprintln!("microraku: --event-queue needs a capacity of at least 1");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--trace-pins" => opts.trace_pins = true,
+            "--hal-trace" => {
+                let Some(v) = value(&mut i) else {
+                    return usage();
+                };
+                opts.hal_trace = Some(v);
             }
             "--compile" => {
                 let Some(v) = value(&mut i) else {
@@ -201,6 +223,9 @@ fn run(action: Action, opts: Opts) -> ExitCode {
         Action::RunImages(files) => host.run_image_files(&files),
     };
     host.flush();
+    if let Err(m) = host.write_hal_traces() {
+        eprintln!("{m}");
+    }
     if stats {
         host.print_stats();
     }

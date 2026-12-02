@@ -30,8 +30,12 @@ Early development. See [docs/milestones.md](docs/milestones.md).
 direnv allow          # or: nix develop
 just gate             # type check + host tests
 just repl             # host REPL
-cargo run -p port-host -- examples/hello.raku
+cargo run -p port-host -- --events examples/button.events examples/button.raku
 ```
+
+The example above runs on the host against a fake board (`hal-fake`): a
+virtual clock, and pin edges from an event script. `examples/button.raku`
+is it with a 3-second end; add `--trace-pins` to see the LED's timeline.
 
 The Nix flake is the reference environment; rustup plus the tools in
 `flake.nix` on PATH also work.

@@ -453,3 +453,356 @@ fn jumps_stay_in_code() {
     let mut vm = new_vm(false);
     assert_eq!(run(&mut vm, img).ok(), Some(Value::int(0)));
 }
+
+// ---- coroutines and the scheduler (ADR 0008) ------------------------------------
+
+#[test]
+fn timers_fire_in_deadline_order_and_keep_promises() {
+    use crate::coro::{ckind, state, KEPT, PLANNED};
+    let mut vm = new_vm(true);
+    let mut cs = Vec::new();
+    for _ in 0..3 {
+        let c = vm
+            .new_coro(ckind::TASK, Value::EMPTY, Value::EMPTY, Value::EMPTY)
+            .ok()
+            .unwrap();
+        vm.define_global("$keep", c);
+        vm.set_coro_state(c, state::PARKED);
+        cs.push(c);
+    }
+    let p = vm.new_promise(true).ok().unwrap();
+    vm.define_global("$p", p);
+    // Equal deadlines keep insertion order.
+    assert!(vm.add_timer(300, cs[0]).is_ok());
+    assert!(vm.add_timer(100, cs[1]).is_ok());
+    assert!(vm.add_timer(300, cs[2]).is_ok());
+    assert!(vm.add_timer(200, p).is_ok());
+    assert_eq!(vm.next_deadline(), Some(100));
+    vm.fire_timers(99);
+    assert!(vm.dequeue().is_none());
+    vm.fire_timers(250);
+    assert_eq!(vm.promise_status(p), KEPT);
+    assert_eq!(vm.promise_value(p), Value::TRUE);
+    assert!(vm.dequeue().unwrap().same(cs[1]));
+    assert!(vm.dequeue().is_none());
+    assert_eq!(vm.next_deadline(), Some(300));
+    vm.fire_timers(1000);
+    assert!(vm.dequeue().unwrap().same(cs[0]));
+    assert!(vm.dequeue().unwrap().same(cs[2]));
+    assert_eq!(vm.next_deadline(), None);
+    // Waiters wake in the order they started waiting.
+    let q = vm.new_promise(false).ok().unwrap();
+    vm.define_global("$q", q);
+    vm.add_waiter(q, crate::coro::pw::WAITERS, cs[2]);
+    vm.add_waiter(q, crate::coro::pw::WAITERS, cs[0]);
+    assert_eq!(vm.promise_status(q), PLANNED);
+    assert!(vm.promise_resolve(q, false, Value::int(5)).is_ok());
+    assert!(vm.promise_resolve(q, false, Value::int(6)).is_err());
+    assert!(vm.dequeue().unwrap().same(cs[2]));
+    assert!(vm.dequeue().unwrap().same(cs[0]));
+    assert!(vm.dequeue().is_none());
+}
+
+#[test]
+fn lazy_lists_keep_their_capacity_in_the_buffer() {
+    let mut vm = new_vm(true);
+    let l = vm.new_list_cap(0, 4).ok().unwrap();
+    vm.define_global("$l", l);
+    for i in 0..3 {
+        assert!(vm.list_push(l, Value::int(i)).is_ok());
+    }
+    let g = vm
+        .new_coro(crate::coro::ckind::GEN, Value::EMPTY, Value::EMPTY, l)
+        .ok()
+        .unwrap();
+    vm.make_list_lazy(l, g, false);
+    assert!(vm.lazy_pending(l));
+    assert_eq!(vm.list_cap(l), 4);
+    assert!(vm.need_elems(l, 3).is_ok());
+    assert!(matches!(vm.need_elems(l, 4), Err(crate::Ctl::Reify(_, 4))));
+    // Growing a lazy list keeps the generator in word 2 (and alive).
+    for i in 3..40 {
+        assert!(vm.list_push(l, Value::int(i)).is_ok());
+    }
+    vm.collect_garbage();
+    assert!(vm.lazy_gen(l).same(g));
+    assert!(vm.list_cap(l) >= 40);
+    vm.finish_lazy(l);
+    assert!(!vm.lazy_pending(l));
+    assert!(vm.list_cap(l) >= 40);
+    assert_eq!(vm.list_len(l), 40);
+    assert_eq!(vm.list_get(l, 39), Value::int(39));
+}
+
+#[test]
+fn stealing_a_lazy_seq_leaves_it_consumed() {
+    use crate::coro::{ckind, cw, state};
+    use crate::object::{LF_SEQ, LF_STREAM};
+    let mut vm = new_vm(true);
+    let l = vm.new_list_cap(LF_SEQ, 4).ok().unwrap();
+    vm.define_global("$l", l);
+    let g = vm
+        .new_coro(ckind::GEN, Value::EMPTY, Value::EMPTY, l)
+        .ok()
+        .unwrap();
+    vm.set_coro_state(g, state::SUSPENDED);
+    vm.make_list_lazy(l, g, true);
+    // A cached Seq keeps its elements.
+    vm.mark_cached(l);
+    assert!(vm.steal_lazy(l, LF_STREAM).ok().unwrap().is_none());
+    let r = l.heap_ref();
+    let f = vm.heap.header(r).flags() & !crate::object::LF_CACHED;
+    vm.heap.set_flags(r, f);
+    // A busy generator is not taken over.
+    vm.set_coro_state(g, state::RUNNING);
+    assert!(vm.steal_lazy(l, LF_STREAM).ok().unwrap().is_none());
+    vm.set_coro_state(g, state::SUSPENDED);
+    let p = vm.steal_lazy(l, LF_STREAM).ok().unwrap().unwrap();
+    vm.define_global("$p", p);
+    vm.collect_garbage();
+    assert!(vm.field(g, cw::TARGET).same(p));
+    assert!(vm.lazy_gen(p).same(g));
+    assert!(vm.is_lazy_list(p), ".is-lazy carries over");
+    assert!(vm.seq_consumed(l));
+    assert!(!vm.seq_consumed(p));
+    // Reading the consumed Seq asks for elements, which the interpreter
+    // refuses with X::Seq::Consumed; it cannot be taken over again.
+    assert!(matches!(vm.need_elems(l, 1), Err(crate::Ctl::Reify(..))));
+    assert!(vm.steal_lazy(l, LF_STREAM).ok().unwrap().is_none());
+}
+
+#[test]
+fn yield_now_requeues_once() {
+    use crate::coro::{ckind, state};
+    let mut vm = new_vm(false);
+    // Nothing else is ready: no yield.
+    assert!(vm.yield_now().is_ok());
+    let other = vm
+        .new_coro(ckind::TASK, Value::EMPTY, Value::EMPTY, Value::EMPTY)
+        .ok()
+        .unwrap();
+    vm.define_global("$o", other);
+    vm.enqueue(other);
+    assert!(matches!(vm.yield_now(), Err(crate::Ctl::Block)));
+    let me = vm.coro;
+    assert_eq!(vm.coro_state(me), state::READY);
+    assert!(vm.dequeue().unwrap().same(other));
+    assert!(vm.dequeue().unwrap().same(me));
+    // The retry after the wake goes on.
+    assert!(vm.yield_now().is_ok());
+}
+
+// ---- HAL event subscriptions (ADR 0009) ----------------------------------------------
+
+/// A HAL with an event queue, two timers and pin listening, for the
+/// subscription tests.
+#[derive(Default)]
+struct QueueHal {
+    queue: alloc::collections::VecDeque<hal::Event>,
+    dropped: u32,
+    listening: Vec<(u16, u8)>,
+    timers_running: Vec<u16>,
+}
+
+impl hal::Clock for QueueHal {
+    fn now_us(&self) -> u64 {
+        0
+    }
+}
+impl hal::Pins for QueueHal {
+    fn pin_listen(&mut self, pin: u16, edges: hal::Edges) -> Result<(), hal::HalError> {
+        self.listening.retain(|p| p.0 != pin);
+        self.listening.push((pin, edges.bits()));
+        Ok(())
+    }
+}
+impl hal::Timers for QueueHal {
+    fn timer_slots(&self) -> u16 {
+        2
+    }
+    fn timer_start(&mut self, id: u16, _d: u64, _p: u64) -> Result<(), hal::HalError> {
+        self.timers_running.push(id);
+        Ok(())
+    }
+    fn timer_cancel(&mut self, id: u16) -> Result<bool, hal::HalError> {
+        let was = self.timers_running.contains(&id);
+        self.timers_running.retain(|&t| t != id);
+        Ok(was)
+    }
+}
+impl hal::Uart for QueueHal {}
+impl hal::Mmio for QueueHal {}
+impl hal::Console for QueueHal {
+    fn console_write(&mut self, _bytes: &[u8]) {}
+}
+impl hal::Events for QueueHal {
+    fn poll_event(&mut self) -> Option<hal::Event> {
+        self.queue.pop_front()
+    }
+    fn wait_for_event(&mut self, _deadline: Option<u64>) -> hal::Wake {
+        hal::Wake::Exhausted
+    }
+    fn events_dropped(&self, _s: hal::SourceId) -> u32 {
+        self.dropped
+    }
+}
+
+impl QueueHal {
+    fn edge(&mut self, pin: u16, rising: bool, t: u64) {
+        let kind = if rising {
+            hal::EventKind::PinRising
+        } else {
+            hal::EventKind::PinFalling
+        };
+        self.queue
+            .push_back(hal::Event::new(hal::SourceId::pin(pin), kind, t));
+    }
+}
+
+#[test]
+fn subscriptions_buffer_wake_and_count_drops() {
+    use crate::coro::{ckind, state};
+    use crate::events::{EV_FALLING, EV_RISING, QUEUE};
+    use hal::Edges;
+    let mut vm = new_vm(true);
+    let mut h = QueueHal::default();
+    let fall = vm.subscribe_pin(&mut h, 15, Edges::FALLING).ok().unwrap();
+    let both = vm.subscribe_pin(&mut h, 15, Edges::BOTH).ok().unwrap();
+    assert_eq!(h.listening, vec![(15, 3)]);
+    // A consumer parked on `fall`, as `__event-next` leaves it.
+    let c = vm
+        .new_coro(ckind::TASK, Value::EMPTY, Value::EMPTY, Value::EMPTY)
+        .ok()
+        .unwrap();
+    vm.define_global("$c", c);
+    vm.coro = c;
+    assert!(matches!(vm.next_event(fall), Err(crate::Ctl::Block)));
+    vm.coro = Value::EMPTY;
+    vm.set_coro_state(c, state::PARKED);
+    // Edges reach the subscriptions that want them, in order, and wake
+    // the waiting consumer once.
+    h.edge(15, false, 10);
+    h.edge(15, true, 20);
+    h.edge(16, false, 30);
+    vm.poll_hal(&mut h);
+    vm.collect_garbage();
+    assert!(vm.dequeue().unwrap().same(c));
+    assert!(vm.dequeue().is_none());
+    assert_eq!(vm.next_event(fall).ok().unwrap(), Some((10, EV_FALLING)));
+    assert_eq!(vm.next_event(both).ok().unwrap(), Some((10, EV_FALLING)));
+    assert_eq!(vm.next_event(both).ok().unwrap(), Some((20, EV_RISING)));
+    // A full buffer whose consumer is not about to run drops new events.
+    vm.set_coro_state(c, state::PARKED);
+    vm.set_field(fall, crate::events::sw::CONSUMER, c);
+    for t in 0..(QUEUE as u64 + 3) {
+        h.edge(15, false, 100 + t);
+    }
+    vm.poll_hal(&mut h);
+    assert_eq!(vm.source_dropped(&h, hal::SourceId::pin(15)), 3 + 3);
+    // Narrowing: closing `both` leaves the falling edges only.
+    vm.unsubscribe(&mut h, both);
+    assert_eq!(h.listening, vec![(15, 2)]);
+    assert_eq!(vm.next_event(both).ok().unwrap(), None);
+    // Closed subscriptions keep counting for `.dropped`.
+    vm.unsubscribe(&mut h, fall);
+    assert_eq!(h.listening, vec![(15, 0)]);
+    assert_eq!(vm.source_dropped(&h, hal::SourceId::pin(15)), 6);
+    assert!(!vm.has_subscriptions());
+}
+
+#[test]
+fn the_drain_waits_for_a_ready_consumer() {
+    use crate::coro::{ckind, state};
+    use crate::events::QUEUE;
+    let mut vm = new_vm(false);
+    let mut h = QueueHal::default();
+    let s = vm
+        .subscribe_pin(&mut h, 3, hal::Edges::RISING)
+        .ok()
+        .unwrap();
+    vm.define_global("$s", s);
+    let c = vm
+        .new_coro(ckind::TASK, Value::EMPTY, Value::EMPTY, Value::EMPTY)
+        .ok()
+        .unwrap();
+    vm.define_global("$c", c);
+    vm.set_field(s, crate::events::sw::CONSUMER, c);
+    vm.set_field(s, crate::events::sw::WAITER, c);
+    vm.set_coro_state(c, state::PARKED);
+    for t in 0..(QUEUE as u64 * 2) {
+        h.edge(3, true, t);
+    }
+    vm.poll_hal(&mut h);
+    // The consumer is READY with a full buffer: the rest stays queued.
+    assert_eq!(vm.coro_state(c), state::READY);
+    assert_eq!(h.queue.len(), QUEUE);
+    assert_eq!(vm.source_dropped(&h, hal::SourceId::pin(3)), 0);
+    for t in 0..QUEUE as u64 {
+        assert_eq!(vm.next_event(s).ok().unwrap().unwrap().0, t);
+    }
+    vm.poll_hal(&mut h);
+    assert!(h.queue.is_empty());
+    assert_eq!(vm.next_event(s).ok().unwrap().unwrap().0, QUEUE as u64);
+}
+
+#[test]
+fn hal_timers_are_handed_out_and_returned() {
+    let mut vm = new_vm(true);
+    let mut h = QueueHal::default();
+    let a = vm.subscribe_timer(&mut h, 0, 10).ok().unwrap().unwrap();
+    vm.define_global("$a", a);
+    let b = vm.subscribe_timer(&mut h, 0, 10).ok().unwrap().unwrap();
+    vm.define_global("$b", b);
+    // Only two slots: the third falls back to the scheduler (None).
+    assert!(vm.subscribe_timer(&mut h, 0, 10).ok().unwrap().is_none());
+    assert_eq!(h.timers_running, vec![0, 1]);
+    h.queue.push_back(hal::Event::new(
+        hal::SourceId::timer(1),
+        hal::EventKind::TimerFired,
+        5,
+    ));
+    vm.poll_hal(&mut h);
+    assert_eq!(
+        vm.next_event(b).ok().unwrap(),
+        Some((5, crate::events::EV_TIMER))
+    );
+    assert!(matches!(vm.next_event(a), Err(crate::Ctl::Block)));
+    vm.unsubscribe(&mut h, a);
+    assert_eq!(h.timers_running, vec![1]);
+    let c = vm.subscribe_timer(&mut h, 0, 10).ok().unwrap().unwrap();
+    vm.define_global("$c", c);
+    assert_eq!(h.timers_running, vec![1, 0]);
+    // A reset drops every subscription; the next run releases them.
+    vm.reset();
+    assert!(!vm.has_subscriptions());
+    vm.release_dead_subs(&mut h);
+    assert!(h.timers_running.is_empty());
+}
+
+#[test]
+fn gc_pauses_are_kept_in_microseconds_and_in_clock_ticks() {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    // A clock of 20 ticks per µs (the QEMU port's 50 ns timer counts) that
+    // advances 1,234 ticks per reading. Load and store only: no CAS.
+    static TICKS: AtomicU64 = AtomicU64::new(0);
+    fn now() -> u64 {
+        let t = TICKS.load(Ordering::Relaxed) + 1_234;
+        TICKS.store(t, Ordering::Relaxed);
+        t
+    }
+    let mut vm = new_vm(false);
+    assert_eq!(vm.stats().max_pause_ticks, 0);
+    vm.pause_clock = Some(crate::PauseClock {
+        now,
+        ticks_per_us: 20,
+    });
+    vm.collect_garbage();
+    let s = vm.stats();
+    assert_eq!(s.max_pause_ticks, 1_234);
+    // 1,234 ticks of 50 ns: 61 µs, not 1,234.
+    assert_eq!(s.max_pause_us, 61);
+    // A microsecond clock keeps both equal.
+    vm.pause_clock = Some(crate::PauseClock::micros(now));
+    vm.collect_garbage();
+    assert_eq!(vm.stats().max_pause_us, 1_234);
+}

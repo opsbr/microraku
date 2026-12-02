@@ -1,0 +1,199 @@
+//! The natives under Supplies and `react`/`whenever`
+//! (`docs/adr/0009-supplies-react-and-hal-events.md`): HAL event
+//! subscriptions (`vm_core::events`), detached tasks for the pumps of
+//! Supply taps, and the board's pins (`use Board`). The Supply, Supplier
+//! and Tap classes, `react`, `supply` and `whenever` are in the prelude;
+//! these natives only translate its calls into the VM and the HAL.
+
+use hal::{Edges, Hal, PinMode, Pull, SourceId};
+use vm_core::events::{EV_FALLING, EV_RISING};
+use vm_core::{Args, Bt, Value, Vm, VmResult};
+
+use crate::{int_arg, num_arg};
+
+pub(crate) fn install(vm: &mut Vm) {
+    vm.register_sub("__spawn", spawn);
+    vm.register_sub("__event-timer", event_timer);
+    vm.register_sub("__event-pin", event_pin);
+    vm.register_sub("__event-next", event_next);
+    vm.register_sub("__event-close", event_close);
+    vm.register_sub("__now-us", now_us);
+    vm.register_sub("__emit-outside", emit_outside);
+    vm.register_sub("__done-outside", done_outside);
+    vm.register_sub("__pin-configure", pin_configure);
+    vm.register_sub("__pin-set", pin_set);
+    vm.register_sub("__pin-read", pin_read);
+    vm.register_sub("__pin-toggle", pin_toggle);
+    vm.register_sub("__pin-dropped", pin_dropped);
+}
+
+/// `&__spawn(&body, $arg?)`: a detached task (no Promise; an exception
+/// escaping it ends the program).
+fn spawn(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    let body = a.pos(vm, 0);
+    if !vm.is_callable(body) {
+        return Err(vm.die_str("__spawn needs a callable"));
+    }
+    let arg = if a.len(vm) > 1 {
+        a.pos(vm, 1)
+    } else {
+        Value::EMPTY
+    };
+    vm.spawn_detached(body, arg)?;
+    Ok(Value::NIL)
+}
+
+/// Microseconds for a duration in seconds (negative and NaN: 0).
+fn micros(secs: f64) -> u64 {
+    if secs > 0.0 {
+        let us = secs * 1e6 + 0.5;
+        if us >= u64::MAX as f64 {
+            u64::MAX
+        } else {
+            us as u64
+        }
+    } else {
+        0
+    }
+}
+
+/// `&__event-timer($delay, $period)` (seconds; period 0: once): a
+/// subscription to a HAL timer, or Nil when the HAL has no free timer.
+fn event_timer(vm: &mut Vm, h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    let (d, p) = (a.pos(vm, 0), a.pos(vm, 1));
+    let delay = micros(num_arg(vm, d)?);
+    let period = micros(num_arg(vm, p)?);
+    Ok(vm.subscribe_timer(h, delay, period)?.unwrap_or(Value::NIL))
+}
+
+fn pin_number(vm: &mut Vm, v: Value) -> VmResult<u16> {
+    let n = int_arg(vm, v)?;
+    if !(0..=SourceId::MAX_INDEX as i64).contains(&n) {
+        return Err(vm.hal_error("pin", hal::HalError::InvalidPin));
+    }
+    Ok(n as u16)
+}
+
+/// `&__event-pin($pin, $edges)` (edges: 1 rising, 2 falling, 3 both): a
+/// subscription to an input pin's edges.
+fn event_pin(vm: &mut Vm, h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    let (p, e) = (a.pos(vm, 0), a.pos(vm, 1));
+    let pin = pin_number(vm, p)?;
+    let edges = Edges::from_bits(int_arg(vm, e)? as u8);
+    if edges.is_empty() {
+        return Err(vm.die_str("a pin subscription needs rising or falling edges"));
+    }
+    vm.subscribe_pin(h, pin, edges)
+}
+
+fn subscription_arg(vm: &mut Vm, a: &Args) -> VmResult<Value> {
+    let s = a.pos(vm, 0).decont();
+    if vm.is_subscription(s) {
+        return Ok(s);
+    }
+    Err(vm.die_str("not an event subscription"))
+}
+
+/// `&__event-next($sub)`: waits for the next event; `(Instant, edge)`
+/// (edge: True rising, False falling, Nil for a timer), or Nil once the
+/// subscription is closed.
+fn event_next(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    let s = subscription_arg(vm, a)?;
+    let Some((t_us, code)) = vm.next_event(s)? else {
+        return Ok(Value::NIL);
+    };
+    let t = vm.new_instant(t_us as f64 / 1e6, false)?;
+    let edge = match code {
+        EV_RISING => Value::TRUE,
+        EV_FALLING => Value::FALSE,
+        _ => Value::NIL,
+    };
+    let mark = vm.heap.save();
+    vm.heap.push(t.0);
+    let r = vm.new_list_from(0, &[t, edge]);
+    vm.heap.restore(mark);
+    r
+}
+
+/// `&__event-close($sub)`.
+fn event_close(vm: &mut Vm, h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    let s = subscription_arg(vm, a)?;
+    vm.unsubscribe(h, s);
+    Ok(Value::NIL)
+}
+
+/// `&__now-us()`: the HAL clock in microseconds, as a Num (exact for
+/// centuries; an Int would overflow after 18 minutes).
+fn now_us(vm: &mut Vm, h: &mut dyn Hal, _a: &Args) -> VmResult<Value> {
+    let us = h.now_us();
+    vm.new_num(us as f64)
+}
+
+/// `emit` outside a `supply` or `react` block.
+fn emit_outside(vm: &mut Vm, _h: &mut dyn Hal, _a: &Args) -> VmResult<Value> {
+    Err(vm.throw_bt(Bt::X_ControlFlow, "emit without supply or react"))
+}
+
+/// `done` outside a `supply` or `react` block.
+fn done_outside(vm: &mut Vm, _h: &mut dyn Hal, _a: &Args) -> VmResult<Value> {
+    Err(vm.throw_bt(Bt::X_ControlFlow, "done without supply or react"))
+}
+
+// ---- pins (`use Board`) -----------------------------------------------------------------
+
+/// `&__pin-configure($pin, $output, $pull)` (pull: 0 none, 1 up, 2 down).
+fn pin_configure(vm: &mut Vm, h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    let (p, o, u) = (a.pos(vm, 0), a.pos(vm, 1), a.pos(vm, 2));
+    let pin = pin_number(vm, p)?;
+    let mode = if vm.truthy(o) {
+        PinMode::Output
+    } else {
+        PinMode::Input
+    };
+    let pull = match int_arg(vm, u)? {
+        1 => Pull::Up,
+        2 => Pull::Down,
+        _ => Pull::None,
+    };
+    h.pin_configure(pin, mode, pull)
+        .map_err(|e| vm.hal_error("cannot configure pin", e))?;
+    Ok(Value::NIL)
+}
+
+/// `&__pin-set($pin, $level)`.
+fn pin_set(vm: &mut Vm, h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    let (p, l) = (a.pos(vm, 0), a.pos(vm, 1));
+    let pin = pin_number(vm, p)?;
+    let high = vm.truthy(l);
+    h.pin_set(pin, high)
+        .map_err(|e| vm.hal_error("cannot set pin", e))?;
+    Ok(Value::NIL)
+}
+
+/// `&__pin-read($pin)`: the level as a Bool.
+fn pin_read(vm: &mut Vm, h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    let p = a.pos(vm, 0);
+    let pin = pin_number(vm, p)?;
+    let high = h
+        .pin_read(pin)
+        .map_err(|e| vm.hal_error("cannot read pin", e))?;
+    Ok(Value::bool(high))
+}
+
+/// `&__pin-toggle($pin)`: the new level as a Bool.
+fn pin_toggle(vm: &mut Vm, h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    let p = a.pos(vm, 0);
+    let pin = pin_number(vm, p)?;
+    let high = h
+        .pin_toggle(pin)
+        .map_err(|e| vm.hal_error("cannot toggle pin", e))?;
+    Ok(Value::bool(high))
+}
+
+/// `&__pin-dropped($pin)`: edge events of the pin lost to a full queue.
+fn pin_dropped(vm: &mut Vm, h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    let p = a.pos(vm, 0);
+    let pin = pin_number(vm, p)?;
+    let n = vm.source_dropped(h, SourceId::pin(pin));
+    vm.int_result(n as i64)
+}

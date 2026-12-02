@@ -9,7 +9,10 @@ use hal::Hal;
 
 use crate::class::{cw, Bt, CF_COMPOSED, CF_ROLE};
 use crate::fmt::Mode;
-use crate::interp::{cont_concat_l, cont_concat_r, CONT_CONCAT_L, CONT_CONCAT_R};
+use crate::interp::{
+    cont_concat_l, cont_concat_r, cont_recall, cont_step, CONT_CONCAT_L, CONT_CONCAT_R,
+    CONT_RECALL, CONT_STEP,
+};
 use crate::native::{Args, CallReq, Ctl};
 use crate::object::{kind, LF_ARRAY};
 use crate::value::Value;
@@ -28,6 +31,15 @@ pub(crate) fn install(vm: &mut Vm) {
     assert_eq!(vm.register_cont(cont_build), CONT_BUILD);
     assert_eq!(vm.register_cont(cont_tweak), CONT_TWEAK);
     assert_eq!(vm.register_cont(cont_identity), CONT_CALL_REQ_RESULT);
+    assert_eq!(vm.register_cont(cont_recall), CONT_RECALL);
+    assert_eq!(vm.register_cont(cont_step), CONT_STEP);
+
+    // Iteration and sink context of lazy lists (ADR 0008).
+    vm.register_sub_lazy("__iter", iter_native);
+    vm.register_sub_lazy("__next", next_native);
+    vm.register_sub_lazy("__sink", sink_native);
+    vm.wk.iter_native = vm.global("&__iter").unwrap_or(Value::EMPTY);
+    vm.wk.sink_native = vm.global("&__sink").unwrap_or(Value::EMPTY);
 
     vm.register_sub("__class-new", class_new);
     vm.register_sub("__class-parent", class_parent);
@@ -38,20 +50,23 @@ pub(crate) fn install(vm: &mut Vm) {
 
     vm.register_method(Bt::Mu, "new", mu_new);
     vm.register_method(Bt::Mu, "bless", mu_bless);
-    vm.register_method(Bt::Mu, "gist", mu_gist);
-    vm.register_method(Bt::Mu, "Str", mu_str);
-    vm.register_method(Bt::Mu, "raku", mu_raku);
-    vm.register_method(Bt::Mu, "perl", mu_raku);
-    vm.register_method(Bt::Mu, "WHAT", mu_what);
-    vm.register_method(Bt::Mu, "^name", mu_name);
-    vm.register_method(Bt::Mu, "defined", mu_defined);
-    vm.register_method(Bt::Mu, "Bool", mu_bool);
-    vm.register_method(Bt::Mu, "so", mu_bool);
-    vm.register_method(Bt::Mu, "not", mu_not);
-    vm.register_method(Bt::Mu, "isa", mu_isa);
-    vm.register_method(Bt::Mu, "item", mu_item);
-    vm.register_method(Bt::Mu, "self", mu_self);
-    vm.register_method(Bt::Mu, "WHICH", mu_which);
+    // These read at most the first element of a lazy list (formatting asks
+    // for what it prints through `Ctl::Reify`), so they take lazy lists
+    // as they are.
+    vm.register_method_lazy(Bt::Mu, "gist", mu_gist);
+    vm.register_method_lazy(Bt::Mu, "Str", mu_str);
+    vm.register_method_lazy(Bt::Mu, "raku", mu_raku);
+    vm.register_method_lazy(Bt::Mu, "perl", mu_raku);
+    vm.register_method_lazy(Bt::Mu, "WHAT", mu_what);
+    vm.register_method_lazy(Bt::Mu, "^name", mu_name);
+    vm.register_method_lazy(Bt::Mu, "defined", mu_defined);
+    vm.register_method_lazy(Bt::Mu, "Bool", mu_bool);
+    vm.register_method_lazy(Bt::Mu, "so", mu_bool);
+    vm.register_method_lazy(Bt::Mu, "not", mu_not);
+    vm.register_method_lazy(Bt::Mu, "isa", mu_isa);
+    vm.register_method_lazy(Bt::Mu, "item", mu_item);
+    vm.register_method_lazy(Bt::Mu, "self", mu_self);
+    vm.register_method_lazy(Bt::Mu, "WHICH", mu_which);
     vm.register_method(Bt::Mu, "sink", mu_sink);
     vm.register_method(Bt::Mu, "can", mu_can);
     vm.register_method(Bt::Mu, "^methods", mu_methods);
@@ -65,6 +80,33 @@ pub(crate) fn install(vm: &mut Vm) {
     vm.register_method(Bt::X_AdHoc, "payload", adhoc_payload);
     vm.register_method(Bt::Failure, "exception", failure_exception);
     vm.register_method(Bt::Failure, "handled", failure_handled);
+}
+
+/// `&__iter($x)`: an iterator over what `for $x` iterates; a lazy Seq
+/// nobody has read is consumed and streamed (`Vm::make_iter_consuming`).
+/// The `ITER` instruction hands lazy lists to it.
+fn iter_native(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    let v = a.pos(vm, 0).decont();
+    vm.make_iter_consuming(v)
+}
+
+/// `&__next($iterator)`: the next value, or `IterationEnd`.
+fn next_native(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    let it = a.pos(vm, 0);
+    let v = vm.iter_next(it)?;
+    Ok(if v.is_empty() {
+        vm.type_object(Bt::IterationEnd)
+    } else {
+        v
+    })
+}
+
+/// `&__sink($x)`: sink context for a lazy Seq or a Promise (the `SINK`
+/// instruction hands them over); returns `$x`.
+fn sink_native(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    let v = a.pos(vm, 0);
+    crate::interp::sink_value(vm, v)?;
+    Ok(v)
 }
 
 fn str_arg(vm: &Vm, args: &Args, i: usize) -> String {
@@ -371,12 +413,12 @@ fn mu_defined(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
 
 fn mu_bool(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
     let v = args.pos(vm, 0);
-    Ok(Value::bool(vm.truthy(v)))
+    Ok(Value::bool(vm.truthy_checked(v)?))
 }
 
 fn mu_not(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
     let v = args.pos(vm, 0);
-    Ok(Value::bool(!vm.truthy(v)))
+    Ok(Value::bool(!vm.truthy_checked(v)?))
 }
 
 fn mu_isa(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {

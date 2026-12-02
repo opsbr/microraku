@@ -1,16 +1,20 @@
-# Spec files (t/spec) that tools/run-qemu also runs on the Cortex-M33, after
-# the programs in t/qemu/. One repo-relative path or glob per line; a line
-# `!PATTERN` excludes the matching files; `#` comments. A pattern that
-# matches no file is an error.
+# Spec files (t/spec) and examples that tools/run-qemu also runs on the
+# Cortex-M33, after the programs in t/qemu/. One repo-relative path or glob
+# per line; a line `!PATTERN` excludes the matching files; `#` comments. A
+# pattern that matches no file is an error.
 #
 # Each file is compiled on the host, run on the host and on QEMU from the
 # same bytecode image, and must pass on the host and print exactly the same
-# output and exit with the same status on QEMU. Every spec file is included,
-# so a new one is covered on the board automatically. Exclude a file (with a
-# comment saying why) only when it cannot work on the board: it needs a
-# hal-fake event script or per-file arguments, more memory than the board
-# has, or more time than tier 1 should take.
+# output, exit with the same status and write the same pins (on schedule:
+# port_common::timeline) on QEMU. A sibling FILE.events and `--event-queue N`
+# (`# microraku-args:`) carry over: the board replays the script through its
+# alarm interrupt. Every spec file is included, so a new one is covered on
+# the board automatically. Exclude a file (with a comment saying why) only
+# when it cannot work on the board: other per-file arguments, UART, console
+# or MMIO stimuli in its event script, more memory than the board has, or
+# more time than tier 1 should take.
 #
-# No exclusions today: all 40 spec files pass on QEMU (2026-12-02;
+# All 48 spec files and both examples run on QEMU (2026-12-02;
 # t/spec/limits.raku is the slowest, ~0.3e9 instructions).
 t/spec/*.raku
+examples/*.raku

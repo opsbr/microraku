@@ -15,7 +15,12 @@
 #  5. a verifier rejection names the entry, the image and the reason;
 #  6. the spec selection list: globs, `!` exclusions, unmatched patterns;
 #  7. the awk demangler agrees with c++filt on every function symbol of the
-#     firmware (skipped without c++filt).
+#     firmware (skipped without c++filt);
+#  8. the event path: pin writes that differ from the host's fail a program
+#     whose output matches; alarms that fire late fail a program whose
+#     output matches (the board's punctuality check); a wait nothing can
+#     end is a deadlock on both sides; a per-file argument the board lacks
+#     is rejected on the host.
 #
 # Uses CARGO_TARGET_DIR like tools/run-qemu; builds are shared with it.
 set -uo pipefail
@@ -27,7 +32,7 @@ trap 'rm -rf "$work"' EXIT
 
 n=0
 failed=0
-plan=7
+plan=8
 echo "1..$plan"
 
 # ok STATUS NAME: one TAP line, passing when STATUS is 0.
@@ -215,6 +220,40 @@ else
     n=$((n + 1))
     echo "ok $n - demangler agrees with c++filt # SKIP no c++filt/readelf"
 fi
+
+# 8: the event path.
+log="$work/events.log"
+run "$log" t/qemu/selftest/pin-timeline.raku t/qemu/selftest/late-alarm.raku \
+    t/qemu/selftest/deadlock.raku t/qemu/selftest/host-only-args.raku \
+    t/qemu/react-blink.raku t/qemu/react-idle.raku
+status=$?
+r=0
+[[ $status -eq 1 ]] || { echo "#   run-qemu exited $status, expected 1"; r=1; }
+has "$log" \
+    '^not ok [0-9]+ - t/qemu/selftest/pin-timeline.raku$' \
+    '^#   pin writes differ from the host at write 1: different pin, level or number of writes$' \
+    '^#     host: <no more writes>$' \
+    '^not ok [0-9]+ - t/qemu/selftest/late-alarm.raku$' \
+    '^#   the board acted late: (timer|stimulus|deadline) due at [0-9]+ us, [0-9]+ us late \(tolerance 1000 us\)$' \
+    '^ok [0-9]+ - t/qemu/selftest/deadlock.raku$' \
+    '^# ! microraku: deadlock: every task is waiting and no timer or event can wake one$' \
+    "^# run-qemu: t/qemu/selftest/host-only-args.raku: argument '--heap-limit' \\(# microraku-args\\) has no QEMU counterpart" \
+    '^ok [0-9]+ - t/qemu/react-blink.raku$' \
+    '^# stats react-blink: .* alarms=40 alarm-late-max-insns=[0-9]+ ' \
+    '^# icount react-blink-event-latency-max [0-9]+$' \
+    '^ok [0-9]+ - t/qemu/react-idle.raku$' \
+    '^# icount react-idle-event-poll-max [0-9]+$' \
+    '^# icount react-idle-event-latency-max [0-9]+$' || r=1
+# Only the late-alarm program is late: an idle board acts on its alarms
+# within the tolerance.
+late="$(grep -c '^#   the board acted late' "$log")"
+[[ $late -eq 1 ]] || { echo "#   $late programs acted late, expected 1"; r=1; }
+if grep -Eq '^(not )?ok [0-9]+ - t/qemu/selftest/host-only-args.raku' "$log"; then
+    echo "#   the program with a host-only argument reached the firmware"
+    r=1
+fi
+[[ $r -eq 0 ]] || detail "$log"
+ok $r "event path: pin timelines, late alarms, deadlocks, host-only arguments"
 
 [[ $n -eq $plan ]] || { echo "Bail out! test-run-qemu: ran $n of $plan checks"; exit 1; }
 [[ $failed -eq 0 ]]

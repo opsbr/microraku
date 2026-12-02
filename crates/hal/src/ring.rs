@@ -20,6 +20,9 @@ use crate::event::{Event, SourceId};
 ///   with [`track`](Self::track) or claimed on their first drop; drops from
 ///   further sources are counted in
 ///   [`dropped_untracked`](Self::dropped_untracked).
+/// * [`set_limit`](Self::set_limit) lowers the usable capacity at run time,
+///   so a test can provoke overflow with a small queue without a second ring
+///   type (tier 1 runs `--event-queue 8` programs this way).
 /// * [`purge`](Self::purge) / [`retain`](Self::retain) remove stale events of
 ///   a reconfigured source; the `*_in` variants (including
 ///   [`is_empty_in`](Self::is_empty_in) for a race-free sleep) work inside a
@@ -54,6 +57,8 @@ struct Inner<const N: usize, const S: usize> {
     head: Cell<usize>,
     /// Number of queued events.
     len: Cell<usize>,
+    /// Usable capacity, `1..=N` ([`EventRing::set_limit`]).
+    limit: Cell<usize>,
     /// Sources with a drop counter; `SourceId::NONE` marks a free entry.
     drop_sources: [Cell<SourceId>; S],
     drop_counts: [Cell<u32>; S],
@@ -70,6 +75,7 @@ impl<const N: usize, const S: usize> EventRing<N, S> {
                 slots: [const { Cell::new(Event::EMPTY) }; N],
                 head: Cell::new(0),
                 len: Cell::new(0),
+                limit: Cell::new(N),
                 drop_sources: [const { Cell::new(SourceId::NONE) }; S],
                 drop_counts: [const { Cell::new(0) }; S],
                 untracked: Cell::new(0),
@@ -77,9 +83,37 @@ impl<const N: usize, const S: usize> EventRing<N, S> {
         }
     }
 
-    /// Maximum number of queued events.
+    /// Maximum number of queued events: the storage size (see also
+    /// [`limit`](Self::limit)).
     pub const fn capacity(&self) -> usize {
         N
+    }
+
+    /// Sets how many events the ring holds before it drops, clamped to
+    /// `1..=N`; `N` (the default) uses all the storage. Events already
+    /// queued beyond a lowered limit stay queued; pushes are dropped (and
+    /// counted) until the ring has drained below the limit. Meant for tests
+    /// and runners that model a smaller queue (like `hal-fake`'s
+    /// `queue_capacity`).
+    ///
+    /// ```
+    /// use hal::{Event, EventKind, EventRing, SourceId};
+    /// let ring: EventRing<8> = EventRing::new();
+    /// ring.set_limit(2);
+    /// let s = SourceId::pin(15);
+    /// for t in 0..3 {
+    ///     ring.push(Event::new(s, EventKind::PinFalling, t));
+    /// }
+    /// assert_eq!((ring.len(), ring.dropped(s)), (2, 1));
+    /// ```
+    pub fn set_limit(&self, limit: usize) {
+        critical_section::with(|cs| self.inner.borrow(cs).limit.set(limit.clamp(1, N)));
+    }
+
+    /// The usable capacity set by [`set_limit`](Self::set_limit) (`N` by
+    /// default).
+    pub fn limit(&self) -> usize {
+        critical_section::with(|cs| self.inner.borrow(cs).limit.get())
     }
 
     /// Enqueues `event`. Returns `false` (and counts the drop against
@@ -92,7 +126,7 @@ impl<const N: usize, const S: usize> EventRing<N, S> {
     pub fn push_in(&self, cs: CriticalSection<'_>, event: Event) -> bool {
         let inner = self.inner.borrow(cs);
         let len = inner.len.get();
-        if len == N {
+        if len >= inner.limit.get() {
             inner.count_drop(event.source);
             return false;
         }
@@ -493,6 +527,34 @@ mod tests {
         assert_eq!(ring.dropped(button), 1);
         assert_eq!(ring.dropped(SourceId::timer(1)), 0);
         assert_eq!(ring.dropped_untracked(), 1);
+    }
+
+    #[test]
+    fn a_lowered_limit_drops_early_and_can_be_restored() {
+        let ring: EventRing<4> = EventRing::new();
+        let s = SourceId::pin(15);
+        assert_eq!(ring.limit(), 4);
+        ring.set_limit(2);
+        assert_eq!(ring.limit(), 2);
+        assert!(ring.push(ev(s, 1)));
+        assert!(ring.push(ev(s, 2)));
+        assert!(!ring.push(ev(s, 3)));
+        assert_eq!(ring.dropped(s), 1);
+        // Lowering below the queued count keeps what is queued.
+        ring.set_limit(1);
+        assert_eq!(ring.len(), 2);
+        assert!(!ring.push(ev(s, 4)));
+        assert_eq!(ring.pop().unwrap().timestamp_us, 1);
+        assert!(!ring.push(ev(s, 5)), "still at the limit");
+        ring.set_limit(0);
+        assert_eq!(ring.limit(), 1, "clamped to at least one");
+        ring.set_limit(99);
+        assert_eq!(ring.limit(), 4, "clamped to the storage");
+        for t in 6..9 {
+            assert!(ring.push(ev(s, t)));
+        }
+        assert!(!ring.push(ev(s, 9)));
+        assert_eq!(ring.dropped(s), 4);
     }
 
     #[test]

@@ -26,9 +26,14 @@ bench = false
 [dependencies]
 port-common = { path = "../common" }
 cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }
-cortex-m-rt = "0.7.5"
+# `device`: the firmware provides the device part of the vector table
+# (`src/alarm.rs`, `__INTERRUPTS`; `build.rs` writes the `device.x` it needs).
+cortex-m-rt = { version = "0.7.5", features = ["device"] }
 cortex-m-semihosting = "0.6.0"
 embedded-alloc = { version = "0.7.0", default-features = false, features = ["llff"] }
+# Shared state of the main code and the alarm interrupt (`src/board.rs`);
+# cortex-m provides the single-core implementation.
+critical-section = "1.2.0"
 
 # The VM. Core crates are no_std + alloc and build for this target unchanged.
 bytecode = { path = "../../crates/bytecode" }

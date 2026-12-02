@@ -50,6 +50,12 @@ pub(crate) enum FuncKind {
     Block,
 }
 
+/// Body mode: sink the last statement and return Nil (a `gather` body:
+/// Rakudo sinks it, so `gather { $seq.map({ take $_ }) }` runs the map).
+pub(crate) const BODY_SINK: u8 = 1;
+/// Body mode: `next` ends the body, returning Nil (a `whenever` body).
+pub(crate) const BODY_NEXT: u8 = 2;
+
 pub(crate) struct LoopCtx {
     pub(crate) labels: Vec<String>,
     /// Jumps to patch to the loop exit.
@@ -153,6 +159,9 @@ pub struct Compiler<'a> {
     /// Extra code-object flags for the next routine compiled
     /// (`F_WHATEVER`).
     pub(crate) next_code_flags: u8,
+    /// How the next routine compiled treats its body ([`BODY_SINK`],
+    /// [`BODY_NEXT`]).
+    pub(crate) next_body_mode: u8,
     /// Positions of `is rw` parameters of the subs declared in this unit.
     pub(crate) rw_subs: BTreeMap<String, Vec<usize>>,
     pub(crate) span: Span,
@@ -187,6 +196,7 @@ impl<'a> Compiler<'a> {
             early_consts: BTreeMap::new(),
             collect_for: false,
             next_code_flags: 0,
+            next_body_mode: 0,
             rw_subs: BTreeMap::new(),
             span: Span::default(),
         }

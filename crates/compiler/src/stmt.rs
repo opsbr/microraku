@@ -11,16 +11,21 @@ use crate::func::{Compiler, Loc, LoopCtx, Reg, TopicCtx};
 use crate::scan;
 use crate::{CResult, CompileError};
 
-/// True if evaluating `e` may produce a Failure that must be sunk.
+/// True if evaluating `e` may produce a value that must be sunk: a
+/// Failure (thrown), a lazy Seq (iterated for its side effects) or a
+/// `start` Promise (reported if broken); see `SINK`.
 fn may_fail(e: &Expr) -> bool {
-    matches!(
-        e.kind,
+    match &e.kind {
         ExprKind::Call { .. }
-            | ExprKind::CallExpr { .. }
-            | ExprKind::MethodCall(_)
-            | ExprKind::Infix { .. }
-            | ExprKind::Prefix { .. }
-    )
+        | ExprKind::CallExpr { .. }
+        | ExprKind::MethodCall(_)
+        | ExprKind::Infix { .. }
+        | ExprKind::Prefix { .. }
+        | ExprKind::StmtPrefix { .. } => true,
+        // `(gather { ... });`
+        ExprKind::List(items) => items.len() == 1 && may_fail(&items[0]),
+        _ => false,
+    }
 }
 
 fn is_catch(s: &Stmt) -> Option<&Block> {
@@ -172,14 +177,91 @@ impl Compiler<'_> {
             StmtKind::Given(eb) => self.given(&eb.expr, |c, d| c.block_inline(&eb.body, d), dest),
             StmtKind::When(eb) => self.when(Some(&eb.expr), &eb.body, dest),
             StmtKind::Default(b) => self.when(None, b, dest),
-            StmtKind::Whenever(_) => Err(CompileError::at(
-                s.span,
-                "react/whenever is not supported yet",
-            )),
+            StmtKind::Whenever(eb) => self.whenever(eb, s.span, dest),
             StmtKind::Use(u) => self.use_stmt(u, s.span, dest),
             StmtKind::Also(_) => Err(CompileError::at(s.span, "'also' is not supported yet")),
             StmtKind::Modified(m) => self.modified(m, labels, dest),
         }
+    }
+
+    /// `whenever SOURCE BLOCK` inside a `react` or `supply` block:
+    /// `&__whenever(state, SOURCE, BLOCK, LAST, QUIT)` (prelude), which
+    /// taps the source. `LAST { }` and `QUIT { }` phasers written in the
+    /// block are taken out of it and passed as closures (Nil without).
+    fn whenever(&mut self, eb: &ExprBlock, span: Span, dest: Option<Reg>) -> CResult<()> {
+        let Some(state) = self.react_state() else {
+            return Err(CompileError::at(
+                span,
+                "Cannot have a 'whenever' block outside the scope of a 'supply' or 'react' block",
+            ));
+        };
+        let mut body = eb.body.clone();
+        let mut last = None;
+        let mut quit = None;
+        body.stmts.retain(|st| {
+            if let StmtKind::Expr(e) = &st.kind {
+                if let ExprKind::Phaser { kind, body: pb } = &e.kind {
+                    match kind {
+                        PhaserKind::Last => {
+                            last = Some(pb.clone());
+                            return false;
+                        }
+                        PhaserKind::Quit => {
+                            quit = Some(pb.clone());
+                            return false;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            true
+        });
+        let mark = self.mark();
+        let base = self.alloc_n(6, span)?;
+        self.load_global(base, "&__whenever", span)?;
+        self.load_loc(state, Some(base + 1), span)?;
+        self.expr_to(&eb.expr, base + 2)?;
+        let closure = |c: &mut Self, b: Option<&Block>, r: Reg| -> CResult<()> {
+            match b {
+                Some(b) => {
+                    let code = c.closure_block(b, None)?;
+                    let k = c.kconst(code, span)?;
+                    c.emit_abx(Op::Closure, r, k);
+                }
+                None => c.load_nil(r),
+            }
+            Ok(())
+        };
+        // Like CATCH, QUIT handles the exception only through a `when` or
+        // `default` that matches (leaving the block); falling off its end
+        // returns `__quit-unhandled()`, and the react dies.
+        let quit = quit.map(|mut q| {
+            let sp = q.span;
+            q.stmts.push(Stmt {
+                kind: StmtKind::Expr(Expr {
+                    kind: ExprKind::Call {
+                        name: "__quit-unhandled".into(),
+                        args: Vec::new(),
+                    },
+                    span: sp,
+                }),
+                labels: Vec::new(),
+                span: sp,
+            });
+            q
+        });
+        // `next` in the body ends this run of it (as in Rakudo).
+        self.next_body_mode = crate::func::BODY_NEXT;
+        closure(self, Some(&body), base + 3)?;
+        closure(self, last.as_deref(), base + 4)?;
+        closure(self, quit.as_deref(), base + 5)?;
+        self.at(span);
+        self.emit_abc(Op::Call, base, 5, 0);
+        if let Some(d) = dest {
+            self.load_nil(d);
+        }
+        self.release(mark);
+        Ok(())
     }
 
     fn use_stmt(&mut self, u: &UseStmt, span: Span, dest: Option<Reg>) -> CResult<()> {
@@ -1006,11 +1088,74 @@ impl Compiler<'_> {
                     w.push(j);
                 }
             }
-            ControlKind::Take | ControlKind::Emit | ControlKind::Done => {
-                return Err(CompileError::at(
-                    span,
-                    "gather/take and supplies are not supported yet",
-                ));
+            ControlKind::Take => {
+                // `take` suspends the innermost generator in the dynamic
+                // scope: a call of the native `&__take` (vm-core coro).
+                let base = self.alloc_n(3, span)?;
+                self.load_global(base, "&__take", span)?;
+                if let Some(
+                    v @ Expr {
+                        kind:
+                            ExprKind::Prefix {
+                                op: PrefixOp::Slip, ..
+                            },
+                        ..
+                    },
+                ) = c.value.as_ref()
+                {
+                    // `take |@x`: the elements are the arguments (one is
+                    // taken as it is, several as a List), as in Rakudo;
+                    // `take slip(...)` passes a Slip, which flattens.
+                    self.expr_to(v, base + 2)?;
+                    self.emit_abc(Op::NewList, base + 1, base + 2, 1);
+                    self.emit_abc(Op::LoadEmpty, base + 2, 0, 0);
+                    self.at(span);
+                    self.emit_abc(Op::CallFlat, base, base + 1, 0);
+                } else {
+                    match &c.value {
+                        Some(v) => self.expr_to(v, base + 1)?,
+                        None => self.load_nil(base + 1),
+                    }
+                    self.at(span);
+                    self.emit_abc(Op::Call, base, 1, 0);
+                }
+                self.emit_abc(Op::Move, d, base, 0);
+                return Ok(d);
+            }
+            ControlKind::Emit | ControlKind::Done => {
+                // Inside a `react`/`supply` block: `&__emit(state, value)`
+                // / `&__done(state)` (prelude); elsewhere a runtime error,
+                // as in Rakudo ("emit without supply or react").
+                let emit = c.kind == ControlKind::Emit;
+                let base = self.alloc_n(3, span)?;
+                let nargs = match self.react_state() {
+                    Some(state) => {
+                        self.load_global(base, if emit { "&__emit" } else { "&__done" }, span)?;
+                        self.load_loc(state, Some(base + 1), span)?;
+                        if emit {
+                            match &c.value {
+                                Some(v) => self.expr_to(v, base + 2)?,
+                                None => self.load_nil(base + 2),
+                            }
+                            2
+                        } else {
+                            1
+                        }
+                    }
+                    None => {
+                        let f = if emit {
+                            "&__emit-outside"
+                        } else {
+                            "&__done-outside"
+                        };
+                        self.load_global(base, f, span)?;
+                        0
+                    }
+                };
+                self.at(span);
+                self.emit_abc(Op::Call, base, nargs, 0);
+                self.emit_abc(Op::Move, d, base, 0);
+                return Ok(d);
             }
         }
         self.load_nil(d);

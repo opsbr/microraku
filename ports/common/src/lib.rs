@@ -18,6 +18,9 @@
 //!   partition, with a bounds-checked reader and the host-side writer.
 //! - [`expect`]: a streaming comparison of a program's output with the
 //!   expected output, so nothing is buffered on the device.
+//! - [`timeline`]: the stimulus and pin-write tables of a program (its
+//!   event script, the host's pin writes) and [`timeline::PinCheck`], the
+//!   streaming check of a board's pin writes against the host's.
 //!
 //! Ports bridge the `hal` crate's `Console` to [`tap::Sink`] with a small
 //! adapter. This crate has no dependencies, so its host unit tests run with
@@ -35,3 +38,4 @@ pub mod smoke;
 pub mod stack;
 pub mod suite;
 pub mod tap;
+pub mod timeline;

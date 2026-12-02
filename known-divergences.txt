@@ -9,8 +9,52 @@
 # - Int is a 31-bit small Int without bignum; overflow throws
 #   X::Numeric::Overflow instead of promoting.
 # - Hash iteration is insertion ordered (Rakudo's order is unspecified).
-# - Seq is eager: map/grep/sort return a List flagged as Seq (`.WHAT` says
-#   Seq only for such results); no lazy lists yet, so `1, 2 ... *` dies.
+# - Seqs from map/grep/sort over finite lists are computed eagerly (a List
+#   flagged as Seq; side effects of the block happen at the call, Rakudo
+#   delays them until the Seq is iterated). gather/take, infinite sequences
+#   (`1, 2 ... *`), `.lazy` and map/grep over lazy or infinite sources are
+#   lazy (ADR 0008). A lazy Seq is consumed by `for` or sink context
+#   (X::Seq::Consumed afterwards, as in Rakudo), but any other read caches
+#   it (Rakudo caches only for indexing, `.cache`, `.list` and `@`
+#   binding; `.head`, `.first`... consume), and eager Seqs can be read
+#   again. `.raku` of an `.is-lazy` list prints `(...)` (`[...]` for an
+#   Array). Reading past the end of a lazy list whose generator or map
+#   callback died throws the exception again (Rakudo: a gather rethrows or
+#   says "This continuation has already been invoked"; a lazy map goes on
+#   after the failed element). Assigning to a lazy Array while a read of
+#   it waits for its generator (a `sleep` inside the gather) cancels the
+#   generator: the pending read sees the new contents (Rakudo: the old
+#   generator's value).
+# - Concurrency is cooperative on one core (ADR 0008): a `start` task runs
+#   only when the running code waits (await, sleep, a busy lazy list) or
+#   ends, so output interleaving is deterministic where Rakudo's threads
+#   are not. An exception from `await`/`.result` is the task's exception
+#   itself (Rakudo mixes in X::Await::Died / X::Promise::Broken, which only
+#   shows in `.^name`). `X::Cannot::Lazy` messages do not name the type
+#   (Rakudo: "Cannot .sum a lazy list onto a Seq"). `Promise.vow` is
+#   not implemented. `$*FOO` is resolved lexically, so a generator body
+#   sees the dynamic variables of where it was written.
+# - react/whenever and Supplies (ADR 0009): whenever bodies run on the
+#   cooperative scheduler, one at a time per react as in Rakudo, so their
+#   interleaving with other tasks is deterministic. An exception out of
+#   `react` is the original exception (Rakudo mixes in X::React::Died,
+#   visible only in `.^name`). Supply `.list`/`.Seq` wait for the Supply to
+#   be done and return the values (Rakudo: a lazy Seq). LAST and QUIT
+#   phasers of a whenever block cannot see variables declared inside that
+#   block. `whenever`, `emit` and `done` are resolved lexically (Rakudo:
+#   `emit`/`done` are dynamic control exceptions, so they also work in a
+#   sub called from a supply block). An exception in a Supply map/grep
+#   callback quits the Supply, with no further values (Rakudo's grep over
+#   Supply.from-list still delivers the remaining values). `next` in a
+#   whenever body ends that run of it, as in Rakudo; `last` there is a
+#   compile error (Rakudo's behaviour is inconsistent). Not
+#   implemented: Channel,
+#   Supply.on-demand, and most Supply methods beyond map, grep, head,
+#   merge, list, Promise, wait, act.
+# - `now` and Instants count seconds of the board's monotonic clock since
+#   boot (Rakudo: TAI seconds since 1970); `Instant.from-posix($s)` is the
+#   Instant at `$s` on that clock (no leap-second offset). An Instant holds
+#   a Num of seconds, not a Rat.
 # - `return` inside a block passed to a builtin (map, grep, ...) returns
 #   from the block, not from the enclosing routine; `last`/`next` there are
 #   compile errors.
@@ -43,6 +87,3 @@
 #   backtrace; `dd` does not print the variable name; `Bool.pick` is Nil.
 # - `fail` inside a bare block or pointy block returns from that block,
 #   not from the enclosing routine (in the mainline it throws).
-#
-# Out of scope for the current stage (next stage: gather/take, regexes):
-t/diff/gather-take.raku  # gather/take is not implemented yet

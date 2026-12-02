@@ -200,12 +200,7 @@ fn rooted_str(vm: &mut Vm, v: Value) -> VmResult<Value> {
 }
 
 /// Runs `f` on the texts of `a` and `b` in place (no Rust-heap copies).
-fn with_strs<R>(
-    vm: &mut Vm,
-    a: Value,
-    b: Value,
-    f: impl FnOnce(&str, &str) -> R,
-) -> VmResult<R> {
+fn with_strs<R>(vm: &mut Vm, a: Value, b: Value, f: impl FnOnce(&str, &str) -> R) -> VmResult<R> {
     let mark = vm.heap.save();
     let r = rooted_str(vm, a).and_then(|a| {
         let b = rooted_str(vm, b)?;

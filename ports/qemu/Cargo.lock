@@ -128,6 +128,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hal-fake"
+version = "0.1.0"
+dependencies = [
+ "hal",
+]
+
+[[package]]
 name = "linked_list_allocator"
 version = "0.10.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -142,6 +149,7 @@ dependencies = [
  "cortex-m",
  "cortex-m-rt",
  "cortex-m-semihosting",
+ "critical-section",
  "embedded-alloc",
  "gc",
  "hal",
@@ -153,6 +161,7 @@ dependencies = [
 name = "microraku-qemu-suite"
 version = "0.1.0"
 dependencies = [
+ "hal-fake",
  "port-common",
 ]
 

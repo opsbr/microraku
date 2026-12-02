@@ -133,6 +133,10 @@ fn op_repeat(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 
 fn op_xx(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let (x, y) = two(vm, a);
+    if y == vm.whatever() || vm.num_of(y) == Some(f64::INFINITY) {
+        // `x xx *`: a lazy, infinite Seq.
+        return crate::prelude_call(vm, "&__xx-value", &[x]);
+    }
     let n = crate::int_arg(vm, y)?.max(0) as usize;
     if n > 1_000_000 {
         return Err(vm.die_str("xx count too large"));

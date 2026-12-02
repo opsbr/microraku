@@ -13,6 +13,14 @@
 //! [`Vm::register_cont`]) runs with its saved state and the result, and may
 //! return a value, throw, or request another call. Suspension therefore
 //! never crosses a Rust frame and deep user recursion stays on the heap.
+//!
+//! **Suspension.** A native (or any VM operation) that cannot finish yet
+//! returns [`Ctl::Reify`] (a lazy list must produce more elements first) or
+//! [`Ctl::Block`] (the current coroutine registered itself as a waiter);
+//! the interpreter switches coroutines and later *retries* the operation
+//! from the start, so these must be returned before any side effect.
+//! [`Ctl::Yield`] (`take`) suspends the current generator with a result.
+//! See `docs/adr/0008-coroutines-and-scheduler.md`.
 
 use hal::Hal;
 
@@ -26,6 +34,17 @@ pub enum Ctl {
     Throw(Value),
     /// The operation needs the interpreter to call user code.
     Call(CallReq),
+    /// The operation needs at least `.1` reified elements of the lazy list
+    /// `.0` ([`REIFY_ALL`](crate::object::REIFY_ALL): all of them): the
+    /// interpreter resumes its generator, then retries the operation.
+    Reify(Value, u32),
+    /// The current coroutine registered itself as a waiter (on a Promise,
+    /// a timer, a busy generator) and parks; the operation is retried when
+    /// it is woken.
+    Block,
+    /// `take`: the current generator suspends; the value is the native's
+    /// result when the generator is resumed.
+    Yield(Value),
 }
 
 /// A native function.
@@ -53,6 +72,9 @@ pub struct CallReq {
     /// Continuation id and state; `None` to return the callee's result
     /// directly to the native's caller (a tail call).
     pub cont: Option<(u16, Value)>,
+    /// The arguments are flat: `args[0]` a positional List, `args[1]` a
+    /// named Hash or EMPTY (`nargs` is 2).
+    pub flat: bool,
 }
 
 impl CallReq {
@@ -67,7 +89,16 @@ impl CallReq {
             args: a,
             nargs: n as u8,
             cont,
+            flat: false,
         }
+    }
+
+    /// Call `callee` with the positional List `list` and the named Hash
+    /// `named` (or EMPTY), then continue with `cont`.
+    pub fn flat(callee: Value, list: Value, named: Value, cont: Option<(u16, Value)>) -> CallReq {
+        let mut r = CallReq::call(callee, &[list, named], cont);
+        r.flat = true;
+        r
     }
 
     /// Call method `name` on `inv` with `args`, then continue with `cont`.
@@ -188,4 +219,8 @@ impl Args {
 pub(crate) struct NativeEntry {
     pub(crate) name: &'static str,
     pub(crate) f: NativeFn,
+    /// Accepts lazy lists as they are. Other natives get every pending lazy
+    /// positional argument reified first (an `.is-lazy` one throws
+    /// `X::Cannot::Lazy`).
+    pub(crate) lazy_ok: bool,
 }

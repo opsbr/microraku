@@ -12,9 +12,24 @@
 //! | 3.. | registers |
 //!
 //! Header flags: [`FF_CONT`] (a continuation frame of a call request: `R0`
-//! state, `R1` the result) and [`FF_KEEP`] (do not free on return: something
-//! else holds the frame, e.g. a coroutine later). A frame is freed as soon as
-//! it returns or unwinds: closures capture values or boxes, never frames.
+//! state, `R1` the result), [`FF_KEEP`] (do not free on return: something
+//! else holds the frame) and [`FF_RETRY`] (the saved pc is an instruction to
+//! retry, not the one after a call). A frame is freed as soon as it returns
+//! or unwinds: closures capture values or boxes, never frames, and a
+//! coroutine's frames belong to its own chain only (a suspended coroutine
+//! holds its top frame; nothing else points into the chain), so eager
+//! freeing stays valid with coroutines.
+//!
+//! **Coroutines** (`docs/adr/0008-coroutines-and-scheduler.md`,
+//! [`crate::coro`]): the current chain is `vm.frame` and its coroutine
+//! `vm.coro`. Switching is a matter of saving `vm.frame` in one coroutine
+//! object and loading another's; the dispatch loop then simply continues
+//! with the new chain. An operation that cannot complete yet
+//! ([`Ctl::Reify`], [`Ctl::Block`]) is *retried* when its coroutine
+//! continues: an instruction rewinds its pc ([`FF_RETRY`]); a native call
+//! is re-issued by a "recall" continuation frame holding its arguments; a
+//! continuation re-runs with its saved result. Resuming a chain delivers
+//! [`RET_DISCARD`] (nothing) to its top frame.
 //!
 //! **Dispatch**: [`run_loop`] is `#[inline(always)]` so a port can
 //! instantiate it inside its own RAM-placed function; per-opcode fast paths
@@ -29,6 +44,7 @@ use gc::Ref;
 use hal::Hal;
 
 use crate::class::Bt;
+use crate::coro;
 use crate::native::{ArgSrc, Args, CallReq, Ctl};
 use crate::object::{iter_mode, kind, LF_ARRAY};
 use crate::ops::Arith;
@@ -47,6 +63,11 @@ pub const F_REGS: usize = 3;
 pub const FF_CONT: u8 = 1;
 /// Frame flag: keep (do not free on return).
 pub const FF_KEEP: u8 = 2;
+/// Frame flag: the saved pc is an instruction to retry (it suspended),
+/// so unwinding looks up handlers at that pc rather than the one before.
+pub const FF_RETRY: u8 = 4;
+/// "Return register" meaning: deliver nothing (resuming a suspended chain).
+pub const RET_DISCARD: usize = 0xFF;
 
 /// Outcome of [`Vm::run`].
 pub enum Status {
@@ -56,7 +77,11 @@ pub enum Status {
     Yielded,
     /// An exception was not caught (see [`Vm::last_error`]).
     Error(Value),
-    /// Waiting for an event (`react`; reserved for the scheduler).
+    /// Every coroutine is parked (sleeping, awaiting): nothing can run until
+    /// a timer expires or an event arrives. The port calls
+    /// `hal.wait_for_event(vm.next_deadline())` (no deadline: only an event
+    /// can help; a virtual-time HAL that answers `Wake::Exhausted` means the
+    /// program can never continue) and then `run` again.
     NeedsEvent,
 }
 
@@ -73,6 +98,8 @@ enum Flow {
     /// the port drains both streams so they stay in program order).
     Yield,
     Done(Value),
+    /// The current coroutine parked or ended: ask the scheduler.
+    Idle,
 }
 
 #[inline(always)]
@@ -105,9 +132,11 @@ impl Vm {
     /// idle). Run it with [`Vm::run`]; the result comes back as
     /// [`Status::Done`].
     pub fn start_call(&mut self, callee: Value, args: &[Value]) -> Result<(), String> {
-        if !self.frame.is_empty() {
+        if !self.frame.is_empty() || self.busy {
             return Err(String::from("VM is busy"));
         }
+        self.coro = Value::EMPTY;
+        self.root_coro = Value::EMPTY;
         self.last_error = Value::EMPTY;
         self.trace.clear();
         let base = self.req_roots.len();
@@ -124,13 +153,16 @@ impl Vm {
         );
         self.req_roots.truncate(base);
         match r {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                self.busy = true;
+                Ok(())
+            }
             Err(Ctl::Throw(e)) => {
                 let mut m = String::from("cannot start call: ");
                 m.push_str(&self.builtin_message(e));
                 Err(m)
             }
-            Err(Ctl::Call(_)) => Err(String::from("cannot start call")),
+            Err(_) => Err(String::from("cannot start call")),
         }
     }
 
@@ -157,9 +189,9 @@ impl Vm {
         run_impl(self, hal, budget)
     }
 
-    /// True when nothing is running.
+    /// True when nothing is running (nor parked).
     pub fn is_idle(&self) -> bool {
-        self.frame.is_empty()
+        self.frame.is_empty() && !self.busy
     }
 
     /// The last uncaught exception.
@@ -167,10 +199,12 @@ impl Vm {
         self.last_error
     }
 
-    /// Abandons whatever is running (REPL error recovery).
+    /// Abandons whatever is running, including every coroutine and timer
+    /// (REPL error recovery).
     pub fn reset(&mut self) {
         self.frame = Value::EMPTY;
         self.req_roots.clear();
+        self.reset_scheduler();
     }
 }
 
@@ -232,12 +266,9 @@ opconsts! {
 
 #[inline(always)]
 fn run_impl(vm: &mut Vm, hal: &mut dyn Hal, budget: u32) -> Status {
-    if vm.frame.is_empty() {
-        return Status::Done(vm.last_result);
-    }
-    let Some(mut ex) = load_exec(vm) else {
-        vm.frame = Value::EMPTY;
-        return Status::Error(Value::NIL);
+    let mut ex = match reenter(vm, hal, None) {
+        Ok(e) => e,
+        Err(st) => return st,
     };
     let mut budget = budget;
     macro_rules! r {
@@ -264,6 +295,13 @@ fn run_impl(vm: &mut Vm, hal: &mut dyn Hal, budget: u32) -> Status {
                     None => return internal_error(vm),
                 },
                 Flow::Done(v) => return Status::Done(v),
+                Flow::Idle => match reenter(vm, hal, None) {
+                    Ok(e) => {
+                        ex = e;
+                        Ok(())
+                    }
+                    Err(st) => return st,
+                },
             }
         };
     }
@@ -547,15 +585,11 @@ fn run_impl(vm: &mut Vm, hal: &mut dyn Hal, budget: u32) -> Status {
             }
             NOT => {
                 let x = r!(op::b(w));
-                let t = vm.truthy(x);
-                set!(a, Value::bool(!t));
-                Ok(())
+                vm.truthy_checked(x).map(|t| set!(a, Value::bool(!t)))
             }
             TOBOOL => {
                 let x = r!(op::b(w));
-                let t = vm.truthy(x);
-                set!(a, Value::bool(t));
-                Ok(())
+                vm.truthy_checked(x).map(|t| set!(a, Value::bool(t)))
             }
             TONUM => {
                 let x = r!(op::b(w));
@@ -646,16 +680,17 @@ fn run_impl(vm: &mut Vm, hal: &mut dyn Hal, budget: u32) -> Status {
             JT | JF => {
                 let x = r!(a);
                 let t = if x == Value::TRUE {
-                    true
+                    Ok(true)
                 } else if x == Value::FALSE {
-                    false
+                    Ok(false)
                 } else {
-                    vm.truthy(x)
+                    vm.truthy_checked(x)
                 };
-                if t == (op::op_byte(w) == JT) {
-                    ex.pc = (ex.pc as i32 + op::sbx(w)) as usize;
-                }
-                Ok(())
+                t.map(|t| {
+                    if t == (op::op_byte(w) == JT) {
+                        ex.pc = (ex.pc as i32 + op::sbx(w)) as usize;
+                    }
+                })
             }
             JDEF | JNDEF => {
                 let x = r!(a);
@@ -756,6 +791,9 @@ fn run_impl(vm: &mut Vm, hal: &mut dyn Hal, budget: u32) -> Status {
                 if vm.is_failure(v) && vm.field(v, 1).as_int() == 0 {
                     vm.failure_handle(v);
                     Err(Ctl::Throw(vm.field(v, 0)))
+                } else if vm.is_promise(v) || vm.lazy_pending(v) {
+                    // Cold: `&__sink` (`sink_value`) through a call request.
+                    Err(Ctl::Call(CallReq::call(vm.wk.sink_native, &[v], None)))
                 } else {
                     Ok(())
                 }
@@ -795,18 +833,21 @@ fn run_impl(vm: &mut Vm, hal: &mut dyn Hal, budget: u32) -> Status {
                 let (t, i) = (r!(op::b(w)), r!(op::c(w)));
                 if vm.kind_of(t) == kind::LIST && i.is_int() && i.as_int() >= 0 {
                     let n = i.as_int() as usize;
-                    let v = if n < vm.list_len(t) {
+                    if n < vm.list_len(t) {
                         let v = vm.list_get(t, n);
-                        if v.is_empty() {
-                            vm.type_object(Bt::Any)
-                        } else {
-                            v
-                        }
+                        set!(
+                            a,
+                            if v.is_empty() {
+                                vm.type_object(Bt::Any)
+                            } else {
+                                v
+                            }
+                        );
+                        Ok(())
                     } else {
-                        vm.type_object(Bt::Any)
-                    };
-                    set!(a, v);
-                    Ok(())
+                        // Past the end (a lazy list may have more).
+                        vm.index_value(t, i).map(|v| set!(a, v))
+                    }
                 } else {
                     vm.index_value(t, i).map(|v| set!(a, v))
                 }
@@ -835,7 +876,12 @@ fn run_impl(vm: &mut Vm, hal: &mut dyn Hal, budget: u32) -> Status {
             }
             ITER => {
                 let x = r!(op::b(w));
-                vm.make_iter(x).map(|v| set!(a, v))
+                if vm.lazy_seen && !x.is_itemized() && vm.lazy_pending(x) {
+                    // A lazy list may be consumed: `&__iter` (cold).
+                    Err(Ctl::Call(CallReq::call(vm.wk.iter_native, &[x], None)))
+                } else {
+                    vm.make_iter(x).map(|v| set!(a, v))
+                }
             }
             NEXT => {
                 let it = r!(op::b(w));
@@ -859,37 +905,64 @@ fn run_impl(vm: &mut Vm, hal: &mut dyn Hal, budget: u32) -> Status {
             } else {
                 ctl
             };
-            match ctl {
-                Ctl::Throw(exc) => {
-                    if let Some(st) = unwind(vm, &ex, exc, ipc) {
-                        return st;
-                    }
-                    match load_exec(vm) {
-                        Some(e) => ex = e,
-                        None => return internal_error(vm),
-                    }
-                }
+            let res = match ctl {
+                Ctl::Throw(exc) => Err(exc),
                 Ctl::Call(req) => {
                     save_pc(vm, &ex);
                     match do_request(vm, hal, req, a) {
                         Ok(f) => {
                             let _: VmResult<()> = reload!(f);
+                            Ok(())
                         }
-                        Err(Ctl::Throw(exc)) => {
-                            if let Some(st) = unwind(vm, &ex, exc, ipc) {
-                                return st;
-                            }
-                            match load_exec(vm) {
-                                Some(e) => ex = e,
-                                None => return internal_error(vm),
-                            }
-                        }
-                        Err(Ctl::Call(_)) => return internal_error(vm),
+                        Err(Ctl::Throw(exc)) => Err(exc),
+                        Err(_) => return internal_error(vm),
                     }
+                }
+                Ctl::Reify(..) | Ctl::Block => {
+                    // Retry this instruction when the coroutine continues.
+                    ex.pc = ipc;
+                    save_pc(vm, &ex);
+                    let f = vm.heap.header(ex.fr).flags();
+                    vm.heap.set_flags(ex.fr, f | FF_RETRY);
+                    match reenter(vm, hal, Some((ctl, ex.fr, ipc))) {
+                        Ok(e) => {
+                            ex = e;
+                            Ok(())
+                        }
+                        Err(st) => return st,
+                    }
+                }
+                Ctl::Yield(_) => return internal_error(vm),
+            };
+            if let Err(exc) = res {
+                if let Some(st) = unwind(vm, Some((ex.fr, ipc)), exc) {
+                    return st;
+                }
+                match reenter(vm, hal, None) {
+                    Ok(e) => ex = e,
+                    Err(st) => return st,
                 }
             }
         }
     }
+}
+
+/// `SINK` of a lazy Seq or a Promise: a pending lazy Seq is iterated for
+/// its side effects (Rakudo sinks a Seq by iterating it), streaming
+/// without keeping the values when nobody else has read it; a sunk
+/// `start` Promise reports its exception ([`Vm::sink_promise`]).
+pub(crate) fn sink_value(vm: &mut Vm, v: Value) -> VmResult<()> {
+    let v = v.decont();
+    if vm.is_promise(v) {
+        return vm.sink_promise(v);
+    }
+    if !vm.lazy_pending(v) || vm.is_array(v) || vm.seq_consumed(v) {
+        return Ok(());
+    }
+    if let Some(p) = vm.steal_lazy(v, crate::object::LF_SINK)? {
+        return Err(Ctl::Reify(p, crate::object::REIFY_EAGER));
+    }
+    Err(Ctl::Reify(v, crate::object::REIFY_EAGER))
 }
 
 /// The operands of `CALLV`/`CALLMV` must be a List and a Hash (or EMPTY):
@@ -906,9 +979,49 @@ fn bad_flat_args(vm: &mut Vm) -> Ctl {
     vm.die_str("internal error: flat call arguments are not a List and a Hash")
 }
 
+/// The chain to execute: the current one, or the next the scheduler
+/// resumes; `Err` with the status to return when nothing can run now.
+/// With `pending`, first suspends for an instruction (at `pc` of frame
+/// `fr`) that returned `Ctl::Reify`/`Ctl::Block`. The single entry from the
+/// dispatch loop into the (cold) coroutine machinery.
+#[inline(never)]
+fn reenter(
+    vm: &mut Vm,
+    hal: &mut dyn Hal,
+    pending: Option<(Ctl, Ref, usize)>,
+) -> Result<Exec, Status> {
+    if !vm.dead_subs.is_empty() {
+        // After `Vm::reset`: release the HAL side of dropped subscriptions.
+        vm.release_dead_subs(hal);
+    }
+    if let Some((ctl, fr, pc)) = pending {
+        match suspend(vm, hal, ctl) {
+            Ok(Flow::Go | Flow::Idle) => {}
+            Ok(Flow::Yield) => return Err(Status::Yielded),
+            Ok(Flow::Done(v)) => return Err(Status::Done(v)),
+            Err(Ctl::Throw(exc)) => {
+                if let Some(st) = unwind(vm, Some((fr, pc)), exc) {
+                    return Err(st);
+                }
+            }
+            Err(_) => return Err(internal_error(vm)),
+        }
+    }
+    if vm.frame.is_empty() {
+        if let Some(st) = schedule(vm, hal) {
+            return Err(st);
+        }
+    }
+    match load_exec(vm) {
+        Some(e) => Ok(e),
+        None => Err(internal_error(vm)),
+    }
+}
+
 #[inline(never)]
 fn internal_error(vm: &mut Vm) -> Status {
     vm.frame = Value::EMPTY;
+    vm.reset_scheduler();
     let e = match vm.new_exception(Bt::X_AdHoc, "internal error: corrupt frame") {
         Ok(e) => e,
         Err(_) => vm.oom_exc,
@@ -1189,6 +1302,15 @@ fn call_value(
         kind::NATIVE => {
             let id = vm.field(callee, 0).as_int() as usize;
             let f = vm.natives[id].f;
+            if vm.lazy_seen && !vm.natives[id].lazy_ok {
+                if let Some(l) = lazy_arg(vm, src) {
+                    if vm.is_lazy_list(l) {
+                        return Err(cannot_lazy(vm, vm.natives[id].name));
+                    }
+                    let c = Ctl::Reify(l, crate::object::REIFY_ALL);
+                    return suspend_native(vm, hal, callee, src, ret, c);
+                }
+            }
             match f(vm, hal, &Args { src }) {
                 Ok(v) => match deliver(vm, hal, v, ret) {
                     Ok(Flow::Go) if vm.yield_req => {
@@ -1198,6 +1320,13 @@ fn call_value(
                     r => r,
                 },
                 Err(Ctl::Call(req)) => do_request(vm, hal, req, ret),
+                Err(c @ (Ctl::Reify(..) | Ctl::Block)) => {
+                    suspend_native(vm, hal, callee, src, ret, c)
+                }
+                Err(Ctl::Yield(x)) => {
+                    store_result(vm, x, ret);
+                    yield_gen(vm, hal)
+                }
                 Err(e) => Err(e),
             }
         }
@@ -1266,38 +1395,61 @@ fn do_request_rooted(
     let npos = req.nargs as usize + if req.method.is_some() { 1 } else { 0 };
     // Root the resolved callee too (it may be a fresh value).
     vm.req_roots.push(callee);
-    call_value(
-        vm,
-        hal,
-        callee,
+    let src = if req.flat {
+        let (list, named) = (req.args[0], req.args[1]);
+        if !flat_args_ok(vm, list, named) {
+            return Err(bad_flat_args(vm));
+        }
+        ArgSrc::Flat { list, named }
+    } else {
         ArgSrc::Roots {
             start: start as u16,
             npos: npos as u8,
-        },
-        target_ret,
-    )
+        }
+    };
+    call_value(vm, hal, callee, src, target_ret)
 }
 
 /// Delivers a result to register `ret` of `vm.frame`, running
 /// continuation frames as needed.
+///
+/// [`RET_DISCARD`] delivers nothing: the top frame of a resumed chain
+/// continues at its saved pc, a continuation frame re-runs with its saved
+/// result. When the chain runs out of frames its coroutine has finished
+/// (the root context, a task, or a generator, whose resumer continues).
 fn deliver(vm: &mut Vm, hal: &mut dyn Hal, mut v: Value, mut ret: usize) -> Result<Flow, Ctl> {
     loop {
         let f = vm.frame;
         if f.is_empty() {
-            vm.last_result = v;
-            return Ok(Flow::Done(v));
+            match finish_chain(vm, v) {
+                Finished::Root(v) => return Ok(Flow::Done(v)),
+                Finished::Idle => return Ok(Flow::Idle),
+                Finished::Resumer => {
+                    v = Value::EMPTY;
+                    ret = RET_DISCARD;
+                    continue;
+                }
+            }
         }
         let fr = f.heap_ref();
-        if vm.heap.header(fr).flags() & FF_CONT == 0 {
-            vm.heap.set_word(fr, F_REGS + ret, v.0);
+        let flags = vm.heap.header(fr).flags();
+        if flags & FF_CONT == 0 {
+            if ret != RET_DISCARD {
+                vm.heap.set_word(fr, F_REGS + ret, v.0);
+            } else if flags & FF_RETRY != 0 {
+                vm.heap.set_flags(fr, flags & !FF_RETRY);
+            }
             return Ok(Flow::Go);
         }
         // A continuation frame: run it with the result (rooted in R1).
-        vm.heap.set_word(fr, F_REGS + 1, v.0);
+        if ret != RET_DISCARD {
+            vm.heap.set_word(fr, F_REGS + 1, v.0);
+        }
+        let result = Value(vm.heap.word(fr, F_REGS + 1));
         let cid = Value(vm.heap.word(fr, F_CALLABLE)).as_int() as usize;
         let state = Value(vm.heap.word(fr, F_REGS));
         let cont = vm.conts[cid];
-        let r = cont(vm, hal, state, v);
+        let r = cont(vm, hal, state, result);
         // Pop the continuation frame.
         let caller = Value(vm.heap.word(fr, F_CALLER));
         let cret = meta_ret(vm.heap.word(fr, F_META));
@@ -1312,6 +1464,15 @@ fn deliver(vm: &mut Vm, hal: &mut dyn Hal, mut v: Value, mut ret: usize) -> Resu
                 vm.heap.free(fr);
                 vm.frame = caller;
                 return do_request(vm, hal, req, cret);
+            }
+            // The continuation stays on top and re-runs when the chain
+            // continues.
+            Err(c @ (Ctl::Reify(..) | Ctl::Block)) => return suspend(vm, hal, c),
+            Err(Ctl::Yield(x)) => {
+                vm.heap.free(fr);
+                vm.frame = caller;
+                store_result(vm, x, cret);
+                return yield_gen(vm, hal);
             }
             Err(e) => return Err(e),
         }
@@ -1331,27 +1492,47 @@ fn do_return(vm: &mut Vm, hal: &mut dyn Hal, v: Value) -> Result<Flow, Ctl> {
 }
 
 /// Unwinds to the innermost handler covering the throw; `None` when one
-/// was found (resume at `vm.frame`), else the uncaught status.
-fn unwind(vm: &mut Vm, ex: &Exec, exc: Value, ipc: usize) -> Option<Status> {
+/// was found (resume at `vm.frame`, or ask the scheduler if that is EMPTY
+/// because a task died), else the uncaught status. `probe` is the frame and
+/// pc of the throwing instruction, used if that frame is still current.
+///
+/// An exception that leaves a generator's chain continues in its resumer's
+/// chain (the consumer sees it); one that leaves a task's chain breaks the
+/// task's Promise; one that leaves the root context is uncaught.
+fn unwind(vm: &mut Vm, probe: Option<(Ref, usize)>, exc: Value) -> Option<Status> {
     vm.trace.clear();
-    let mut probe = if vm.frame.heap_ref() == ex.fr && !vm.frame.is_empty() {
-        Some(ipc)
-    } else {
-        None
+    let mut probe = match probe {
+        Some((fr, pc)) if !vm.frame.is_empty() && vm.frame.heap_ref() == fr => Some(pc),
+        _ => None,
     };
     loop {
         let f = vm.frame;
         if f.is_empty() {
-            vm.last_error = exc;
-            return Some(Status::Error(exc));
+            match chain_died(vm, exc) {
+                Finished::Root(_) => {
+                    vm.last_error = exc;
+                    return Some(Status::Error(exc));
+                }
+                Finished::Idle => return None,
+                Finished::Resumer => {
+                    probe = None;
+                    continue;
+                }
+            }
         }
         let fr = f.heap_ref();
         let flags = vm.heap.header(fr).flags();
         if flags & FF_CONT == 0 {
             let callable = Value(vm.heap.word(fr, F_CALLABLE));
             if let Some((_, code)) = vm.code_view(callable) {
-                let pc =
-                    probe.unwrap_or_else(|| meta_pc(vm.heap.word(fr, F_META)).saturating_sub(1));
+                let pc = probe.unwrap_or_else(|| {
+                    let m = meta_pc(vm.heap.word(fr, F_META));
+                    if flags & FF_RETRY != 0 {
+                        m
+                    } else {
+                        m.saturating_sub(1)
+                    }
+                });
                 if vm.trace.len() < 32 {
                     vm.trace.push((callable, pc as u32));
                 }
@@ -1362,9 +1543,18 @@ fn unwind(vm: &mut Vm, ex: &Exec, exc: Value, ipc: usize) -> Option<Status> {
                         let ret = meta_ret(vm.heap.word(fr, F_META));
                         vm.heap
                             .set_word(fr, F_META, make_meta(e.handler as usize, ret));
+                        vm.heap.set_flags(fr, flags & !FF_RETRY);
                         return None;
                     }
                 }
+            }
+        }
+        if flags & FF_CONT != 0 && Value(vm.heap.word(fr, F_CALLABLE)).as_int() == CONT_STEP as i32
+        {
+            // A step generator's callable died: so did the generator.
+            let g = Value(vm.heap.word(fr, F_REGS));
+            if vm.coro_state(g) == coro::state::RUNNING {
+                end_step(vm, g, Some(exc));
             }
         }
         let caller = Value(vm.heap.word(fr, F_CALLER));
@@ -1373,6 +1563,498 @@ fn unwind(vm: &mut Vm, ex: &Exec, exc: Value, ipc: usize) -> Option<Status> {
         }
         vm.frame = caller;
         probe = None;
+    }
+}
+
+// ---- coroutine switches --------------------------------------------------------
+
+/// How a frame chain ended.
+enum Finished {
+    /// The root context: the started code is done.
+    Root(Value),
+    /// A task: the scheduler picks what runs next.
+    Idle,
+    /// A generator: its resumer's chain is current again.
+    Resumer,
+}
+
+/// Continuation id: re-issue a native call that suspended (state: a List
+/// `[native, positional List, named Hash or EMPTY]`).
+pub(crate) const CONT_RECALL: u16 = 5;
+
+pub(crate) fn cont_recall(
+    vm: &mut Vm,
+    _h: &mut dyn Hal,
+    state: Value,
+    _result: Value,
+) -> VmResult<Value> {
+    let callee = vm.list_get(state, 0);
+    let list = vm.list_get(state, 1);
+    let named = vm.list_get(state, 2);
+    Err(Ctl::Call(CallReq::flat(callee, list, named, None)))
+}
+
+/// Continuation id: a step of a step generator returned (state: the
+/// generator, `kind::CORO` of kind STEP).
+pub(crate) const CONT_STEP: u16 = 6;
+
+/// Calls the step generator `g` once in the current coroutine; its result
+/// reaches [`cont_step`], which then continues whatever wanted elements
+/// (`RET_DISCARD`: the operation is retried).
+fn call_step(vm: &mut Vm, hal: &mut dyn Hal, g: Value) -> Result<Flow, Ctl> {
+    do_request(vm, hal, step_req(vm, g), RET_DISCARD)
+}
+
+/// The call of one step of `g`: `BODY(ARG)` (`BODY()` without `ARG`).
+fn step_req(vm: &Vm, g: Value) -> CallReq {
+    let body = vm.field(g, coro::cw::BODY);
+    let arg = vm.field(g, coro::cw::ARG);
+    let args: &[Value] = if arg.is_empty() { &[] } else { &[arg] };
+    CallReq::call(body, args, Some((CONT_STEP, g)))
+}
+
+/// A step generator stopped (it ran out of values, its list was assigned
+/// anew, or it `died` with an exception): coroutines waiting for it retry.
+fn end_step(vm: &mut Vm, g: Value, died: Option<Value>) {
+    vm.set_coro_state(g, coro::state::DONE);
+    if let Some(exc) = died {
+        mark_died(vm, g, exc);
+    }
+    vm.set_field(g, coro::cw::PARENT, Value::EMPTY);
+    vm.wake_waiters(g, coro::cw::WAITERS);
+}
+
+/// The result `r` of one step of the step generator `g`: appended to its
+/// list; the next step is requested until the list has what was wanted.
+pub(crate) fn cont_step(vm: &mut Vm, _h: &mut dyn Hal, g: Value, r: Value) -> VmResult<Value> {
+    let l = vm.field(g, coro::cw::TARGET);
+    let live = vm.coro_state(g) == coro::state::RUNNING
+        && !vm.coro_flag(g, coro::CF_CANCELLED)
+        && vm.lazy_pending(l)
+        && vm.lazy_gen(l).same(g);
+    if !live {
+        end_step(vm, g, None);
+        return Ok(Value::EMPTY);
+    }
+    if r.decont() == vm.type_object(Bt::IterationEnd) {
+        end_step(vm, g, None);
+        vm.finish_lazy(l);
+        return Ok(Value::EMPTY);
+    }
+    let lf = vm.heap.header(l.heap_ref()).flags();
+    let sink = lf & crate::object::LF_SINK != 0;
+    if !sink {
+        vm.append_slipping(l, r, lf & LF_ARRAY != 0)?;
+    } else if vm.kind_of(r) == kind::SLIP {
+        vm.need_all(vm.field(r, 0))?;
+    }
+    let want = vm.field(g, coro::cw::WANT).as_int();
+    if sink || (vm.list_len(l) as i64) < want as i64 {
+        return Err(Ctl::Call(step_req(vm, g)));
+    }
+    vm.set_coro_state(g, coro::state::SUSPENDED);
+    vm.set_field(g, coro::cw::PARENT, Value::EMPTY);
+    vm.wake_waiters(g, coro::cw::WAITERS);
+    Ok(Value::EMPTY)
+}
+
+/// A frame chain is dropped without unwinding (a cancelled generator):
+/// steps in progress on it end.
+fn drop_chain(vm: &mut Vm, mut f: Value) {
+    while !f.is_empty() {
+        let fr = f.heap_ref();
+        if vm.heap.header(fr).flags() & FF_CONT != 0
+            && Value(vm.heap.word(fr, F_CALLABLE)).as_int() == CONT_STEP as i32
+        {
+            let g = Value(vm.heap.word(fr, F_REGS));
+            end_step(vm, g, None);
+        }
+        f = Value(vm.heap.word(fr, F_CALLER));
+    }
+}
+
+/// The first pending lazy list among the positional arguments.
+#[inline(never)]
+fn lazy_arg(vm: &Vm, src: ArgSrc) -> Option<Value> {
+    let args = Args { src };
+    (0..args.len(vm))
+        .map(|i| args.pos(vm, i).decont())
+        .find(|&v| vm.lazy_pending(v))
+}
+
+/// `X::Cannot::Lazy` for a native that would have to reify an `.is-lazy`
+/// list (Rakudo: "Cannot .elems a lazy list").
+#[inline(never)]
+fn cannot_lazy(vm: &mut Vm, name: &str) -> Ctl {
+    let mut m = String::from("Cannot .");
+    m.push_str(name);
+    m.push_str(" a lazy list");
+    vm.throw_bt(Bt::X_Cannot_Lazy, &m)
+}
+
+/// The positional arguments as a List and the named ones as a Hash (or
+/// EMPTY). The caller roots both before allocating again.
+fn arg_lists(vm: &mut Vm, src: ArgSrc) -> VmResult<(Value, Value)> {
+    if let ArgSrc::Flat { list, named } = src {
+        return Ok((list, named));
+    }
+    let args = Args { src };
+    let n = args.len(vm);
+    let list = vm.new_list_cap(0, n)?;
+    for i in 0..n {
+        let v = args.pos(vm, i);
+        vm.list_set_raw(list, i, v);
+    }
+    vm.set_field(list, 1, Value::int(n as i32));
+    let nn = args.named_len(vm);
+    if nn == 0 {
+        return Ok((list, Value::EMPTY));
+    }
+    let mark = vm.heap.save();
+    vm.heap.push(list.0);
+    let r = (|| {
+        let h = vm.new_hash(nn)?;
+        vm.heap.push(h.0);
+        for i in 0..nn {
+            let (k, v) = args.named_at(vm, i);
+            vm.hash_set(h, k, v)?;
+        }
+        Ok(h)
+    })();
+    vm.heap.restore(mark);
+    r.map(|h| (list, h))
+}
+
+/// A native call that cannot complete yet: push a recall frame that
+/// re-issues it with the same arguments (result to `ret`), then suspend.
+#[inline(never)]
+fn suspend_native(
+    vm: &mut Vm,
+    hal: &mut dyn Hal,
+    callee: Value,
+    src: ArgSrc,
+    ret: usize,
+    ctl: Ctl,
+) -> Result<Flow, Ctl> {
+    let (list, named) = arg_lists(vm, src)?;
+    let mark = vm.heap.save();
+    vm.heap.push(callee.0);
+    vm.heap.push(list.0);
+    vm.heap.push(named.0);
+    let r = vm
+        .new_list_from(0, &[callee, list, named])
+        .and_then(|state| {
+            vm.heap.push(state.0);
+            let cf = vm.alloc_obj(kind::FRAME, FF_CONT, F_REGS + 2)?;
+            vm.heap
+                .set_word(cf, F_CALLABLE, Value::int(CONT_RECALL as i32).0);
+            vm.heap.set_word(cf, F_CALLER, vm.frame.0);
+            vm.heap.set_word(cf, F_META, make_meta(0, ret));
+            vm.heap.set_word(cf, F_REGS, state.0);
+            vm.frame = Value::from_ref(cf);
+            Ok(())
+        });
+    vm.heap.restore(mark);
+    r?;
+    suspend(vm, hal, ctl)
+}
+
+/// Stores a native's result where `deliver` would, without continuing:
+/// register `ret` of the current frame, or `R1` of a continuation frame.
+fn store_result(vm: &mut Vm, v: Value, ret: usize) {
+    let f = vm.frame;
+    if f.is_empty() {
+        return;
+    }
+    let fr = f.heap_ref();
+    if vm.heap.header(fr).flags() & FF_CONT != 0 {
+        vm.heap.set_word(fr, F_REGS + 1, v.0);
+    } else if ret != RET_DISCARD {
+        vm.heap.set_word(fr, F_REGS + ret, v.0);
+    }
+}
+
+/// Makes the resumer of generator `g` current again.
+fn switch_to_resumer(vm: &mut Vm, g: Value) {
+    vm.frame = vm.field(g, coro::cw::RESUMER);
+    vm.coro = vm.field(g, coro::cw::PARENT);
+    vm.set_field(g, coro::cw::RESUMER, Value::EMPTY);
+    vm.set_field(g, coro::cw::PARENT, Value::EMPTY);
+}
+
+/// Generator `g` died with `exc`: its list stays pending, so reading past
+/// what it produced throws `exc` again (as Rakudo does) instead of reading
+/// as complete. A cancelled one just ends.
+fn mark_died(vm: &mut Vm, g: Value, exc: Value) {
+    if vm.coro_flag(g, coro::CF_CANCELLED) {
+        return;
+    }
+    vm.set_coro_flag(g, coro::CF_DIED);
+    // WANT is free once the generator is done.
+    vm.set_field(g, coro::cw::WANT, exc);
+}
+
+/// A generator finished (or `died` with an exception): its list is
+/// complete, and coroutines waiting for it retry.
+fn finish_gen(vm: &mut Vm, g: Value, died: Option<Value>) {
+    vm.set_coro_state(g, coro::state::DONE);
+    let l = vm.field(g, coro::cw::TARGET);
+    match died {
+        Some(exc) => mark_died(vm, g, exc),
+        None => {
+            if vm.lazy_pending(l) && vm.lazy_gen(l).same(g) {
+                vm.finish_lazy(l);
+            }
+        }
+    }
+    vm.wake_waiters(g, coro::cw::WAITERS);
+}
+
+/// The current chain returned `v` from its last frame.
+fn finish_chain(vm: &mut Vm, v: Value) -> Finished {
+    let c = vm.coro;
+    if c.is_empty() || vm.coro_kind(c) == coro::ckind::ROOT {
+        vm.coro = Value::EMPTY;
+        vm.root_coro = Value::EMPTY;
+        vm.busy = false;
+        vm.last_result = v;
+        return Finished::Root(v);
+    }
+    if vm.coro_kind(c) == coro::ckind::GEN {
+        finish_gen(vm, c, None);
+        switch_to_resumer(vm, c);
+        return Finished::Resumer;
+    }
+    // A task: keep its Promise.
+    vm.set_coro_state(c, coro::state::DONE);
+    vm.coro = Value::EMPTY;
+    let p = vm.field(c, coro::cw::TARGET);
+    if vm.is_promise(p) {
+        vm.promise_settle(p, coro::KEPT, v.decont());
+    }
+    Finished::Idle
+}
+
+/// The current chain was unwound past its last frame by `exc`.
+fn chain_died(vm: &mut Vm, exc: Value) -> Finished {
+    let c = vm.coro;
+    if c.is_empty() || vm.coro_kind(c) == coro::ckind::ROOT {
+        vm.coro = Value::EMPTY;
+        vm.root_coro = Value::EMPTY;
+        vm.busy = false;
+        return Finished::Root(exc);
+    }
+    if vm.coro_kind(c) == coro::ckind::GEN {
+        finish_gen(vm, c, Some(exc));
+        switch_to_resumer(vm, c);
+        return Finished::Resumer;
+    }
+    vm.set_coro_state(c, coro::state::DONE);
+    vm.coro = Value::EMPTY;
+    let p = vm.field(c, coro::cw::TARGET);
+    if vm.exit_code.is_some() || !vm.is_promise(p) || vm.promise_sunk(p) {
+        // `exit` inside a task ends the program, as in Rakudo; so does an
+        // exception escaping a detached task (a Supply pump), which has
+        // no Promise to break, or a `start` whose Promise was sunk.
+        vm.reset_scheduler();
+        return Finished::Root(exc);
+    }
+    vm.promise_settle(p, coro::BROKEN, exc);
+    Finished::Idle
+}
+
+/// Parks the running coroutine (it is in a waiter list, the run queue or
+/// the timer list already).
+fn park_current(vm: &mut Vm) -> Flow {
+    let c = vm.coro;
+    if !c.is_empty() {
+        vm.set_field(c, coro::cw::TOP, vm.frame);
+        if vm.coro_state(c) != coro::state::READY {
+            vm.set_coro_state(c, coro::state::PARKED);
+        }
+    }
+    vm.frame = Value::EMPTY;
+    vm.coro = Value::EMPTY;
+    Flow::Idle
+}
+
+/// `take` suspended the running generator (its result is stored already):
+/// back to the resumer, which retries what it was doing.
+fn yield_gen(vm: &mut Vm, hal: &mut dyn Hal) -> Result<Flow, Ctl> {
+    let g = vm.coro;
+    if g.is_empty() || vm.coro_kind(g) != coro::ckind::GEN {
+        return Err(vm.die_str("internal error: yield outside a generator"));
+    }
+    if vm.coro_flag(g, coro::CF_CANCELLED) {
+        // Its list was assigned anew while it was busy: it ends here, and
+        // its resumer retries (reading the list's new contents).
+        drop_chain(vm, vm.frame);
+        vm.frame = Value::EMPTY;
+        finish_gen(vm, g, None);
+        switch_to_resumer(vm, g);
+        return deliver(vm, hal, Value::EMPTY, RET_DISCARD);
+    }
+    vm.set_field(g, coro::cw::TOP, vm.frame);
+    vm.set_coro_state(g, coro::state::SUSPENDED);
+    vm.wake_waiters(g, coro::cw::WAITERS);
+    switch_to_resumer(vm, g);
+    deliver(vm, hal, Value::EMPTY, RET_DISCARD)
+}
+
+/// Makes coroutine `c` current: starts its body or continues its chain.
+fn resume(vm: &mut Vm, hal: &mut dyn Hal, c: Value) -> Result<Flow, Ctl> {
+    vm.coro = c;
+    vm.set_coro_state(c, coro::state::RUNNING);
+    vm.stamp_epoch(c);
+    let body = vm.field(c, coro::cw::BODY);
+    if !body.is_empty() {
+        let arg = vm.field(c, coro::cw::ARG);
+        vm.set_field(c, coro::cw::BODY, Value::EMPTY);
+        vm.set_field(c, coro::cw::ARG, Value::EMPTY);
+        vm.frame = Value::EMPTY;
+        let base = vm.req_roots.len();
+        vm.req_roots.push(body);
+        let npos = if arg.is_empty() { 0 } else { 1 };
+        vm.req_roots.push(arg);
+        let r = enter_frame(
+            vm,
+            body,
+            ArgSrc::Roots {
+                start: (base + 1) as u16,
+                npos,
+            },
+            0,
+        );
+        vm.req_roots.truncate(base);
+        r?;
+        return Ok(Flow::Go);
+    }
+    vm.frame = vm.field(c, coro::cw::TOP);
+    vm.set_field(c, coro::cw::TOP, Value::EMPTY);
+    deliver(vm, hal, Value::EMPTY, RET_DISCARD)
+}
+
+/// Suspends the current operation for `ctl` (`Reify` or `Block`); the
+/// current chain's top (a rewound instruction or a continuation) retries it
+/// when the chain continues.
+fn suspend(vm: &mut Vm, hal: &mut dyn Hal, ctl: Ctl) -> Result<Flow, Ctl> {
+    let (l, want) = match ctl {
+        Ctl::Block => return Ok(park_current(vm)),
+        Ctl::Reify(l, want) => (l, want),
+        _ => return Err(vm.die_str("internal error: bad suspension")),
+    };
+    if !vm.lazy_pending(l)
+        || (want != crate::object::REIFY_EAGER && vm.list_len(l) >= want as usize)
+    {
+        // Nothing to wait for: retry at once.
+        return deliver(vm, hal, Value::EMPTY, RET_DISCARD);
+    }
+    if want == crate::object::REIFY_ALL && vm.is_lazy_list(l) {
+        return Err(vm.throw_bt(Bt::X_Cannot_Lazy, "Cannot eagerly reify a lazy list"));
+    }
+    let g = vm.lazy_gen(l);
+    if vm.kind_of(g) != kind::CORO {
+        vm.finish_lazy(l);
+        return deliver(vm, hal, Value::EMPTY, RET_DISCARD);
+    }
+    if !vm.field(g, coro::cw::TARGET).same(l) {
+        return Err(vm.throw_bt(
+            Bt::X_Seq_Consumed,
+            "The iterator of this Seq is already in use/consumed by another Seq (you might solve this by adding .cache on usages of the Seq, or by assigning the Seq into an array)",
+        ));
+    }
+    let w = want.min(crate::value::INT_MAX as u32) as i32;
+    let step = vm.coro_kind(g) == coro::ckind::STEP;
+    match vm.coro_state(g) {
+        coro::state::SUSPENDED if step => {
+            // Run the step in this coroutine (a `take` in a `map` callback
+            // reaches this coroutine's `gather`).
+            let runner = vm.current_coro()?;
+            vm.set_field(g, coro::cw::PARENT, runner);
+            vm.set_coro_state(g, coro::state::RUNNING);
+            vm.stamp_epoch(g);
+            vm.set_field(g, coro::cw::WANT, Value::int(w));
+            call_step(vm, hal, g)
+        }
+        coro::state::SUSPENDED => {
+            vm.set_field(g, coro::cw::RESUMER, vm.frame);
+            vm.set_field(g, coro::cw::PARENT, vm.coro);
+            vm.set_field(g, coro::cw::WANT, Value::int(w));
+            resume(vm, hal, g)
+        }
+        coro::state::DONE => {
+            if vm.coro_flag(g, coro::CF_STALE) {
+                return Err(vm.die_str(STALE_GEN));
+            }
+            if vm.coro_flag(g, coro::CF_DIED) {
+                // Reading on after the generator died: its exception again.
+                let exc = vm.field(g, coro::cw::WANT);
+                if vm.is_exception(exc) {
+                    return Err(Ctl::Throw(exc));
+                }
+                return Err(vm.die_str("This continuation has already been invoked"));
+            }
+            vm.finish_lazy(l);
+            deliver(vm, hal, Value::EMPTY, RET_DISCARD)
+        }
+        _ => {
+            if vm.coro_stale(g) {
+                // Busy when the scheduler was reset: it can never continue.
+                vm.set_coro_state(g, coro::state::DONE);
+                vm.set_coro_flag(g, coro::CF_STALE);
+                vm.set_field(g, coro::cw::WAITERS, Value::EMPTY);
+                return Err(vm.die_str(STALE_GEN));
+            }
+            let own = if step {
+                let runner = vm.field(g, coro::cw::PARENT);
+                !runner.is_empty() && vm.in_current_chain(runner)
+            } else {
+                vm.in_current_chain(g)
+            };
+            if own {
+                return Err(vm.die_str(
+                    "Cannot reify a lazy list from inside its own generator (it is waiting for itself)",
+                ));
+            }
+            // Another coroutine is running it: wait until it yields.
+            let c = vm.current_coro()?;
+            vm.add_waiter(g, coro::cw::WAITERS, c);
+            Ok(park_current(vm))
+        }
+    }
+}
+
+const STALE_GEN: &str =
+    "The generator of this lazy list was interrupted by an earlier error and cannot continue";
+
+/// Picks the next coroutine to run when the current chain is EMPTY:
+/// `None` once `vm.frame` is set, else the status for the port (`Done`
+/// when the started code has finished, `NeedsEvent` when everything is
+/// parked).
+#[inline(never)]
+fn schedule(vm: &mut Vm, hal: &mut dyn Hal) -> Option<Status> {
+    loop {
+        if !vm.frame.is_empty() {
+            return None;
+        }
+        if !vm.busy {
+            return Some(Status::Done(vm.last_result));
+        }
+        vm.poll_hal(hal);
+        let Some(c) = vm.dequeue() else {
+            return Some(Status::NeedsEvent);
+        };
+        match resume(vm, hal, c) {
+            Ok(Flow::Go | Flow::Idle) => {}
+            Ok(Flow::Yield) => return Some(Status::Yielded),
+            Ok(Flow::Done(v)) => return Some(Status::Done(v)),
+            Err(Ctl::Throw(e)) => {
+                if let Some(st) = unwind(vm, None, e) {
+                    return Some(st);
+                }
+            }
+            Err(_) => return Some(internal_error(vm)),
+        }
     }
 }
 
@@ -1439,6 +2121,10 @@ fn type_check(vm: &mut Vm, ex: &Exec, w: u32, e: u32) -> VmResult<()> {
             // A Seq binds to `@` (Rakudo: PositionalBindFailover).
             || (positional && vm.class_of(v).same(vm.classes[Bt::Seq as usize]))
         {
+            if positional {
+                // A Seq bound to `@` is cached (it can be read again).
+                vm.mark_cached(v.decont());
+            }
             if positional || associative {
                 // Binding to ``/`%x` removes the item container
                 // (`for  -> ` iterates the row, not one item).
@@ -1854,7 +2540,14 @@ fn build_hash(vm: &mut Vm, fr: Ref, b: usize, c: usize) -> VmResult<Value> {
 fn list_context(vm: &mut Vm, x: Value) -> VmResult<Value> {
     let d = x.decont();
     match vm.kind_of(d) {
-        kind::LIST | kind::RANGE | kind::HASH => Ok(d),
+        kind::LIST => {
+            if vm.lazy_pending(d) {
+                // `@$seq` caches a lazy Seq (Rakudo: `.cache`); cold.
+                return Err(Ctl::Call(CallReq::method(d, "cache", &[], None)));
+            }
+            Ok(d)
+        }
+        kind::RANGE | kind::HASH => Ok(d),
         kind::SLIP => Ok(vm.field(d, 0)),
         _ => {
             if x == Value::EMPTY_SLIP || x == Value::NIL {
@@ -1923,6 +2616,7 @@ impl Vm {
         }
         if self.kind_of(v) == kind::SLIP {
             let inner = self.field(v, 0);
+            self.need_all(inner)?;
             for j in 0..self.list_len(inner) {
                 let x = self.list_get(inner, j);
                 self.list_push(l, if itemize { x.itemized() } else { x })?;
@@ -1942,6 +2636,7 @@ impl Vm {
         }
         match self.kind_of(v) {
             kind::LIST => {
+                self.need_all(v)?;
                 let n = self.list_len(v);
                 for i in 0..n {
                     let x = self.list_get(v, i);
@@ -1991,6 +2686,7 @@ impl Vm {
         }
         match self.kind_of(v) {
             kind::LIST => {
+                self.need_all(v)?;
                 // Array elements live in containers: they are items and are
                 // not flattened further (`[1, [2, 3]].flat` has 2 elements).
                 let arr = self.is_array(v);
@@ -2098,10 +2794,15 @@ impl Vm {
     }
 
     fn store_inner(&mut self, target: Value, v: Value, items: Value) -> VmResult<()> {
+        if self.is_array(target) && !v.is_itemized() && self.lazy_source(v) {
+            // `my @a = 1, 1, * + * ... *`: the Array becomes lazy.
+            return self.store_lazy(target, v);
+        }
         self.assign_items(items, v)?;
         match self.kind_of(target) {
             kind::LIST if self.is_array(target) => {
                 let n = self.list_len(items);
+                self.unlazy(target);
                 self.list_set_len(target, 0, Value::EMPTY)?;
                 for i in 0..n {
                     let x = self.list_get(items, i);
@@ -2120,6 +2821,24 @@ impl Vm {
             }
             _ => Err(self.die_str("Cannot assign to an immutable value")),
         }
+    }
+
+    /// True for an `.is-lazy` source that list assignment must not reify:
+    /// a pending `.is-lazy` list or an infinite Range.
+    fn lazy_source(&self, v: Value) -> bool {
+        match self.kind_of(v) {
+            kind::LIST => self.lazy_pending(v) && self.is_lazy_list(v),
+            kind::RANGE => matches!(self.range_bounds(v), Some((_, i64::MAX))),
+            _ => false,
+        }
+    }
+
+    /// Makes the Array `target` lazy, filled on demand from `v` (a step
+    /// generator reading an iterator over `v`).
+    fn store_lazy(&mut self, target: Value, v: Value) -> VmResult<()> {
+        self.unlazy(target);
+        self.list_set_len(target, 0, Value::EMPTY)?;
+        self.store_lazy_array(target, v)
     }
 
     // ---- subscripts -----------------------------------------------------------
@@ -2158,6 +2877,7 @@ impl Vm {
                     let v = self.list_get(t, n);
                     Ok(if v.is_empty() { any } else { v })
                 } else {
+                    self.need_elems(t, n + 1)?;
                     Ok(any)
                 }
             }
@@ -2197,6 +2917,7 @@ impl Vm {
         if self.kind_of(i) == kind::RANGE {
             if let Some((lo, hi)) = self.range_bounds(i) {
                 if hi == i64::MAX {
+                    self.need_all(t)?;
                     let end = match self.kind_of(t) {
                         kind::LIST => self.list_len(t) as i64 - 1,
                         _ => 0,
@@ -2256,6 +2977,16 @@ impl Vm {
 
     fn slice_inner(&mut self, t: Value, i: Value, idx: Value) -> VmResult<Value> {
         self.positional_keys(t, i, idx)?;
+        if self.lazy_pending(t) {
+            // Reify up to the largest index at once (not one retry each).
+            let max = (0..self.list_len(idx))
+                .filter_map(|j| self.list_get(idx, j).to_int())
+                .max()
+                .unwrap_or(-1);
+            if max >= 0 {
+                self.need_elems(t, max as usize + 1)?;
+            }
+        }
         let out = self.new_list_cap(0, self.list_len(idx))?;
         self.heap.push(out.0);
         let n = self.list_len(idx);
@@ -2271,6 +3002,7 @@ impl Vm {
     fn index_all(&mut self, t: Value) -> VmResult<Value> {
         match self.kind_of(t) {
             kind::LIST => {
+                self.need_all(t)?;
                 let items = self.list_items(t);
                 self.new_list_from(0, &items)
             }
@@ -2305,6 +3037,7 @@ impl Vm {
             return Err(self.throw_bt(Bt::X_OutOfRange, "Index out of range. Is negative"));
         }
         let n = n as usize;
+        self.need_elems(t, n + 1)?;
         if n >= self.list_len(t) {
             let mark = self.heap.save();
             self.heap.push(t.0);
@@ -2393,6 +3126,7 @@ impl Vm {
 
     /// An iterator over `v` (`for`): itemized values and scalars are one
     /// item; lists, ranges, hashes (pairs) and slips their elements.
+    #[inline(always)]
     pub fn make_iter(&mut self, v: Value) -> VmResult<Value> {
         let (mode, src, pos, end) = if v.is_itemized() {
             (iter_mode::ONE, v, 0, 0)
@@ -2444,7 +3178,22 @@ impl Vm {
         Ok(it)
     }
 
+    /// An iterator over `v` like [`make_iter`](Self::make_iter) (`for`),
+    /// but a lazy Seq nobody has read is consumed: the iterator streams
+    /// its generator's values without keeping them
+    /// ([`steal_lazy`](Self::steal_lazy)), so `for` over an infinite Seq
+    /// runs in constant memory. `v` must be rooted.
+    pub fn make_iter_consuming(&mut self, v: Value) -> VmResult<Value> {
+        if !v.is_itemized() {
+            if let Some(p) = self.steal_lazy(v, crate::object::LF_STREAM)? {
+                return self.make_iter(p);
+            }
+        }
+        self.make_iter(v)
+    }
+
     /// The next value of an iterator, or EMPTY when exhausted.
+    #[inline(always)]
     pub fn iter_next(&mut self, it: Value) -> VmResult<Value> {
         if self.kind_of(it) != kind::ITER {
             return Err(self.die_str("internal error: not an iterator"));
@@ -2463,6 +3212,22 @@ impl Vm {
                         v
                     })
                 } else {
+                    // A lazy list: pull the next element (retried). A
+                    // stream drops what has been read first.
+                    let mut pos = pos as usize;
+                    if pos > 0
+                        && self.lazy_pending(src)
+                        && self.heap.header(src.heap_ref()).flags() & crate::object::LF_STREAM != 0
+                    {
+                        // Shrinking: clear the slots (no allocation).
+                        for i in 0..pos {
+                            self.list_set_raw(src, i, Value::EMPTY);
+                        }
+                        self.set_field(src, 1, Value::int(0));
+                        self.set_field(it, 1, Value::int(0));
+                        pos = 0;
+                    }
+                    self.need_elems(src, pos + 1)?;
                     Ok(Value::EMPTY)
                 }
             }

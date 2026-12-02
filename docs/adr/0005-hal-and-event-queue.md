@@ -34,8 +34,8 @@ traits; the VM stores `&mut dyn Hal`:
   no name clashes. Code needing one part takes e.g. `&mut dyn Console` and
   gets it from `&mut dyn Hal` by trait upcasting (stable since Rust 1.86;
   our MSRV is 1.90).
-- Optional peripherals default to `HalError::Unsupported`, so a port (the QEMU
-  port has no GPIO) implements only what exists.
+- Optional peripherals default to `HalError::Unsupported`, so a port (a
+  board without UARTs, say) implements only what exists.
 - Every call is non-blocking except `console_write` (test output and `say`
   must not be lost) and `wait_for_event` (the scheduler's sleep).
 - Errors are a plain `HalError` enum with `as_str()` for exception messages;
@@ -128,6 +128,11 @@ push into and the main loop pops from:
 - `push_in`, `pop_in`, `len_in`, `is_empty_in`, `purge_in` and `retain_in`
   take an existing `CriticalSection` token for callers already inside one
   (notably the race-free sleep).
+- `set_limit(n)` (added 2026-12-02) lowers the usable capacity at run time
+  (clamped to `1..=N`; the default is `N`), so one static ring can model a
+  smaller queue: the QEMU port runs programs that ask for
+  `--event-queue 8` (`hal-fake`'s `queue_capacity`) this way. A lowered
+  limit drops like a full ring and keeps what is already queued.
 
 ### `hal-fake` crate (std)
 

@@ -39,6 +39,8 @@ enum PKind {
     Named(Vec<String>),
     Slurpy,
     Rest,
+    /// `+@`: the single-argument rule.
+    OneArg,
     SlurpyHash,
 }
 
@@ -54,7 +56,8 @@ fn param_specs<'a>(sig: &'a Signature) -> CResult<Vec<ParamSpec<'a>>> {
         let kind = match p.kind {
             ParamKind::Positional => PKind::Pos,
             ParamKind::Named => PKind::Named(p.names.iter().map(|n| String::from(&**n)).collect()),
-            ParamKind::SlurpyFlat | ParamKind::SlurpyOneArg => PKind::Slurpy,
+            ParamKind::SlurpyFlat => PKind::Slurpy,
+            ParamKind::SlurpyOneArg => PKind::OneArg,
             ParamKind::SlurpyLol => PKind::Rest,
             ParamKind::SlurpyHash => PKind::SlurpyHash,
             ParamKind::Capture => {
@@ -188,8 +191,13 @@ impl Compiler<'_> {
                         {
                             let name = String::from(&*n.name);
                             if self.at_top() {
+                                // A class of a module is the global
+                                // `Module::Name` (`use Module` aliases
+                                // the short name), so it never clashes
+                                // with a program's own class.
                                 let export = self.export_top(true);
-                                let g = self.define_global(&name, export, n.span)?;
+                                let gname = self.qualified(&name);
+                                let g = self.define_global(&gname, export, n.span)?;
                                 self.declare(&name, Loc::Global(g));
                             } else {
                                 let r = self.alloc(n.span)?;
@@ -1021,9 +1029,19 @@ impl Compiler<'_> {
             false
         };
         let extra = core::mem::take(&mut self.next_code_flags);
+        let body_mode = core::mem::take(&mut self.next_body_mode);
         let depth = self.funcs.len();
         self.funcs.push(Func::new(kind, name));
-        let r = self.compile_pushed(kind, &params, body, sig, outer_topic, extra, span);
+        let r = self.compile_pushed(
+            kind,
+            &params,
+            body,
+            sig,
+            outer_topic,
+            extra,
+            body_mode,
+            span,
+        );
         if r.is_err() {
             // Drop the half-built routine so the enclosing one's scopes stay
             // balanced for whoever handles the error.
@@ -1043,6 +1061,7 @@ impl Compiler<'_> {
         sig: Option<&Signature>,
         outer_topic: bool,
         extra_flags: u8,
+        body_mode: u8,
         span: Span,
     ) -> CResult<u32> {
         match &body {
@@ -1077,9 +1096,40 @@ impl Compiler<'_> {
             self.declare_local_value("$!", r, span)?;
         }
         let dest = self.alloc(span)?;
+        if body_mode & crate::func::BODY_NEXT != 0 {
+            let redo = self.pc();
+            self.f().loops.push(crate::func::LoopCtx {
+                labels: Vec::new(),
+                breaks: Vec::new(),
+                nexts: Vec::new(),
+                redo,
+            });
+        }
         match body {
+            Body::Stmts(s) if body_mode & crate::func::BODY_SINK != 0 => {
+                self.stmts_value(s, None, false)?;
+                self.load_nil(dest);
+            }
             Body::Stmts(s) => self.stmts_value(s, Some(dest), false)?,
             Body::Expr(e) => self.expr_to(e, dest)?,
+        }
+        if body_mode & crate::func::BODY_NEXT != 0 {
+            let ctx = self.f().loops.pop().expect("body loop");
+            if !ctx.breaks.is_empty() {
+                return Err(CompileError::at(
+                    span,
+                    "'last' inside a whenever block is not supported (use 'done' or 'next')",
+                ));
+            }
+            if !ctx.nexts.is_empty() {
+                // `next` ends this run of the body with Nil.
+                let skip = self.jump(Op::Jmp, 0);
+                for j in ctx.nexts {
+                    self.patch_here(j)?;
+                }
+                self.load_nil(dest);
+                self.patch_here(skip)?;
+            }
         }
         self.emit_abc(Op::Ret, dest, 0, 0);
         let f = self.funcs.pop().expect("function");
@@ -1162,6 +1212,17 @@ impl Compiler<'_> {
                     }
                     PKind::Slurpy => {
                         self.emit_abc(Op::ArgSlurpy, r, pos_i, 0);
+                        slurpy = true;
+                    }
+                    PKind::OneArg => {
+                        // `+@`: the remaining arguments, or the elements of
+                        // a single non-itemized iterable one (`&__one-arg`).
+                        self.emit_abc(Op::ArgRest, r, pos_i, 0);
+                        let base = self.alloc_n(2, span)?;
+                        self.load_global(base, "&__one-arg", span)?;
+                        self.emit_abc(Op::Move, base + 1, r, 0);
+                        self.emit_abc(Op::Call, base, 1, 0);
+                        self.emit_abc(Op::Move, r, base, 0);
                         slurpy = true;
                     }
                     PKind::Rest => {
@@ -1454,7 +1515,12 @@ impl Compiler<'_> {
         } else {
             let base = self.alloc_n(3, span)?;
             self.load_global(base, "&__class-new", span)?;
-            self.load_str(base + 1, &name, span)?;
+            let qname = if self.at_top() {
+                self.qualified(&name)
+            } else {
+                name.clone()
+            };
+            self.load_str(base + 1, &qname, span)?;
             self.load_bool(base + 2, p.kind == PackageKind::Role);
             self.emit_abc(Op::Call, base, 2, 0);
             self.emit_abc(Op::Move, cls, base, 0);
@@ -1669,6 +1735,29 @@ impl Compiler<'_> {
     ) -> CResult<Reg> {
         let d = self.target(dest, span)?;
         match prefix {
+            StmtPrefix::Gather | StmtPrefix::Start | StmtPrefix::Lazy => {
+                // The block becomes the body of a coroutine: a lazy Seq's
+                // generator (`&__gather`, its last statement sunk) or a
+                // task (`&__start`, whose result is the block's value);
+                // `lazy EXPR` is a thunk run when the first element is
+                // read (`&__lazy-thunk`).
+                if prefix == StmtPrefix::Gather {
+                    self.next_body_mode = crate::func::BODY_SINK;
+                }
+                let code = self.closure_block(body, None)?;
+                let base = self.alloc_n(2, span)?;
+                let f = match prefix {
+                    StmtPrefix::Gather => "&__gather",
+                    StmtPrefix::Start => "&__start",
+                    _ => "&__lazy-thunk",
+                };
+                self.load_global(base, f, span)?;
+                let k = self.kconst(code, span)?;
+                self.emit_abx(Op::Closure, base + 1, k);
+                self.at(span);
+                self.emit_abc(Op::Call, base, 1, 0);
+                self.emit_abc(Op::Move, d, base, 0);
+            }
             StmtPrefix::Do
             | StmtPrefix::Eager
             | StmtPrefix::Sink
@@ -1685,6 +1774,10 @@ impl Compiler<'_> {
                 let r = self.block_inline(body, Some(d));
                 self.collect_for = false;
                 r?;
+                if prefix == StmtPrefix::Eager {
+                    self.at(span);
+                    self.method_simple(d, "eager", span)?;
+                }
             }
             StmtPrefix::Try => {
                 let e = self.alloc(span)?;
@@ -1708,16 +1801,51 @@ impl Compiler<'_> {
                 self.load_nil(d);
                 self.patch_here(to_end)?;
             }
-            _ => {
-                return Err(CompileError::at(
+            StmtPrefix::React | StmtPrefix::Supply => {
+                // `react BLOCK` is `&__react(-> $¢react { BLOCK })` and
+                // `supply BLOCK` `&__supply(...)` (prelude): the block gets
+                // the react/supply state as a hidden parameter, which the
+                // `whenever`, `emit` and `done` written inside it find
+                // lexically (`Compiler::react_state`).
+                let params = alloc::vec![simple_param(String::from(REACT_STATE), span)];
+                let code = self.compile_with_params(
+                    FuncKind::Block,
+                    None,
+                    params,
+                    Body::Stmts(&body.stmts),
+                    None,
                     span,
-                    "gather/start/react/supply/lazy are not supported yet",
-                ))
+                )?;
+                let base = self.alloc_n(2, span)?;
+                let f = if prefix == StmtPrefix::React {
+                    "&__react"
+                } else {
+                    "&__supply"
+                };
+                self.load_global(base, f, span)?;
+                let k = self.kconst(code, span)?;
+                self.emit_abx(Op::Closure, base + 1, k);
+                self.at(span);
+                self.emit_abc(Op::Call, base, 1, 0);
+                self.emit_abc(Op::Move, d, base, 0);
             }
         }
         Ok(d)
     }
+
+    /// The state of the innermost `react` or `supply` block lexically
+    /// around the code being compiled (its hidden parameter), if any.
+    pub(crate) fn react_state(&mut self) -> Option<Loc> {
+        match self.resolve(REACT_STATE) {
+            Some(Loc::Global(_)) | None => None,
+            l => l,
+        }
+    }
 }
+
+/// The hidden parameter of a `react`/`supply` block's closure: the state
+/// its `whenever`, `emit` and `done` use. Not a name Raku code can write.
+pub(crate) const REACT_STATE: &str = "$¢react";
 
 struct SigInfo {
     nreq: u8,

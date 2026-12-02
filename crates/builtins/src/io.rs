@@ -1,5 +1,5 @@
 //! Output (`say`, `print`, `put`, `note`, `dd`, `printf`), `die`, `warn`,
-//! `exit`, `fail`, time and randomness.
+//! `exit`, `fail` and randomness.
 
 use alloc::string::String;
 use hal::Hal;
@@ -10,27 +10,26 @@ use vm_core::{Args, Bt, Ctl, Value, Vm, VmResult};
 use crate::{methods, prelude_call, text};
 
 pub(crate) fn install(vm: &mut Vm) {
-    vm.register_sub("say", say);
-    vm.register_sub("print", print);
-    vm.register_sub("put", put);
-    vm.register_sub("note", note);
-    vm.register_sub("dd", dd);
+    // Output formats lazy lists itself (`.gist` reifies 100 elements,
+    // `.is-lazy` lists print as `(...)`).
+    vm.register_sub_lazy("say", say);
+    vm.register_sub_lazy("print", print);
+    vm.register_sub_lazy("put", put);
+    vm.register_sub_lazy("note", note);
+    vm.register_sub_lazy("dd", dd);
     vm.register_sub("die", die);
     vm.register_sub("warn", warn);
     vm.register_sub("exit", exit);
     vm.register_sub("__end-phaser", end_phaser);
     vm.register_sub("__fail", fail);
     vm.register_sub("__bind-failure", bind_failure);
-    vm.register_sub("now", now);
-    vm.register_sub("time", time);
     vm.register_sub("rand", rand);
     vm.register_sub("srand", srand);
-    vm.register_sub("sleep", sleep);
-    methods(vm, &[Bt::Mu], "say", say);
-    methods(vm, &[Bt::Mu], "print", print);
-    methods(vm, &[Bt::Mu], "put", put);
-    methods(vm, &[Bt::Mu], "note", note);
-    methods(vm, &[Bt::Mu], "dd", dd);
+    vm.register_method_lazy(Bt::Mu, "say", say);
+    vm.register_method_lazy(Bt::Mu, "print", print);
+    vm.register_method_lazy(Bt::Mu, "put", put);
+    vm.register_method_lazy(Bt::Mu, "note", note);
+    vm.register_method_lazy(Bt::Mu, "dd", dd);
     methods(vm, &[Bt::Exception], "fail", exc_fail);
 }
 
@@ -65,7 +64,11 @@ fn streamable(vm: &Vm, a: &Args, mode: Mode) -> bool {
         let d = v.decont();
         match vm.kind_of(d) {
             kind::RANGE => vm.int_range_bounds(d).is_some(),
-            kind::LIST => (0..vm.list_len(d)).all(|j| plain(vm, vm.list_get(d, j))),
+            kind::LIST => {
+                !vm.lazy_pending(d)
+                    && !vm.is_lazy_list(d)
+                    && (0..vm.list_len(d)).all(|j| plain(vm, vm.list_get(d, j)))
+            }
             _ => false,
         }
     })
@@ -293,16 +296,6 @@ fn bind_failure(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     vm.new_exception(Bt::X_TypeCheck_Binding, &s)
 }
 
-fn now(vm: &mut Vm, h: &mut dyn Hal, _a: &Args) -> VmResult<Value> {
-    let us = h.now_us();
-    vm.new_num(us as f64 / 1e6)
-}
-
-fn time(vm: &mut Vm, h: &mut dyn Hal, _a: &Args) -> VmResult<Value> {
-    let s = (h.now_us() / 1_000_000) as i64;
-    vm.int_result(s)
-}
-
 fn rand(vm: &mut Vm, _h: &mut dyn Hal, _a: &Args) -> VmResult<Value> {
     let r = vm.rand_f64();
     vm.new_num(r)
@@ -316,24 +309,4 @@ fn srand(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
         vm.rng = 1;
     }
     Ok(v)
-}
-
-fn sleep(vm: &mut Vm, h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
-    let v = a.pos(vm, 0);
-    let secs = if v.is_empty() {
-        0.0
-    } else {
-        crate::num_arg(vm, v)?
-    };
-    if secs > 0.0 {
-        let deadline = h.now_us().saturating_add((secs * 1e6) as u64);
-        // Sleep through the HAL (virtual time on the host fake).
-        while h.now_us() < deadline {
-            if let hal::Wake::Exhausted = h.wait_for_event(Some(deadline)) {
-                break;
-            }
-            while h.poll_event().is_some() {}
-        }
-    }
-    Ok(Value::NIL)
 }

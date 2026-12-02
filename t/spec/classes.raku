@@ -1,6 +1,6 @@
 # Classes: attributes, methods, inheritance, roles, construction.
 use Test;
-plan 25;
+plan 28;
 
 class Point {
     has $.x = 0;
@@ -75,3 +75,16 @@ class Derived is Base { method hello { 'derived' } }
 is Derived.new.hello, 'derived', 'method resolution order';
 dies-ok { Point.new.nope }, 'missing method dies';
 is Point.new(x => 2, y => 2).sum, 4, 'constructor with named args';
+
+# Assigning to an @ or % attribute assigns into its Array or Hash.
+class Bag2 {
+    has @.items;
+    has %.index;
+    method keep-big { @!items = @!items.grep(* > 1); self }
+    method reset { @!items = (); @!items.push(9); %!index = a => 1; self }
+}
+my $bag = Bag2.new;
+$bag.items.push(1, 2, 3);
+is-deeply $bag.keep-big.items, [2, 3], '@!attr = a Seq stores its elements';
+is-deeply $bag.reset.items, [9], 'and stays an Array';
+is-deeply $bag.index, {a => 1}, '%!attr = pairs';

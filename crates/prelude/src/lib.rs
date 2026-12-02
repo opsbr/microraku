@@ -3,7 +3,8 @@
 //! Every builtin that calls a closure (`map`, `grep`, `first`, `sort` with
 //! a comparator, `reduce`, ...) lives here, plus the slow paths natives hand
 //! over to when they meet user code (an object with its own `gist`), the
-//! metaoperator helpers and the `Test` module.
+//! metaoperator helpers, Supplies and `react`/`whenever`, and the `Board`
+//! and `Test` modules.
 //!
 //! The host compiles these files at start-up (`port-host`; with
 //! `MICRORAKU_PRELUDE_DIR` set it reads them from disk so editing the prelude
@@ -27,6 +28,10 @@ pub const SOURCES: &[Source] = &[
         text: include_str!("../raku/core.raku"),
     },
     Source {
+        name: "Board.raku",
+        text: include_str!("../raku/Board.raku"),
+    },
+    Source {
         name: "Test.raku",
         text: include_str!("../raku/Test.raku"),
     },
@@ -40,9 +45,12 @@ mod tests {
     fn sources_are_embedded_in_load_order() {
         assert_eq!(SOURCES[0].name, "core.raku");
         assert!(SOURCES.iter().all(|s| !s.text.is_empty()));
-        // The Test module is a module, compiled after the core it uses.
+        // The Board and Test modules are compiled after the core they use.
         let t = SOURCES.iter().position(|s| s.name == "Test.raku");
         assert_eq!(t, Some(SOURCES.len() - 1));
-        assert!(SOURCES[1].text.contains("unit module Test;"));
+        assert!(SOURCES[t.unwrap()].text.contains("unit module Test;"));
+        let b = SOURCES.iter().position(|s| s.name == "Board.raku");
+        assert!(b.is_some_and(|b| b > 0));
+        assert!(SOURCES[b.unwrap()].text.contains("unit module Board;"));
     }
 }

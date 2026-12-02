@@ -19,10 +19,11 @@
 use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut};
 
-use vm_core::{Status, Vm, VmConfig};
+use vm_core::{PauseClock, Status, Vm, VmConfig};
 
+use crate::cycles::{self, COUNTS_PER_US};
 use crate::hal::QemuHal;
-use crate::{cycles, heap};
+use crate::heap;
 
 // Bounds of the `.data` copy in RAM, from cortex-m-rt's linker script.
 extern "C" {
@@ -78,7 +79,15 @@ impl Session {
                 root_capacity: ROOT_CAPACITY,
             },
         );
-        vm.pause_clock = Some(cycles::now_us);
+        // GC pauses timed in timer counts (50 ns): the suite turns
+        // `Stats::max_pause_ticks` into exact instruction counts
+        // (`InsnClock::insns`), which a microsecond reading would round to
+        // 7.8-instruction steps that move with the clock's phase.
+        // `Stats::max_pause_us` stays in microseconds.
+        vm.pause_clock = Some(PauseClock {
+            now: cycles::now,
+            ticks_per_us: COUNTS_PER_US as u32,
+        });
         builtins::install(&mut vm);
         Some(Session {
             vm: ManuallyDrop::new(vm),

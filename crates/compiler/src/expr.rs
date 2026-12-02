@@ -1296,6 +1296,18 @@ impl Compiler<'_> {
         match op {
             None => {
                 let v = self.alloc(span)?;
+                if let LValue::Attr(_, name) = &lv {
+                    if name.starts_with(['@', '%']) {
+                        // `@!items = ...`: list assignment into the
+                        // attribute's Array or Hash, like a variable's.
+                        self.list_elem(value, v)?;
+                        let c = self.alloc(span)?;
+                        self.lv_load(&lv, c, span)?;
+                        self.emit_abc(Op::Store, c, v, 0);
+                        self.emit_abc(Op::Move, d, c, 0);
+                        return Ok(d);
+                    }
+                }
                 if lv.is_container() || list {
                     if let LValue::Var(loc, sigil) = &lv {
                         if *sigil == '@' || *sigil == '%' {

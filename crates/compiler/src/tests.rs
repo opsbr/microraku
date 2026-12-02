@@ -31,6 +31,14 @@ fn env() -> Env {
         "&Test::ok",
         "&sprintf",
         "&__reduce-triangle",
+        "&__react",
+        "&__supply",
+        "&__whenever",
+        "&__emit",
+        "&__done",
+        "&__emit-outside",
+        "&__done-outside",
+        "&__quit-unhandled",
         "&__zip-with",
         "&__class-role",
         "&infix:<+>",
@@ -372,4 +380,43 @@ fn whatever_code_is_flagged() {
 fn end_phasers_are_registered_closures() {
     let d = disasm_of("END { say 1 }; say 2");
     assert!(d.contains("__end-phaser"), "{d}");
+}
+
+#[test]
+fn react_whenever_emit_and_done() {
+    // `whenever`, `emit` and `done` find the react/supply state lexically,
+    // through nested closures and loops.
+    compile_ok("react { whenever 1 { done }; for 1..2 { whenever 2 -> $x { say $x } } }");
+    compile_ok("my $s = supply { whenever 1 { emit $_; LAST { say 1 }; QUIT { default { } } }; emit 2; done }");
+    compile_ok("react { whenever 1 { react { whenever 2 { done } } } }");
+    // Outside: whenever is a compile error, emit/done fail at run time.
+    let e = compile_err("whenever 1 { }");
+    assert!(e
+        .message
+        .contains("outside the scope of a 'supply' or 'react' block"));
+    let e = compile_err("sub f { whenever 1 { } }; react { f() }");
+    assert!(e.message.contains("outside the scope"));
+    compile_ok("emit 1; done");
+}
+
+#[test]
+fn module_classes_are_qualified_globals() {
+    let opts = CompileOptions {
+        source_name: "lib".into(),
+        kind: UnitKind::Library,
+    };
+    let img = compile_str(
+        "unit module M; class Thing is export { method m { Thing } }",
+        &env(),
+        &opts,
+        None,
+    )
+    .ok()
+    .expect("compiles");
+    let view = Image::from_bytes(&img).ok().expect("verified");
+    let names: Vec<&str> = (0..view.global_count())
+        .map(|i| view.global(i).name)
+        .collect();
+    assert!(names.contains(&"M::Thing"));
+    assert!(!names.contains(&"Thing"));
 }

@@ -15,17 +15,24 @@
 #     (`--compile`) into bytecode images, and runs each program on the host
 #     twice, from source (`microraku FILE`) and from the images
 #     (`--no-prelude --run-image prelude.mrbc --run-image FILE.mrbc`), both
-#     with the board's Rust-heap headroom as the limit (below). The two runs
-#     must agree on stdout and exit status, and the program must pass on the
-#     host: exit with its expected status (0, or the `# qemu-exit: N` header
-#     directive) and print no failing top-level TAP test (`not ok` without
-#     `# TODO`);
-#  3. packs images plus the host's stdout and exit status into the suite ELF
-#     (ports/qemu/suite) and builds the firmware (ports/qemu);
-#  4. boots QEMU (mps2-an505, semihosting, deterministic -icount) with the
-#     firmware as the kernel and the suite loaded into the program partition.
-#     The firmware runs every program from the same images and checks that its
-#     output and exit status equal the host's: one TAP test per program.
+#     with the board's Rust-heap headroom as the limit (below), with the
+#     program's own arguments as `just spec` passes them (`# microraku-args:`
+#     lines, a sibling FILE.events as `--events`; only `--events` and
+#     `--event-queue N` exist on the board), and with `--trace-pins`. The two
+#     runs must agree on stdout, exit status and pin writes, and the program
+#     must pass on the host: exit with its expected status (0, or the
+#     `# qemu-exit: N` header directive) and print no failing top-level TAP
+#     test (`not ok` without `# TODO`);
+#  3. packs images plus the host's stdout, exit status and pin writes, the
+#     event script and queue size into the suite ELF (ports/qemu/suite) and
+#     builds the firmware (ports/qemu);
+#  4. boots QEMU (mps2-an505, semihosting, deterministic -icount, sleeping
+#     in WFI skips virtual time) with the firmware as the kernel and the suite
+#     loaded into the program partition. The firmware runs every program from
+#     the same images, replays its event script through the alarm interrupt,
+#     and checks that its output, exit status and pin writes equal the
+#     host's (pin times within port_common::timeline's rule): one TAP test
+#     per program.
 #
 # Rust-heap headroom: natives build temporaries on the Rust heap, which a
 # booted VM leaves only partly free on the board, and running out there is a
@@ -189,6 +196,20 @@ key_of() {
     esac
 }
 
+# qemu_flags FILE: suite flags a runner self-test program asks for with a
+# `# qemu-flags: F[,F...]` line among its leading comment lines (only
+# `late-alarm`, and only under t/qemu/selftest/), else nothing.
+qemu_flags() {
+    [[ $1 == */t/qemu/selftest/* ]] || return 0
+    awk '
+        /^[[:space:]]*$/ { next }
+        !/^#/ { exit }
+        match($0, /^#[[:space:]]*qemu-flags:[[:space:]]*late-alarm[[:space:]]*$/) {
+            print "late-alarm"
+            exit
+        }' "$1"
+}
+
 # expected_exit FILE: the exit status FILE is meant to end with: N from a
 # `# qemu-exit: N` line among its leading comment lines, else 0.
 expected_exit() {
@@ -202,6 +223,22 @@ expected_exit() {
             exit
         }
         END { if (!found) print 0 }' "$1"
+}
+
+# program_args REL: the extra `microraku` arguments of a program, one per
+# line, as `just spec` computes them (crates/xtask/src/spec.rs, file_args):
+# the words of every `# microraku-args:` line among its first 20 lines, then
+# `--events <same name>.events` when that file exists.
+program_args() {
+    local f="$root/$1"
+    head -n 20 "$f" | sed -n 's/^[[:space:]]*# microraku-args://p' | tr -s ' \t' '\n' | sed '/^$/d'
+    [[ -f ${f%.raku}.events ]] && printf '%s\n' --events "${f%.raku}.events"
+    return 0
+}
+
+# pin_log STDERR: the `--trace-pins` lines of a host run.
+pin_log() {
+    grep -E '^[0-9]+ pin\.set pin=[0-9]+ level=[01]$' "$1" || true
 }
 
 # failing_tests STDOUT: the top-level TAP test lines in STDOUT that failed
@@ -227,12 +264,31 @@ stage_suite() {
     local -a limit_env=()
     [[ $rust_heap_limit -gt 0 ]] && limit_env=("MICRORAKU_RUST_HEAP_LIMIT=$rust_heap_limit")
 
-    local rel key flags src_status img_status want oom failed
+    local rel key flags src_status img_status want oom failed events queue a
+    local -a args
+    mkdir -p "$stage/ev"
     for rel in "${programs[@]}"; do
         [[ -f $root/$rel ]] || die "no such program: $rel (from ${spec_list#"$root"/}?)"
         key="$(key_of "$rel")"
         flags=-
         [[ $rel == t/qemu/* ]] && flags=echo,icount
+        a="$(qemu_flags "$root/$rel")"
+        [[ -n $a ]] && flags+=",$a"
+        # The board supports the event script and the queue size.
+        mapfile -t args < <(program_args "$rel")
+        events=-
+        queue=-
+        for ((a = 0; a < ${#args[@]}; a++)); do
+            case ${args[a]} in
+                --events) cp "${args[a + 1]:-/dev/null}" "$stage/ev/$key.events"
+                    events="ev/$key.events"
+                    a=$((a + 1)) ;;
+                --event-queue) queue="${args[a + 1]:-}"
+                    a=$((a + 1)) ;;
+                *) runner_failures+=("$rel: argument '${args[a]}' (# microraku-args) has no QEMU counterpart; exclude it in ${spec_list#"$root"/}")
+                    continue 2 ;;
+            esac
+        done
         if ! (cd "$root" && "$mr" --compile "$rel" -o "$stage/img/$key.mrbc") \
             2>"$stage/out/$key.compile.err"; then
             runner_failures+=("$rel: does not compile on the host")
@@ -240,14 +296,16 @@ stage_suite() {
             continue
         fi
         set +e
-        (cd "$root" && env "${limit_env[@]}" timeout 60 "$mr" "$rel") \
+        (cd "$root" && env "${limit_env[@]}" timeout 60 "$mr" "${args[@]}" --trace-pins "$rel") \
             >"$stage/out/$key.src.stdout" 2>"$stage/out/$key.src.stderr"
         src_status=$?
-        env "${limit_env[@]}" timeout 60 "$mr" --no-prelude \
+        env "${limit_env[@]}" timeout 60 "$mr" --no-prelude "${args[@]}" --trace-pins \
             --run-image "$stage/prelude.mrbc" --run-image "$stage/img/$key.mrbc" \
             >"$stage/out/$key.stdout" 2>"$stage/out/$key.stderr"
         img_status=$?
         set -e
+        pin_log "$stage/out/$key.src.stderr" >"$stage/out/$key.src.pins"
+        pin_log "$stage/out/$key.stderr" >"$stage/out/$key.pins"
         if [[ $src_status -eq 124 || $img_status -eq 124 ]]; then
             runner_failures+=("$rel: timed out on the host")
             continue
@@ -264,6 +322,9 @@ stage_suite() {
             ! cmp -s "$stage/out/$key.src.stdout" "$stage/out/$key.stdout"; then
             runner_failures+=("$rel: on the host, the image run differs from the source run (exit $img_status vs $src_status)")
         fi
+        if ! cmp -s "$stage/out/$key.src.pins" "$stage/out/$key.pins"; then
+            runner_failures+=("$rel: on the host, the image run writes other pins than the source run")
+        fi
         # Equal output on both sides is only worth something if the program
         # passes: a regression that breaks it the same way everywhere fails.
         want="$(expected_exit "$root/$rel")"
@@ -275,8 +336,9 @@ stage_suite() {
             runner_failures+=("$rel: fails on the host: ${failed//$'\n'/; }")
         fi
         staged+=("$rel")
-        printf 'program\t%s\t%s\t%s\t%s\timg/%s.mrbc\tout/%s.stdout\n' \
-            "$rel" "$key" "$flags" "$img_status" "$key" "$key" >>"$stage/manifest"
+        printf 'program\t%s\t%s\t%s\t%s\timg/%s.mrbc\tout/%s.stdout\t%s\t%s\tout/%s.pins\n' \
+            "$rel" "$key" "$flags" "$img_status" "$key" "$key" "$events" "$queue" "$key" \
+            >>"$stage/manifest"
     done
 }
 

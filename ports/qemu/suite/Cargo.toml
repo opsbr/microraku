@@ -20,6 +20,10 @@ bench = false
 
 [build-dependencies]
 port-common = { path = "../../common" }
+# The host HAL's event-script parser, so a program's `.events` file means
+# exactly what it means to `microraku --events` (compiled into stimulus
+# records here; the firmware never parses text).
+hal-fake = { path = "../../../crates/hal-fake" }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -92,6 +92,8 @@ impl Vm {
             numfmt::push_i64(&mut out, v.as_int() as i64);
         } else if let Some(f) = self.num_of(v) {
             numfmt::push_num(&mut out, f);
+        } else if let Some((secs, duration)) = self.instant_of(v) {
+            push_instant(&mut out, secs, duration, Mode::Str);
         } else if v == Value::TRUE {
             out.push_str("True");
         } else if v == Value::FALSE {
@@ -201,7 +203,47 @@ impl Vm {
             return Ok(());
         }
         match self.kind_of(v) {
-            kind::LIST => self.fmt_list(v, mode, out, depth),
+            kind::LIST => {
+                if self.is_lazy_list(v) {
+                    // `.is-lazy` lists are never reified for printing:
+                    // `.gist` is `(...)`, `.Str` the elements reified so
+                    // far and `...` (as in Rakudo).
+                    if mode != Mode::Str {
+                        out.push_str(if self.is_array(v) { "[...]" } else { "(...)" });
+                        return Ok(());
+                    }
+                    for i in 0..self.list_len(v) {
+                        let x = self.list_get(v, i);
+                        self.fmt_into(x, Mode::Str, out, depth + 1)?;
+                        out.push(' ');
+                    }
+                    out.push_str("...");
+                    return Ok(());
+                }
+                // A lazy Seq is reified as far as it is printed (`.gist`
+                // shows 100 elements and `...`).
+                let need = if mode == Mode::Gist {
+                    GIST_MAX_ELEMS + 1
+                } else {
+                    crate::object::REIFY_ALL as usize
+                };
+                self.need_elems(v, need)?;
+                self.fmt_list(v, mode, out, depth)
+            }
+            kind::INSTANT => {
+                let (secs, duration) = self.instant_of(v).unwrap_or((0.0, false));
+                push_instant(out, secs, duration, mode);
+                Ok(())
+            }
+            kind::PROMISE => {
+                let st = self.promise_status(v);
+                out.push_str(
+                    "Promise.new(scheduler => ThreadPoolScheduler.new(uncaught_handler => Callable), status => PromiseStatus::",
+                );
+                out.push_str(["Planned", "Kept", "Broken"][st.clamp(0, 2) as usize]);
+                out.push(')');
+                Ok(())
+            }
             kind::SLIP => {
                 let l = self.field(v, 0);
                 if mode == Mode::Raku {
@@ -616,6 +658,33 @@ impl Vm {
             out.push(')');
         }
         Ok(())
+    }
+}
+
+/// Appends an Instant or Duration as Rakudo shows them (where an Instant
+/// is a Rat of seconds): `.Str`/`.gist` `Instant:1.5` and `1.5`, `.raku`
+/// `Instant.from-posix(1.5)` and `Duration.new(1.5)` (an integral value as
+/// `2.0`, like a Rat).
+pub fn push_instant(out: &mut String, secs: f64, duration: bool, mode: Mode) {
+    match (mode, duration) {
+        (Mode::Raku, _) => {
+            out.push_str(if duration {
+                "Duration.new("
+            } else {
+                "Instant.from-posix("
+            });
+            let start = out.len();
+            numfmt::push_num(out, secs);
+            if secs.is_finite() && !out[start..].contains(['.', 'e']) {
+                out.push_str(".0");
+            }
+            out.push(')');
+        }
+        (_, false) => {
+            out.push_str("Instant:");
+            numfmt::push_num(out, secs);
+        }
+        (_, true) => numfmt::push_num(out, secs),
     }
 }
 

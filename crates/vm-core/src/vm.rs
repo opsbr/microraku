@@ -104,6 +104,32 @@ pub struct Stats {
     pub collections: u32,
     /// Longest collection pause in µs (0 without a pause clock).
     pub max_pause_us: u32,
+    /// The same pause in the pause clock's own ticks
+    /// ([`PauseClock::ticks_per_us`] per µs), exact where a tick is finer
+    /// than a microsecond (0 without a pause clock).
+    pub max_pause_ticks: u64,
+}
+
+/// The clock a port gives the VM for timing collection pauses
+/// ([`Vm::pause_clock`]): any monotonic tick counter, with its rate, so
+/// [`Stats::max_pause_us`] stays in microseconds while
+/// [`Stats::max_pause_ticks`] keeps the clock's full resolution.
+#[derive(Clone, Copy)]
+pub struct PauseClock {
+    /// The current time in ticks.
+    pub now: fn() -> u64,
+    /// Ticks per microsecond (at least 1).
+    pub ticks_per_us: u32,
+}
+
+impl PauseClock {
+    /// A clock that counts microseconds.
+    pub const fn micros(now: fn() -> u64) -> PauseClock {
+        PauseClock {
+            now,
+            ticks_per_us: 1,
+        }
+    }
 }
 
 /// The virtual machine.
@@ -116,8 +142,42 @@ pub struct Vm {
     pub(crate) classes: [Value; BT_COUNT],
     pub(crate) natives: Vec<NativeEntry>,
     pub(crate) conts: Vec<ContFn>,
-    /// Current frame (EMPTY when idle).
+    /// Current frame of the running coroutine (EMPTY when idle or when
+    /// every coroutine is parked).
     pub(crate) frame: Value,
+    /// The running coroutine (`kind::CORO`); EMPTY while the root context
+    /// (the code started by [`Vm::start_call`]) runs without a coroutine
+    /// object of its own (it gets one the first time it must park).
+    pub(crate) coro: Value,
+    /// The root context's coroutine object once it has one (rooted while
+    /// it is parked).
+    pub(crate) root_coro: Value,
+    /// Code started by [`Vm::start_call`] has not finished (it may be
+    /// parked: then `frame` is EMPTY).
+    pub(crate) busy: bool,
+    /// Scheduler run queue (ready coroutines, linked through their `LINK`
+    /// word): head and tail.
+    pub(crate) run_head: Value,
+    pub(crate) run_tail: Value,
+    /// Scheduler timer list (`kind::TIMER`, sorted by deadline).
+    pub(crate) timers: Value,
+    /// Open HAL event subscriptions (`kind::EVSUB`, linked through their
+    /// `NEXT` word; see [`crate::events`]).
+    pub(crate) subs: Value,
+    /// Subscriptions dropped by [`Vm::reset`] whose HAL side (timers, pin
+    /// listening) is released when `run` is next called.
+    pub(crate) dead_subs: Value,
+    /// HAL timer ids in use by subscriptions (bit `i`: id `i`).
+    pub(crate) timer_ids: u32,
+    /// Events dropped by closed subscriptions whose buffer was full, per
+    /// source (`SourceId::raw`), for `$pin.dropped`.
+    pub(crate) sub_dropped: Vec<(u16, u32)>,
+    /// A lazy list has been created: natives check their arguments for
+    /// pending lazy lists from now on.
+    pub(crate) lazy_seen: bool,
+    /// Bumped by `reset_scheduler`: generators stamped with an older
+    /// epoch were busy when everything was dropped.
+    pub(crate) sched_epoch: u8,
     /// Values held for a pending call request and other transient roots.
     pub(crate) req_roots: Vec<Value>,
     pub(crate) generation: u32,
@@ -132,8 +192,10 @@ pub struct Vm {
     pub(crate) stderr: Vec<u8>,
     /// Natives' and continuations' well-known values: Order enums etc.
     pub(crate) wk: WellKnown,
-    /// Microsecond clock for GC pause measurement.
-    pub pause_clock: Option<fn() -> u64>,
+    /// Clock for GC pause measurement (none: pauses are not timed).
+    pub pause_clock: Option<PauseClock>,
+    /// Longest collection pause so far, in `pause_clock` ticks.
+    max_pause_ticks: u64,
     /// Random-number state (xorshift64*), seeded by the port or `srand`.
     pub rng: u64,
     /// Set by `exit`: the exit code requested by the program.
@@ -175,6 +237,13 @@ pub(crate) struct WellKnown {
     pub(crate) more: Value,
     pub(crate) whatever: Value,
     pub(crate) empty_str: Value,
+    /// `PromiseStatus::Planned`, `Kept`, `Broken`.
+    pub(crate) pstatus: [Value; 3],
+    /// The natives `&__iter` and `&__sink`: the dispatch loop hands lazy
+    /// lists to them through call requests (cold paths in flash on a
+    /// board, reached through the allowed `do_request`).
+    pub(crate) iter_native: Value,
+    pub(crate) sink_native: Value,
 }
 
 impl Vm {
@@ -226,6 +295,18 @@ impl Vm {
             natives: Vec::new(),
             conts: Vec::new(),
             frame: Value::EMPTY,
+            coro: Value::EMPTY,
+            root_coro: Value::EMPTY,
+            busy: false,
+            run_head: Value::EMPTY,
+            run_tail: Value::EMPTY,
+            timers: Value::EMPTY,
+            subs: Value::EMPTY,
+            dead_subs: Value::EMPTY,
+            timer_ids: 0,
+            sub_dropped: Vec::new(),
+            lazy_seen: false,
+            sched_epoch: 0,
             req_roots: Vec::new(),
             generation: 1,
             oom_exc: Value::EMPTY,
@@ -239,8 +320,12 @@ impl Vm {
                 more: Value::EMPTY,
                 whatever: Value::EMPTY,
                 empty_str: Value::EMPTY,
+                pstatus: [Value::EMPTY; 3],
+                iter_native: Value::EMPTY,
+                sink_native: Value::EMPTY,
             },
             pause_clock: None,
+            max_pause_ticks: 0,
             exit_code: None,
             end_phasers: Vec::new(),
             yield_req: false,
@@ -330,6 +415,18 @@ impl Vm {
         self.wk.less = enums[0];
         self.wk.same = enums[1];
         self.wk.more = enums[2];
+        let ps = self.classes[Bt::PromiseStatus as usize];
+        for (i, n) in ["Planned", "Kept", "Broken"].iter().enumerate() {
+            let name = self.new_str(n)?;
+            self.heap.push(name.0);
+            let e = Value::from_ref(self.alloc_obj(kind::ENUM, 0, 3)?);
+            self.heap.restore(mark0);
+            self.set_field(e, 0, ps);
+            self.set_field(e, 1, name);
+            self.set_field(e, 2, Value::int(i as i32));
+            self.wk.pstatus[i] = e;
+            self.define_global(n, e);
+        }
         let w = self.new_instance(self.classes[Bt::Whatever as usize])?;
         self.wk.whatever = w;
         self.wk.empty_str = self.new_str("")?;
@@ -368,9 +465,16 @@ impl Vm {
 
     /// Runs a full collection with the VM's roots.
     pub fn collect_garbage(&mut self) {
-        let t0 = self.pause_clock.map(|c| c());
+        let t0 = self.pause_clock.map(|c| (c.now)());
         let mut c = self.heap.begin_collection();
         c.mark(self.frame.0);
+        c.mark(self.coro.0);
+        c.mark(self.root_coro.0);
+        c.mark(self.run_head.0);
+        c.mark(self.run_tail.0);
+        c.mark(self.timers.0);
+        c.mark(self.subs.0);
+        c.mark(self.dead_subs.0);
         c.mark(self.oom_exc.0);
         c.mark(self.last_error.0);
         c.mark(self.last_result.0);
@@ -390,7 +494,18 @@ impl Vm {
             c.mark(v.0);
         }
         let wk = self.wk;
-        for v in [wk.less, wk.same, wk.more, wk.whatever, wk.empty_str] {
+        for v in [
+            wk.less,
+            wk.same,
+            wk.more,
+            wk.whatever,
+            wk.empty_str,
+            wk.iter_native,
+            wk.sink_native,
+        ] {
+            c.mark(v.0);
+        }
+        for v in wk.pstatus {
             c.mark(v.0);
         }
         for img in &self.images {
@@ -401,8 +516,10 @@ impl Vm {
         }
         c.finish();
         if let (Some(t0), Some(clock)) = (t0, self.pause_clock) {
-            let dt = clock().saturating_sub(t0);
-            self.heap.record_pause(dt.min(u32::MAX as u64) as u32);
+            let dt = (clock.now)().saturating_sub(t0);
+            self.max_pause_ticks = self.max_pause_ticks.max(dt);
+            let us = dt / u64::from(clock.ticks_per_us.max(1));
+            self.heap.record_pause(us.min(u32::MAX as u64) as u32);
         }
     }
 
@@ -416,6 +533,7 @@ impl Vm {
             allocs: s.allocs,
             collections: s.collections,
             max_pause_us: s.max_pause_us,
+            max_pause_ticks: self.max_pause_ticks,
         }
     }
 
@@ -452,8 +570,20 @@ impl Vm {
     /// Registers a native and returns its callable value (rooted by the
     /// caller storing it in a global or method table).
     pub fn new_native(&mut self, name: &'static str, f: NativeFn) -> VmResult<Value> {
+        self.new_native_with(name, f, false)
+    }
+
+    /// Like [`new_native`](Self::new_native); `lazy_ok` natives receive
+    /// pending lazy lists as they are instead of reified (they must call
+    /// [`Vm::need_elems`] before reading one).
+    pub fn new_native_with(
+        &mut self,
+        name: &'static str,
+        f: NativeFn,
+        lazy_ok: bool,
+    ) -> VmResult<Value> {
         let id = self.natives.len();
-        self.natives.push(NativeEntry { name, f });
+        self.natives.push(NativeEntry { name, f, lazy_ok });
         let r = Value::from_ref(self.alloc_obj(kind::NATIVE, 0, 1)?);
         self.set_field(r, 0, Value::int(id as i32));
         Ok(r)
@@ -461,7 +591,17 @@ impl Vm {
 
     /// Registers a native sub as the global `&name`.
     pub fn register_sub(&mut self, name: &'static str, f: NativeFn) {
-        if let Ok(v) = self.new_native(name, f) {
+        self.register_sub_with(name, f, false)
+    }
+
+    /// Registers a native sub that accepts pending lazy lists (see
+    /// [`new_native_with`](Self::new_native_with)).
+    pub fn register_sub_lazy(&mut self, name: &'static str, f: NativeFn) {
+        self.register_sub_with(name, f, true)
+    }
+
+    fn register_sub_with(&mut self, name: &'static str, f: NativeFn, lazy_ok: bool) {
+        if let Ok(v) = self.new_native_with(name, f, lazy_ok) {
             let mut g = String::from("&");
             g.push_str(name);
             self.define_global(&g, v);
@@ -470,7 +610,17 @@ impl Vm {
 
     /// Registers a native method `name` on builtin class `bt`.
     pub fn register_method(&mut self, bt: Bt, name: &'static str, f: NativeFn) {
-        let Ok(v) = self.new_native(name, f) else {
+        self.register_method_with(bt, name, f, false)
+    }
+
+    /// Registers a native method that accepts pending lazy lists (see
+    /// [`new_native_with`](Self::new_native_with)).
+    pub fn register_method_lazy(&mut self, bt: Bt, name: &'static str, f: NativeFn) {
+        self.register_method_with(bt, name, f, true)
+    }
+
+    fn register_method_with(&mut self, bt: Bt, name: &'static str, f: NativeFn, lazy_ok: bool) {
+        let Ok(v) = self.new_native_with(name, f, lazy_ok) else {
             return;
         };
         let mark = self.heap.save();

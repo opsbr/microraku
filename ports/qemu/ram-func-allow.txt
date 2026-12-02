@@ -37,6 +37,11 @@ vm_core::interp::smartmatch
 vm_core::interp::to_str_or_call
 vm_core::vm::Vm::image_of_slow
 
+# ---- Coroutines (ADR 0008) ----------------------------------------------------
+# The loop's single entry into the coroutine machinery: once per `run` slice,
+# and on a switch (a coroutine parks or ends, a lazy list needs its generator).
+vm_core::interp::reenter
+
 # ---- Allocation and GC --------------------------------------------------------
 vm_core::vm::Vm::alloc
 gc::heap::Heap::free

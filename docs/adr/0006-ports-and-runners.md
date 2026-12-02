@@ -1,7 +1,11 @@
 # ADR 0006: Firmware ports, tier runners and their dependencies
 
 Status: accepted (2026-12-02); amended 2026-12-02 (tier 1 runs the VM:
-program suites, memory budget, exact instruction counts)
+program suites, memory budget, exact instruction counts); amended
+2026-12-02 (tier 1 board event path: alarm interrupt, simulated pins and
+timers, event scripts, pin timelines; suite format version 2); amended
+2026-12-02 (alarm punctuality check, `late-alarm` self-test flag, pure
+event-path ratchets)
 
 ## Context
 
@@ -114,13 +118,128 @@ tools/lib/runner.bash  helpers shared by the runners
   stream as `# | ` lines; the VM's stderr is echoed as `# ! ` lines (or kept,
   1 KiB, for a failing program's diagnostic) and not compared, since the
   host's includes a backtrace. Clock: microseconds of virtual time from
-  the polled TIMER0 counter (`src/cycles.rs`). Pins: a fake bank of 48 GPIOs that accepts configuration and
-  records output writes (reported as `pin-writes=` when non-zero); no edges.
-  Timers, UART, MMIO: unsupported. Events: none ever arrive, so
-  `wait_for_event(None)` is `Exhausted` and a deadline is busy-waited (which
-  keeps instruction counts deterministic).
+  the polled TIMER0 counter (`src/cycles.rs`), re-based to 0 when a program
+  starts. Pins, timers and events: a simulated board whose events take the
+  real interrupt path (next section). UART, MMIO: unsupported.
 - **Exit status** as `microraku` computes it: `exit(n)` wins, else 0 for a
-  normal end and 1 for an uncaught exception.
+  normal end and 1 for an uncaught exception (or a deadlock).
+
+### The board's event path (tier 1, added 2026-12-02)
+
+Tier 1 rehearses the Pico 2's `react`/`whenever` path (docs/design.md,
+"react / whenever and interrupts"; ADR 0005, ADR 0009) with the parts QEMU
+can provide for real:
+
+- **One real interrupt.** The AN505's CMSDK TIMER1 (`src/alarm.rs`, the
+  twin of the TIMER0 clock: 20 MHz, interrupt 4) is a one-shot alarm. The
+  firmware provides the device part of the vector table (cortex-m-rt's
+  `device` feature, five entries; `build.rs` writes the empty `device.x`).
+  The handler (`board::on_alarm`) applies everything due, pushes the
+  resulting events into a static `hal::EventRing<32>`, and re-arms the
+  alarm for the next due time. It never allocates and never runs Raku.
+  Main code and handler share one `critical_section::Mutex`; the polled
+  clock's wrap detection runs in a critical section too, since the handler
+  reads the clock.
+- **Simulated board** (`src/board.rs`), with `hal-fake`'s semantics, since
+  the host's output is the reference: 30 pins (configure, set, toggle,
+  read, listen with stale-event purging and `EventRing::track`), 16 HAL
+  timers on an absolute schedule (so `Supply.interval` takes the HAL-timer
+  path, not the scheduler fallback), and the program's event script played
+  back by the alarm at the scripted times: `pin N rising|falling|high|low`
+  and `custom` stimuli move input pins and push edge events, so pin events
+  cross the ISR -> ring -> scheduler path as well. Edges carry their
+  scripted time (an ISR timestamps on entry). At equal times stimuli come
+  before timers, as in `hal-fake`. `--event-queue N` lowers the ring's
+  usable capacity (`EventRing::set_limit`, ADR 0005). Event scripts are
+  parsed on the host, in the suite crate's build script, by `hal-fake`'s
+  own parser (a build-dependency), into 16-byte `port_common::timeline`
+  records; the firmware never parses text. UART, console and MMIO stimuli
+  are rejected there with a message naming the line.
+- **Race-free sleep.** `wait_for_event(deadline)` checks the ring, arms the
+  alarm for the earlier of the deadline and the next timer or stimulus, and
+  executes WFI inside one critical section (ADR 0005); with no deadline and
+  nothing left to fire it returns `Exhausted`, which the suite loop reports
+  as `microraku` does (`deadlock: ...`, exit 1). A sleep is at most 2^31
+  counts (107 s) so the polled clock never misses a wrap.
+- **Virtual time while asleep.** `runners.toml` runs QEMU with
+  `-icount shift=7,sleep=off`: when the CPU sleeps in WFI, virtual time
+  jumps to the next timer deadline at once. Sleeping therefore costs no
+  wall-clock time and is as deterministic as the instructions. (With the
+  default `sleep=on`, virtual time would run at real-time speed while
+  asleep: slow and not reproducible.) The earlier HAL busy-waited deadlines,
+  which kept instruction counts deterministic but made a `sleep 1` cost
+  7.8M instructions. A program's `# icount` now counts the instructions it
+  executed: the run's timer counts minus the counts spent in WFI.
+- **Interrupts and icount ratchets.** The alarm is armed only while a
+  program has a HAL timer running, a stimulus pending or a deadline to
+  sleep to, and `board::stop` disarms everything when the program's HAL is
+  dropped, so a program without events (and `vm-boot`) sees no interrupt,
+  and no program's interrupts land in the next one's measurement
+  (`tools/test-run-qemu` check 4 still holds).
+- **Pin timelines** (`port_common::timeline::PinCheck`). The host runs every
+  program with `--trace-pins`; the suite carries its pin writes, and the
+  firmware checks each write as it happens: same pin and level in the same
+  order, and on schedule. The host's clock is virtual: code takes no time
+  there, so a board that computed for 13 ms before starting a timer fires
+  it 13 ms "late" forever after, and absolute times cannot agree within a
+  fixed tolerance. The rule is instead `h - 1 ms <= q <= h + busy + 1 ms`
+  (`h`, `q`: host and board time of the write; `busy`: time the board spent
+  executing rather than sleeping since the program started). A difference
+  prints the write, both sides and the rule it broke. This proves order,
+  never early, and never later than the host plus *all* computation so
+  far, and no more: periodic timers keep an absolute schedule, so busy time
+  inside `whenever` bodies does not delay later firings yet counts as
+  slack, which reaches several ms after a few bodies and hundreds of ms in
+  `react-blink` (a collection). A review mutation that made every alarm
+  5 ms late passed this rule in every program.
+- **Alarm punctuality** (`port_common::timeline::Punctuality`,
+  `board::punctuality`). The board therefore checks its own timing
+  directly: the alarm handler records how late it applies the earliest due
+  timer firing or stimulus (`now - due`, in timer counts), and
+  `board::wait` how late a sleep toward the scheduler's deadline ends (only
+  for a deadline still ahead when it went to sleep: one already past is the
+  program's lateness, not the board's). A program whose latest action is
+  more than 1 ms late fails with `the board acted late: KIND due at T us,
+  L us late (tolerance 1000 us)`. Over the whole tier-1 suite the worst is
+  905 instructions (116 us, in `t/spec/react.raku` and
+  `t/spec/supply.raku`), so 1 ms has margin; the 5 ms mutation now
+  fails all nine event programs. `# stats` adds `alarms=N` and
+  `alarm-late-max-insns=`. The suite flag `late-alarm` (bit 2, set by a
+  `# qemu-flags: late-alarm` header line, honoured only under
+  `t/qemu/selftest/`) makes the board fire every alarm 5 ms late;
+  `t/qemu/selftest/late-alarm.raku`, which prints no time and writes no
+  pin, must fail with that diagnostic (`tools/test-run-qemu` check 8).
+  Neither check sees a lost event unless it changes the output, the pin
+  writes or a later deadline: an ISR that dropped every 7th `TimerFired`
+  still passes `react-blink`, `supply`, `promise` and `board-pins`.
+- **Measurements.** Per program, `# stats` adds `pin-writes=`,
+  `pin-late-max-us=` (largest `q - h`), `events=`, `event-poll-max-insns=`
+  (an event waiting in the ring), and mean/max instruction counts from an
+  event (its timestamp: the moment the alarm fired) to its poll
+  (`idle-event-poll-insns=`) and to the next pin write
+  (`idle-event-latency-insns=` for events that woke the CPU from WFI,
+  `event-latency-insns=` for all). A `t/qemu` program also reports
+  `# icount KEY-event-poll-max` (interrupt to the scheduler's drain, on an
+  idle board), `# icount KEY-event-latency-max` (on to the first pin write
+  of the body) and `# icount KEY-gc-max-pause`, ratchets in
+  `budgets.toml [qemu]`. `t/qemu/react-idle.raku` (a body that toggles and
+  allocates almost nothing) measures the event path alone;
+  `t/qemu/react-blink.raku` measures it inside a GC-heavy loop, where the
+  start of a body also pays for the garbage the previous body left (the
+  allocator's first-fit scan; see budgets.toml). GC pauses are timed in
+  timer counts (the port gives the VM a `PauseClock` of `cycles::now` at
+  20 ticks per us), so `Stats::max_pause_ticks` is an exact instruction
+  count like the rest, while `Stats::max_pause_us` stays in microseconds. A program that polled events reports no
+  `# icount KEY`: where an interrupt lands in a busy stretch depends on the
+  clock's sub-count phase at the program's start, which depends on what
+  ran before, and moved `react-blink`'s total by up to 64 of 22.6M
+  instructions between suites. Its latency and GC pause did not move.
+- **Not simulated:** a second core, interrupt priorities, and how long a
+  real edge takes to reach its ISR. QEMU's CPU runs at 7.8 MIPS under
+  `shift=7`, about 20 times slower than the RP2350, so programs that
+  compute between scripted events need slack in their scripts
+  (`t/spec/board-pins.events` starts at 1 s and its reacts end at absolute
+  times).
 
 ### Program suites and the program partition (tier 1)
 
@@ -132,12 +251,14 @@ Tier 1 follows the RP2350 flash plan of tier 2:
   `0x1000_0000`, the firmware) and `PROGRAM` (3 MiB at `0x1010_0000`, the
   program partition), like `FIRMWARE` and `PROGRAM_SLOTS` on the Pico 2.
   The suite ELF's linker script `INCLUDE`s the same `memory.x`.
-- A **suite** (`port_common::suite`, version 1) is one blob: a header (magic
+- A **suite** (`port_common::suite`, version 2) is one blob: a header (magic
   `MRSU`, version, length, entry count) and fixed-size entries pointing at
   16-byte-aligned blobs. One `prelude` entry holds the prelude image bundle;
   each `program` entry holds a name (the TAP description), a metrics key,
   flags (`echo`, `icount`), the program image, the host's stdout and the
-  host's exit status.
+  host's exit status, and (version 2) the event queue size, the event
+  script and the host's pin writes as `port_common::timeline` record
+  tables.
 - `ports/qemu/suite` is a second package in the qemu workspace. Its
   `build.rs` reads the manifest named by `MICRORAKU_QEMU_SUITE` (staged by
   the runner) and packs the suite; `src/main.rs` `include_bytes!` it into a
@@ -220,7 +341,10 @@ Tier 1 follows the RP2350 flash plan of tier 2:
   `# stats KEY: insns=N heap-peak=B gc-runs=C gc-max-pause-insns=P`; a
   failing one adds the first differing line (`#     host: ...` /
   `#     qemu: ...`), the exit statuses and its stderr. Boot reports
-  `# icount vm-boot N` (fresh VM plus prelude), `# vm-boot-heap-bytes` and
+  `# icount vm-boot N` (fresh VM plus prelude), its breakdown
+  `# stats vm-boot: new-vm-insns=N prelude-image-insns=A/B/C` (building
+  the VM with its builtins, then each prelude image in load order; added
+  2026-12-02 to explain a 61% rise), `# vm-boot-heap-bytes` and
   `# vm-boot-rust-heap-bytes`; the end reports heap sizes and peaks,
   `# stack-bytes`, `# stack-peak`, `# insn-ns` and `# icount-exact`.
 - **Exact instruction counts.** QEMU has no DWT cycle counter. The
@@ -239,7 +363,9 @@ Tier 1 follows the RP2350 flash plan of tier 2:
   every 6.5M instructions; the handler's ~10 instructions landed inside a
   measurement whenever a wrap did, which depended on what ran before
   (`vm-boot` measured 3,506,217 or 3,506,227 depending on the suite).
-  Polling adds no instructions behind a measurement's back. `runners.toml` sets `shift=7`; the firmware measures 2^N at
+  Polling adds no instructions behind a measurement's back (the alarm
+  interrupt of the event path only runs while a program uses timers or an
+  event script, see above). `runners.toml` sets `shift=7` (plus `sleep=off`); the firmware measures 2^N at
   boot (`# insn-ns`) and reports `# icount-exact: 1`. (With `shift=0`, the
   earlier setting, counts were good to about ±100 instructions.) Exact
   per-instruction counts from QEMU itself would need the `libinsn` TCG
@@ -307,13 +433,17 @@ Tier 1 follows the RP2350 flash plan of tier 2:
 - `tools/run-qemu [FILE.raku...]` builds everything and runs the given
   programs (default: `t/qemu/*.raku`, then the spec files selected by
   `t/qemu/spec-list.txt`: globs, `!` exclusions, and an error for a pattern
-  that matches nothing; today `t/spec/*.raku`, so new spec files run on the
-  board automatically; `--list` prints the set); `tools/run-qemu FIRMWARE [SUITE]` runs prebuilt
+  that matches nothing; today `t/spec/*.raku` and `examples/*.raku`, so new
+  spec files run on the board automatically; `--list` prints the set); `tools/run-qemu FIRMWARE [SUITE]` runs prebuilt
   ELFs. Building means: build the host `microraku` (`port-host`, profile
   `test-fast`; `MICRORAKU_BIN` overrides), compile the prelude bundle and
   each program into images under `<target>/qemu-suite/`, run each program on
-  the host from source and from the images under the board's Rust-heap limit
-  (the two must agree on stdout and exit status), write the manifest, then build the qemu workspace with
+  the host from source and from the images under the board's Rust-heap limit,
+  with its own arguments as `just spec` passes them (`# microraku-args:`
+  lines and a sibling `.events` file; only `--events` and `--event-queue`
+  have a board counterpart, anything else fails the program on the host)
+  and with `--trace-pins` (the two runs must agree on stdout, exit status
+  and pin writes), write the manifest, then build the qemu workspace with
   `MICRORAKU_QEMU_SUITE` set. It adds `# suite-flash-bytes`,
   `# prelude-image-bytes`, `# program-image-bytes` and
   `# flash-bytes-with-images` to the size report, checks the RAM loop's
@@ -331,8 +461,10 @@ Tier 1 follows the RP2350 flash plan of tier 2:
   same way on both sides, an unexpected exit status, a Rust-heap hog, a host
   limit above the board's headroom, icount independence from earlier
   programs, a corrupted image (the diagnostic must name entry, image and
-  verifier message), the spec selection list, and the demangler against
-  `c++filt`.
+  verifier message), the spec selection list, the demangler against
+  `c++filt`, and the event path (a pin timeline that differs while the
+  output matches fails, a deadlock is reported on both sides, a per-file
+  argument without a board counterpart is rejected on the host).
 - `runners.toml` has one table per tier. Environment overrides refine
   design.md's single `MICRORAKU_RUNNER`, because one exported variable must
   not break the other tier (`MICRORAKU_RUNNER=picotool` in a shell would make
@@ -353,7 +485,7 @@ Tier 1 follows the RP2350 flash plan of tier 2:
   Berkeley `size -B` is not used: `.data` holding only RAM-placed code is
   flagged `AX`, so `size` counts it as text and under-reports RAM.
 - `tools/run-qemu` runs QEMU under `timeout` with `-nographic -monitor none
-  -serial none`, semihosting and `-icount shift=7`, and checks QEMU's exit
+  -serial none`, semihosting and `-icount shift=7,sleep=off`, and checks QEMU's exit
   status as well as the TAP plan.
 - `tools/run-hw` takes a per-board `flock` (`<lock_dir>/microraku-board-<name>.lock`):
   it tries every board in `[hw.boards.*]` and takes the first free one, or
@@ -415,7 +547,10 @@ the suite crate's only build dependency is `port-common`).
 - Integrating the VM into tier 2 means: depend on the core crates by path,
   implement the `hal` traits over Embassy, call `run_loop` inside its
   `vm::run_slice`, read a suite (or the installed program) from a program
-  slot, and reuse `port_common::suite` / `expect` to report TAP.
+  slot, and reuse `port_common::suite` / `expect` / `timeline` to report
+  TAP. The HAL's event side is rehearsed on tier 1: the RP2350 port pushes
+  into an `EventRing` from embassy-rp's timer alarm and GPIO interrupts,
+  and sleeps exactly as `ports/qemu/src/board.rs` does.
 - `just check` does not cover the port workspaces yet; it should build them
   (and `cargo test` in `ports/common`) so core-crate changes that break the
   embedded build are caught at the gate.

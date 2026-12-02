@@ -11,8 +11,15 @@
 //! 2. loads the prelude images and runs their main code,
 //! 3. loads the program image and runs it in the RAM-placed dispatch loop
 //!    ([`vm::run_slice`]),
-//! 4. compares its standard output (streamed through [`QemuHal`]) and exit
-//!    status with the host's, and reports one TAP test plus metrics.
+//! 4. compares its standard output (streamed through [`QemuHal`]), exit
+//!    status and pin writes with the host's, checks that the board acted on
+//!    every timer, stimulus and deadline within the tolerance
+//!    ([`board::punctuality`]), and reports one TAP test plus metrics.
+//!
+//! A program that waits (`sleep`, `react`) gets [`Status::NeedsEvent`]
+//! from the VM; the loop then sleeps in `hal.wait_for_event(deadline)`, as
+//! the host does on its virtual clock, and a wait that nothing can ever end
+//! is reported as a deadlock, as `microraku` reports it.
 //!
 //! Images are never copied: `Vm::load_image` verifies each one
 //! (`bytecode::Image::from_bytes`) and executes it in place from the
@@ -24,13 +31,16 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use bytecode::image::{hdr, word_at, HEADER_BYTES};
+use hal::{Events, Wake};
 use port_common::expect::{utf8_prefix, Verdict};
 use port_common::suite::{Entry, Kind, Suite, SuiteError, FLAG_ECHO, FLAG_ICOUNT};
 use port_common::tap::{write_u32, write_u64, CommentLines, Sink, Tap};
+use port_common::timeline::{self, Late, Mismatch, MismatchKind, PinWrite};
 use vm_core::{Status, Vm};
 
+use crate::board;
 use crate::console::Console;
-use crate::cycles::{self, InsnClock};
+use crate::cycles::{self, InsnClock, NS_PER_COUNT};
 use crate::hal::QemuHal;
 use crate::heap;
 use crate::vm::{self, Session, SLICE};
@@ -234,9 +244,27 @@ impl ErrSink {
     }
 }
 
+/// How started code ended.
+enum Ended {
+    /// The VM's final status.
+    Status(Status),
+    /// Every task waited and no timer or event could ever wake one.
+    Deadlock,
+}
+
+impl Ended {
+    fn finished(&self) -> bool {
+        matches!(self, Ended::Status(Status::Done(_)))
+    }
+}
+
+/// The message `microraku` prints for [`Ended::Deadlock`].
+const DEADLOCK: &[u8] =
+    b"microraku: deadlock: every task is waiting and no timer or event can wake one\n";
+
 /// Runs the started code to completion, forwarding standard error between
-/// slices.
-fn run_to_end(vm: &mut Vm, hal: &mut QemuHal<'_>, err: &mut ErrSink) -> Status {
+/// slices and sleeping while every task waits.
+fn run_to_end(vm: &mut Vm, hal: &mut QemuHal<'_>, err: &mut ErrSink) -> Ended {
     loop {
         let status = vm::run_slice(vm, hal, SLICE);
         // Keep the polled clock's wrap detection fed (`cycles`): a slice
@@ -249,43 +277,81 @@ fn run_to_end(vm: &mut Vm, hal: &mut QemuHal<'_>, err: &mut ErrSink) -> Status {
             err.write(&bytes);
         }
         match status {
-            // No scheduler yet (`react`): keep going, as the host does.
-            Status::Yielded | Status::NeedsEvent => continue,
-            done => return done,
+            Status::Yielded => continue,
+            Status::NeedsEvent => {
+                if hal.wait_for_event(vm.next_deadline()) == Wake::Exhausted {
+                    hal.finish_echo();
+                    err.write(DEADLOCK);
+                    vm.reset();
+                    return Ended::Deadlock;
+                }
+            }
+            done => return Ended::Status(done),
         }
+    }
+}
+
+/// Clock readings ([`cycles::now`]) taken during a boot: after the VM is
+/// built, then after each prelude image. Fixed-size, so taking them
+/// allocates nothing.
+#[derive(Default)]
+struct Marks {
+    at: [u64; 8],
+    n: usize,
+}
+
+impl Marks {
+    fn mark(marks: &mut Option<&mut Marks>) {
+        if let Some(m) = marks {
+            if let Some(slot) = m.at.get_mut(m.n) {
+                *slot = cycles::now();
+                m.n += 1;
+            }
+        }
+    }
+
+    /// The readings taken.
+    fn taken(&self) -> &[u64] {
+        &self.at[..self.n]
     }
 }
 
 /// Loads the images of `bundle` in order and runs the main code of each to
 /// completion, stopping at the first that does not finish normally (as
-/// `microraku --run-image` does). Returns the last status.
+/// `microraku --run-image` does). Returns the last status. With `marks`,
+/// reads the clock after each image.
 fn run_images(
     vm: &mut Vm,
     bundle: &'static [u8],
     hal: &mut QemuHal<'_>,
     err: &mut ErrSink,
-) -> Result<Status, String> {
-    let mut status = Status::Done(vm_core::Value::NIL);
+    mut marks: Option<&mut Marks>,
+) -> Result<Ended, String> {
+    let mut ended = Ended::Status(Status::Done(vm_core::Value::NIL));
     for image in split_bundle(bundle) {
         let idx = vm.load_image(image?).map_err(|e| e.render())?;
         vm.start_main(idx)?;
-        status = run_to_end(vm, hal, err);
-        if !matches!(status, Status::Done(_)) {
+        ended = run_to_end(vm, hal, err);
+        Marks::mark(&mut marks);
+        if !ended.finished() {
             break;
         }
     }
-    Ok(status)
+    Ok(ended)
 }
 
-/// Opens a VM and runs the prelude in it.
-fn boot(prelude: &Entry<'static>, err: &mut ErrSink) -> Result<Session, String> {
+/// Opens a VM and runs the prelude in it. With `marks`, reads the clock
+/// once the VM is built and after each prelude image.
+fn boot(
+    prelude: &Entry<'static>,
+    err: &mut ErrSink,
+    mut marks: Option<&mut Marks>,
+) -> Result<Session, String> {
     let mut session = Session::open().ok_or_else(|| String::from("GC heap still in use"))?;
+    Marks::mark(&mut marks);
     // The prelude prints nothing: any output is a difference.
-    let mut hal = QemuHal::new(b"", false);
-    if !matches!(
-        run_images(&mut session, prelude.image, &mut hal, err)?,
-        Status::Done(_)
-    ) {
+    let mut hal = QemuHal::quiet();
+    if !run_images(&mut session, prelude.image, &mut hal, err, marks)?.finished() {
         return Err(String::from("the prelude failed to initialise"));
     }
     if !hal.check().on_track() {
@@ -296,18 +362,20 @@ fn boot(prelude: &Entry<'static>, err: &mut ErrSink) -> Result<Session, String> 
 
 /// Exit status of a finished program, as `microraku` computes it: `exit(n)`
 /// wins, else 0 on success and 1 on an uncaught exception.
-fn exit_status(vm: &Vm, status: &Status) -> i32 {
+fn exit_status(vm: &Vm, ended: &Ended) -> i32 {
     if let Some(code) = vm.exit_code {
         return code.clamp(0, 255);
     }
-    match status {
-        Status::Done(_) => 0,
-        _ => 1,
+    if ended.finished() {
+        0
+    } else {
+        1
     }
 }
 
 /// Per-run measurements reported after each program.
 struct Measured {
+    /// Instructions executed (time asleep in WFI excluded).
     insns: u64,
     heap_peak: u32,
     collections: u32,
@@ -339,11 +407,29 @@ pub fn run(tap: &mut Tap<Console>, suite: &Suite<'static>, clock: InsnClock) -> 
 
     // Boot cost, measured once: a fresh VM plus the prelude.
     let mut err = ErrSink::new(false);
-    let (booted, boot_cycles) = cycles::measure(|| boot(&prelude, &mut err));
+    let mut marks = Marks::default();
+    let start = cycles::now();
+    let (booted, boot_cycles) = cycles::measure(|| boot(&prelude, &mut err, Some(&mut marks)));
     match booted {
         Ok(session) => {
             let boot_insns = clock.insns(boot_cycles);
-            icount(tap, "vm-boot", boot_insns);
+            icount(tap, "vm-boot", "", boot_insns);
+            // Where the boot goes: building the VM (builtins installed),
+            // then each prelude image in load order (prelude::SOURCES:
+            // core.raku, Board.raku, Test.raku).
+            let out = tap.sink_mut();
+            out.write_str("# stats vm-boot: new-vm-insns=");
+            let mut prev = start;
+            for (i, &at) in marks.taken().iter().enumerate() {
+                if i == 1 {
+                    out.write_str(" prelude-image-insns=");
+                } else if i > 1 {
+                    out.write_str("/");
+                }
+                write_u64(out, clock.insns(at.saturating_sub(prev)));
+                prev = at;
+            }
+            out.write_str("\n");
             tap.metric("vm-boot-heap-bytes", u32_of(session.stats().used_bytes));
             tap.metric("vm-boot-rust-heap-bytes", u32_of(heap::used()));
             // What natives have for temporaries while a program runs;
@@ -375,7 +461,7 @@ fn run_program(
 ) -> bool {
     let echo = entry.has(FLAG_ECHO);
     let mut err = ErrSink::new(echo);
-    let mut session = match boot(prelude, &mut err) {
+    let mut session = match boot(prelude, &mut err, None) {
         Ok(s) => s,
         Err(why) => {
             tap.ok(entry.name, false);
@@ -390,13 +476,16 @@ fn run_program(
         line.push_str(entry.name);
         tap.comment(&line);
     }
-    let mut hal = QemuHal::new(entry.expect, echo);
+    // The board's clock starts here, as the host's virtual clock does.
+    let mut hal = QemuHal::for_program(entry, echo);
     let (outcome, run_cycles) =
-        cycles::measure(|| run_images(&mut session, entry.image, &mut hal, &mut err));
+        cycles::measure(|| run_images(&mut session, entry.image, &mut hal, &mut err, None));
+    // Sleeping in WFI is not work: count what ran.
+    let busy_cycles = run_cycles.saturating_sub(board::idle_counts());
     let ended_with_newline = hal.finish_echo();
     let status = match &outcome {
-        Ok(status) => {
-            if let Status::Error(e) = status {
+        Ok(ended) => {
+            if let Ended::Status(Status::Error(e)) = ended {
                 if session.exit_code.is_none() {
                     // As `microraku` does on the host, minus the backtrace.
                     let mut msg = session.builtin_message(*e);
@@ -416,22 +505,30 @@ fn run_program(
             }
             let from_end = session.exit_code;
             session.exit_code = prior.or(from_end);
-            exit_status(&session, status)
+            exit_status(&session, ended)
         }
         Err(_) => -1,
     };
     err.finish();
     let stats = session.stats();
     let measured = Measured {
-        insns: clock.insns(run_cycles),
+        insns: clock.insns(busy_cycles),
         heap_peak: u32_of(stats.peak_bytes),
         collections: stats.collections,
-        gc_max_pause_insns: clock.us_to_insns(u64::from(stats.max_pause_us)),
+        // Timer counts on this port (`vm::Session::open`).
+        gc_max_pause_insns: clock.insns(stats.max_pause_ticks),
     };
-    let pin_writes = hal.pins.writes();
+    let pin_mismatch = hal.pin_check().mismatch();
+    // Read before the HAL is dropped, which stops the board.
+    let punctuality = board::punctuality();
+    let late = punctuality.violation(timeline::TOLERANCE_US);
 
     let same_output = matches!(hal.check().verdict(), Verdict::Same);
-    let passed = outcome.is_ok() && same_output && status == entry.exit_status;
+    let passed = outcome.is_ok()
+        && same_output
+        && status == entry.exit_status
+        && pin_mismatch.is_none()
+        && late.is_none();
     tap.ok(entry.name, passed);
     if let Err(why) = &outcome {
         tap.comment("cannot run the image:");
@@ -471,6 +568,12 @@ fn run_program(
         write_status(out, status);
         out.write_str("\n");
     }
+    if let Some(m) = pin_mismatch {
+        report_pin_mismatch(tap, &m);
+    }
+    if let Some(l) = late {
+        report_late(tap, &l);
+    }
     if !passed {
         if let ErrSink::Keep(bytes) = &err {
             if !bytes.is_empty() {
@@ -482,8 +585,39 @@ fn run_program(
         }
     }
 
+    let events = hal.event_stats();
     if entry.has(FLAG_ICOUNT) {
-        icount(tap, entry.key, measured.insns);
+        // Where an interrupt lands in the instruction stream depends on the
+        // clock's sub-count phase at the start, which depends on what ran
+        // before: a program that polled events moves by a few dozen
+        // instructions with the programs before it, so its total is no
+        // ratchet (it is in `# stats`). Its event latency and GC pause are.
+        if events.events == 0 {
+            icount(tap, entry.key, "", measured.insns);
+        }
+        // Ratchets of the event path, for the programs that exercise it:
+        // interrupt to the scheduler's drain, and to the first pin write of
+        // the body that handles the event (which includes whatever the VM
+        // does between the drain and the body's first statement).
+        if events.idle_to_poll.count > 0 {
+            icount(
+                tap,
+                entry.key,
+                "-event-poll-max",
+                clock.insns(events.idle_to_poll.max),
+            );
+        }
+        if events.idle_to_write.count > 0 {
+            icount(
+                tap,
+                entry.key,
+                "-event-latency-max",
+                clock.insns(events.idle_to_write.max),
+            );
+        }
+        if measured.collections > 0 {
+            icount(tap, entry.key, "-gc-max-pause", measured.gc_max_pause_insns);
+        }
     }
     let out = tap.sink_mut();
     out.write_str("# stats ");
@@ -496,12 +630,86 @@ fn run_program(
     write_u32(out, measured.collections);
     out.write_str(" gc-max-pause-insns=");
     write_u64(out, measured.gc_max_pause_insns);
-    if pin_writes > 0 {
+    let pins = hal.pin_check();
+    if pins.writes() > 0 {
         out.write_str(" pin-writes=");
-        write_u32(out, pin_writes);
+        write_u32(out, pins.writes());
+        out.write_str(" pin-late-max-us=");
+        write_u64(out, pins.max_late_us());
+    }
+    if let Some(w) = punctuality.worst() {
+        out.write_str(" alarms=");
+        write_u32(out, punctuality.count());
+        out.write_str(" alarm-late-max-insns=");
+        write_u64(out, clock.insns(w.late_ns / NS_PER_COUNT));
+    }
+    if events.events > 0 {
+        out.write_str(" events=");
+        write_u32(out, events.events);
+        out.write_str(" event-poll-max-insns=");
+        write_u64(out, clock.insns(events.poll_max));
+    }
+    // Event to the next pin write, mean/max: from idle, and overall.
+    for (name, l) in [
+        (" idle-event-poll-insns=", events.idle_to_poll),
+        (" idle-event-latency-insns=", events.idle_to_write),
+        (" event-latency-insns=", events.to_write),
+    ] {
+        if l.count > 0 {
+            out.write_str(name);
+            write_u64(out, clock.insns(l.mean()));
+            out.write_str("/");
+            write_u64(out, clock.insns(l.max));
+        }
     }
     out.write_str("\n");
     passed
+}
+
+/// Writes a pin-timeline difference as TAP diagnostics.
+fn report_pin_mismatch(tap: &mut Tap<Console>, m: &Mismatch) {
+    let out = tap.sink_mut();
+    out.write_str("#   pin writes differ from the host at write ");
+    write_u32(out, m.index);
+    out.write_str(": ");
+    out.write_str(m.why.as_str());
+    out.write_str("\n#     host: ");
+    write_pin_write(out, m.expected);
+    out.write_str("\n#     qemu: ");
+    write_pin_write(out, m.got);
+    if m.got.is_some() && m.why != MismatchKind::Write {
+        out.write_str(" after ");
+        write_u64(out, m.busy_us);
+        out.write_str(" us of execution");
+    }
+    out.write_str("\n");
+}
+
+/// Writes an action the board took too late as TAP diagnostics.
+fn report_late(tap: &mut Tap<Console>, l: &Late) {
+    let out = tap.sink_mut();
+    out.write_str("#   the board acted late: ");
+    out.write_str(l.due.as_str());
+    out.write_str(" due at ");
+    write_u64(out, l.at_us);
+    out.write_str(" us, ");
+    write_u64(out, l.late_ns / 1_000);
+    out.write_str(" us late (tolerance ");
+    write_u64(out, timeline::TOLERANCE_US);
+    out.write_str(" us)\n");
+}
+
+fn write_pin_write<S: Sink + ?Sized>(out: &mut S, w: Option<PinWrite>) {
+    match w {
+        Some(w) => {
+            out.write_str("pin ");
+            write_u32(out, u32::from(w.pin));
+            out.write_str(if w.high { " high at " } else { " low at " });
+            write_u64(out, w.t_us);
+            out.write_str(" us");
+        }
+        None => out.write_str("<no more writes>"),
+    }
 }
 
 fn write_status<S: Sink + ?Sized>(out: &mut S, status: i32) {
@@ -511,11 +719,12 @@ fn write_status<S: Sink + ?Sized>(out: &mut S, status: i32) {
     }
 }
 
-/// `# icount <key> <n>`: the `budgets.toml [qemu]` ratchet line.
-fn icount(tap: &mut Tap<Console>, key: &str, n: u64) {
+/// `# icount <key><suffix> <n>`: a `budgets.toml [qemu]` ratchet line.
+fn icount(tap: &mut Tap<Console>, key: &str, suffix: &str, n: u64) {
     let out = tap.sink_mut();
     out.write_str("# icount ");
     out.write_str(key);
+    out.write_str(suffix);
     out.write_str(" ");
     write_u64(out, n);
     out.write_str("\n");

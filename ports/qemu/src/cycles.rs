@@ -13,7 +13,11 @@
 //! reading, and a larger value means it wrapped once in between. Callers
 //! must therefore read the clock at least once per wrap period; the suite
 //! does so between interpreter slices (`suite::run_to_end`), which are
-//! orders of magnitude shorter. The earlier SysTick clock (24 bits, a wrap
+//! orders of magnitude shorter, and a sleep never lasts longer than half a
+//! wrap (`crate::alarm::MAX_COUNTS`). The board's alarm interrupt
+//! (`crate::board`) reads the clock too, so [`now`] runs in a critical
+//! section: an interrupt between reading the counter and storing it would
+//! otherwise make the older reading look like a wrap. The earlier SysTick clock (24 bits, a wrap
 //! every 6.5M instructions) needed an exception handler, and the handler's
 //! own instructions landed inside measured regions whenever a wrap did,
 //! which depended on everything that had run before: `vm-boot` measured
@@ -40,6 +44,9 @@ pub const CORE_HZ: u64 = 20_000_000;
 
 /// Virtual nanoseconds per timer count.
 pub const NS_PER_COUNT: u64 = 1_000_000_000 / CORE_HZ;
+
+/// Timer counts per microsecond.
+pub const COUNTS_PER_US: u64 = CORE_HZ / 1_000_000;
 
 /// CMSDK APB TIMER0 of the SSE-200, Secure alias (the core runs Secure;
 /// `memory.x`). Registers: CTRL, VALUE, RELOAD, INTSTATUS/INTCLEAR.
@@ -86,23 +93,20 @@ pub fn start() {
 /// Timer counts since [`start`]. Monotonic as long as it is called at least
 /// once per wrap period (see the module docs).
 pub fn now() -> u64 {
-    // Single core and no interrupt touches these statics, so plain loads
-    // and stores (no read-modify-write atomics) are race-free.
-    let current = read(VALUE);
-    let mut wraps = WRAPS.load(Ordering::Relaxed);
-    // A down-counter: a value above the last one means it passed zero.
-    if current > LAST.load(Ordering::Relaxed) {
-        wraps = wraps.wrapping_add(1);
-        WRAPS.store(wraps, Ordering::Relaxed);
-    }
-    LAST.store(current, Ordering::Relaxed);
-    (u64::from(wraps) << 32) + u64::from(u32::MAX - current)
-}
-
-/// Microseconds of virtual time since [`start`]: the VM's monotonic clock
-/// (`now`, `sleep`, GC pause times).
-pub fn now_us() -> u64 {
-    now() * NS_PER_COUNT / 1_000
+    // Single core: inside the critical section nothing else touches these
+    // statics, so plain loads and stores (no read-modify-write atomics) are
+    // race-free, also against the alarm interrupt that reads the clock.
+    critical_section::with(|_| {
+        let current = read(VALUE);
+        let mut wraps = WRAPS.load(Ordering::Relaxed);
+        // A down-counter: a value above the last one means it passed zero.
+        if current > LAST.load(Ordering::Relaxed) {
+            wraps = wraps.wrapping_add(1);
+            WRAPS.store(wraps, Ordering::Relaxed);
+        }
+        LAST.store(current, Ordering::Relaxed);
+        (u64::from(wraps) << 32) + u64::from(u32::MAX - current)
+    })
 }
 
 /// Runs `f` and returns its result with the counts it took.
@@ -156,11 +160,6 @@ impl InsnClock {
     /// Guest instructions in `counts` timer counts, rounded to nearest.
     pub fn insns(&self, counts: u64) -> u64 {
         self.ns_to_insns(counts * NS_PER_COUNT)
-    }
-
-    /// Guest instructions in `us` microseconds of virtual time.
-    pub fn us_to_insns(&self, us: u64) -> u64 {
-        self.ns_to_insns(us * 1_000)
     }
 
     fn ns_to_insns(&self, ns: u64) -> u64 {

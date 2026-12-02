@@ -7,8 +7,9 @@ use std::time::Instant;
 
 use bytecode::Image;
 use compiler::{CompileError, CompileOptions, ConstVal, Env, Evaluator, UnitKind};
+use hal::{Events, Wake};
 use hal_fake::{ConsoleMode, FakeConfig, FakeHal};
-use vm_core::{Status, Value, Vm, VmConfig};
+use vm_core::{PauseClock, Status, Value, Vm, VmConfig};
 
 /// Command-line options.
 pub struct Opts {
@@ -20,6 +21,13 @@ pub struct Opts {
     pub no_prelude: bool,
     pub gc_stress: bool,
     pub events: Option<String>,
+    /// Capacity of the fake HAL's event queue (`--event-queue`).
+    pub event_queue: Option<usize>,
+    /// Print the fake HAL's pin write log to stderr at exit
+    /// (`--trace-pins`).
+    pub trace_pins: bool,
+    /// Write the fake HAL's full trace to this file at exit (`--hal-trace`).
+    pub hal_trace: Option<String>,
     pub program_args: Vec<String>,
 }
 
@@ -33,6 +41,9 @@ impl Default for Opts {
             no_prelude: false,
             gc_stress: false,
             events: None,
+            event_queue: None,
+            trace_pins: false,
+            hal_trace: None,
             program_args: Vec::new(),
         }
     }
@@ -50,6 +61,9 @@ pub struct Host {
     pub vm: Vm,
     pub hal: FakeHal,
     pub env: Env,
+    /// The environment of the bare VM (natives and builtin types), before
+    /// the prelude: what `--compile-prelude` compiles against.
+    base_env: Env,
     pub opts: Opts,
     out: BufWriter<std::io::Stdout>,
     /// Bytes written to the console so far (for the REPL).
@@ -70,7 +84,7 @@ impl Host {
             root_capacity: 4096,
         })
         .map_err(|e| format!("microraku: {}", e.message()))?;
-        vm.pause_clock = Some(clock_us);
+        vm.pause_clock = Some(PauseClock::micros(clock_us));
         builtins::install(&mut vm);
         // When measuring the Rust heap (`--stats`, `--rust-heap-limit`) the
         // console goes straight to stdout, as on a board (a capture buffer
@@ -82,7 +96,10 @@ impl Host {
             } else {
                 ConsoleMode::Capture
             },
-            trace: false,
+            trace: opts.hal_trace.is_some(),
+            queue_capacity: opts
+                .event_queue
+                .unwrap_or(FakeConfig::default().queue_capacity),
             ..FakeConfig::default()
         });
         if let Some(ev) = &opts.events {
@@ -96,6 +113,7 @@ impl Host {
         let mut host = Host {
             vm,
             hal,
+            base_env: env.clone(),
             env,
             opts,
             out: BufWriter::new(std::io::stdout()),
@@ -184,6 +202,24 @@ impl Host {
         }
     }
 
+    /// Every coroutine is parked (`Status::NeedsEvent`): wait on the HAL
+    /// for the next timer or event. The fake HAL's clock is virtual, so
+    /// this never sleeps for real. `false` when nothing can ever wake the
+    /// program (the VM is reset and a message printed).
+    fn wait_for_event(&mut self) -> bool {
+        match self.hal.wait_for_event(self.vm.next_deadline()) {
+            Wake::Exhausted => {
+                self.flush();
+                eprintln!(
+                    "microraku: deadlock: every task is waiting and no timer or event can wake one"
+                );
+                self.vm.reset();
+                false
+            }
+            _ => true,
+        }
+    }
+
     /// Runs until the started code finishes; reports uncaught exceptions.
     pub fn run_to_end(&mut self) -> Outcome {
         loop {
@@ -192,7 +228,11 @@ impl Host {
             match st {
                 Status::Yielded => continue,
                 Status::Done(v) => return Outcome::Done(v),
-                Status::NeedsEvent => continue,
+                Status::NeedsEvent => {
+                    if !self.wait_for_event() {
+                        return Outcome::Died;
+                    }
+                }
                 Status::Error(e) => {
                     if self.vm.exit_code.is_some() {
                         return Outcome::Died;
@@ -224,6 +264,27 @@ impl Host {
         let _ = self.out.flush();
     }
 
+    /// Writes what `--trace-pins` and `--hal-trace` asked for: the pin
+    /// write log on stderr (`<µs> pin.set pin=<n> level=<0|1>`, virtual
+    /// time, as in the fake HAL's trace) and the full trace to a file.
+    pub fn write_hal_traces(&mut self) -> Result<(), String> {
+        if self.opts.trace_pins {
+            let mut s = String::new();
+            for w in self.hal.pin_writes() {
+                s.push_str(&format!(
+                    "{} pin.set pin={} level={}\n",
+                    w.t_us, w.pin, w.high as u8
+                ));
+            }
+            let _ = std::io::stderr().write_all(s.as_bytes());
+        }
+        if let Some(path) = &self.opts.hal_trace {
+            std::fs::write(path, self.hal.trace_text())
+                .map_err(|e| format!("microraku: cannot write {path}: {e}"))?;
+        }
+        Ok(())
+    }
+
     /// The message of an exception, calling a user `message` method if the
     /// class defines one.
     pub fn exception_message(&mut self, e: Value) -> String {
@@ -236,7 +297,12 @@ impl Host {
                 let r = if ok {
                     loop {
                         match self.vm.run(&mut self.hal, SLICE) {
-                            Status::Yielded | Status::NeedsEvent => continue,
+                            Status::Yielded => continue,
+                            Status::NeedsEvent => {
+                                if !self.wait_for_event() {
+                                    break None;
+                                }
+                            }
                             Status::Done(v) => break Some(self.vm.plain_str(v)),
                             Status::Error(_) => break None,
                         }
@@ -371,13 +437,9 @@ impl Host {
     }
 
     pub fn compile_prelude_to_file(&mut self, out: &str) -> u8 {
-        // Compile against the bare VM environment (natives and types only).
-        let mut env = Env::new();
-        for n in self.vm.global_names() {
-            if !n.starts_with("&__") || builtin_native(n) {
-                env.add(n);
-            }
-        }
+        // Compile against the bare VM environment (natives and types only):
+        // the prelude's own classes must be declared, not augmented.
+        let env = self.base_env.clone();
         let saved = std::mem::replace(&mut self.env, env);
         let r = self.compile_prelude();
         self.env = saved;
@@ -426,10 +488,6 @@ impl Host {
 }
 
 /// Natives the prelude may import even though they start with `&__`.
-fn builtin_native(_n: &str) -> bool {
-    true
-}
-
 fn write_file(path: &str, bytes: &[u8]) -> u8 {
     match std::fs::write(path, bytes) {
         Ok(()) => 0,
@@ -483,7 +541,12 @@ impl Evaluator for HostEval<'_> {
             let st = h.vm.run(&mut h.hal, SLICE);
             h.drain();
             match st {
-                Status::Yielded | Status::NeedsEvent => continue,
+                Status::Yielded => continue,
+                Status::NeedsEvent => {
+                    if !h.wait_for_event() {
+                        return Err(String::from("deadlock in compile-time code"));
+                    }
+                }
                 Status::Done(v) => return to_const(&h.vm, v, 0),
                 Status::Error(e) => {
                     let m = h.exception_message(e);

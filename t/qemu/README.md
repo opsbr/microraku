@@ -3,30 +3,51 @@
 Raku programs that `tools/run-qemu` (`just test-qemu`) runs on the microraku
 VM on a Cortex-M33 under QEMU `mps2-an505`, the stand-in for the Pico 2.
 
-For each program (these files, then the spec files that `spec-list.txt`
-selects: today every `t/spec/*.raku`) the runner:
+For each program (these files, then the spec files and examples that
+`spec-list.txt` selects: today every `t/spec/*.raku` and
+`examples/*.raku`) the runner:
 
 1. compiles it on the host (`microraku --compile`) into a bytecode image,
    next to the prelude image bundle (`microraku --compile-prelude`);
 2. runs it on the host from source and from the images, which must agree,
    with the Rust-heap limit of the board (`runners.toml [qemu]
    rust_heap_limit`): a program that needs more fails here instead of
-   panicking the firmware, and is not run on QEMU;
+   panicking the firmware, and is not run on QEMU. The runs get the
+   program's own arguments as `just spec` passes them (a sibling
+   `NAME.events` script, `# microraku-args: --event-queue N`) and
+   `--trace-pins`, which logs every pin write with its virtual time;
 3. checks that it passes on the host: it exits 0 (or the status a
    `# qemu-exit: N` line among its leading comments names) and prints no
    top-level `not ok` without `# TODO`. Identical output on host and board
    proves nothing when both are wrong;
-4. packs the images and the host's stdout and exit status into the program
-   partition (`ports/qemu/suite`), which QEMU loads next to the firmware;
-5. on the M33, runs it in a fresh VM from the images in place and reports
-   `ok N - t/qemu/NAME.raku` only if stdout and exit status are identical
-   to the host's.
+4. packs the images, the host's stdout, exit status and pin writes, and
+   the event script into the program partition (`ports/qemu/suite`), which
+   QEMU loads next to the firmware;
+5. on the M33, runs it in a fresh VM from the images in place, on a
+   simulated board whose timers and scripted pin edges arrive through a
+   real interrupt into the event ring, and reports `ok N - t/qemu/NAME.raku`
+   only if stdout and exit status are identical to the host's and the pin
+   writes are the same, in order and on schedule (never early, late only
+   by the time the M33 spent computing, ±1 ms), and the board acted on
+   every timer, stimulus and deadline within 1 ms of its due time
+   (`port_common::timeline`).
 
 Programs here are also echoed into the TAP stream (`# | ` lines for stdout,
 `# ! ` for stderr) and report `# icount NAME N`: their exact instruction
-count on the M33, a ratchet in `budgets.toml [qemu]`. Keep them
-deterministic (no `rand`, no wall-clock time), inside `PROFILE.md`, and
-small: tier 1 should stay around ten seconds. A program may exit non-zero
+count on the M33 (time asleep in WFI excluded), a ratchet in
+`budgets.toml [qemu]`; a program that ran the garbage collector adds
+`# icount NAME-gc-max-pause N` and one that polled events
+`# icount NAME-event-poll-max N` (alarm interrupt to the scheduler's
+drain, on an idle board) and, if they led to pin writes,
+`# icount NAME-event-latency-max N` (on to the first pin write of the
+`whenever` body). A program that polls
+events reports no total: where its interrupts land depends on the programs
+before it (docs/adr/0006-ports-and-runners.md, "The board's event path"). `react-idle.raku` measures the
+event path alone, `react-blink.raku` inside a GC-heavy react loop. Keep programs deterministic (no `rand`, no printed
+times: the board's clock is real, the host's virtual), inside
+`PROFILE.md`, and small: tier 1 should stay around ten seconds. QEMU's
+CPU runs at 7.8 MIPS, so leave a scripted event enough time after the
+code before it (`t/spec/board-pins.events` starts at 1 s). A program may exit non-zero
 (`exit-status.raku`, `uncaught.raku`) when its header says so with
 `# qemu-exit: N`.
 

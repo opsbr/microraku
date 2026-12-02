@@ -12,12 +12,15 @@
 
 extern crate alloc;
 
+mod conc;
 mod io;
 mod list;
 mod num;
 mod ops;
+mod react;
 mod sprintf;
 mod str;
+mod time;
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -37,6 +40,9 @@ pub fn install(vm: &mut Vm) {
     str::install(vm);
     list::install(vm);
     sprintf::install(vm);
+    conc::install(vm);
+    react::install(vm);
+    time::install(vm);
 }
 
 // ---- helpers shared by the native modules ---------------------------------------

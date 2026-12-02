@@ -22,8 +22,11 @@ runner = "qemu"            # qemu: qemu-system-arm (the only tier-1 runner so fa
 machine = "mps2-an505"     # Arm AN505 (SSE-200, Cortex-M33)
 # Deterministic virtual time: 2^7 = 128 ns per instruction. An instruction
 # then lasts more than two timer counts (50 ns each), which makes the
-# firmware's instruction counts exact (ports/qemu/src/cycles.rs). "" disables.
-icount = "shift=7"
+# firmware's instruction counts exact (ports/qemu/src/cycles.rs). With
+# sleep=off, virtual time jumps to the next timer deadline while the CPU
+# sleeps in WFI (`sleep`, `react`: ports/qemu/src/board.rs), so waiting is
+# instant and deterministic instead of lasting real time. "" disables.
+icount = "shift=7,sleep=off"
 timeout = 180              # seconds; the default suite is ~2.5e9 guest instructions, ~15 s
 # Rust-heap growth (bytes) the host runs of a tier-1 program may use: no more
 # than a booted VM leaves free on the board (`# vm-boot-rust-heap-free`,

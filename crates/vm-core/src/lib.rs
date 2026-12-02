@@ -12,6 +12,11 @@
 //!   and call requests so Rust builtins never call Raku code directly.
 //!   [`run_loop`] is the `#[inline(always)]` entry a port instantiates in a
 //!   RAM-placed function.
+//! * Coroutines ([`coro`]): one mechanism for `gather`/`take` (lazy
+//!   lists), `start`/`await`/`sleep` (tasks, Promises, timers) and
+//!   `whenever`; a cooperative scheduler driven from [`Vm::run`]
+//!   (`docs/adr/0008-coroutines-and-scheduler.md`). HAL events reach Raku
+//!   through subscriptions the scheduler fills ([`events`], ADR 0009).
 //! * The object model ([`class`]): class descriptors, type objects (U
 //!   flag), C3 MRO, per-call-site inline caches.
 //! * Formatting ([`fmt`], [`numfmt`]): Rakudo-compatible `.Str`, `.gist`,
@@ -27,7 +32,9 @@ extern crate std;
 
 pub mod class;
 mod corelib;
+pub mod coro;
 mod ddmath;
+pub mod events;
 mod exc;
 pub mod fmath;
 pub mod fmt;
@@ -45,7 +52,7 @@ pub use class::Bt;
 pub use interp::{run_loop, Status};
 pub use native::{Args, CallReq, ContFn, Ctl, NativeFn};
 pub use value::Value;
-pub use vm::{BootError, LoadError, Stats, Vm, VmConfig, VmResult};
+pub use vm::{BootError, LoadError, PauseClock, Stats, Vm, VmConfig, VmResult};
 
 #[cfg(test)]
 mod tests;

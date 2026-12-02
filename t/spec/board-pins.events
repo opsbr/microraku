@@ -1,0 +1,43 @@
+# Event script for board-pins.raku (hal-fake, ADR 0005; replayed by the QEMU
+# board too): the button on GPIO 15 (pulled up, so a press is a falling
+# edge). Nothing happens in the first second: on QEMU's slow CPU the tests
+# before the first react take a while, and edges before it would be missed.
+
+# Edges seen by the first react (until 1.5s).
+at 1.1s    pin 15 falling
+at 1.15s   pin 15 rising
+at 1.3s    pin 15 falling
+at 1.35s   pin 15 rising
+
+# One press for the second react.
+at 2s      pin 15 falling
+
+# A burst of 12 edges at once into an event queue of 8: 4 are dropped.
+at 3s      pin 15 falling
+after 0s   pin 15 falling
+after 0s   pin 15 falling
+after 0s   pin 15 falling
+after 0s   pin 15 falling
+after 0s   pin 15 falling
+after 0s   pin 15 falling
+after 0s   pin 15 falling
+after 0s   pin 15 falling
+after 0s   pin 15 falling
+after 0s   pin 15 falling
+after 0s   pin 15 falling
+
+# While the first body sleeps (4s .. 4.2s), 12 more arrive in two bursts
+# that each fit the queue; the subscription buffers 8 and drops 4.
+at 4s      pin 15 falling
+at 4.05s   pin 15 falling
+after 0s   pin 15 falling
+after 0s   pin 15 falling
+after 0s   pin 15 falling
+after 0s   pin 15 falling
+after 0s   pin 15 falling
+at 4.1s    pin 15 falling
+after 0s   pin 15 falling
+after 0s   pin 15 falling
+after 0s   pin 15 falling
+after 0s   pin 15 falling
+after 0s   pin 15 falling

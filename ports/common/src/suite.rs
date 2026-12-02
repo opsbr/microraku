@@ -14,7 +14,7 @@
 //! `bytecode::Image::from_bytes` before they run. The writer
 //! ([`SuiteBuilder`]) runs on the host, in the suite crate's build script.
 //!
-//! # Format (version 1)
+//! # Format (version 2)
 //!
 //! All integers are little-endian `u32`; every blob starts 16-byte aligned.
 //!
@@ -26,28 +26,38 @@
 //! | 12 | number of entries |
 //! | 16 | entries, [`ENTRY_WORDS`] words each |
 //!
-//! An entry is `kind, flags, exit_status, reserved, name_off, name_len,
-//! key_off, key_len, image_off, image_len, expect_off, expect_len`, offsets
-//! relative to the start of the suite. `name` (the TAP description, e.g.
+//! An entry is `kind, flags, exit_status, event_queue`, then an offset and a
+//! length for each of `name`, `key`, `image`, `expect`, `stimuli` and
+//! `pins`, offsets relative to the start of the suite. `name` (the TAP description, e.g.
 //! `t/qemu/hello.raku`) and `key` (the metrics key, e.g. `hello`) are UTF-8.
 //! A [`Kind::Prelude`] entry's image is the prelude bundle (concatenated
 //! images, loaded in order into every VM before a program runs); a
 //! [`Kind::Program`] entry's image is one program image, `expect` its
 //! expected standard output and `exit_status` its expected exit status.
+//! `stimuli` is the program's event script and `pins` the pin writes the
+//! host made, both tables of [`crate::timeline`] records (empty when the
+//! program has no script or writes no pin); `event_queue` is the event
+//! queue capacity it runs with (`microraku --event-queue N`; 0 = the
+//! port's default).
+//!
+//! Version 2 (2026-12-02) added `event_queue` (a reserved word in version
+//! 1), `stimuli` and `pins`.
 
 use alloc::vec::Vec;
+
+use crate::timeline::{PinWrite, Stimulus, Table};
 
 /// `MRSU`: microraku suite.
 pub const MAGIC: u32 = u32::from_le_bytes(*b"MRSU");
 /// Format version written by [`SuiteBuilder`] and accepted by [`Suite::parse`].
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// Header size in bytes.
 pub const HEADER_BYTES: usize = 16;
 /// Words per entry.
-pub const ENTRY_WORDS: usize = 12;
+pub const ENTRY_WORDS: usize = 16;
 /// Entry size in bytes.
 pub const ENTRY_BYTES: usize = ENTRY_WORDS * 4;
-/// Alignment of every blob (name, key, image, expected output).
+/// Alignment of every blob (name, key, image, expected output, tables).
 pub const BLOB_ALIGN: usize = 16;
 
 /// [`Entry::flags`]: echo the program's output into the TAP stream as
@@ -56,6 +66,11 @@ pub const FLAG_ECHO: u32 = 1;
 /// [`Entry::flags`]: report the program's instruction count as a
 /// `# icount <key> <n>` ratchet metric (`budgets.toml [qemu]`).
 pub const FLAG_ICOUNT: u32 = 2;
+/// [`Entry::flags`], for the runner's self-test only: the board fires every
+/// alarm late, so the program must fail the punctuality check
+/// ([`crate::timeline::Punctuality`]). Added 2026-12-02 without a format
+/// version change: older readers ignore unknown flag bits.
+pub const FLAG_LATE_ALARM: u32 = 4;
 
 /// What an entry holds.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -99,6 +114,8 @@ pub enum SuiteError {
     Kind,
     /// A name or key is not UTF-8.
     Utf8,
+    /// A stimulus or pin-write table is not whole, valid records.
+    Table,
 }
 
 impl SuiteError {
@@ -110,6 +127,7 @@ impl SuiteError {
             SuiteError::Bounds => "program suite is truncated or has an entry out of bounds",
             SuiteError::Kind => "program suite has an entry of unknown kind",
             SuiteError::Utf8 => "program suite has a name that is not UTF-8",
+            SuiteError::Table => "program suite has a malformed stimulus or pin-write table",
         }
     }
 }
@@ -132,6 +150,12 @@ pub struct Entry<'a> {
     pub image: &'a [u8],
     /// Expected standard output.
     pub expect: &'a [u8],
+    /// Event queue capacity to run with (0: the port's default).
+    pub event_queue: u32,
+    /// The event script, as [`Stimulus`] records in time order.
+    pub stimuli: Table<'a>,
+    /// The host's pin writes, as [`PinWrite`] records.
+    pub pins: Table<'a>,
 }
 
 impl Entry<'_> {
@@ -205,6 +229,11 @@ impl<'a> Suite<'a> {
             key: text(w(6)?, w(7)?)?,
             image: blob(self.bytes, w(8)?, w(9)?)?,
             expect: blob(self.bytes, w(10)?, w(11)?)?,
+            event_queue: w(3)?,
+            stimuli: Table::new(blob(self.bytes, w(12)?, w(13)?)?, Stimulus::decode)
+                .ok_or(SuiteError::Table)?,
+            pins: Table::new(blob(self.bytes, w(14)?, w(15)?)?, PinWrite::decode)
+                .ok_or(SuiteError::Table)?,
         })
     }
 
@@ -257,13 +286,20 @@ pub struct Program<'a> {
     pub expect: &'a [u8],
     /// Expected exit status.
     pub exit_status: i32,
+    /// Event queue capacity (0: the port's default).
+    pub event_queue: u32,
+    /// The event script: [`Stimulus`] records (`Stimulus::encode`).
+    pub stimuli: &'a [u8],
+    /// The host's pin writes: [`PinWrite`] records (`PinWrite::encode`).
+    pub pins: &'a [u8],
 }
 
 struct Pending {
     kind: Kind,
     flags: u32,
     exit_status: i32,
-    blobs: [Vec<u8>; 4],
+    event_queue: u32,
+    blobs: [Vec<u8>; 6],
 }
 
 /// Assembles a suite (host side).
@@ -280,6 +316,9 @@ struct Pending {
 ///     image: b"IMAGE...",
 ///     expect: b"hello\n",
 ///     exit_status: 0,
+///     event_queue: 0,
+///     stimuli: &[],
+///     pins: &[],
 /// });
 /// let bytes = b.finish();
 /// let Ok(suite) = Suite::parse(&bytes) else { panic!("bad suite") };
@@ -303,7 +342,15 @@ impl SuiteBuilder {
             kind: Kind::Prelude,
             flags: 0,
             exit_status: 0,
-            blobs: [name.into(), name.into(), bundle.into(), Vec::new()],
+            event_queue: 0,
+            blobs: [
+                name.into(),
+                name.into(),
+                bundle.into(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ],
         });
         self
     }
@@ -314,7 +361,15 @@ impl SuiteBuilder {
             kind: Kind::Program,
             flags: p.flags,
             exit_status: p.exit_status,
-            blobs: [p.name.into(), p.key.into(), p.image.into(), p.expect.into()],
+            event_queue: p.event_queue,
+            blobs: [
+                p.name.into(),
+                p.key.into(),
+                p.image.into(),
+                p.expect.into(),
+                p.stimuli.into(),
+                p.pins.into(),
+            ],
         });
         self
     }
@@ -346,6 +401,7 @@ impl SuiteBuilder {
             put(&mut out, base + 4, e.flags);
             // Bit-for-bit: the reader turns it back into an i32.
             put(&mut out, base + 8, e.exit_status as u32);
+            put(&mut out, base + 12, e.event_queue);
             for (k, b) in e.blobs.iter().enumerate() {
                 align(&mut out);
                 let off = u32_of(out.len());
@@ -364,6 +420,13 @@ impl SuiteBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::timeline::{Action, RECORD_BYTES};
+
+    const STIM: [u8; RECORD_BYTES] = [
+        0x40, 0x42, 0x0F, 0, 0, 0, 0, 0, // at 1 s
+        2, 0, 15, 0, 0, 0, 0, 0, // pin 15 falling
+    ];
+    const PINS: [u8; RECORD_BYTES] = [0x20, 0xA1, 0x07, 0, 0, 0, 0, 0, 25, 0, 1, 0, 0, 0, 0, 0];
 
     fn sample() -> Vec<u8> {
         let mut b = SuiteBuilder::new();
@@ -375,6 +438,9 @@ mod tests {
             image: &[9; 33],
             expect: b"ok\n",
             exit_status: 0,
+            event_queue: 8,
+            stimuli: &STIM,
+            pins: &[],
         });
         b.program(&Program {
             name: "t/qemu/dies.raku",
@@ -383,6 +449,9 @@ mod tests {
             image: &[7; 4],
             expect: b"",
             exit_status: -3,
+            event_queue: 0,
+            stimuli: &[],
+            pins: &PINS,
         });
         b.finish()
     }
@@ -402,6 +471,19 @@ mod tests {
         assert_eq!(e[1].image, &[9; 33][..]);
         assert_eq!(e[1].expect, b"ok\n");
         assert_eq!(e[2].exit_status, -3);
+        assert_eq!((e[1].event_queue, e[2].event_queue), (8, 0));
+        let s1 = e[1].stimuli.stimulus(0).unwrap();
+        assert_eq!(s1.at_us, 1_000_000);
+        assert_eq!(
+            s1.action,
+            Action::PinEdge {
+                pin: 15,
+                rising: false
+            }
+        );
+        assert!(e[1].pins.is_empty() && e[2].stimuli.is_empty());
+        let p = e[2].pins.pin_write(0).unwrap();
+        assert_eq!((p.t_us, p.pin, p.high), (500_000, 25, true));
         assert!(!e[2].has(FLAG_ECHO));
         assert_eq!(s.of_kind(Kind::Program).count(), 2);
         assert!(s.entry(3).is_none());
@@ -412,7 +494,15 @@ mod tests {
         let bytes = sample();
         let s = Suite::parse(&bytes).unwrap();
         for e in s.entries() {
-            for b in [e.name.as_bytes(), e.key.as_bytes(), e.image, e.expect] {
+            let tables = [e.stimuli, e.pins].map(|t| t.as_bytes());
+            for b in [
+                e.name.as_bytes(),
+                e.key.as_bytes(),
+                e.image,
+                e.expect,
+                tables[0],
+                tables[1],
+            ] {
                 let off = b.as_ptr() as usize - bytes.as_ptr() as usize;
                 assert_eq!(off % BLOB_ALIGN, 0);
             }
@@ -442,7 +532,7 @@ mod tests {
         let good = sample();
 
         let mut v = good.clone();
-        v[4] = 2;
+        v[4] = 1; // version 1: no tables
         assert_eq!(Suite::parse(&v).err(), Some(SuiteError::Version));
 
         // Truncated region.
@@ -459,6 +549,11 @@ mod tests {
         let at = HEADER_BYTES + ENTRY_BYTES + 4 * 9;
         v[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(Suite::parse(&v).err(), Some(SuiteError::Bounds));
+        // A stimulus table that is not whole records.
+        let mut v = good.clone();
+        let at = HEADER_BYTES + ENTRY_BYTES + 4 * 13;
+        v[at..at + 4].copy_from_slice(&15u32.to_le_bytes());
+        assert_eq!(Suite::parse(&v).err(), Some(SuiteError::Table));
         // Unknown kind.
         let mut v = good.clone();
         v[HEADER_BYTES] = 9;
