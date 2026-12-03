@@ -296,7 +296,7 @@ Milestones have exit criteria, not dates. The first big one is M2: a blink progr
 
 &#91;embedded content: Milestones · six stages and their exit criteria\]
 
-Work through M1 needs no hardware, so getting boards and a Debug Probe can happen in parallel with M1. A second port (ESP32) can start any time after M2; see open questions.
+Work through M1 needs no hardware, so getting boards and a Debug Probe can happen in parallel with M1. The second port (ESP32) is M6, after M5 Packages; see open questions.
 
 ## Open questions
 
@@ -308,7 +308,8 @@ Work through M1 needs no hardware, so getting boards and a Debug Probe can happe
 - [ ] Bytecode format versioning, so a host compiler and a board VM of different versions fail cleanly.
 - [ ] Tethered REPL protocol over USB CDC (framing, retransmission on errors).
 - [x] License: Artistic-2.0, the same as mutsu, roast and the Raku ecosystem (`LICENSE`; vendored code keeps its own, see the README).
-- [ ] Second target after M2. Recommended: ESP32-C6 or C3 (RISC-V, upstream Rust targets, esp-hal with Embassy, Espressif's QEMU fork for tier 1). ESP32-S3 (Xtensa) needs Espressif's forked toolchain but brings PSRAM. Port work in either case: mapping the program partition into the flash cache window for XIP, the ESP partition table, flash writes with the cache disabled, and USB-serial for the REPL.
+- [ ] Modules and packages: M5 (ADR 0013, to be written): `use` of project and package modules linked into one image, and `microraku pkg` over the zef ecosystem index, limited to `MicroRaku::` distributions.
+- [ ] Second target (M6, after M5 Packages). Recommended: ESP32-C6 or C3 (RISC-V, upstream Rust targets, esp-hal with Embassy, Espressif's QEMU fork for tier 1). ESP32-S3 (Xtensa) needs Espressif's forked toolchain but brings PSRAM. Port work in either case: mapping the program partition into the flash cache window for XIP, the ESP partition table, flash writes with the cache disabled, and USB-serial for the REPL.
 
 ## References
 
