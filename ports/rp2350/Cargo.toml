@@ -3,7 +3,7 @@ name = "microraku-rp2350"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.90"
-license = "Artistic-2.0 OR MIT OR Apache-2.0"
+license = "Artistic-2.0"
 description = "microraku tier-2 firmware: Raspberry Pi Pico 2 (RP2350) on Embassy"
 publish = false
 

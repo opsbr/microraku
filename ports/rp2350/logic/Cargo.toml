@@ -3,7 +3,7 @@ name = "rp2350-logic"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.90"
-license = "Artistic-2.0 OR MIT OR Apache-2.0"
+license = "Artistic-2.0"
 description = "The chip-independent logic of the microraku Pico 2 firmware (HAL semantics, timers, MMIO allow-list, safe boot, byte rings), tested on the host"
 publish = false
 

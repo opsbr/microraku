@@ -307,7 +307,7 @@ Work through M1 needs no hardware, so getting boards and a Debug Probe can happe
 - [ ] The value tag scheme (low-bit layout) and the sizes of the flash program partition and littlefs.
 - [ ] Bytecode format versioning, so a host compiler and a board VM of different versions fail cleanly.
 - [ ] Tethered REPL protocol over USB CDC (framing, retransmission on errors).
-- [ ] License: Artistic-2.0 (matches mutsu, roast and the Raku ecosystem) or MIT / Apache-2.0 (the Rust embedded norm). Vendoring roast or mutsu code constrains the choice.
+- [x] License: Artistic-2.0, the same as mutsu, roast and the Raku ecosystem (`LICENSE`; vendored code keeps its own, see the README).
 - [ ] Second target after M2. Recommended: ESP32-C6 or C3 (RISC-V, upstream Rust targets, esp-hal with Embassy, Espressif's QEMU fork for tier 1). ESP32-S3 (Xtensa) needs Espressif's forked toolchain but brings PSRAM. Port work in either case: mapping the program partition into the flash cache window for XIP, the ESP partition table, flash writes with the cache disabled, and USB-serial for the REPL.
 
 ## References

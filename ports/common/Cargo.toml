@@ -3,7 +3,7 @@ name = "port-common"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.90"
-license = "Artistic-2.0 OR MIT OR Apache-2.0"
+license = "Artistic-2.0"
 description = "Target-neutral pieces shared by the microraku firmware ports: TAP output, smoke tests, the tether protocol, flash layout and the program store"
 publish = false
 

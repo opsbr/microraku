@@ -48,3 +48,16 @@ The Nix flake is the reference environment; rustup plus the tools in
 - `ports/`: target firmware (`qemu` for tier-1 tests, `rp2350` for the Pico 2).
 - `docs/design.md`: the design doc. `docs/adr/`: decisions.
 - `AGENTS.md`: instructions for coding agents (and humans).
+
+## License
+
+microraku is licensed under the **Artistic License 2.0**, the same as
+[mutsu](https://github.com/tokuhirom/mutsu), roast and the Raku ecosystem;
+see [LICENSE](LICENSE).
+
+Vendored third-party code keeps its own license:
+
+| Path | What it is | License |
+| --- | --- | --- |
+| `crates/vm-core/src/musl/` | `exp`/`log`/`pow` from musl (Arm optimized-routines) and `rem_pio2` from FreeBSD msun / Sun fdlibm via the Rust `libm` crate | MIT (Arm, `libm`); Sun's fdlibm notice, kept in each file's header |
+| `third_party/roast/` | The official Raku spec test suite, fetched by `cargo run -p xtask -- roast-fetch` (development only, not in this repository) | Artistic-2.0 |
