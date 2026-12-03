@@ -39,7 +39,10 @@ Exit status: 0 success (or SKIP), 1 failures, 2 usage or setup errors.
 ## Tier 0 on the host
 
 `just test-host` runs `unit`, `spec`, `roast` and `difftest`. `just gate` is
-`just check` + `just test-host`. `just check` also type-checks the Pico 2
+`just check` + `just test-host`. `just check` also type-checks the core
+crates for every embedded target (`thumbv6m-none-eabi` included), the
+shared board code for `thumbv6m-none-eabi` (`board-runtime` with and
+without `standalone-repl`, the tethered profile of ADR 0014), and the Pico 2
 firmware (`ports/rp2350`, built without a prelude), and `just unit` also
 runs the port workspaces' host tests: `cargo test` in `ports/common` and
 `cargo test -p rp2350-logic --target <host>` in `ports/rp2350`.

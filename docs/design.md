@@ -180,7 +180,7 @@ The implementation language is Rust (`no_std + alloc`). The same crates run on t
 
 **Development environment**
 
-- A Nix flake devShell (the reference environment, not a requirement) with the Rust toolchain (including the `thumbv8m.main-none-eabihf` target), probe-rs, qemu, just, sccache and mold.
+- A Nix flake devShell (the reference environment, not a requirement) with the Rust toolchain (including the `thumbv8m.main-none-eabihf` and `thumbv6m-none-eabi` targets), probe-rs, qemu, just, sccache and mold.
 - udev rules for the Debug Probe live in the NixOS configuration.
 
 ## Toolchain swappability
@@ -202,7 +202,7 @@ Every tool outside the core crates sits behind a narrow interface. Swapping a co
 
 **Rules**
 
-- **Core crates stay toolchain-neutral.** `bytecode`, `parser`, `compiler`, `gc`, `vm-core`, `builtins` and `hal` build on stable upstream Rust: no nightly features, no target-specific `cfg` or attributes, no dependency on Embassy, defmt or any chip HAL. Synchronisation uses `critical-section` / `portable-atomic`, never compare-and-swap from `core::sync`. CI builds the core crates for `x86_64`, `thumbv8m.main-none-eabihf`, `riscv32imac-unknown-none-elf` and `riscv32imc-unknown-none-elf` (no atomic CAS, like the ESP32-C3) to keep that honest (and `thumbv6m-none-eabi`, the RP2040, from M6: ADR 0014).
+- **Core crates stay toolchain-neutral.** `bytecode`, `parser`, `compiler`, `gc`, `vm-core`, `builtins` and `hal` build on stable upstream Rust: no nightly features, no target-specific `cfg` or attributes, no dependency on Embassy, defmt or any chip HAL. Synchronisation uses `critical-section` / `portable-atomic`, never compare-and-swap from `core::sync`. CI builds the core crates for `x86_64`, `thumbv8m.main-none-eabihf`, `thumbv6m-none-eabi` (the RP2040: no atomic read-modify-write at all, strict alignment; ADR 0014), `riscv32imac-unknown-none-elf` and `riscv32imc-unknown-none-elf` (no atomic CAS, like the ESP32-C3) to keep that honest; `just check` also checks the shared board code (`port-common`, `board-runtime`, the latter with and without the standalone REPL) for `thumbv6m-none-eabi`.
 - **Ports may bring their own toolchain.** A port that needs a different toolchain (for example Xtensa for ESP32-S3) lives outside the root workspace with its own `rust-toolchain.toml` and depends on the core crates by path.
 - **A C ABI for C-based ports.** `vm-capi` exposes a small C interface (create a VM, load an image, run, push an event, poll) and takes the HAL from the port as a C function table (pins, timers, console). A port can then be written in C on ESP-IDF, pico-sdk or Zephyr without touching the Rust ports.
 - **Images are ours, not the flasher's.** Firmware and bytecode images are separate artifacts in our own format (`bytecode` crate), so any tool that can write a partition or a UF2 file can install a program.

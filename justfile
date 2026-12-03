@@ -4,7 +4,7 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 core := "-p bytecode -p parser -p compiler -p gc -p hal -p vm-core -p builtins -p prelude"
-embedded_targets := "thumbv8m.main-none-eabihf riscv32imac-unknown-none-elf riscv32imc-unknown-none-elf"
+embedded_targets := "thumbv8m.main-none-eabihf thumbv6m-none-eabi riscv32imac-unknown-none-elf riscv32imc-unknown-none-elf"
 
 # `microraku pkg` never downloads over the network under just: tests use the
 # fixture registry (t/pkg) through MICRORAKU_PKG_INDEX/MIRROR, and a test that
@@ -18,12 +18,17 @@ export RUSTFLAGS := env_var_or_default("RUSTFLAGS", `command -v mold >/dev/null 
 default:
     @just --list
 
-# Type errors only: host workspace + core crates for every embedded target,
-# then the Pico 2 firmware (built without a prelude, so no host tool is
-# needed; a board-runtime API change that breaks it fails here).
+# Type errors only: host workspace + core crates for every embedded target;
+# the shared board code (port-common, board-runtime) for the RP2040's
+# thumbv6m (no atomic read-modify-write), board-runtime also without the
+# standalone REPL (the tethered profile, ADR 0014); then the Pico 2
+# firmware (built without a prelude, so no host tool is needed; a
+# board-runtime API change that breaks it fails here).
 check:
     cargo check --workspace --all-targets --quiet
     for t in {{embedded_targets}}; do RUSTFLAGS= cargo check {{core}} --target $t --quiet; done
+    cd ports/common && RUSTFLAGS= cargo check -p port-common -p board-runtime --target thumbv6m-none-eabi --quiet
+    cd ports/common && RUSTFLAGS= cargo check -p board-runtime --no-default-features --target thumbv6m-none-eabi --quiet
     cd ports/rp2350 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
 
 # Tier 0: unit tests + spec tests + fudged roast subset + differential tests.

@@ -5,6 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem::ManuallyDrop;
 
+#[cfg(feature = "standalone-repl")]
 use parser::ParseContext;
 
 use vm_core::{LoadError, PauseClock, Vm, VmConfig};
@@ -84,6 +85,7 @@ impl GcRegion {
 #[derive(Default)]
 pub struct ReplState {
     /// Operators and terms earlier lines declared.
+    #[cfg(feature = "standalone-repl")]
     pub ctx: ParseContext,
     /// Modules `use`d by earlier lines (later lines start with them).
     pub uses: Vec<String>,
@@ -97,6 +99,20 @@ pub struct ReplState {
     /// later slot was defined by a REPL line (or the program the REPL
     /// continues in), and a REPL line redeclaring it reuses the slot.
     pub base_slots: usize,
+}
+
+impl ReplState {
+    /// Whether an earlier line declared `name` as a term (a sigilless
+    /// variable or a constant): then a bare command word is Raku.
+    pub fn is_term(&self, name: &str) -> bool {
+        #[cfg(feature = "standalone-repl")]
+        return self.ctx.is_term(name);
+        #[cfg(not(feature = "standalone-repl"))]
+        {
+            let _ = name;
+            false
+        }
+    }
 }
 
 /// A VM plus the RAM images it has loaded. Images live as long as the VM

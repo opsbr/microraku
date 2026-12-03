@@ -8,7 +8,11 @@ description = "The shared board runtime of MicroRaku: VM lifecycle, plain consol
 publish = false
 
 [features]
-default = []
+default = ["standalone-repl"]
+# The standalone REPL: the parser and the compiler on the board (ADR
+# 0012). Without it the board is tethered-only (ADR 0014): programs and
+# REPL lines are compiled by `microraku --board` on the host.
+standalone-repl = ["dep:parser", "dep:compiler"]
 # The host-side board simulator (`sim` module): std threads, a loopback
 # and TCP/Unix transports, `hal-fake` and the flash simulator. Used by the
 # host tests and by `crates/tether`'s tests; never by firmware.
@@ -23,8 +27,8 @@ hal = { path = "../../../crates/hal" }
 vm-core = { path = "../../../crates/vm-core" }
 builtins = { path = "../../../crates/builtins" }
 # The standalone REPL compiles on the board (ADR 0012).
-parser = { path = "../../../crates/parser" }
-compiler = { path = "../../../crates/compiler" }
+parser = { path = "../../../crates/parser", optional = true }
+compiler = { path = "../../../crates/compiler", optional = true }
 
 hal-fake = { path = "../../../crates/hal-fake", optional = true }
 

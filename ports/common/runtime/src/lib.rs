@@ -58,5 +58,7 @@ pub mod sim;
 pub use platform::{BoardInfo, Platform, RustHeap, Transport};
 pub use rthal::RtHal;
 pub use heap::GuardedHeap;
-pub use runtime::{compile_abort, Config, Parts, Runtime, Step, EXIT_INTERRUPTED, IMAGE_VERSION};
+#[cfg(feature = "standalone-repl")]
+pub use runtime::compile_abort;
+pub use runtime::{Config, Parts, Runtime, Step, EXIT_INTERRUPTED, IMAGE_VERSION};
 pub use session::{GcRegion, ReplState, Session, ROOT_CAPACITY};

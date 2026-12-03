@@ -26,7 +26,11 @@ use crate::session::{GcRegion, Session};
 
 #[path = "repl.rs"]
 mod repl;
-pub use repl::compile_abort;
+#[cfg(feature = "standalone-repl")]
+#[path = "compile.rs"]
+mod compile;
+#[cfg(feature = "standalone-repl")]
+pub use compile::compile_abort;
 
 /// The bytecode image format this VM runs, as `HELLO` reports it.
 pub const IMAGE_VERSION: u32 = ((VERSION_MAJOR as u32) << 16) | VERSION_MINOR as u32;
@@ -301,6 +305,7 @@ impl<P: Platform> Runtime<P> {
             self.reset_requested = false;
             return Step::Reset;
         }
+        #[cfg(feature = "standalone-repl")]
         if self.input_ready && self.job.is_none() {
             self.repl_step();
             self.con.flush(&mut self.transport);
@@ -1036,7 +1041,8 @@ impl<P: Platform> Runtime<P> {
         // The REPL continues in this VM when the program ends: it starts
         // with the program's modules imported (`use Board`).
         s.repl.uses = repl::program_uses(image);
-        repl::seed_imports(s);
+        #[cfg(feature = "standalone-repl")]
+        compile::seed_imports(s);
         self.input.clear();
         self.start_job(Kind::Installed, idx)
     }

@@ -49,15 +49,18 @@ before you stop.
 | `xtask` | Dev tooling: fudge, difftest, budgets, UF2, the package fixture registry (std) | anything |
 | `ports/*` | Separate workspaces (target config, linker scripts) | core crates by path |
 | `port-common` (`ports/common`) | Shared board code: tether protocol, flash layout, program store, prelude blob, test runners (`no_std`) | — |
-| `board-runtime` (`ports/common/runtime`) | The board runtime both firmware ports run: VM lifecycle, console and standalone REPL (compiles on the board, ADR 0012), tether server, installs, the guarded Rust heap (`no_std` + `alloc`) | `port-common`, `bytecode`, `gc`, `hal`, `vm-core`, `builtins`, `parser`, `compiler` |
+| `board-runtime` (`ports/common/runtime`) | The board runtime both firmware ports run: VM lifecycle, console and standalone REPL (compiles on the board, ADR 0012; the default-on feature `standalone-repl`, without which a board is tethered-only, ADR 0014), tether server, installs, the guarded Rust heap (`no_std` + `alloc`) | `port-common`, `bytecode`, `gc`, `hal`, `vm-core`, `builtins`, `parser` and `compiler` (with `standalone-repl`) |
 | `rp2350-logic` (`ports/rp2350/logic`) | The Pico 2 firmware's chip-independent decisions, host-tested (`no_std`) | `hal` |
 
 Rules (enforced by `just check`):
 
 - **Core crates** (`bytecode`, `parser`, `compiler`, `gc`, `hal`, `vm-core`,
   `builtins`, `prelude`) are `#![no_std]` + `alloc`. They must build for
-  `thumbv8m.main-none-eabihf`, `riscv32imac-unknown-none-elf` and
-  `riscv32imc-unknown-none-elf` (no atomic CAS).
+  `thumbv8m.main-none-eabihf`, `thumbv6m-none-eabi` (the RP2040: no atomic
+  read-modify-write, strict alignment), `riscv32imac-unknown-none-elf` and
+  `riscv32imc-unknown-none-elf` (no atomic CAS). `port-common` and
+  `board-runtime` also build for `thumbv6m-none-eabi`, `board-runtime` with
+  and without its `standalone-repl` feature.
 - No nightly features, no target-specific `cfg`/attributes, no Embassy, defmt or
   chip HAL in core crates. Synchronisation uses `critical-section` /
   `portable-atomic`, never CAS from `core::sync::atomic`.
