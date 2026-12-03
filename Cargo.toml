@@ -24,7 +24,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.90"
 license = "Artistic-2.0"
-repository = "https://github.com/riywo/microraku"
+repository = "https://github.com/opsbr/microraku"
 
 [workspace.dependencies]
 bytecode = { path = "crates/bytecode" }
