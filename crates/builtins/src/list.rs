@@ -7,152 +7,140 @@ use core::cmp::Ordering;
 use hal::Hal;
 use vm_core::object::{kind, LF_ARRAY, LF_SEQ};
 use vm_core::ops::Overflow;
-use vm_core::{Args, Bt, Ctl, Value, Vm, VmResult};
+use vm_core::{Args, Bt, Ctl, Native, Value, Vm, VmResult};
 
-use crate::{as_list, int_arg, is_array, methods, prelude_call, seq_from, text};
-
-type F = vm_core::NativeFn;
+use crate::{as_list, int_arg, is_array, prelude_call, seq_from, text};
 
 pub(crate) fn install(vm: &mut Vm) {
-    let any: &[(&'static str, F)] = &[
-        ("elems", elems),
-        ("end", end),
-        ("List", to_list),
-        ("Slip", slip),
-        ("reverse", reverse),
-        ("sort", sort),
-        ("sum", sum),
-        ("min", min),
-        ("max", max),
-        ("minmax", minmax),
-        ("tail", tail),
-        ("squish", squish),
-        ("repeated", repeated),
-        ("pick", pick),
-        ("roll", roll),
-        ("rotate", rotate),
-        ("keys", list_keys),
-        ("values", list_values),
-        ("antipairs", list_antipairs),
-        ("push", push),
-        ("append", append),
-        ("unshift", unshift),
-        ("prepend", prepend),
-        ("pop", pop),
-        ("shift", shift),
-        ("splice", splice),
-        ("DELETE-POS", delete_pos),
-        ("__rest-from", rest_from),
-        ("__push-slip", push_slip),
-        ("Hash", to_hash),
-        ("hash", to_hash),
-        ("Map", to_hash),
-        ("item", item),
-        ("Capture", list),
-        ("clone", clone),
+    static ANY: &[Native] = &[
+        Native::new("elems", elems),
+        Native::new("end", end),
+        Native::new("List", to_list),
+        Native::new("Slip", slip),
+        Native::new("reverse", reverse),
+        Native::new("sort", sort),
+        Native::new("sum", sum),
+        Native::new("min", min),
+        Native::new("max", max),
+        Native::new("minmax", minmax),
+        Native::new("tail", tail),
+        Native::new("squish", squish),
+        Native::new("repeated", repeated),
+        Native::new("pick", pick),
+        Native::new("roll", roll),
+        Native::new("rotate", rotate),
+        Native::new("keys", list_keys),
+        Native::new("values", list_values),
+        Native::new("antipairs", list_antipairs),
+        Native::new("push", push),
+        Native::new("append", append),
+        Native::new("unshift", unshift),
+        Native::new("prepend", prepend),
+        Native::new("pop", pop),
+        Native::new("shift", shift),
+        Native::new("splice", splice),
+        Native::new("DELETE-POS", delete_pos),
+        Native::new("__rest-from", rest_from),
+        Native::new("__push-slip", push_slip),
+        Native::new("Hash", to_hash),
+        Native::new("hash", to_hash),
+        Native::new("Map", to_hash),
+        Native::new("item", item),
+        Native::new("Capture", list),
+        Native::new("clone", clone),
+        // Reifies only the elements it returns (`(gather loop { ... }).head(3)`).
+        Native::lazy("head", head),
+        // Reifies only up to the index asked about.
+        Native::lazy("EXISTS-POS", exists_pos),
+        // `.is-lazy` invocants get lazy results (or `...` for `join`).
+        Native::lazy("Array", to_array_l),
+        Native::lazy("flat", flat_l),
+        Native::lazy("join", join_l),
+        Native::lazy("unique", unique_l),
+        Native::lazy("kv", kv_l),
+        Native::lazy("pairs", pairs_l),
     ];
-    for &(n, f) in any {
-        methods(vm, &[Bt::Any], n, f);
-    }
-    // Reifies only the elements it returns (`(gather loop { ... }).head(3)`).
-    vm.register_method_lazy(Bt::Any, "head", head);
-    // Reifies only up to the index asked about.
-    vm.register_method_lazy(Bt::Any, "EXISTS-POS", exists_pos);
-    // `.is-lazy` invocants get lazy results (or `...` for `join`).
-    let lazy_aware: &[(&'static str, F)] = &[
-        ("Array", to_array_l),
-        ("flat", flat_l),
-        ("join", join_l),
-        ("unique", unique_l),
-        ("kv", kv_l),
-        ("pairs", pairs_l),
+    vm.register_methods(Bt::Any, ANY);
+    static HASH: &[Native] = &[
+        Native::new("keys", hash_keys),
+        Native::new("values", hash_values),
+        Native::new("kv", hash_kv),
+        Native::new("pairs", hash_pairs),
+        Native::new("antipairs", hash_antipairs),
+        Native::new("invert", hash_antipairs),
+        Native::new("elems", hash_elems),
+        Native::new("EXISTS-KEY", exists_key),
+        Native::new("DELETE-KEY", delete_key),
+        Native::new("push", hash_push),
+        Native::new("append", hash_push),
     ];
-    for &(n, f) in lazy_aware {
-        vm.register_method_lazy(Bt::Any, n, f);
-    }
-    let hash: &[(&'static str, F)] = &[
-        ("keys", hash_keys),
-        ("values", hash_values),
-        ("kv", hash_kv),
-        ("pairs", hash_pairs),
-        ("antipairs", hash_antipairs),
-        ("invert", hash_antipairs),
-        ("elems", hash_elems),
-        ("EXISTS-KEY", exists_key),
-        ("DELETE-KEY", delete_key),
-        ("push", hash_push),
-        ("append", hash_push),
+    vm.register_methods(Bt::Map, HASH);
+    static ANY2: &[Native] = &[
+        Native::new("EXISTS-KEY", exists_key),
+        Native::new("DELETE-KEY", delete_key),
     ];
-    for &(n, f) in hash {
-        methods(vm, &[Bt::Map], n, f);
-    }
-    methods(vm, &[Bt::Any], "EXISTS-KEY", exists_key);
-    methods(vm, &[Bt::Any], "DELETE-KEY", delete_key);
-    let pair: &[(&'static str, F)] = &[
-        ("key", pair_key),
-        ("value", pair_value),
-        ("kv", pair_kv),
-        ("keys", pair_keys),
-        ("values", pair_values),
-        ("antipair", pair_antipair),
-        ("invert", pair_antipair),
-        ("pairs", pair_pairs),
-        ("freeze", pair_value),
+    vm.register_methods(Bt::Any, ANY2);
+    static PAIR: &[Native] = &[
+        Native::new("key", pair_key),
+        Native::new("value", pair_value),
+        Native::new("kv", pair_kv),
+        Native::new("keys", pair_keys),
+        Native::new("values", pair_values),
+        Native::new("antipair", pair_antipair),
+        Native::new("invert", pair_antipair),
+        Native::new("pairs", pair_pairs),
+        Native::new("freeze", pair_value),
     ];
-    for &(n, f) in pair {
-        methods(vm, &[Bt::Pair], n, f);
-    }
-    let range: &[(&'static str, F)] = &[
-        ("min", range_min),
-        ("max", range_max),
-        ("bounds", range_bounds),
-        ("excludes-min", range_exmin),
-        ("excludes-max", range_exmax),
-        ("infinite", range_infinite),
-        ("is-int", range_is_int),
-        ("sum", range_sum),
-        ("elems", range_elems),
+    vm.register_methods(Bt::Pair, PAIR);
+    static RANGE: &[Native] = &[
+        Native::new("min", range_min),
+        Native::new("max", range_max),
+        Native::new("bounds", range_bounds),
+        Native::new("excludes-min", range_exmin),
+        Native::new("excludes-max", range_exmax),
+        Native::new("infinite", range_infinite),
+        Native::new("is-int", range_is_int),
+        Native::new("sum", range_sum),
+        Native::new("elems", range_elems),
     ];
-    for &(n, f) in range {
-        methods(vm, &[Bt::Range], n, f);
-    }
-    let code: &[(&'static str, F)] = &[("arity", arity), ("count", count), ("name", code_name)];
-    for &(n, f) in code {
-        methods(vm, &[Bt::Code, Bt::Sub], n, f);
-    }
-    let subs: &[(&'static str, F)] = &[
-        ("elems", elems),
-        ("end", end),
-        ("reverse", reverse_sub),
-        ("join", join_sub),
-        ("sort", sort_sub),
-        ("sum", sum_sub),
-        ("min", min_sub),
-        ("max", max_sub),
-        ("minmax", minmax_sub),
-        ("flat", flat_sub),
-        ("list", list_sub),
-        ("unique", unique_sub),
-        ("squish", squish_sub),
-        ("keys", keys_sub),
-        ("values", values_sub),
-        ("kv", kv_sub),
-        ("pairs", pairs_sub),
-        ("push", push),
-        ("append", append),
-        ("unshift", unshift),
-        ("prepend", prepend),
-        ("pop", pop),
-        ("shift", shift),
-        ("splice", splice),
-        ("slip", slip_sub),
-        ("pick", pick_sub),
-        ("roll", roll_sub),
+    vm.register_methods(Bt::Range, RANGE);
+    static CODE: &[Native] = &[
+        Native::new("arity", arity),
+        Native::new("count", count),
+        Native::new("name", code_name),
     ];
-    for &(n, f) in subs {
-        vm.register_sub(n, f);
-    }
-    vm.register_sub("__one-arg", one_arg);
+    vm.install_natives(CODE, false, &[Bt::Code, Bt::Sub]);
+    static SUBS: &[Native] = &[
+        Native::new("elems", elems),
+        Native::new("end", end),
+        Native::new("reverse", reverse_sub),
+        Native::new("join", join_sub),
+        Native::new("sort", sort_sub),
+        Native::new("sum", sum_sub),
+        Native::new("min", min_sub),
+        Native::new("max", max_sub),
+        Native::new("minmax", minmax_sub),
+        Native::new("flat", flat_sub),
+        Native::new("list", list_sub),
+        Native::new("unique", unique_sub),
+        Native::new("squish", squish_sub),
+        Native::new("keys", keys_sub),
+        Native::new("values", values_sub),
+        Native::new("kv", kv_sub),
+        Native::new("pairs", pairs_sub),
+        Native::new("push", push),
+        Native::new("append", append),
+        Native::new("unshift", unshift),
+        Native::new("prepend", prepend),
+        Native::new("pop", pop),
+        Native::new("shift", shift),
+        Native::new("splice", splice),
+        Native::new("slip", slip_sub),
+        Native::new("pick", pick_sub),
+        Native::new("roll", roll_sub),
+        Native::new("__one-arg", one_arg),
+    ];
+    vm.register_subs(SUBS);
 }
 
 /// `&__one-arg(@rest)`: the value of a `+@` parameter from the remaining
@@ -171,12 +159,12 @@ fn one_arg(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     };
     let out = vm.new_array()?;
     let mark = vm.heap.save();
-    vm.heap.push(out.0);
+    vm.root(out.0)?;
     let r = (|| {
         if single {
             let x = vm.list_get(rest, 0);
             let items = vm.new_list_cap(0, 4)?;
-            vm.heap.push(items.0);
+            vm.root(items.0)?;
             vm.assign_items(items, x)?;
             for i in 0..vm.list_len(items) {
                 let v = vm.list_get(items, i);
@@ -247,7 +235,7 @@ fn to_array_l(vm: &mut Vm, h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     if lazy_inv(vm, v) {
         let arr = vm.new_array()?;
         let mark = vm.heap.save();
-        vm.heap.push(arr.0);
+        vm.root(arr.0)?;
         let r = vm.store_lazy_array(arr, v);
         vm.heap.restore(mark);
         return r.map(|_| arr);
@@ -275,7 +263,7 @@ fn with_list(
     let v = a.pos(vm, 0);
     let l = as_list(vm, v)?;
     let mark = vm.heap.save();
-    vm.heap.push(l.0);
+    vm.root(l.0)?;
     let r = f(vm, l);
     vm.heap.restore(mark);
     r
@@ -292,10 +280,10 @@ fn with_args_list(
     let items = crate::rest(vm, a, from);
     let tmp = vm.new_list_from(0, &items)?;
     let mark = vm.heap.save();
-    vm.heap.push(tmp.0);
+    vm.root(tmp.0)?;
     let r = match vm.new_list_cap(0, items.len()) {
         Ok(l) => {
-            vm.heap.push(l.0);
+            vm.root(l.0)?;
             match vm.flatten_into(l, tmp, false) {
                 Ok(()) => f(vm, l),
                 Err(e) => Err(e),
@@ -360,7 +348,7 @@ fn to_array(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 fn flat_of(vm: &mut Vm, l: Value) -> VmResult<Value> {
     let out = vm.new_list_cap(LF_SEQ, vm.list_len(l))?;
     let mark = vm.heap.save();
-    vm.heap.push(out.0);
+    vm.root(out.0)?;
     let mut r = Ok(());
     // Array elements are containers (items): `[1, [2, 3]].flat` has two
     // elements; itemized List elements (`$(2, 3)`) stay whole too.
@@ -385,7 +373,7 @@ fn flat_sub(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let items = a.to_vec(vm);
     let tmp = vm.new_list_from(0, &items)?;
     let mark = vm.heap.save();
-    vm.heap.push(tmp.0);
+    vm.root(tmp.0)?;
     let r = flat_of(vm, tmp);
     vm.heap.restore(mark);
     r
@@ -403,7 +391,7 @@ fn slip_sub(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let items = a.to_vec(vm);
     let l = vm.new_list_from(0, &items)?;
     let mark = vm.heap.save();
-    vm.heap.push(l.0);
+    vm.root(l.0)?;
     let r = vm.new_slip(l);
     vm.heap.restore(mark);
     r
@@ -451,7 +439,7 @@ fn join_rooted(vm: &mut Vm, l: Value, sep: Value) -> VmResult<Value> {
             Err(e) => return Err(e),
         }
     };
-    vm.heap.push(sep.0);
+    vm.root(sep.0)?;
     let n = vm.list_len(l);
     let (sep_len, sep_chars) = vm.str_parts(sep).map_or((0, 0), |(b, c)| (b.len(), c));
     // Pass 1: the size.
@@ -483,7 +471,7 @@ fn join_rooted(vm: &mut Vm, l: Value, sep: Value) -> VmResult<Value> {
     // code (pass 1 would have handed over), so the sizes agree; a mismatch
     // is reported rather than written past the string.
     let out = vm.new_str_zeroed(len, chars)?;
-    vm.heap.push(out.0);
+    vm.root(out.0)?;
     let mut at = 0;
     for i in 0..n {
         if i > 0 {
@@ -537,10 +525,10 @@ fn merge_sort(vm: &mut Vm, l: Value) -> VmResult<Value> {
     let n = vm.list_len(l);
     let a = vm.new_list_cap(LF_SEQ, n)?;
     let mark = vm.heap.save();
-    vm.heap.push(a.0);
+    vm.root(a.0)?;
     let r = (|| {
         let b = vm.new_list_cap(LF_SEQ, n)?;
-        vm.heap.push(b.0);
+        vm.root(b.0)?;
         for i in 0..n {
             let x = vm.list_get(l, i);
             vm.list_set_raw(a, i, x);
@@ -694,9 +682,9 @@ fn minmax_of(vm: &mut Vm, l: Value) -> VmResult<Value> {
     // `lo` may be a fresh Num (empty list): keep it rooted while `hi` and
     // the Range are allocated.
     let m = vm.heap.save();
-    vm.heap.push(lo.0);
+    vm.root(lo.0)?;
     let r = extreme(vm, l, Ordering::Greater).and_then(|hi| {
-        vm.heap.push(hi.0);
+        vm.root(hi.0)?;
         vm.new_range(lo, hi, 0)
     });
     vm.heap.restore(m);
@@ -761,7 +749,7 @@ fn head(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
             }
             let l = vm.new_list_cap(LF_SEQ, 4)?;
             let mark = vm.heap.save();
-            vm.heap.push(l.0);
+            vm.root(l.0)?;
             let res = vm.push_int_range(l, lo, end);
             vm.heap.restore(mark);
             return res.map(|_| l);
@@ -780,7 +768,7 @@ fn head(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let v = a.pos(vm, 0);
     let l = as_list(vm, v)?;
     let mark = vm.heap.save();
-    vm.heap.push(l.0);
+    vm.root(l.0)?;
     let n = vm.list_len(l);
     let r = count_arg(vm, a, 1, 1, n).and_then(|k| {
         let k = k.min(n);
@@ -811,7 +799,7 @@ fn tail(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let v = a.pos(vm, 0);
     let l = as_list(vm, v)?;
     let mark = vm.heap.save();
-    vm.heap.push(l.0);
+    vm.root(l.0)?;
     let n = vm.list_len(l);
     let r = count_arg(vm, a, 1, 1, n).and_then(|k| {
         let items: Vec<Value> = (n.saturating_sub(k)..n)
@@ -930,7 +918,7 @@ fn pick_of(vm: &mut Vm, l: Value, count: Value, replace: bool) -> VmResult<Value
     // clean out-of-memory), and picking shuffles a GC copy in place.
     let out = vm.new_list_cap(LF_SEQ, k)?;
     let mark = vm.heap.save();
-    vm.heap.push(out.0);
+    vm.root(out.0)?;
     let pool = if replace { Ok(l) } else { copy_list(vm, l, 0) };
     let r = pool.map(|pool| {
         for j in 0..k {
@@ -1014,7 +1002,7 @@ fn pairs_of(vm: &mut Vm, l: Value, anti: bool) -> VmResult<Value> {
     let n = vm.list_len(l);
     let out = vm.new_list_cap(LF_SEQ, n)?;
     let mark = vm.heap.save();
-    vm.heap.push(out.0);
+    vm.root(out.0)?;
     let mut r = Ok(());
     for i in 0..n {
         let x = vm.list_get(l, i);
@@ -1073,7 +1061,7 @@ fn appended(vm: &mut Vm, a: &Args) -> VmResult<Value> {
     let items = crate::rest(vm, a, 1);
     let l = vm.new_list_cap(0, items.len())?;
     let mark = vm.heap.save();
-    vm.heap.push(l.0);
+    vm.root(l.0)?;
     let r = if items.len() == 1 {
         vm.assign_items(l, items[0])
     } else {
@@ -1094,7 +1082,7 @@ fn append(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let arr = array_inv(vm, a)?;
     let l = appended(vm, a)?;
     let mark = vm.heap.save();
-    vm.heap.push(l.0);
+    vm.root(l.0)?;
     let mut r = Ok(());
     for i in 0..vm.list_len(l) {
         let x = vm.list_get(l, i);
@@ -1134,7 +1122,7 @@ fn prepend(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let arr = array_inv(vm, a)?;
     let l = appended(vm, a)?;
     let mark = vm.heap.save();
-    vm.heap.push(l.0);
+    vm.root(l.0)?;
     let items = vm.list_items(l);
     let r = insert_front(vm, arr, &items);
     vm.heap.restore(mark);
@@ -1202,21 +1190,21 @@ fn splice(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let repl_args = crate::rest(vm, a, 3);
     let args = vm.new_list_from(0, &repl_args)?;
     let mark = vm.heap.save();
-    vm.heap.push(args.0);
+    vm.root(args.0)?;
     let r = (|| {
         let repl = vm.new_list_cap(0, repl_args.len())?;
-        vm.heap.push(repl.0);
+        vm.root(repl.0)?;
         vm.flatten_into(repl, args, false)?;
         // The removed elements.
         let out = vm.new_list_cap(LF_ARRAY, count)?;
-        vm.heap.push(out.0);
+        vm.root(out.0)?;
         for i in 0..count {
             let x = vm.list_get(arr, start + i);
             vm.list_push(out, x)?;
         }
         // The tail after the removed part, then rebuild in place.
         let tail = vm.new_list_cap(0, n - start - count)?;
-        vm.heap.push(tail.0);
+        vm.root(tail.0)?;
         for i in start + count..n {
             let x = vm.list_get(arr, i);
             vm.list_push(tail, x)?;
@@ -1249,9 +1237,9 @@ fn per_key(
     }
     let ks = as_list(vm, k)?;
     let mark = vm.heap.save();
-    vm.heap.push(ks.0);
+    vm.root(ks.0)?;
     let r = vm.new_list_cap(0, vm.list_len(ks)).and_then(|out| {
-        vm.heap.push(out.0);
+        vm.root(out.0)?;
         for i in 0..vm.list_len(ks) {
             let x = vm.list_get(ks, i);
             let v = f(vm, c, x)?;
@@ -1335,7 +1323,7 @@ fn to_hash(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     }
     let h = vm.new_hash(4)?;
     let mark = vm.heap.save();
-    vm.heap.push(h.0);
+    vm.root(h.0)?;
     let r = vm.store(h, v);
     vm.heap.restore(mark);
     r.map(|_| h)
@@ -1357,7 +1345,7 @@ fn hash_part(vm: &mut Vm, a: &Args, which: u8) -> VmResult<Value> {
     let n = vm.hash_used(h);
     let out = vm.new_list_cap(LF_SEQ, vm.hash_len(h) * if which == 2 { 2 } else { 1 })?;
     let mark = vm.heap.save();
-    vm.heap.push(out.0);
+    vm.root(out.0)?;
     let mut r = Ok(());
     for i in 0..n {
         let (k, v) = vm.hash_slot(h, i);
@@ -1439,10 +1427,10 @@ fn hash_push(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let items = crate::rest(vm, a, 1);
     let args = vm.new_list_from(0, &items)?;
     let mark = vm.heap.save();
-    vm.heap.push(args.0);
+    vm.root(args.0)?;
     // Slurpy: list arguments flatten (`%h.push: (a => 1, b => 2)`).
     let r = vm.new_list_cap(0, items.len()).and_then(|l| {
-        vm.heap.push(l.0);
+        vm.root(l.0)?;
         vm.flatten_into(l, args, false)?;
         hash_push_items(vm, h, l)
     });
@@ -1489,8 +1477,8 @@ fn hash_push_items(vm: &mut Vm, h: Value, l: Value) -> VmResult<()> {
 fn hash_push_one(vm: &mut Vm, h: Value, k: Value, v: Value) -> VmResult<()> {
     let ks = vm.str_value(k)?;
     let mark = vm.heap.save();
-    vm.heap.push(ks.0);
-    vm.heap.push(v.0);
+    vm.root(ks.0)?;
+    vm.root(v.0)?;
     let cur = {
         let kb = vm.str_bytes(ks);
         vm.hash_get(h, kb)
@@ -1499,7 +1487,7 @@ fn hash_push_one(vm: &mut Vm, h: Value, k: Value, v: Value) -> VmResult<()> {
         None => vm.hash_set(h, ks, v.itemized()).map(|_| ()),
         Some(c) if is_array(vm, c.decont()) => vm.list_push(c.decont(), v.itemized()),
         Some(c) => vm.new_array().and_then(|arr| {
-            vm.heap.push(arr.0);
+            vm.root(arr.0)?;
             vm.list_push(arr, c.decont().itemized())?;
             vm.list_push(arr, v.itemized())?;
             vm.hash_set(h, ks, arr.itemized()).map(|_| ())
@@ -1713,7 +1701,7 @@ fn clone(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
         kind::HASH => {
             let h = vm.new_hash(vm.hash_len(v))?;
             let mark = vm.heap.save();
-            vm.heap.push(h.0);
+            vm.root(h.0)?;
             let mut r = Ok(());
             for s in 0..vm.hash_used(v) {
                 let (k, x) = vm.hash_slot(v, s);
@@ -1743,7 +1731,7 @@ fn clone(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
                 vm.set_field(o, i, x);
             }
             let mark = vm.heap.save();
-            vm.heap.push(o.0);
+            vm.root(o.0)?;
             let mut r = Ok(());
             for i in 0..a.named_len(vm) {
                 let (k, x) = a.named_at(vm, i);

@@ -294,7 +294,7 @@ impl Vm {
     /// Creates a class (or role) descriptor; returns it without the U flag.
     pub fn new_class(&mut self, name: Value, bt: i32, flags: i32) -> VmResult<Value> {
         let mark = self.heap.save();
-        self.heap.push(name.0);
+        self.root(name.0)?;
         let r = self.new_class_inner(name, bt, flags);
         self.heap.restore(mark);
         r
@@ -302,7 +302,7 @@ impl Vm {
 
     fn new_class_inner(&mut self, name: Value, bt: i32, flags: i32) -> VmResult<Value> {
         let c = Value::from_ref(self.alloc_obj(kind::CLASS, 0, cw::WORDS)?);
-        self.heap.push(c.0);
+        self.root(c.0)?;
         self.set_field(c, cw::NAME, name);
         self.set_field(c, cw::INFO, Value::int((bt & 0xFF) | flags << 8));
         self.set_field(c, cw::REPR, Value::EMPTY);
@@ -397,7 +397,7 @@ impl Vm {
     pub fn compose(&mut self, cls: Value) -> VmResult<()> {
         let cls = cls.decont().with_u(false);
         let mark = self.heap.save();
-        self.heap.push(cls.0);
+        self.root(cls.0)?;
         let r = self.compose_inner(cls);
         self.heap.restore(mark);
         self.bump_generation();
@@ -438,7 +438,7 @@ impl Vm {
         self.set_field(cls, cw::MRO, l);
         // Layout: attributes from the least derived class first.
         let layout = self.new_list_cap(LF_ARRAY, 4)?;
-        self.heap.push(layout.0);
+        self.root(layout.0)?;
         for c in mro.iter().rev() {
             let attrs = self.field(*c, cw::ATTRS);
             for j in 0..self.list_len(attrs) {
@@ -518,7 +518,7 @@ impl Vm {
         let cls = cls.decont().with_u(false);
         let n = self.list_len(self.field(cls, cw::LAYOUT));
         let mark = self.heap.save();
-        self.heap.push(cls.0);
+        self.root(cls.0)?;
         let r = self.alloc_obj(kind::INSTANCE, 0, n + 1);
         self.heap.restore(mark);
         let r = Value::from_ref(r?);

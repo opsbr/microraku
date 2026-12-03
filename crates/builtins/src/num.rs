@@ -8,74 +8,73 @@ use hal::Hal;
 use vm_core::fmath;
 use vm_core::numfmt;
 use vm_core::ops::Numeric;
-use vm_core::{Args, Bt, Value, Vm, VmResult};
+use vm_core::{Args, Bt, Native, Value, Vm, VmResult};
 
-use crate::{int_arg, methods, num_arg};
-
-type F = vm_core::NativeFn;
+use crate::{int_arg, num_arg};
 
 pub(crate) fn install(vm: &mut Vm) {
-    let both: &[(&'static str, F)] = &[
-        ("abs", abs),
-        ("sqrt", sqrt),
-        ("floor", floor),
-        ("ceiling", ceiling),
-        ("round", round),
-        ("truncate", truncate),
-        ("sign", sign),
-        ("exp", exp),
-        ("log", log),
-        ("log10", log10),
-        ("log2", log2),
-        ("sin", sin),
-        ("cos", cos),
-        ("tan", tan),
-        ("asin", asin),
-        ("acos", acos),
-        ("atan", atan),
-        ("atan2", atan2),
-        ("is-prime", is_prime),
-        ("chr", chr),
-        ("ord", ord),
+    static BOTH: &[Native] = &[
+        Native::new("abs", abs),
+        Native::new("sqrt", sqrt),
+        Native::new("floor", floor),
+        Native::new("ceiling", ceiling),
+        Native::new("round", round),
+        Native::new("truncate", truncate),
+        Native::new("sign", sign),
+        Native::new("exp", exp),
+        Native::new("log", log),
+        Native::new("log10", log10),
+        Native::new("log2", log2),
+        Native::new("sin", sin),
+        Native::new("cos", cos),
+        Native::new("tan", tan),
+        Native::new("asin", asin),
+        Native::new("acos", acos),
+        Native::new("atan", atan),
+        Native::new("atan2", atan2),
+        Native::new("is-prime", is_prime),
+        Native::new("chr", chr),
+        Native::new("ord", ord),
     ];
-    for &(n, f) in both {
-        vm.register_sub(n, f);
-        methods(vm, &[Bt::Cool], n, f);
-    }
-    let meths: &[(&'static str, F)] = &[
-        ("Int", to_int),
-        ("Num", to_num),
-        ("Rat", to_num),
-        ("Real", numeric),
-        ("Numeric", numeric),
-        ("succ", succ),
-        ("pred", pred),
-        ("base", base),
-        ("polymod", polymod),
-        ("msb", msb),
-        ("lsb", lsb),
-        ("expmod", expmod),
-        ("chrs", chrs),
-        ("ords", ords),
-        ("rand", rand_method),
-        ("roots", roots),
-        ("narrow", narrow),
-        ("parse-base", parse_base),
-        ("isNaN", is_nan),
-        ("Bridge", to_num),
+    vm.install_natives(BOTH, true, &[Bt::Cool]);
+    static METHS: &[Native] = &[
+        Native::new("Int", to_int),
+        Native::new("Num", to_num),
+        Native::new("Rat", to_num),
+        Native::new("Real", numeric),
+        Native::new("Numeric", numeric),
+        Native::new("succ", succ),
+        Native::new("pred", pred),
+        Native::new("base", base),
+        Native::new("polymod", polymod),
+        Native::new("msb", msb),
+        Native::new("lsb", lsb),
+        Native::new("expmod", expmod),
+        Native::new("chrs", chrs),
+        Native::new("ords", ords),
+        Native::new("rand", rand_method),
+        Native::new("roots", roots),
+        Native::new("narrow", narrow),
+        Native::new("parse-base", parse_base),
+        Native::new("isNaN", is_nan),
+        Native::new("Bridge", to_num),
     ];
-    for &(n, f) in meths {
-        methods(vm, &[Bt::Cool], n, f);
-    }
-    methods(vm, &[Bt::Mu], "Int", to_int);
-    methods(vm, &[Bt::Mu], "Numeric", numeric);
-    methods(vm, &[Bt::Order], "Int", enum_int);
-    methods(vm, &[Bt::Order], "Numeric", enum_int);
-    methods(vm, &[Bt::Order], "value", enum_int);
-    methods(vm, &[Bt::Order], "key", enum_key);
-    vm.register_sub("chrs", chrs_sub);
-    vm.register_sub("gcd", gcd_sub);
-    vm.register_sub("lcm", lcm_sub);
+    vm.register_methods(Bt::Cool, METHS);
+    static MU: &[Native] = &[Native::new("Int", to_int), Native::new("Numeric", numeric)];
+    vm.register_methods(Bt::Mu, MU);
+    static ORDER: &[Native] = &[
+        Native::new("Int", enum_int),
+        Native::new("Numeric", enum_int),
+        Native::new("value", enum_int),
+        Native::new("key", enum_key),
+    ];
+    vm.register_methods(Bt::Order, ORDER);
+    static SUBS: &[Native] = &[
+        Native::new("chrs", chrs_sub),
+        Native::new("gcd", gcd_sub),
+        Native::new("lcm", lcm_sub),
+    ];
+    vm.register_subs(SUBS);
 }
 
 fn inv(vm: &Vm, a: &Args) -> Value {
@@ -327,11 +326,11 @@ fn chrs_sub(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let items = a.to_vec(vm);
     let l = vm.new_list_from(0, &items)?;
     let mark = vm.heap.save();
-    vm.heap.push(l.0);
+    vm.root(l.0)?;
     let flat = vm.new_list_cap(0, 4);
     let r = match flat {
         Ok(f) => {
-            vm.heap.push(f.0);
+            vm.root(f.0)?;
             vm.flatten_into(f, l, false).and_then(|_| chrs_of(vm, f))
         }
         Err(e) => Err(e),
@@ -466,9 +465,9 @@ fn polymod(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 
 fn polymod_rooted(vm: &mut Vm, items: &[Value], mut n: i64) -> VmResult<Value> {
     let l = vm.new_list_from(0, items)?;
-    vm.heap.push(l.0);
+    vm.root(l.0)?;
     let mods = vm.new_list_cap(0, 4)?;
-    vm.heap.push(mods.0);
+    vm.root(mods.0)?;
     vm.flatten_into(mods, l, false)?;
     let mut out = Vec::new();
     for i in 0..vm.list_len(mods) {
@@ -481,12 +480,12 @@ fn polymod_rooted(vm: &mut Vm, items: &[Value], mut n: i64) -> VmResult<Value> {
             return Err(vm.die_str("polymod: Int out of range"));
         };
         let r = vm.int_result(r)?;
-        vm.heap.push(r.0);
+        vm.root(r.0)?;
         out.push(r);
         n = q;
     }
     let last = vm.int_result(n)?;
-    vm.heap.push(last.0);
+    vm.root(last.0)?;
     out.push(last);
     crate::seq_from(vm, &out)
 }
@@ -556,7 +555,7 @@ fn roots(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let v = vm.new_num(r)?;
     // `v` must stay rooted while the list is allocated.
     let m = vm.heap.save();
-    vm.heap.push(v.0);
+    vm.root(v.0)?;
     let l = vm.new_list_from(0, &[v]);
     vm.heap.restore(m);
     l

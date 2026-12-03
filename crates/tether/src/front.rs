@@ -31,6 +31,8 @@ pub struct FrontEnd {
     ctx: ParseContext,
     prelude: Vec<Vec<u8>>,
     build_id: u32,
+    /// The prelude's name table for the blob (`bytecode::names`).
+    prelude_names: Vec<u8>,
     repl_lines: u32,
     /// Modules `use`d by earlier REPL lines (every later line starts with
     /// them), and those of the line the board is loading.
@@ -89,6 +91,7 @@ impl FrontEnd {
             heap_bytes: 256 * 1024,
             gc_stress: false,
             root_capacity: 1024,
+            builtin_names: Some(builtins::NAMES),
         })
         .map_err(|e| format!("microraku: {}", e.message()))?;
         builtins::install(&mut vm);
@@ -97,7 +100,6 @@ impl FrontEnd {
             base.add(n);
         }
         let build_id = proto::build_id(vm.global_names());
-        drop(vm);
         let mut env = base.clone();
         let mut prelude = Vec::new();
         let dir = std::env::var("MICRORAKU_PRELUDE_DIR").ok();
@@ -122,6 +124,15 @@ impl FrontEnd {
             env.add_exports(&img);
             prelude.push(img);
         }
+        // The names the prelude images define, as the board will slot
+        // them (ADR 0014 D3): its VM reads them in place from the blob.
+        let refs: Vec<&[u8]> = prelude.iter().map(|v| v.as_slice()).collect();
+        let exports = vm
+            .exports_after(&refs)
+            .map_err(|e| format!("microraku: prelude: {}", e.render()))?;
+        let pairs: Vec<(&str, u32)> = exports.iter().map(|(n, s)| (n.as_str(), *s)).collect();
+        let prelude_names = bytecode::names::encode(&pairs);
+        drop(vm);
         Ok(FrontEnd {
             base,
             prelude_env: env.clone(),
@@ -129,6 +140,7 @@ impl FrontEnd {
             ctx: ParseContext::new(),
             prelude,
             build_id,
+            prelude_names,
             repl_lines: 0,
             uses: Vec::new(),
             pending_uses: Vec::new(),
@@ -153,7 +165,12 @@ impl FrontEnd {
     /// (`port_common::prelude`).
     pub fn prelude_blob(&self) -> Vec<u8> {
         let refs: Vec<&[u8]> = self.prelude.iter().map(|v| v.as_slice()).collect();
-        blob::build(&refs, IMAGE_VERSION, self.build_id)
+        blob::build_with_names(
+            &refs,
+            Some(&self.prelude_names),
+            IMAGE_VERSION,
+            self.build_id,
+        )
     }
 
     /// The CRC the board reports for this prelude in `HELLO`.

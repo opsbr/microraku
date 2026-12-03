@@ -12,7 +12,7 @@
 //! | Offset | Field |
 //! | --- | --- |
 //! | 0 | magic `MRPL` |
-//! | 4 | blob format (1) |
+//! | 4 | blob format ([`FORMAT`]) |
 //! | 8 | bytecode image format of the images (`major << 16 \| minor`) |
 //! | 12 | VM build id the prelude was compiled against ([`crate::proto::build_id`]) |
 //! | 16 | image count |
@@ -20,10 +20,15 @@
 //! | 24 | payload CRC-32 |
 //! | 28 | header CRC-32 (bytes 0..28) |
 //!
-//! The payload follows at offset 32: per image a 16-byte entry header
-//! (`len:u32`, 12 zero bytes) and the image, padded to 16 bytes, so every
-//! image starts 16-byte aligned and runs in place. The board still passes
-//! every image through the bytecode verifier when it loads it.
+//! The payload follows at offset 32: entries, each a 16-byte entry header
+//! (`len:u32`, `kind:u32`, 8 zero bytes) and its bytes, padded to 16
+//! bytes. Kind 0 is an image: every image starts 16-byte aligned and runs
+//! in place, and the board still passes it through the bytecode verifier
+//! when it loads it. Kind 1 (format 2, ADR 0014 D3; at most one, after the
+//! images) is the prelude's global-name table (`bytecode::names`: the
+//! names the images export, with the slots loading them gives, as the host
+//! computed them): the board's VM reads those names in place instead of
+//! copying them into its Rust heap. Format 1 had only images (`kind` 0).
 
 use alloc::vec::Vec;
 
@@ -31,8 +36,12 @@ use crate::crc32::crc32;
 
 /// Blob magic.
 pub const MAGIC: [u8; 4] = *b"MRPL";
-/// Blob format version.
-pub const FORMAT: u32 = 1;
+/// Blob format version: 2 adds the name table entry (ADR 0014).
+pub const FORMAT: u32 = 2;
+/// Entry kind of an image.
+const KIND_IMAGE: u32 = 0;
+/// Entry kind of the prelude's name table.
+const KIND_NAMES: u32 = 1;
 /// Header bytes.
 pub const HEADER_LEN: usize = 32;
 const ENTRY_LEN: usize = 16;
@@ -110,10 +119,17 @@ impl<'a> PreludeBlob<'a> {
             crc,
             payload,
         };
-        let mut n = 0u32;
-        for img in blob.images() {
-            img?;
-            n += 1;
+        let (mut n, mut names) = (0u32, 0u32);
+        for e in (Entries { rest: payload }) {
+            match e? {
+                (KIND_IMAGE, _) if names == 0 => n += 1,
+                (KIND_NAMES, _) if names == 0 => names += 1,
+                _ => {
+                    return Err(PreludeError::Corrupt(
+                        "the prelude has an unknown or misplaced entry",
+                    ))
+                }
+            }
         }
         if n != blob.count {
             return Err(PreludeError::Corrupt("the prelude image count is wrong"));
@@ -123,7 +139,18 @@ impl<'a> PreludeBlob<'a> {
 
     /// The images, in load order (bounds-checked; not yet verified).
     pub fn images(&self) -> Images<'a> {
-        Images { rest: self.payload }
+        Images {
+            entries: Entries { rest: self.payload },
+        }
+    }
+
+    /// The prelude's global-name table (`bytecode::names`), if the blob
+    /// has one (bounds-checked; its contents are checked by the reader).
+    pub fn names(&self) -> Option<&'a [u8]> {
+        (Entries { rest: self.payload })
+            .filter_map(|e| e.ok())
+            .find(|&(kind, _)| kind == KIND_NAMES)
+            .map(|(_, bytes)| bytes)
     }
 
     /// Total blob size in bytes.
@@ -134,11 +161,30 @@ impl<'a> PreludeBlob<'a> {
 
 /// Iterator over the images of a [`PreludeBlob`].
 pub struct Images<'a> {
-    rest: &'a [u8],
+    entries: Entries<'a>,
 }
 
 impl<'a> Iterator for Images<'a> {
     type Item = Result<&'a [u8], PreludeError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            match self.entries.next()? {
+                Ok((KIND_IMAGE, img)) => return Some(Ok(img)),
+                Ok(_) => continue,
+                Err(e) => return Some(Err(e)),
+            }
+        }
+    }
+}
+
+/// The entries of a payload: `(kind, bytes)`.
+struct Entries<'a> {
+    rest: &'a [u8],
+}
+
+impl<'a> Iterator for Entries<'a> {
+    type Item = Result<(u32, &'a [u8]), PreludeError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.rest.is_empty() {
@@ -152,24 +198,47 @@ impl<'a> Iterator for Images<'a> {
             return Some(bad);
         }
         let len = word(self.rest, 0) as usize;
+        let kind = word(self.rest, 4);
         let padded = len.div_ceil(16).saturating_mul(16);
-        let Some(img) = self.rest.get(ENTRY_LEN..ENTRY_LEN + len) else {
+        let Some(bytes) = self.rest.get(ENTRY_LEN..ENTRY_LEN.saturating_add(len)) else {
             self.rest = &[];
             return Some(bad);
         };
-        self.rest = self.rest.get(ENTRY_LEN + padded..).unwrap_or(&[]);
-        Some(Ok(img))
+        self.rest = self
+            .rest
+            .get(ENTRY_LEN.saturating_add(padded)..)
+            .unwrap_or(&[]);
+        Some(Ok((kind, bytes)))
     }
 }
 
-/// Builds a blob (host side: `microraku --compile-prelude --blob`).
+fn push_entry(payload: &mut Vec<u8>, kind: u32, bytes: &[u8]) {
+    payload.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    payload.extend_from_slice(&kind.to_le_bytes());
+    payload.resize(payload.len() + ENTRY_LEN - 8, 0);
+    payload.extend_from_slice(bytes);
+    payload.resize(payload.len().div_ceil(16) * 16, 0);
+}
+
+/// Builds a blob without a name table.
 pub fn build(images: &[&[u8]], image_version: u32, build_id: u32) -> Vec<u8> {
+    build_with_names(images, None, image_version, build_id)
+}
+
+/// Builds a blob (host side: `microraku --compile-prelude --blob`), with
+/// the prelude's name table (`bytecode::names`) when given.
+pub fn build_with_names(
+    images: &[&[u8]],
+    names: Option<&[u8]>,
+    image_version: u32,
+    build_id: u32,
+) -> Vec<u8> {
     let mut payload = Vec::new();
     for img in images {
-        payload.extend_from_slice(&(img.len() as u32).to_le_bytes());
-        payload.resize(payload.len() + ENTRY_LEN - 4, 0);
-        payload.extend_from_slice(img);
-        payload.resize(payload.len().div_ceil(16) * 16, 0);
+        push_entry(&mut payload, KIND_IMAGE, img);
+    }
+    if let Some(n) = names {
+        push_entry(&mut payload, KIND_NAMES, n);
     }
     let mut out = Vec::with_capacity(HEADER_LEN + payload.len());
     out.extend_from_slice(&MAGIC);
@@ -220,5 +289,32 @@ mod tests {
             assert!(PreludeBlob::parse(&c).is_err(), "flip at {i}");
         }
         assert!(PreludeBlob::parse(&blob[..blob.len() - 1]).is_err());
+        assert_eq!(p.names(), None);
+    }
+
+    #[test]
+    fn the_name_table_follows_the_images() {
+        let a = [1u8; 17];
+        let names = [7u8; 21];
+        let blob = build_with_names(&[&a, &a], Some(&names), 0x0001_0002, 5);
+        let p = PreludeBlob::parse(&blob).unwrap();
+        assert_eq!(p.count, 2);
+        assert_eq!(p.images().count(), 2);
+        assert!(p.images().all(|i| i.unwrap() == a));
+        assert_eq!(p.names(), Some(&names[..]));
+        for i in 4..blob.len() {
+            let mut c = blob.clone();
+            c[i] ^= 4;
+            assert!(PreludeBlob::parse(&c).is_err(), "flip at {i}");
+        }
+        // A format-1 blob (images only, an older host) is refused by name.
+        let mut old = build(&[&a], 0x0001_0002, 5);
+        old[4] = 1;
+        let hcrc = crc32(&old[..28]);
+        old[28..32].copy_from_slice(&hcrc.to_le_bytes());
+        assert_eq!(
+            PreludeBlob::parse(&old).err(),
+            Some(PreludeError::Format(1))
+        );
     }
 }

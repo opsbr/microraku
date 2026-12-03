@@ -90,6 +90,7 @@ impl Host {
             heap_bytes: opts.heap,
             gc_stress: opts.gc_stress,
             root_capacity: 4096,
+            builtin_names: Some(builtins::NAMES),
         })
         .map_err(|e| format!("microraku: {}", e.message()))?;
         vm.pause_clock = Some(PauseClock::micros(clock_us));

@@ -10,6 +10,8 @@
 //!   [`Image::from_bytes`] (verify and view in place, no copying) and
 //!   [`ImageBuilder`] (used by the compiler).
 //! * [`verify`]: the load-time verifier every image passes before it runs.
+//! * [`names`]: sorted global-name tables read in place (the builtins' and
+//!   the prelude's names on a board, ADR 0014).
 //! * [`disasm`]: a text disassembler.
 //!
 //! The format is documented in `docs/adr/0007-bytecode-and-image-format.md`.
@@ -22,12 +24,14 @@ extern crate std;
 
 pub mod disasm;
 pub mod image;
+pub mod names;
 pub mod op;
 pub mod verify;
 
 pub use image::{
     CodeDesc, CodeView, ExcEntry, GlobalEntry, Image, ImageBuilder, ImageView, StrView,
 };
+pub use names::NameTable;
 pub use op::{Format, Op};
 pub use verify::VerifyError;
 

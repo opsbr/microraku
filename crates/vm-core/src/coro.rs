@@ -320,7 +320,7 @@ impl Vm {
     /// (a coroutine to wake or a Promise to keep). `target` must be rooted.
     pub(crate) fn add_timer(&mut self, deadline: u64, target: Value) -> VmResult<()> {
         let mark = self.heap.save();
-        self.heap.push(target.0);
+        self.root(target.0)?;
         let r = self.alloc(Header::new(kind::TIMER, 0, 2), 16);
         self.heap.restore(mark);
         let t = Value::from_ref(r?);
@@ -506,7 +506,7 @@ impl Vm {
     /// when the current coroutine parks or ends.
     pub fn spawn(&mut self, body: Value) -> VmResult<Value> {
         let mark = self.heap.save();
-        self.heap.push(body.0);
+        self.root(body.0)?;
         let r = self.spawn_rooted(body);
         self.heap.restore(mark);
         r
@@ -515,7 +515,7 @@ impl Vm {
     fn spawn_rooted(&mut self, body: Value) -> VmResult<Value> {
         let p = self.new_promise(true)?;
         self.set_field(p, pw::FLAGS, Value::int(PF_VOWED | PF_START));
-        self.heap.push(p.0);
+        self.root(p.0)?;
         let c = self.new_coro(ckind::TASK, body, Value::EMPTY, p)?;
         self.enqueue(c);
         Ok(p)
@@ -528,8 +528,8 @@ impl Vm {
     /// run as detached tasks. Queued like `start`.
     pub fn spawn_detached(&mut self, body: Value, arg: Value) -> VmResult<()> {
         let mark = self.heap.save();
-        self.heap.push(body.0);
-        self.heap.push(arg.0);
+        self.root(body.0)?;
+        self.root(arg.0)?;
         let r = self.new_coro(ckind::TASK, body, arg, Value::EMPTY);
         self.heap.restore(mark);
         self.enqueue(r?);
@@ -568,7 +568,7 @@ impl Vm {
         }
         let c = self.current_coro()?;
         let mark = self.heap.save();
-        self.heap.push(c.0);
+        self.root(c.0)?;
         let r = self.add_timer(deadline, c);
         self.heap.restore(mark);
         r?;
@@ -583,8 +583,8 @@ impl Vm {
     /// consumer needs an element.
     pub fn new_gather(&mut self, body: Value, arg: Value, is_lazy: bool) -> VmResult<Value> {
         let mark = self.heap.save();
-        self.heap.push(body.0);
-        self.heap.push(arg.0);
+        self.root(body.0)?;
+        self.root(arg.0)?;
         let r = self.new_gather_rooted(body, arg, is_lazy, LF_SEQ);
         self.heap.restore(mark);
         r
@@ -598,7 +598,7 @@ impl Vm {
         flags: u8,
     ) -> VmResult<Value> {
         let l = self.new_list_cap(flags, 4)?;
-        self.heap.push(l.0);
+        self.root(l.0)?;
         let g = self.new_coro(ckind::GEN, body, arg, l)?;
         self.set_coro_state(g, state::SUSPENDED);
         self.make_list_lazy(l, g, is_lazy);
@@ -610,9 +610,9 @@ impl Vm {
     /// `my @a = 1, 1, * + * ... *`).
     pub fn make_array_lazy(&mut self, arr: Value, step: Value, arg: Value) -> VmResult<()> {
         let mark = self.heap.save();
-        self.heap.push(arr.0);
-        self.heap.push(step.0);
-        self.heap.push(arg.0);
+        self.root(arr.0)?;
+        self.root(step.0)?;
+        self.root(arg.0)?;
         let r = self.new_coro(ckind::STEP, step, arg, arr);
         self.heap.restore(mark);
         let g = r?;
@@ -627,11 +627,11 @@ impl Vm {
     /// coroutine. With `is_lazy` the Seq is `.is-lazy`.
     pub fn new_step_list(&mut self, step: Value, arg: Value, is_lazy: bool) -> VmResult<Value> {
         let mark = self.heap.save();
-        self.heap.push(step.0);
-        self.heap.push(arg.0);
+        self.root(step.0)?;
+        self.root(arg.0)?;
         let r = (|| {
             let l = self.new_list_cap(LF_SEQ, 4)?;
-            self.heap.push(l.0);
+            self.root(l.0)?;
             let g = self.new_coro(ckind::STEP, step, arg, l)?;
             self.set_coro_state(g, state::SUSPENDED);
             self.make_list_lazy(l, g, is_lazy);

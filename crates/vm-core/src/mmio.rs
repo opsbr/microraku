@@ -21,7 +21,7 @@ use bytecode::op::{native, MMIO_SIGNED};
 use hal::{Hal, HalError};
 
 use crate::class::{cw, Bt, CF_COMPOSED, CF_MMIO, CF_ROLE};
-use crate::native::{Args, Ctl};
+use crate::native::{Args, Ctl, Native};
 use crate::object::kind;
 use crate::value::Value;
 use crate::vm::{Vm, VmResult};
@@ -273,7 +273,7 @@ impl Vm {
         };
         let inst = self.new_instance(cls)?;
         let mark = self.heap.save();
-        self.heap.push(inst.0);
+        self.root(inst.0)?;
         let av = self.int_result(a);
         self.heap.restore(mark);
         self.set_field(inst, 1, av?);
@@ -356,13 +356,19 @@ pub fn push_hex32(out: &mut String, v: u32) {
 /// Registers the MMIO natives and the `X::MMIO` accessors
 /// (`builtins::install` calls it last).
 pub fn install(vm: &mut Vm) {
-    vm.register_sub("__mmio-class", mmio_class);
-    vm.register_sub("__mmio-register", mmio_register);
-    vm.register_sub("__mmio-get", mmio_get);
-    vm.register_sub("__mmio-set", mmio_set);
-    vm.register_method(Bt::X_MMIO, "register", x_mmio_register);
-    vm.register_method(Bt::X_MMIO, "address", x_mmio_address);
-    vm.register_method(Bt::X_MMIO, "access", x_mmio_access);
+    static SUBS: &[Native] = &[
+        Native::new("__mmio-class", mmio_class),
+        Native::new("__mmio-register", mmio_register),
+        Native::new("__mmio-get", mmio_get),
+        Native::new("__mmio-set", mmio_set),
+    ];
+    vm.register_subs(SUBS);
+    static X_MMIO: &[Native] = &[
+        Native::new("register", x_mmio_register),
+        Native::new("address", x_mmio_address),
+        Native::new("access", x_mmio_access),
+    ];
+    vm.register_methods(Bt::X_MMIO, X_MMIO);
 }
 
 /// `&__mmio-class(class, address)`: flags an MMIO class, stores its
@@ -388,12 +394,12 @@ fn mmio_class(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     vm.set_class_flags(cls, f | CF_MMIO);
     let name = vm.new_str("$address")?;
     let mark = vm.heap.save();
-    vm.heap.push(name.0);
+    vm.root(name.0)?;
     let ty = vm.type_object(Bt::Int);
     let r = vm
         .new_list_from(0, &[name, Value::TRUE, Value::EMPTY, ty, Value::NIL])
         .and_then(|d| {
-            vm.heap.push(d.0);
+            vm.root(d.0)?;
             let attrs = vm.field(cls, cw::ATTRS);
             vm.list_push(attrs, d)
         });
@@ -426,16 +432,16 @@ fn add_bound(
     reg: Value,
 ) -> VmResult<()> {
     let mark = vm.heap.save();
-    vm.heap.push(reg.0);
+    vm.root(reg.0)?;
     let r = (|| {
         let n = vm.alloc_obj(kind::NATIVE, 0, 3)?;
         let nv = Value::from_ref(n);
         vm.set_field(nv, 0, id);
         vm.set_field(nv, 1, data);
         vm.set_field(nv, 2, reg);
-        vm.heap.push(nv.0);
+        vm.root(nv.0)?;
         let mname = vm.new_str(name)?;
-        vm.heap.push(mname.0);
+        vm.root(mname.0)?;
         vm.add_method(cls, mname, nv)
     })();
     vm.heap.restore(mark);
@@ -456,7 +462,7 @@ fn mmio_register(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let data = Value::int(off.as_int() & 0xFFFF | (flags.as_int() & 0xFF) << 16);
     let reg = qualified(vm, cls, &name)?;
     let mark = vm.heap.save();
-    vm.heap.push(reg.0);
+    vm.root(reg.0)?;
     let r = (|| {
         let get = vm.global("&__mmio-get").unwrap_or(Value::NIL);
         let id = vm.field(get, 0);

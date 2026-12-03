@@ -35,9 +35,9 @@ extern "C" {
 /// forwards the VM's standard error; nothing else needs the CPU here.
 pub const SLICE: u32 = 100_000;
 
-/// Root-stack capacity, as on the host (`port-host`), so a program that
-/// fits there fits here.
-pub const ROOT_CAPACITY: usize = 4096;
+/// Root-stack capacity, as on a board (`board_runtime::ROOT_CAPACITY`,
+/// ADR 0014 D3): a full root stack throws.
+pub const ROOT_CAPACITY: usize = 256;
 
 /// Runs up to `budget` interpreter steps of the started code.
 ///
@@ -77,6 +77,8 @@ impl Session {
                 heap_bytes: heap::GC_HEAP_SIZE,
                 gc_stress: false,
                 root_capacity: ROOT_CAPACITY,
+                // The builtins' names read in place from flash.
+                builtin_names: Some(builtins::NAMES),
             },
         );
         // GC pauses timed in timer counts (50 ns): the suite turns

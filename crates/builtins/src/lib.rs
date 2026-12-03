@@ -15,6 +15,7 @@ extern crate alloc;
 mod conc;
 mod io;
 mod list;
+mod names;
 mod num;
 mod ops;
 mod react;
@@ -25,8 +26,10 @@ mod time;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+pub use names::NAMES;
+
 use vm_core::object::{kind, LF_ARRAY};
-use vm_core::{Bt, CallReq, Ctl, Value, Vm, VmResult};
+use vm_core::{CallReq, Ctl, Value, Vm, VmResult};
 
 /// Registers every builtin with the VM.
 pub fn install(vm: &mut Vm) {
@@ -137,7 +140,7 @@ pub(crate) fn as_list(vm: &mut Vm, v: Value) -> VmResult<Value> {
         kind::RANGE | kind::HASH => {
             let l = vm.new_list_cap(0, 4)?;
             let mark = vm.heap.save();
-            vm.heap.push(l.0);
+            vm.root(l.0)?;
             let r = vm.assign_items(l, d);
             vm.heap.restore(mark);
             r.map(|_| l)
@@ -170,13 +173,6 @@ pub(crate) fn prelude_call(vm: &mut Vm, name: &str, args: &[Value]) -> VmResult<
     }
 }
 
-/// Registers the same native for several builtin classes.
-pub(crate) fn methods(vm: &mut Vm, classes: &[Bt], name: &'static str, f: vm_core::NativeFn) {
-    for &c in classes {
-        vm.register_method(c, name, f);
-    }
-}
-
 /// Collects positional arguments from index `from` (used by list-taking
 /// subs such as `push(@a, 1, 2)`).
 pub(crate) fn rest(vm: &Vm, a: &vm_core::Args, from: usize) -> Vec<Value> {
@@ -193,12 +189,77 @@ mod tests {
     extern crate std;
 
     use super::*;
-    use vm_core::VmConfig;
+    use vm_core::{Bt, VmConfig};
 
     fn vm() -> Vm {
-        let mut vm = Vm::new(VmConfig::default());
+        let mut vm = Vm::new(VmConfig {
+            builtin_names: Some(NAMES),
+            ..VmConfig::default()
+        });
         install(&mut vm);
         vm
+    }
+
+    /// `NAMES` lists exactly what a bare VM defines; with it, a VM keeps no
+    /// builtin name in RAM. `MICRORAKU_UPDATE_NAMES=1` rewrites `names.rs`.
+    #[test]
+    fn names_table_is_current() {
+        use std::string::ToString;
+        let mut bare = Vm::new(VmConfig {
+            builtin_names: None,
+            ..VmConfig::default()
+        });
+        install(&mut bare);
+        let want: Vec<(String, u32)> = bare
+            .global_names()
+            .map(|n| (n.to_string(), bare.global_slot(n).unwrap() as u32))
+            .collect();
+        let have: Vec<(String, u32)> = NAMES.iter().map(|(n, s)| (n.to_string(), s)).collect();
+        if want != have {
+            let mut src = String::from(
+                "//! The builtins' global names and their slots: generated, do not edit.\n\
+                 //!\n\
+                 //! The exported names of a bare VM (`Vm::new` and [`install`](crate::install)),\n\
+                 //! sorted, with the slots they get. A board reads them in place from flash\n\
+                 //! instead of copying them into its Rust heap (ADR 0014, D3). `cargo test -p\n\
+                 //! builtins` fails when they differ from what `install` defines;\n\
+                 //! `MICRORAKU_UPDATE_NAMES=1 cargo test -p builtins names_table` rewrites\n\
+                 //! this file.\n\
+                 \n\
+                 use vm_core::NameTable;\n\
+                 \n\
+                 /// The builtins' global names (`VmConfig::builtin_names`).\n\
+                 pub static NAMES: NameTable<'static> = NameTable::from_pairs(&[\n",
+            );
+            for (n, s) in &want {
+                src.push_str(&std::format!("    ({n:?}, {s}),\n"));
+            }
+            src.push_str("]);\n");
+            if std::env::var_os("MICRORAKU_UPDATE_NAMES").is_some() {
+                let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/names.rs");
+                std::fs::write(path, src).unwrap();
+                std::println!("rewrote {path}; build again");
+            } else {
+                panic!(
+                    "builtins::NAMES differs from the builtins' names (a builtin was \
+                     added, renamed or moved): run \
+                     `MICRORAKU_UPDATE_NAMES=1 cargo test -p builtins names_table`"
+                );
+            }
+            return;
+        }
+        let vm = vm();
+        assert_eq!(
+            vm.ram_global_names(),
+            0,
+            "every builtin name comes from NAMES"
+        );
+        let got: Vec<&str> = vm.global_names().collect();
+        let bare_names: Vec<&str> = bare.global_names().collect();
+        assert_eq!(got, bare_names);
+        for (n, s) in NAMES.iter() {
+            assert_eq!(vm.global_slot(n), Some(s as usize), "{n}");
+        }
     }
 
     #[test]

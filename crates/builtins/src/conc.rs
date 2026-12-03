@@ -7,57 +7,56 @@
 
 use hal::Hal;
 use vm_core::object::{kind, REIFY_EAGER};
-use vm_core::{Args, Bt, CallReq, Ctl, Value, Vm, VmResult};
+use vm_core::{Args, Bt, CallReq, Ctl, Native, Value, Vm, VmResult};
 
 use crate::{as_list, num_arg};
 
 pub(crate) fn install(vm: &mut Vm) {
-    // `take` and the generator constructors receive lazy lists as values.
-    vm.register_sub_lazy("__take", take);
-    vm.register_sub_lazy("take", take);
-    vm.register_sub_lazy("take-rw", take);
-    vm.register_sub_lazy("__take-slip", take_slip);
-    vm.register_sub_lazy("__gather", gather);
-    vm.register_sub_lazy("__lazy-step", lazy_step);
-
-    vm.register_sub_lazy("__start", start);
-    vm.register_sub_lazy("__await", await_one);
-    vm.register_sub_lazy("__wait", wait);
-    vm.register_sub("sleep", sleep);
-    vm.register_sub_lazy("__yield", yield_now);
-    vm.register_sub("__sleep-until", sleep_until);
-
-    for (n, f) in [
-        ("list", list as vm_core::NativeFn),
-        ("cache", list),
-        ("Seq", seq),
-        ("iterator", list),
-        ("__lazy-list", lazy_list),
-        ("__lazy-source", lazy_source),
-        ("is-lazy", is_lazy),
-        ("lazy", lazy),
-        ("eager", eager),
-    ] {
-        vm.register_method_lazy(Bt::Any, n, f);
-    }
-
-    let promise: &[(&'static str, vm_core::NativeFn)] = &[
-        ("new", promise_new),
-        ("keep", promise_keep),
-        ("break", promise_break),
-        ("status", promise_status),
-        ("result", promise_result),
-        ("cause", promise_cause),
-        ("Bool", promise_bool),
-        ("so", promise_bool),
-        ("in", promise_in),
-        ("at", promise_at),
-        ("kept", promise_kept),
-        ("broken", promise_broken),
+    static SUBS: &[Native] = &[
+        // `take` and the generator constructors receive lazy lists as values.
+        Native::lazy("__take", take),
+        Native::lazy("take", take),
+        Native::lazy("take-rw", take),
+        Native::lazy("__take-slip", take_slip),
+        Native::lazy("__gather", gather),
+        Native::lazy("__lazy-step", lazy_step),
+        Native::lazy("__start", start),
+        Native::lazy("__await", await_one),
+        Native::lazy("__wait", wait),
+        Native::new("sleep", sleep),
+        Native::lazy("__yield", yield_now),
+        Native::new("__sleep-until", sleep_until),
     ];
-    for &(n, f) in promise {
-        vm.register_method_lazy(Bt::Promise, n, f);
-    }
+    vm.register_subs(SUBS);
+
+    static ANY: &[Native] = &[
+        Native::lazy("list", list),
+        Native::lazy("cache", list),
+        Native::lazy("Seq", seq),
+        Native::lazy("iterator", list),
+        Native::lazy("__lazy-list", lazy_list),
+        Native::lazy("__lazy-source", lazy_source),
+        Native::lazy("is-lazy", is_lazy),
+        Native::lazy("lazy", lazy),
+        Native::lazy("eager", eager),
+    ];
+    vm.register_methods(Bt::Any, ANY);
+
+    static PROMISE: &[Native] = &[
+        Native::lazy("new", promise_new),
+        Native::lazy("keep", promise_keep),
+        Native::lazy("break", promise_break),
+        Native::lazy("status", promise_status),
+        Native::lazy("result", promise_result),
+        Native::lazy("cause", promise_cause),
+        Native::lazy("Bool", promise_bool),
+        Native::lazy("so", promise_bool),
+        Native::lazy("in", promise_in),
+        Native::lazy("at", promise_at),
+        Native::lazy("kept", promise_kept),
+        Native::lazy("broken", promise_broken),
+    ];
+    vm.register_methods(Bt::Promise, PROMISE);
 }
 
 // ---- gather / take and laziness ------------------------------------------------------
@@ -128,7 +127,7 @@ fn seq(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     }
     let l = as_list(vm, v)?;
     let mark = vm.heap.save();
-    vm.heap.push(l.0);
+    vm.root(l.0)?;
     let r = copy_list(vm, l, vm_core::object::LF_SEQ);
     vm.heap.restore(mark);
     r
@@ -328,7 +327,7 @@ fn promise_break(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let p = self_promise(vm, a)?;
     let e = cause_exception(vm, a.pos(vm, 1))?;
     let mark = vm.heap.save();
-    vm.heap.push(e.0);
+    vm.root(e.0)?;
     let r = vm.promise_resolve(p, true, e);
     vm.heap.restore(mark);
     r?;
@@ -372,7 +371,7 @@ fn promise_bool(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 fn timer_promise(vm: &mut Vm, deadline: u64) -> VmResult<Value> {
     let p = vm.new_promise(true)?;
     let mark = vm.heap.save();
-    vm.heap.push(p.0);
+    vm.root(p.0)?;
     let r = vm.promise_keep_at(p, deadline);
     vm.heap.restore(mark);
     r.map(|_| p)
@@ -407,9 +406,9 @@ fn promise_kept(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 fn promise_broken(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let e = cause_exception(vm, a.pos(vm, 1))?;
     let mark = vm.heap.save();
-    vm.heap.push(e.0);
+    vm.root(e.0)?;
     let r = vm.new_promise(false).and_then(|p| {
-        vm.heap.push(p.0);
+        vm.root(p.0)?;
         vm.promise_resolve(p, true, e).map(|_| p)
     });
     vm.heap.restore(mark);
