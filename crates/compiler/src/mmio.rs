@@ -345,6 +345,7 @@ impl Compiler<'_> {
         address: Option<i64>,
         span: Span,
     ) -> CResult<()> {
+        self.uses_mmio = true;
         let base = self.alloc_n(3, span)?;
         self.load_global(base, "&__mmio-class", span)?;
         self.emit_abc(Op::Move, base + 1, cls, 0);
@@ -379,6 +380,7 @@ impl Compiler<'_> {
     ) -> CResult<()> {
         let k = self.kstr(&class.display(reg), span)?;
         let flags = if reg.signed { MMIO_SIGNED } else { 0 };
+        self.uses_mmio = true;
         self.emit_abc(Op::MmioRead, dest, inv, flags);
         self.emit(op::ext(k, reg.offset));
         Ok(())
@@ -396,6 +398,7 @@ impl Compiler<'_> {
     ) -> CResult<()> {
         let k = self.kstr(&class.display(reg), span)?;
         let flags = if reg.signed { MMIO_SIGNED } else { 0 };
+        self.uses_mmio = true;
         self.emit_abc(Op::MmioWrite, inv, v, flags);
         self.emit(op::ext(k, reg.offset));
         Ok(())

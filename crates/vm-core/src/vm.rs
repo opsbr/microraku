@@ -78,8 +78,12 @@ pub(crate) struct LoadedImage {
 pub enum LoadError {
     /// The verifier rejected it.
     Verify(VerifyError),
-    /// It imports a global nobody exported.
-    Unresolved(String),
+    /// It imports a global nobody exported: the name, and what the
+    /// image's `?abi` says it was compiled for (ADR 0014 D7), if anything.
+    Unresolved(String, Option<bytecode::meta::Abi>),
+    /// Its `?mmio` names another chip than the VM's (ADR 0014 D7): the
+    /// image's chip and the board's.
+    WrongChip(String, &'static str),
     /// Image limits (segment space, flags) exceeded.
     Limit(&'static str),
 }
@@ -87,17 +91,81 @@ pub enum LoadError {
 impl LoadError {
     /// A one-line message.
     pub fn render(&self) -> String {
+        self.render_for(None, "")
+    }
+
+    /// [`render`](Self::render) where the VM's own builtins and prelude
+    /// are known (`ours`) and named by `who` ("this firmware", "this
+    /// microraku"): a failed link of an image with `?abi` then says what
+    /// it was compiled for and what this VM has (ADR 0014 D7): "(compiled
+    /// for builtins 5c491a8e and prelude 77aa0e13; this firmware has
+    /// 0d1e2f3a and 77aa0e13: recompile it)". An image without `?abi`, or
+    /// compiled for exactly `ours`, gets no note.
+    pub fn render_for(&self, ours: Option<bytecode::meta::Abi>, who: &str) -> String {
         match self {
             LoadError::Verify(e) => e.render(),
-            LoadError::Unresolved(n) => {
+            LoadError::Unresolved(n, img) => {
                 let mut s = String::from("image needs '");
                 s.push_str(n);
                 s.push_str("', which no loaded image or builtin provides");
+                if let Some(img) = img.filter(|i| Some(*i) != ours) {
+                    let hex = bytecode::meta::push_hex32;
+                    s.push_str(" (compiled for builtins ");
+                    hex(&mut s, img.build_id);
+                    s.push_str(" and prelude ");
+                    hex(&mut s, img.prelude_crc);
+                    if let Some(vm) = ours {
+                        s.push_str("; ");
+                        s.push_str(who);
+                        s.push_str(" has ");
+                        hex(&mut s, vm.build_id);
+                        s.push_str(" and ");
+                        hex(&mut s, vm.prelude_crc);
+                    }
+                    s.push_str(": recompile it)");
+                }
+                s
+            }
+            LoadError::WrongChip(image, board) => {
+                let mut s = String::from("this program uses the registers of the ");
+                s.push_str(image);
+                s.push_str(" (compiled for it); this board is an ");
+                s.push_str(board);
                 s
             }
             LoadError::Limit(m) => String::from(*m),
         }
     }
+}
+
+/// The board a VM runs on, as programs see it (ADR 0014 D6): its name and
+/// chip (`Board::name()`, `Board::chip()`) and its named pins
+/// (`Pin.new('LED', :out)`). The chip is the register map a program sees:
+/// the host and QEMU simulate the RP2350's, so they answer `rp2350`. The
+/// lookups happen at run time, so images stay board-neutral and every
+/// board has the same global names (one VM build id per checkout).
+#[derive(Clone, Copy)]
+pub struct BoardIdentity {
+    /// The board's name (`pico2`, `pico`, `qemu`, `sim`); empty: unknown.
+    pub name: &'static str,
+    /// The chip whose registers programs see (`rp2350`, `rp2040`); empty:
+    /// unknown (`?mmio` images then load anywhere).
+    pub chip: &'static str,
+    /// The pin a name means on this board (`LED`, `GP15`), if any.
+    pub pin: fn(&str) -> Option<hal::PinId>,
+}
+
+impl BoardIdentity {
+    /// No name, no chip, no named pins.
+    pub const UNKNOWN: BoardIdentity = BoardIdentity {
+        name: "",
+        chip: "",
+        pin: no_named_pins,
+    };
+}
+
+fn no_named_pins(_: &str) -> Option<hal::PinId> {
+    None
 }
 
 /// Heap statistics for `--stats` and the budgets.
@@ -233,6 +301,10 @@ pub struct Vm {
     /// The stack check of the VM's own recursions (none: unchecked; see
     /// [`StackCheck`]).
     pub stack_check: Option<StackCheck>,
+    /// The board a program runs on: `Board::name()`, `Board::chip()`,
+    /// `Pin.new('LED')`, and the chip `?mmio` images are checked against
+    /// ([`BoardIdentity`]; unknown by default).
+    pub board: &'static BoardIdentity,
     /// Longest collection pause so far, in `pause_clock` ticks.
     max_pause_ticks: u64,
     /// Random-number state (xorshift64*), seeded by the port or `srand`.
@@ -360,6 +432,7 @@ impl Vm {
             stderr: Vec::new(),
             stderr_max: usize::MAX,
             stack_check: None,
+            board: &BoardIdentity::UNKNOWN,
             stderr_cut: false,
             wk: WellKnown {
                 less: Value::EMPTY,
@@ -865,6 +938,13 @@ impl Vm {
                 "image was compiled for a different Num width (num32 build mismatch)",
             ));
         }
+        if !self.board.chip.is_empty() {
+            if let Some(chip) = bytecode::meta::mmio_chip(&view) {
+                if chip != self.board.chip {
+                    return Err(LoadError::WrongChip(String::from(chip), self.board.chip));
+                }
+            }
+        }
         let idx = self.images.len();
         let (seg, base) = if idx < DIRECT_SEGS {
             (idx, 0)
@@ -919,7 +999,10 @@ impl Vm {
                     None => {
                         // Roll back the slots this image defined.
                         self.globals.truncate(globals_before);
-                        return Err(LoadError::Unresolved(String::from(g.name)));
+                        return Err(LoadError::Unresolved(
+                            String::from(g.name),
+                            bytecode::meta::abi(&view),
+                        ));
                     }
                 }
             }

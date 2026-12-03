@@ -42,6 +42,20 @@ the line.
 From a computer: microraku --board PORT [FILE.raku | --install FILE.raku] (docs/board.md).
 ";
 
+/// The `:help` text of a tethered-only board (ADR 0014 D3).
+const HELP_TETHERED: &str = "\
+microraku on a tethered-only board: it has no compiler, so programs and the
+REPL run from a computer: microraku --board PORT [FILE.raku | -e CODE |
+--install FILE.raku] (docs/board.md).
+Commands (at the `> ` prompt):
+  :help     this text
+  :info     board and memory statistics
+  :run      run the installed program (in a fresh VM)
+  :reset    reboot the board
+  :bootsel  reboot into the USB bootloader (to flash new firmware)
+Keys: Ctrl-C interrupts the running program.
+";
+
 /// What a line at the primary prompt asks for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Command {
@@ -147,11 +161,16 @@ impl<P: Platform> Runtime<P> {
 
     fn run_command(&mut self, c: Command) {
         match c {
-            Command::Help => self.con.say(HELP),
+            Command::Help => self.con.say(if cfg!(feature = "standalone-repl") {
+                HELP
+            } else {
+                HELP_TETHERED
+            }),
             Command::Info => {
                 let mut s = String::new();
                 let mut pairs = self.info_pairs();
                 pairs.retain(|(k, _)| !k.starts_with("repl-"));
+                pairs.extend(self.info_pairs_more());
                 self.repl_info(&mut pairs, true);
                 for (k, v) in pairs {
                     s.push_str(k);

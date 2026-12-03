@@ -49,6 +49,11 @@ pub struct FrontEnd {
     /// A parsed line waiting for its modules' image to run
     /// ([`ReplStep::Modules`]).
     deferred: Option<(parser::CompUnit, String, CompileOptions)>,
+    /// What the connected board's `HELLO` said its programs link against
+    /// (`?abi`) and the chip of its registers (`?mmio`; ADR 0014 D7), set
+    /// by [`set_board`](Self::set_board).
+    abi: Option<bytecode::meta::Abi>,
+    chip: Option<&'static str>,
 }
 
 /// What a REPL input became.
@@ -148,7 +153,27 @@ impl FrontEnd {
             loader: Loader::new(SearchConfig::for_program(None, Vec::new())),
             pending_info: Vec::new(),
             deferred: None,
+            abi: None,
+            chip: None,
         })
+    }
+
+    /// Compiles for the board that said `hello`: program images record
+    /// the board's build id and prelude CRC (`?abi`), and images with MMIO
+    /// the board's chip (`?mmio`), when it reports one (ADR 0014 D7).
+    pub fn set_board(&mut self, hello: &port_common::proto::Hello) {
+        self.abi = Some(bytecode::meta::Abi {
+            build_id: hello.build_id,
+            prelude_crc: hello.prelude_crc,
+        });
+        self.chip = match hello.chip.as_str() {
+            "" => None,
+            "rp2350" => Some("rp2350"),
+            "rp2040" => Some("rp2040"),
+            // A chip this host does not know (a later board): kept for
+            // the session (a few bytes, once per connection).
+            other => Some(Box::leak(other.to_owned().into_boxed_str())),
+        };
     }
 
     /// The VM build id the images are compiled for.
@@ -199,6 +224,8 @@ impl FrontEnd {
         let opts = CompileOptions {
             source_name: String::from(name),
             kind: UnitKind::Program,
+            abi: self.abi,
+            chip: self.chip,
             ..Default::default()
         };
         let file = (name != "-e").then(|| std::path::Path::new(name));
@@ -237,6 +264,7 @@ impl FrontEnd {
             source_name: name.clone(),
             kind: UnitKind::Repl,
             imports: self.uses.clone(),
+            chip: self.chip,
             ..Default::default()
         };
         self.pending_uses = compiler::used_modules(&unit);

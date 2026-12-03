@@ -202,6 +202,7 @@ impl Platform for Qemu {
         BoardInfo {
             name: self.name,
             firmware: env!("CARGO_PKG_VERSION"),
+            identity: &crate::board::IDENTITY,
         }
     }
 
@@ -219,6 +220,12 @@ impl Platform for Qemu {
 
     fn stack_size(&self) -> Option<usize> {
         Some(stackmeter::size())
+    }
+
+    /// The handler stack's painted peak, on the split layout (the v6m
+    /// lane, ADR 0014 D1).
+    fn handler_stack_peak(&self) -> Option<usize> {
+        stackmeter::split().then(stackmeter::handler_peak)
     }
 
 

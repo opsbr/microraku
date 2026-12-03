@@ -51,6 +51,8 @@ pub fn install(vm: &mut Vm) {
     // shifts the boot heap's layout and cost every allocation-heavy loop
     // about 1% on the M33 (measured 2026-12-03).
     vm_core::mmio::install(vm);
+    // The board natives (ADR 0014 D6) after them, for the same reason.
+    react::install_board(vm);
 }
 
 // ---- helpers shared by the native modules ---------------------------------------

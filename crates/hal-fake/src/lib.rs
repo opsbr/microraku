@@ -28,3 +28,25 @@ pub use trace::{TraceEntry, TraceOp};
 
 #[cfg(test)]
 mod tests;
+
+/// The simulated board's name, as programs see it (`Board::name()`; ADR
+/// 0014 D6).
+pub const BOARD_NAME: &str = "sim";
+
+/// The chip whose registers the simulated board has (`Board::chip()`): the
+/// MMIO map simulates the RP2350's blocks.
+pub const BOARD_CHIP: &str = "rp2350";
+
+/// The pin a name means on the simulated board, as on a Pico 2: `LED` is
+/// GPIO 25, `GP0` up to `GP28` the header pins (`Pin.new('LED', :out)`).
+pub fn pin_named(name: &str) -> Option<hal::PinId> {
+    if name == "LED" {
+        return Some(25);
+    }
+    let digits = name.strip_prefix("GP")?;
+    if digits.is_empty() || digits.len() > 2 || (digits.len() > 1 && digits.starts_with('0')) {
+        return None;
+    }
+    let n: hal::PinId = digits.parse().ok()?;
+    (n <= 28).then_some(n)
+}

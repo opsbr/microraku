@@ -48,7 +48,8 @@ pub enum Action {
     /// Run REPL transcripts (`t/repl/*.txt`) on the board's plain console
     /// (the standalone REPL) and report TAP: a test tool for tiers 1 and 2.
     Transcripts {
-        /// The transcript files (those not targeting `board` are skipped).
+        /// The transcript files (those not targeting `board`, or `console` on
+        /// a tethered-only board, are skipped).
         files: Vec<String>,
     },
 }
@@ -118,6 +119,22 @@ pub fn main_with(
             eprintln!("{m}");
             return 2;
         }
+    };
+    // Compiled again for this board: the image records what it links
+    // against and the chip of its registers (ADR 0014 D7).
+    front.set_board(board.hello());
+    let image = match (&action, image) {
+        (Action::Run { name, src } | Action::Install { name, src }, Some(_)) => {
+            match front.compile_program(name, src) {
+                Ok(i) => Some(i),
+                Err(m) => {
+                    eprintln!("{m}");
+                    let _ = board.bye();
+                    return 1;
+                }
+            }
+        }
+        (_, image) => image,
     };
     let code = match (&action, image) {
         (Action::Run { name: path, .. }, Some(img)) => {
@@ -218,10 +235,7 @@ fn transcripts(port: &str, files: &[String]) -> u8 {
     for f in files {
         match std::fs::read_to_string(f) {
             Ok(text) => {
-                let tr = Transcript::parse(f, &text);
-                if tr.applies_to("board") {
-                    cases.push(tr);
-                }
+                cases.push(Transcript::parse(f, &text));
             }
             Err(e) => {
                 eprintln!("microraku: cannot read {f}: {e}");
@@ -229,25 +243,26 @@ fn transcripts(port: &str, files: &[String]) -> u8 {
             }
         }
     }
-    // The board's installed program, when a transcript depends on it, and
-    // its properties, when one has requirement tags.
-    let mut installed = None;
-    let mut device = Device::default();
-    if cases
-        .iter()
-        .any(|c| c.installed.is_some() || !c.requires.is_empty())
-    {
+    // The board's installed program (for transcripts that depend on it),
+    // its properties (requirement tags), and what compiles there: a
+    // tethered-only board runs the `console` transcripts instead of the
+    // `board` ones (ADR 0014 D3).
+    let (installed, device, target): (Option<String>, Device, &str) =
         match new_session(&mut t, step).and_then(|()| board_info(&mut t, step)) {
             Ok(info) => {
-                installed = installed_program(&info);
-                device = device_of(&info);
+                let tethered = info.iter().any(|(k, v)| k == "repl" && v == "tethered-only");
+                (
+                    installed_program(&info),
+                    device_of(&info),
+                    if tethered { "console" } else { "board" },
+                )
             }
             Err(m) => {
                 eprintln!("microraku: {port}: no `:info` from the plain console: {m}");
                 return 2;
             }
-        }
-    }
+        };
+    cases.retain(|c| c.applies_to(target));
     let mut runs = Vec::new();
     for tr in &cases {
         runs.push((tr, false));
@@ -467,6 +482,7 @@ pub fn repl_with<T: HostTransport>(
     let out = &mut tracker;
     let prompts = interactive || echo;
     let echo = echo && !interactive;
+    front.set_board(board.hello());
     board.repl_reset()?;
     front.repl_reset();
     if interactive {

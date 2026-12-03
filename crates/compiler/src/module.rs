@@ -601,6 +601,18 @@ impl Compiler<'_> {
         self.check(span)?;
         let main = self.finish_func(span)?;
         self.b.set_main(main);
+        // ADR 0014 D7: what the program was compiled against, and the
+        // chip whose registers it uses.
+        if self.kind == UnitKind::Program {
+            if let Some(abi) = opts.abi {
+                self.meta(bytecode::meta::ABI, &abi.text(), global::DEFINE, span)?;
+            }
+        }
+        if self.uses_mmio {
+            if let Some(chip) = opts.chip {
+                self.meta(bytecode::meta::MMIO, chip, global::DEFINE, span)?;
+            }
+        }
         self.b
             .add_caches(self.ncache)
             .map_err(|e| CompileError::at(span, e.as_str()))?;

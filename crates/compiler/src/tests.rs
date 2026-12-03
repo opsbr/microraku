@@ -772,3 +772,43 @@ fn abort_hook_stops_the_compile() {
         assert_eq!(CHECKS.with(|c| c.get()), stop);
     }
 }
+
+/// ADR 0014 D7: `?abi` in program images compiled with
+/// `CompileOptions::abi`; `?mmio <chip>` only in images with MMIO compiled
+/// for a known chip.
+#[test]
+fn abi_and_mmio_metadata() {
+    let abi = bytecode::meta::Abi {
+        build_id: 0x5c49_1a8e,
+        prelude_crc: 0x77aa_0e13,
+    };
+    let compile = |src: &str, kind: UnitKind, abi: Option<bytecode::meta::Abi>, chip: Option<&'static str>| {
+        let opts = CompileOptions {
+            kind,
+            abi,
+            chip,
+            ..Default::default()
+        };
+        compile_str(src, &env(), &opts, None).ok().expect("compiles")
+    };
+    let read = |img: &[u8]| {
+        let view = Image::from_bytes(img).ok().expect("verified");
+        (
+            bytecode::meta::abi(&view),
+            bytecode::meta::mmio_chip(&view).map(String::from),
+        )
+    };
+    let mmio = "class SIO is repr('MMIO') is address(0xD000_0000) { has uint32 $.cpuid }; say SIO.cpuid";
+    // A program: both, when asked for.
+    assert!(read(&compile(mmio, UnitKind::Program, Some(abi), Some("rp2350"))) == (Some(abi), Some(String::from("rp2350"))));
+    // Without a known chip the image stays chip-neutral.
+    assert!(read(&compile(mmio, UnitKind::Program, Some(abi), None)) == (Some(abi), None));
+    // No MMIO: no `?mmio`, whatever the chip.
+    assert!(read(&compile("say 1", UnitKind::Program, None, Some("rp2040"))) == (None, None));
+    // A REPL line never carries `?abi` (it dies with its session), but
+    // its MMIO is tagged like a program's.
+    assert!(read(&compile(mmio, UnitKind::Repl, Some(abi), Some("rp2040"))) == (None, Some(String::from("rp2040"))));
+    // A declaration alone carries the register map: tagged too.
+    let decl = "class SIO is repr('MMIO') is address(0xD000_0000) { has uint32 $.cpuid }";
+    assert_eq!(read(&compile(decl, UnitKind::Program, None, Some("rp2350"))).1.as_deref(), Some("rp2350"));
+}

@@ -41,9 +41,44 @@ definition in `ports/rp2/logic/src/boards.rs` (ADR 0014 D6), printed by
 | `pico2`: Raspberry Pi Pico 2 | RP2350A (Cortex-M33, 150 MHz) | 4 MiB | GC heap 320 KiB, Rust heap 128 KiB, the stack the rest (~49.6 KiB) | 32 | yes |
 | `pico`: Raspberry Pi Pico (not built yet: M6 step 5) | RP2040 (Cortex-M0+, 125 MHz) | 2 MiB | thread stack 32 KiB, handler stack 4 KiB + 1 KiB guard, Rust heap 64 KiB, the GC heap the rest (ESTIMATE; ~79 KB free after boot on the QEMU v6m lane with this split) | 20 | yes, if a Pico 1 meets ADR 0014's acceptance |
 
+Num is a double on both chips. On the RP2040, add, subtract, multiply
+and divide go through its boot ROM (ADR 0014 D4, with the RP2040 chip
+support of M6 step 5), which flushes subnormal inputs and results to zero
+(below about 2.2e-308): a documented divergence, checked by
+`t/hw/num-rom.raku` on a Pico 1; everything else is IEEE as on the host
+(`t/spec/num-edges.raku`).
+
 Either can be built without the compiler (`--no-default-features`, the
 tethered profile): programs and REPL lines then come from `microraku
---board`, and Raku typed at the console gets one line saying so.
+--board`, and the board says so wherever you would look (ADR 0014 D3):
+
+* the banner, at boot and when a terminal connects:
+
+  ```text
+  microraku 0.1.0 on pico2 (tethered-only; bytecode 1.2, tether protocol 1)
+  This board has no compiler: run programs and the REPL from your
+  computer with `microraku --board PORT` (docs/board.md).
+  no program installed
+  Commands: :run, :info, :reset, :bootsel, :help.
+  ```
+
+* Raku typed at the console gets one line and the prompt back: `This
+  board is tethered-only (no compiler): use microraku --board PORT on your
+  computer, or :run for the installed program.` (`t/repl/tethered-only.txt`
+  pins it);
+* `microraku --board PORT --info` prints `repl  tethered-only (no compiler
+  on the board)`; a standalone board prints `repl  standalone` and its
+  `max-depth`.
+
+Programs see the board through the `Board` module: `Board::name()`
+(`pico2`, `pico`; `sim` on the host, `qemu` under QEMU) and
+`Board::chip()` (`rp2350`, `rp2040`: the register map a program sees, so
+the host and QEMU, which simulate an RP2350's registers, say `rp2350`). A
+pin may be named as the board names it, `Pin.new('LED', :out)` or
+`Pin.new('GP15', :in)`; a board without such a pin dies as for a bad pin
+number (`this board (pico2) has no pin named LED2`). The names are looked
+up when the program runs, so one compiled program runs on every board of
+one checkout.
 
 Wiring the Debug Probe (optional): its **D** port to the Pico 2's 3-pin
 **SWD** header (SWCLK, GND, SWDIO) with the cable that comes with it. The
@@ -167,7 +202,7 @@ its bytecode format still fits the new VM).
 
 | Part | Pico 2 |
 | --- | --- |
-| Pins | GPIO 0-29 by number (`Pin.new(25, :out)` is the LED; `:in` with `:pull-up` / `:pull-down`); `.rising`, `.falling` and `.edges` come from the GPIO interrupt, stamped with the time it was handled; no debouncing, so a mechanical switch gives several edges per press. `$pin.pull('up'|'down'|'none')` changes an input's pull while it keeps listening (an unconnected pin follows it: a wire-free edge source). Prefer `:pull-up` with the switch to GND: by erratum RP2350-E9 a `:pull-down` input may float at about 2 V after something drove it high (use an external pull-down of a few kΩ if you need one); not seen on an A4 with nothing attached |
+| Pins | GPIO 0-29 by number (`Pin.new(25, :out)` is the LED, also `Pin.new('LED', :out)`; `GP0` to `GP28` by name; `:in` with `:pull-up` / `:pull-down`); `.rising`, `.falling` and `.edges` come from the GPIO interrupt, stamped with the time it was handled; no debouncing, so a mechanical switch gives several edges per press. `$pin.pull('up'|'down'|'none')` changes an input's pull while it keeps listening (an unconnected pin follows it: a wire-free edge source). Prefer `:pull-up` with the switch to GND: by erratum RP2350-E9 a `:pull-down` input may float at about 2 V after something drove it high (use an external pull-down of a few kΩ if you need one); not seen on an A4 with nothing attached |
 | Timers | 16 HAL timers (`Supply.interval`, `Promise.in`) on the 1 MHz system timer, absolute schedule |
 | `now` | microseconds since the program started (as on the host) |
 | MMIO (`repr('MMIO')`) | an allow-list: SIO GPIO registers, `IO_BANK0` GPIO control and status, `PADS_BANK0` pads of GPIO 0-29, the timer's raw count and the PWM slices; anything else is an `X::MMIO`, never a fault (see below) |
@@ -291,9 +326,39 @@ does Ctrl-D (0). Either way the board is told the session ended, so its
 plain console is back at once.
 
 If the board and your MicroRaku come from different checkouts, the
-handshake says so and what to do ("the board runs bytecode 1.0, this
-compiler writes 1.1: flash the firmware built from this checkout"),
-instead of failing later.
+handshake says so, which side is older, and what to do, instead of
+failing later (ADR 0014 D7): "the board runs bytecode 1.1, this compiler
+writes 1.2: the board's firmware is older than this microraku: flash the
+firmware built from this checkout", or "... this microraku is older than
+the board's firmware: update microraku" the other way round; for
+different builtins, which have no order, "the board's firmware and this
+microraku come from different builds ...: use the microraku of the
+board's release, or flash the firmware built from this checkout". An
+older host still talks to a newer board of the same protocol (the chip
+and REPL kind a board appends to its `HELLO` are ignored by it), and a
+newer host to an older board.
+
+Every program `microraku` compiles for a board, or with `--compile -o`,
+records the board's builtins and prelude (the `?abi` metadata global:
+two 8-digit hex CRCs; `--info` shows the installed program's as
+`installed-abi`). The board never refuses a program for it: linking
+decides, as before. It is for messages:
+
+* a program that no longer links says what it was compiled for: `image
+  needs '&f', which no loaded image or builtin provides (compiled for
+  builtins 5c491a8e and prelude 77aa0e13; this firmware has 0d1e2f3a and
+  77aa0e13: recompile it)`;
+* after a firmware update, the banner says when the installed program was
+  compiled for other builtins or another prelude: `installed program
+  blink.raku was compiled for other builtins; reinstall it if it
+  misbehaves`. It still runs at power-up.
+
+A program with `repr('MMIO')` classes compiled for a board records that
+board's chip (`?mmio`; `microraku --compile FILE -o OUT.mrbc --chip
+rp2040` for an image file), and a board with another chip refuses it at
+load: `this program uses the registers of the rp2350 (compiled for it);
+this board is an rp2040`. The two chips' register maps differ (the SIO
+`GPIO_OUT_SET` is at `0x014` on the RP2040 and `0x018` on the RP2350).
 
 ## Run blink
 
@@ -717,7 +782,12 @@ microraku --board tcp:127.0.0.1:4555 --repl-transcripts t/repl/*.txt   # TAP
 | --- | --- |
 | `cannot open /dev/ttyACM0: permission denied` | the udev rule or group is missing (see above) |
 | `no answer from ...: is it a microraku board?` | the device is not running MicroRaku firmware, or is another serial device |
-| `the board's firmware has different builtins` | firmware and `microraku` come from different checkouts: reflash |
+| `the board's firmware and this microraku come from different builds` | firmware and `microraku` come from different checkouts: flash the firmware built from this checkout (or use the `microraku` of the board's release) |
+| `the board's firmware is older than this microraku` / `this microraku is older than the board's firmware` | a tether protocol or bytecode format mismatch: flash, or update `microraku`, as the message says |
+| `installed program NAME was compiled for other builtins` (banner) | the firmware was updated after the install: reinstall the program if it misbehaves |
+| `this program uses the registers of the rp2350 (compiled for it); this board is an rp2040` | the program's MMIO classes were compiled for the other chip: compile it for this board (`--board PORT` does) |
+| `this board (NAME) has no pin named X` | `Pin.new('X')` names a pin this board does not have |
+| `This board is tethered-only (no compiler)` | the firmware was built without the standalone REPL: use `microraku --board PORT` |
 | `the prelude in flash is unusable` / `no prelude in flash` | reflash firmware and prelude from one build |
 | `warning: the prelude on the board differs from this host's` | you changed the prelude without reflashing; programs using the changes may fail to load |
 | `the image is N bytes; the board accepts at most 32768` / `not enough RAM for a N-byte image` | the program does not fit in RAM: `--install` it (it then runs from flash) |

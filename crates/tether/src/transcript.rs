@@ -24,7 +24,9 @@
 //! Ctrl-D at a prompt (the board echoes `^C`/`^D`), and a line `^C` with
 //! no prompt presses Ctrl-C while the input before it runs. `targets`
 //! lists where the transcript applies (default: `host board`); control
-//! keys and colon commands are board-only. `# installed: NAME` (or
+//! keys and colon commands are board-only. `console` is the plain console of
+//! a tethered-only board (no compiler, ADR 0014 D3): its commands, and one
+//! line of refusal for typed Raku. `# installed: NAME` (or
 //! `none`) makes a board transcript depend on the board's installed
 //! program (`:run`); a board with another one skips it. `# requires:`
 //! names what the device must have (ADR 0014 D8; [`Device`]): `chip
@@ -128,7 +130,7 @@ pub enum Key {
 pub struct Transcript {
     /// Its file name.
     pub name: String,
-    /// Where it applies (`host`, `board`, `tethered`).
+    /// Where it applies (`host`, `board`, `tethered`, `console`).
     pub targets: Vec<String>,
     /// The installed program a board must have (`none`: no program), from
     /// `# installed:`; `None` when the transcript does not depend on it.

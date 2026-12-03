@@ -382,9 +382,17 @@ impl Platform for SimPlatform {
         BoardInfo {
             name: "sim",
             firmware: env!("CARGO_PKG_VERSION"),
+            identity: &SIM_BOARD,
         }
     }
 }
+
+/// The simulated board as programs see it (ADR 0014 D6): `hal-fake`'s.
+static SIM_BOARD: vm_core::BoardIdentity = vm_core::BoardIdentity {
+    name: hal_fake::BOARD_NAME,
+    chip: hal_fake::BOARD_CHIP,
+    pin: hal_fake::pin_named,
+};
 
 /// A fresh simulated flash for [`SIM`], with `prelude` (a blob from
 /// `port_common::prelude::build`) written into its prelude region.

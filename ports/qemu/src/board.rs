@@ -758,3 +758,17 @@ pub fn timer_cancel(id: TimerId) -> Result<bool, HalError> {
         Ok(was_running)
     })
 }
+
+/// The QEMU board as programs see it (ADR 0014 D6): `Board::name()` is
+/// `qemu`, its chip the RP2350 whose registers `mmio.rs` simulates, and
+/// its simulated pins are named as a Pico 2's (`LED` is GPIO 25, `GP0` up
+/// to `GP28`). Both firmwares use it.
+pub static IDENTITY: vm_core::BoardIdentity = vm_core::BoardIdentity {
+    name: "qemu",
+    chip: "rp2350",
+    pin: pin_named,
+};
+
+fn pin_named(name: &str) -> Option<hal::PinId> {
+    rp2_logic::boards::PICO2.pin(name).map(hal::PinId::from)
+}

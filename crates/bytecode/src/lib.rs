@@ -10,6 +10,7 @@
 //!   [`Image::from_bytes`] (verify and view in place, no copying) and
 //!   [`ImageBuilder`] (used by the compiler).
 //! * [`verify`]: the load-time verifier every image passes before it runs.
+//! * [`meta`]: the metadata globals `?abi` and `?mmio` (ADR 0014 D7).
 //! * [`names`]: sorted global-name tables read in place (the builtins' and
 //!   the prelude's names on a board, ADR 0014).
 //! * [`disasm`]: a text disassembler.
@@ -24,6 +25,7 @@ extern crate std;
 
 pub mod disasm;
 pub mod image;
+pub mod meta;
 pub mod names;
 pub mod op;
 pub mod verify;

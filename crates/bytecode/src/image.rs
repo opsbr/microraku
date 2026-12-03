@@ -306,6 +306,20 @@ impl<'a> ImageView<'a> {
         }
     }
 
+    /// The `global::*` flags of globals-table entry `i` (no name lookup).
+    #[inline]
+    pub fn global_flags(&self, i: usize) -> u32 {
+        word_at(self.bytes, self.hdr(hdr::GLOBALS_OFF) as usize + i * 8 + 4)
+    }
+
+    /// The name of globals-table entry `i` as bytes (verified UTF-8; no
+    /// re-validation, unlike [`global`](Self::global)).
+    #[inline]
+    pub fn global_name_bytes(&self, i: usize) -> &'a [u8] {
+        let off = self.hdr(hdr::GLOBALS_OFF) as usize + i * 8;
+        self.str_at(image_ref_offset(word_at(self.bytes, off))).bytes
+    }
+
     /// Offset of the main code object, if any.
     pub fn main(&self) -> Option<usize> {
         match self.hdr(hdr::MAIN) {

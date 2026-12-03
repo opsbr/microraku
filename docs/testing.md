@@ -46,7 +46,9 @@ without `standalone-repl`, the tethered profile of ADR 0014), and the rp2
 firmware (`ports/rp2`) for the Pico 2 in both size profiles (built
 without a prelude), and `just unit` also runs the port workspaces' host
 tests: `cargo test` in `ports/common` (including both rp2 flash plans,
-`layout::PICO` and `layout::RP2350`) and `cargo test -p rp2-logic --target
+`layout::PICO` and `layout::RP2350`), once more for `board-runtime`
+without `standalone-repl` (`tests/console.rs`, the tethered-only
+console) and `cargo test -p rp2-logic --target
 <host>` in `ports/rp2`, which checks both chips' tables (MMIO allow-lists,
 watchdog reset selection and load) and both board definitions (`pico`,
 `pico2`: their `const` checks, the Rust-heap contract, the board selection
@@ -557,6 +559,24 @@ program's need on the host (the smallest `--heap-limit` that gives the
 same output, less the 59,984 B the host's VM boots with), rounded up to
 a thousand.
 
+**Image versioning (ADR 0014 D7), tier 0.** `bytecode::meta` (the
+`?abi`/`?mmio` text), `compiler` (`?abi` only in program images compiled
+with `CompileOptions::abi`, `?mmio` only with MMIO and a known chip),
+`vm-core` (a failed link's note names both halves, `LoadError::render_for`;
+an image without `?abi`, or compiled for this VM, gets none; `?mmio` refused
+on another chip), `port_common::proto` (`HELLO` with and without the
+appended `chip` and `repl`, in both directions), `tether` (mismatch
+messages by direction; `crates/tether/tests/e2e.rs`
+`abi_and_mmio_metadata_on_a_board`: a program compiled for other builtins
+installs, autoruns and gets the banner line and `installed-abi`, a failed
+link and a wrong-chip MMIO image are refused with their messages, and a
+fake board of protocol 7 or 0 gets "update microraku" or "flash the
+firmware"). `t/spec/board-names.raku` checks `Board::name()`,
+`Board::chip()` and `Pin.new('LED')` on the host and QEMU;
+`t/spec/num-edges.raku` the Num edge cases every board must get right
+(ADR 0014 D4); `t/hw/num-rom.raku` (`# requires: chip rp2040`) the RP2040
+boot ROM's arithmetic, on a Pico 1 only.
+
 **The deliberate overflow** (check 20, group `overflow`): `microraku
 --board PORT --test-overflow` sends the test request `TEST`
 (board-runtime's `test-commands` feature, on in the QEMU firmware only),
@@ -572,7 +592,8 @@ On a Pico 1 the same overflow locks the core up until the watchdog
 ADR 0012 puts the compiler on the board; every REPL must print the same
 session for the same input. The shared transcripts are `t/repl/*.txt`
 (format: `crates/tether/src/transcript.rs`): a `#` header with what the
-file shows and `# targets:` (`host`, `board`, `tethered`), then the session
+file shows and `# targets:` (`host`, `board`, `tethered`, and `console`:
+the plain console of a tethered-only board, ADR 0014 D3), then the session
 exactly as a terminal shows it, input after its `> `/`* ` prompt; `> ^C`,
 `> ^D` and a bare `^C` are control keys (board only). `# installed: NAME`
 (or `none`) ties a board transcript to the board's installed program
@@ -587,6 +608,7 @@ time; what does is checked by `tools/run-hw` (check 3 below).
 | 0 | `crates/tether/tests/board_oom.rs` | its own binary whose global allocator is the board's `GuardedHeap` around the system allocator: nine 2 KiB flood generators (statements, method calls, list elements, closures, arrays, interpolation, regex atoms, subs, modifiers) at 160 down to 10 KiB of free heap: never an abort, the out-of-memory message, nothing left on the heap after a repeated failure, the session goes on; the stack guard (nesting with no depth limit until the simulator's stack floor); and 20 `:new` cycles with a `use` and a class leave the heap as it was (a closed session leaked its REPL state until the Pico 2 showed it) |
 | 0 | unit tests | the line editor (`port_common::line`: history, escapes, UTF-8 erase, Ctrl keys, overflow), the console (type-ahead and its replay, Ctrl-C while held, long lines, plain output waiting instead of dropping, an overflowing paste never joining lines, discarding the rest of a paste until the link is quiet, a new terminal starting with clean input, a takeover mid-line), commands and bare words, `parser` (`Nesting too deep` never incomplete, the abort hook), `compiler` (`Globals`, `imports`, the abort hook), e2e (`INFO` fits one reply; a host tool taking over a half-typed input, and from compile-time code (`BEGIN { loop { } }`); pastes over the line and input limits run none of their rest); `port-host/tests/repl.rs` refuses an empty transcript |
 | 0 | `crates/port-host/tests/repl.rs`, `board_repl_with_the_picos_limits_prints_the_transcripts` | the board transcripts once more on a simulated board with the Pico's REPL and image limits (`rp2_logic::boards::PICO`: `max_depth` 20): the `-d20` variants run there, `limits.txt`/`nesting.txt` (`# requires: max-depth 32`) on the default board |
+| 0 | `ports/common/runtime/tests/console.rs` (the justfile's `unit`: board-runtime built without `standalone-repl`, with the host's prelude blob in `MICRORAKU_PRELUDE_BLOB`) | the `console` transcripts (`tethered-only.txt`: typed Raku refused with one line, the tethered `:help`, `:run`; `run-none.txt`) on the tethered-only simulator, its banner, and `HELLO`/`INFO` saying `repl` tethered-only and the chip. On a board, `--repl-transcripts` runs the `console` transcripts instead of the `board` ones when `:info` says `repl: tethered-only` |
 | 1 | `tools/test-qemu-tether`, group `repl` (checks 16-19), on both lanes | the board transcripts over the QEMU board's UART (`microraku --board PORT --repl-transcripts`), typed and pasted, those whose `# requires:` the board does not meet skipped and counted; the nesting transcript at the board's `max_depth` (32, or 20 on the v6m lane: `nesting-d20.txt`) with the stack peak, which must leave 8 KiB (the board's 2 KiB stack margin on the v6m lane) unused; a session filled to its limit, a 1 KiB class near it, a 2 KiB flood three times (the heap must not grow after the second); a `constant` far larger than the Rust heap refused, a large `note` cut and a large `say` streamed (200 KB/100 KB, or 70 KB/60 KB on the Pico's split), none a reset; Ctrl-C of the installed program and the REPL in its VM; framed mode afterwards. The board runs with `-icount shift=0` (`tether_qemu_extra`; until the M4 review it never reached QEMU and the figure was host nanoseconds), so `:info`'s `repl-compile-ns` is an instruction count: `# icount repl-compile` (typed runs of the transcripts without control keys, and without `programs*.txt`, ADR 0014's 50-line programs, which run in the second pass only) and `# icount repl-stack-peak` feed `budgets.toml [qemu]`. `MICRORAKU_QEMU_TETHER_GROUPS=repl` runs only this group (about 5 s) |
 | 2 | `tools/run-hw` checks 2-4, before the programs (so every tethered run after them also shows framed mode working after REPL use; about 7 s) | 2: every board transcript over the Pico 2's USB CDC console (`microraku --board PORT --repl-transcripts t/repl/*.txt`), typed and pasted; `run-blink.txt` when `examples/blink.raku` is installed (`:run`, Ctrl-C in its react, the REPL in its VM with a working `$led`), `run-none.txt` on a board without a program (check 4 runs it with blink uninstalled for the moment). `t/repl/programs*.txt` (ADR 0014's 50-line programs and dense class) run apart from the others, as check 2b, after the statistics are taken: their peaks are printed, not budgeted. Check 2's timings and the board's `:info` become `[hw]` metrics: `repl_line_us_median`/`_max` (Enter to the next prompt, USB included, typed Raku lines of passing transcripts), `repl_compile_us_max`, `repl_stack_peak_bytes`, `repl_heap_peak_bytes`, `repl_rust_heap_peak_bytes`. 3: what needs a real board, on the console driven from bash (`stty raw`): Ctrl-C of `sleep 30`, a 300-byte line refused, typed and inside a pasted sub (the paste's rest is discarded, none of it runs), a 2 KiB flood three times (out of memory while compiling, the Rust heap the same after the third as after the second, the session goes on). 4: `microraku --board -e` and `--install` after REPL use (`blink.raku` re-installed when it is the installed program, installed and uninstalled on a board without one; another program is left alone), with `t/repl/run-none.txt` run in between while nothing is installed |
 

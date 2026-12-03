@@ -217,3 +217,50 @@ fn pin_dropped(vm: &mut Vm, h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let n = vm.source_dropped(h, SourceId::pin(pin));
     vm.int_result(n as i64)
 }
+
+// ---- the board (`Board::name()`, `Board::chip()`, `Pin.new('LED')`) -------------
+
+/// The board natives (ADR 0014 D6), registered after every other native
+/// (see [`crate::install`]).
+pub(crate) fn install_board(vm: &mut Vm) {
+    static SUBS: &[Native] = &[
+        Native::new("__board", board),
+        Native::new("__board-pin", board_pin),
+    ];
+    vm.register_subs(SUBS);
+}
+
+/// `&__board($what)`: the board's `name` or `chip` (`Vm::board`), Nil when
+/// the VM does not know it.
+fn board(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    let w = a.pos(vm, 0);
+    let what = crate::text(vm, w)?;
+    let b = vm.board;
+    let s = match what.as_str() {
+        "name" => b.name,
+        "chip" => b.chip,
+        _ => return Err(vm.die_str("__board: 'name' or 'chip'")),
+    };
+    if s.is_empty() {
+        return Ok(Value::NIL);
+    }
+    vm.new_str(s)
+}
+
+/// `&__board-pin($name)`: the pin number a name means on this board
+/// (`LED`, `GP15`); dies when the board has no such pin.
+fn board_pin(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    let n = a.pos(vm, 0);
+    let name = crate::text(vm, n)?;
+    let b = vm.board;
+    match (b.pin)(&name) {
+        Some(p) => vm.int_result(i64::from(p)),
+        None => {
+            let mut m = alloc::string::String::from("this board (");
+            m.push_str(if b.name.is_empty() { "unknown" } else { b.name });
+            m.push_str(") has no pin named ");
+            m.push_str(&name);
+            Err(vm.die_str(&m))
+        }
+    }
+}

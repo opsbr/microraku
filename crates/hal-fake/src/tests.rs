@@ -895,3 +895,13 @@ fn mmio_can_be_switched_off_for_compile_time_code() {
     fake.set_mmio_enabled(true);
     assert_eq!(fake.mmio_read32(sio::CPUID), Ok(0));
 }
+
+#[test]
+fn named_pins_are_a_pico_2s() {
+    assert_eq!(crate::pin_named("LED"), Some(25));
+    assert_eq!(crate::pin_named("GP0"), Some(0));
+    assert_eq!(crate::pin_named("GP28"), Some(28));
+    for bad in ["GP29", "GP", "GP01", "gp1", "LED2", "25", "GP100"] {
+        assert_eq!(crate::pin_named(bad), None, "{bad}");
+    }
+}

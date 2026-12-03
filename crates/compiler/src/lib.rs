@@ -102,6 +102,19 @@ pub struct CompileOptions {
     /// running out of Rust heap or stack (ADR 0012). The parser has the
     /// same hook ([`parser::ParseOptions::abort`]).
     pub abort: Option<parser::AbortHook>,
+    /// The builtins and prelude a program is compiled against (ADR 0014
+    /// D7): written into a [`UnitKind::Program`] image as the metadata
+    /// global `?abi <build id> <prelude CRC>` ([`bytecode::meta`]), so a
+    /// failed link or a board's banner can say what it was compiled for.
+    /// Set for images that outlive the session (`--board` runs and
+    /// installs, `--compile -o`); the VM never refuses an image for it.
+    pub abi: Option<bytecode::meta::Abi>,
+    /// The chip whose registers the image is for (`rp2350`, `rp2040`), when
+    /// the caller knows it (the tethered host from `HELLO`, a board's own
+    /// REPL, `--compile --chip`): an image that declares an MMIO class or
+    /// accesses registers gets `?mmio <chip>`, and a VM on another chip
+    /// refuses it at load (ADR 0014 D7). `None`: chip-neutral.
+    pub chip: Option<&'static str>,
 }
 
 impl Default for CompileOptions {
@@ -112,6 +125,8 @@ impl Default for CompileOptions {
             imports: Vec::new(),
             module: None,
             abort: None,
+            abi: None,
+            chip: None,
         }
     }
 }

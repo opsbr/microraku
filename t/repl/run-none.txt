@@ -1,5 +1,5 @@
 # `:run` on a board without an installed program.
-# targets: board
+# targets: board console
 # installed: none
 > :run
 no program installed

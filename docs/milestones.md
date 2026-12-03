@@ -148,8 +148,11 @@ was not included in the exported draft; this list is the working version.)
   when its statement runs (PROFILE.md, Simplified); a REPL line whose new
   modules include one that dies forgets all of that line's new modules.
 
-- **M6:** designed on 2026-12-03 (ADR 0014, accepted after review), not
-  started. No RP2040 is on the runner yet; the design rests on M33
+- **M6:** designed on 2026-12-03 (ADR 0014, accepted after review), in
+  progress: ADR 0014's "M6 status notes" record each step that landed
+  (step 6, 2026-12-03: `?abi`/`?mmio`, the `HELLO` chip and REPL kind,
+  `Pin.new('LED')`, `Board::name()`/`Board::chip()`, the tethered
+  profile's text). No RP2040 is on the runner yet; the design rests on M33
   measurements, on real `thumbv6m-none-eabi` code run on QEMU
   (`mps2-an505`, all 82 tier-1 programs pass with unaligned accesses
   trapped, with the M33's RAM split; flash +3-4%, stack +12%,

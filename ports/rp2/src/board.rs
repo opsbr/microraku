@@ -46,6 +46,19 @@ pub fn config(autorun: bool) -> Config {
     Config { autorun, ..CONFIG }
 }
 
+/// The board as programs see it (ADR 0014 D6): `Board::name()` and
+/// `Board::chip()` from the board definition, and its named pins (`LED`,
+/// `GP0`...) for `Pin.new('LED', :out)`.
+pub static IDENTITY: vm_core::BoardIdentity = vm_core::BoardIdentity {
+    name: BOARD.name,
+    chip: CHIP.name(),
+    pin: pin_named,
+};
+
+fn pin_named(name: &str) -> Option<hal::PinId> {
+    BOARD.pin(name).map(hal::PinId::from)
+}
+
 /// The board ([`BOARD`]).
 pub struct Rp2Board {
     info: BoardInfo,

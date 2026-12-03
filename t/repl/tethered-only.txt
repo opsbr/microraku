@@ -1,0 +1,28 @@
+# The plain console of a tethered-only board (ADR 0014 D3: firmware built
+# without the standalone REPL, so with no compiler): typed Raku gets one
+# line and the prompt back, never silence, and the commands work. Runs on
+# the board runtime's simulator built without `standalone-repl`
+# (ports/common/runtime/tests/console.rs) and on a tethered-profile board
+# (`microraku --board PORT --repl-transcripts` picks the `console`
+# transcripts when the board reports `repl: tethered-only`).
+# targets: console
+# installed: none
+> say "hello"
+This board is tethered-only (no compiler): use microraku --board PORT on your computer, or :run for the installed program.
+> sub f {
+This board is tethered-only (no compiler): use microraku --board PORT on your computer, or :run for the installed program.
+> :help
+microraku on a tethered-only board: it has no compiler, so programs and the
+REPL run from a computer: microraku --board PORT [FILE.raku | -e CODE |
+--install FILE.raku] (docs/board.md).
+Commands (at the `> ` prompt):
+  :help     this text
+  :info     board and memory statistics
+  :run      run the installed program (in a fresh VM)
+  :reset    reboot the board
+  :bootsel  reboot into the USB bootloader (to flash new firmware)
+Keys: Ctrl-C interrupts the running program.
+> :run
+no program installed
+> run
+no program installed

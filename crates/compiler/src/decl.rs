@@ -1134,6 +1134,8 @@ impl Compiler<'_> {
             imports: self.opts.imports.clone(),
             module: None,
             abort: self.opts.abort,
+            abi: None,
+            chip: self.opts.chip,
         };
         let image = match Compiler::new(self.env, &opts, None).compile_stmts(stmts, span) {
             Ok(i) => i,

@@ -44,6 +44,10 @@ pub struct BoardInfo {
     pub name: &'static str,
     /// Firmware version (`env!("CARGO_PKG_VERSION")` of the port).
     pub firmware: &'static str,
+    /// The board as programs see it (ADR 0014 D6): `Board::name()`,
+    /// `Board::chip()` (also in `HELLO` and `INFO`), the named pins of
+    /// `Pin.new('LED')`, and the chip `?mmio` images must match.
+    pub identity: &'static vm_core::BoardIdentity,
 }
 
 /// Rust-heap usage, if the port's allocator reports it.
@@ -138,6 +142,13 @@ pub trait Platform: Sized {
 
     /// The stack's size, if known (`INFO`'s `repl-stack-peak`).
     fn stack_size(&self) -> Option<usize> {
+        None
+    }
+
+    /// The deepest the handler stack has reached, if the port has one of
+    /// its own and measures it (`INFO` `handler-stack-peak`: the RP2040's
+    /// split stacks, ADR 0014 D1).
+    fn handler_stack_peak(&self) -> Option<usize> {
         None
     }
 

@@ -5,6 +5,7 @@
 //! microraku -e CODE              run code
 //! microraku                      REPL
 //! microraku --compile FILE -o OUT.mrbc     write the program's bytecode image
+//!     [--chip NAME]: for the registers of that chip (`?mmio`, ADR 0014 D7)
 //! microraku --compile-prelude -o OUT.mrbc  write the prelude image bundle
 //! microraku --run-image OUT.mrbc           run a precompiled image (bundle)
 //! microraku --compile-prelude --blob -o P.mrpl  the prelude blob for a board's flash
@@ -52,7 +53,7 @@ fn usage() -> ExitCode {
     eprintln!(
         "usage: microraku [-I DIR]... [--heap-limit BYTES] [--rust-heap-limit BYTES] [--stats] [--events FILE]\n\
          \x20      [--event-queue N] [--trace-pins] [--hal-trace FILE] [--disasm] FILE.raku | -e CODE\n\
-         \x20      microraku --compile FILE.raku -o OUT.mrbc\n\
+         \x20      microraku --compile FILE.raku -o OUT.mrbc [--chip rp2350|rp2040]\n\
          \x20      microraku --compile-prelude -o OUT.mrbc\n\
          \x20      microraku [--no-prelude] --run-image IMAGE.mrbc...\n\
          \x20      microraku --compile-prelude --blob -o PRELUDE.mrpl\n\
@@ -226,6 +227,15 @@ fn main() -> ExitCode {
             // Test tool (tools/test-qemu-tether): a `test-commands`
             // firmware overflows its stack on purpose.
             "--test-overflow" => board_action = Some(tether::session::Action::TestOverflow),
+            "--chip" => {
+                // `--compile --chip NAME`: the chip MMIO programs are for
+                // (`?mmio`, ADR 0014 D7).
+                host_only.push("--chip");
+                let Some(v) = value(&mut i) else {
+                    return usage();
+                };
+                opts.chip = Some(v);
+            }
             "-o" => {
                 let Some(v) = value(&mut i) else {
                     return usage();

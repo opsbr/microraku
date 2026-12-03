@@ -8,7 +8,7 @@ use core::mem::ManuallyDrop;
 #[cfg(feature = "standalone-repl")]
 use parser::ParseContext;
 
-use vm_core::{LoadError, PauseClock, Vm, VmConfig};
+use vm_core::{BoardIdentity, LoadError, PauseClock, Vm, VmConfig};
 
 /// Root-stack capacity (ADR 0014, D3): 1 KiB of Rust heap instead of the
 /// host's 4,096 roots (16 KiB). The most ever in use was 7, over 70
@@ -129,8 +129,13 @@ pub struct Session {
 }
 
 impl Session {
-    /// A fresh VM with every builtin installed, over the region.
-    pub fn open(region: &mut GcRegion, pause: Option<PauseClock>) -> Result<Session, &'static str> {
+    /// A fresh VM with every builtin installed, over the region, on
+    /// `board` (`Board::name()`, named pins, the `?mmio` chip).
+    pub fn open(
+        region: &mut GcRegion,
+        pause: Option<PauseClock>,
+        board: &'static BoardIdentity,
+    ) -> Result<Session, &'static str> {
         let heap = region.take().ok_or("the GC heap is still in use")?;
         let vm = Vm::try_with_heap(
             heap,
@@ -150,6 +155,7 @@ impl Session {
             }
         };
         vm.pause_clock = pause;
+        vm.board = board;
         // The runtime takes standard error after every slice; one `note`
         // of a large string must not fill the Rust heap meanwhile.
         vm.stderr_max = STDERR_MAX;

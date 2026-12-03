@@ -100,6 +100,7 @@ pub fn board_info(d: &Decision) -> BoardInfo {
     BoardInfo {
         name: board_name(d),
         firmware: env!("CARGO_PKG_VERSION"),
+        identity: &crate::board::IDENTITY,
     }
 }
 

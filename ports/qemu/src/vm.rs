@@ -90,6 +90,7 @@ impl Session {
             now: cycles::now,
             ticks_per_us: COUNTS_PER_US as u32,
         });
+        vm.board = &crate::board::IDENTITY;
         builtins::install(&mut vm);
         Some(Session {
             vm: ManuallyDrop::new(vm),

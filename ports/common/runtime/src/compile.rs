@@ -536,6 +536,10 @@ impl<P: Platform> Runtime<P> {
             imports: s.repl.uses.clone(),
             module: None,
             abort: Some(compile_abort),
+            // A REPL line never outlives its session: no `?abi`. Its MMIO
+            // is tagged with this board's chip like any other (ADR 0014 D7).
+            abi: None,
+            chip: Some(self.plat.info().identity.chip).filter(|c| !c.is_empty()),
         };
         let uses = compiler::used_modules(&unit);
         let slice = self.config.slice;

@@ -39,7 +39,9 @@ test-host: unit spec roast difftest
 
 # Unit tests: the root workspace, then the port workspaces' host-testable
 # crates (ports/common: tether protocol, program store with its power-loss
-# tests, board runtime; ports/rp2/logic: the firmware's decisions, both
+# tests, board runtime, and the board runtime once more without the
+# standalone REPL: the tethered-only console and the `console` transcripts
+# of t/repl, ADR 0014 D3; ports/rp2/logic: the firmware's decisions, both
 # chips' tables and the board definitions), which
 # the root workspace builds only as dependencies. With cargo-nextest on PATH
 # (the flake has it) the root workspace's tests run all in parallel (about
@@ -52,6 +54,7 @@ unit:
         tools/summarize-cargo-test cargo test --workspace --quiet; \
     fi
     cd ports/common && ../../tools/summarize-cargo-test cargo test --quiet
+    blob="$(mktemp)" && trap 'rm -f "$blob"' EXIT && cargo run --quiet -p port-host -- --compile-prelude --blob -o "$blob" && cd ports/common && MICRORAKU_PRELUDE_BLOB="$blob" ../../tools/summarize-cargo-test cargo test --quiet -p board-runtime --no-default-features --features sim --test console
     cd ports/rp2 && ../../tools/summarize-cargo-test cargo test --quiet -p rp2-logic --target "$(rustc -vV | sed -n 's/^host: //p')"
 
 # Spec tests in t/spec (all, or the given files). The Rust heap may grow by

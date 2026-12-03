@@ -32,9 +32,12 @@ class Pin is export {
     has Int $.number;
     has $.output;
 
-    # `Pin.new(25, :out)`, `Pin.new(15, :in, :pull-up)` (or `:pull-down`).
-    method new($number, :$out, :$in, :$pull-up, :$pull-down) {
+    # `Pin.new(25, :out)`, `Pin.new(15, :in, :pull-up)` (or `:pull-down`);
+    # a pin may be named as the board names it: `Pin.new('LED', :out)`,
+    # `Pin.new('GP15', :in)` (the board's pin table, ADR 0014 D6).
+    method new($pin, :$out, :$in, :$pull-up, :$pull-down) {
         die 'a pin is either :in or :out' if $out && $in;
+        my $number = $pin ~~ Str ?? __board-pin($pin) !! $pin;
         __pin-configure($number, ?$out, $pull-up ?? 1 !! $pull-down ?? 2 !! 0);
         self.bless(number => $number, output => ?$out);
     }
@@ -89,3 +92,11 @@ class Pin is export {
         })
     }
 }
+
+# The board's name (`pico2`, `pico`; `sim` on the host, `qemu` under
+# QEMU) and the chip whose registers a program sees (`rp2350`, `rp2040`;
+# the host and QEMU simulate an RP2350): `Board::name()`, `Board::chip()`
+# (ADR 0014 D6). Programs that use raw register addresses can adapt to
+# the chip.
+our sub name() { __board('name') }
+our sub chip() { __board('chip') }

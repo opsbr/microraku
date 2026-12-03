@@ -151,9 +151,7 @@ impl<T: HostTransport> Board<T> {
             Err(HelloError::Version(v)) => {
                 // Leave it in plain mode for a terminal.
                 let _ = link.request(cmd::BYE, &[]);
-                return Err(Error::Mismatch(format!(
-                    "the board speaks tether protocol {v}, this microraku speaks {PROTOCOL_VERSION}: flash the firmware built from this checkout (docs/board.md)"
-                )));
+                return Err(Error::Mismatch(protocol_mismatch(v)));
             }
         };
         let mut board = Board {
@@ -168,26 +166,20 @@ impl<T: HostTransport> Board<T> {
 
     fn check(&mut self, front: &FrontEnd) -> Result<(), Error> {
         let h = self.hello.clone();
-        let (bmaj, bmin) = (h.image_version >> 16, h.image_version & 0xFFFF);
         let host = claimed_image_version();
-        let (hmaj, hmin) = (host >> 16, host & 0xFFFF);
         let fail = |this: &mut Self, m: String| {
             let _ = this.link.request(cmd::BYE, &[]);
             Err(Error::Mismatch(m))
         };
-        if bmaj != hmaj || hmin > bmin {
-            return fail(
-                self,
-                format!(
-                    "the board runs bytecode {bmaj}.{bmin}, this compiler writes {hmaj}.{hmin}: flash the firmware built from this checkout (docs/board.md)"
-                ),
-            );
+        if let Some(m) = format_mismatch(h.image_version, host) {
+            return fail(self, m);
         }
         if h.build_id != front.build_id() {
+            // Build ids have no order: say both ways out.
             return fail(
                 self,
                 format!(
-                    "the board's firmware has different builtins (build id {:08x}, this host {:08x}): flash the firmware built from this checkout (docs/board.md)",
+                    "the board's firmware and this microraku come from different builds (builtins: build id {:08x} on the board, {:08x} here): use the microraku of the board's release, or flash the firmware built from this checkout (docs/board.md)",
                     h.build_id,
                     front.build_id()
                 ),
@@ -317,7 +309,16 @@ impl<T: HostTransport> Board<T> {
     /// Board statistics.
     pub fn info(&mut self) -> Result<Info, Error> {
         let r = self.call(cmd::INFO, &[])?;
-        Ok(proto::decode_info(&r))
+        let mut info = proto::decode_info(&r);
+        // Page 1: the keys M6 added (`cmd::INFO`). An older board answers
+        // page 0 again; a key already seen keeps its first value.
+        let r = self.call(cmd::INFO, &[1])?;
+        for (k, v) in proto::decode_info(&r) {
+            if !info.iter().any(|(seen, _)| *seen == k) {
+                info.push((k, v));
+            }
+        }
+        Ok(info)
     }
 
     /// Reboots the board. The connection may drop (USB re-enumerates).
@@ -421,6 +422,40 @@ fn claimed_image_version() -> u32 {
         })
 }
 
+/// The message for a board that speaks tether protocol `board` (not
+/// [`PROTOCOL_VERSION`]): which side is older and what to update (ADR
+/// 0014 D7).
+pub fn protocol_mismatch(board: u16) -> String {
+    if board > PROTOCOL_VERSION {
+        format!(
+            "the board speaks tether protocol {board}, this microraku speaks {PROTOCOL_VERSION}: this microraku is older than the board's firmware: update microraku (use the one of the board's release)"
+        )
+    } else {
+        format!(
+            "the board speaks tether protocol {board}, this microraku speaks {PROTOCOL_VERSION}: the board's firmware is older than this microraku: flash the firmware built from this checkout (docs/board.md)"
+        )
+    }
+}
+
+/// The message when a board that runs bytecode format `board` cannot run
+/// the images this host writes (format `host`; both `major << 16 |
+/// minor`), or `None` when it can: the same major and a board minor at
+/// least the host's ("minor bumps only add", ADR 0007). Says which side is
+/// older (ADR 0014 D7).
+pub fn format_mismatch(board: u32, host: u32) -> Option<String> {
+    let (bmaj, bmin) = (board >> 16, board & 0xFFFF);
+    let (hmaj, hmin) = (host >> 16, host & 0xFFFF);
+    if bmaj == hmaj && hmin <= bmin {
+        return None;
+    }
+    let head = format!("the board runs bytecode {bmaj}.{bmin}, this compiler writes {hmaj}.{hmin}");
+    Some(if (bmaj, bmin) < (hmaj, hmin) {
+        format!("{head}: the board's firmware is older than this microraku: flash the firmware built from this checkout (docs/board.md)")
+    } else {
+        format!("{head}: this microraku is older than the board's firmware: update microraku (use the one of the board's release)")
+    })
+}
+
 fn job_id(r: &[u8]) -> Result<u16, Error> {
     Reader::new(r)
         .u16()
@@ -439,9 +474,36 @@ pub fn format_info(info: &Info) -> String {
         let v = match v {
             InfoValue::Num(n) if k.ends_with("-crc") || k == "build-id" => format!("{n:08x}"),
             InfoValue::Num(n) => n.to_string(),
+            InfoValue::Text(t) if k == "repl" && t == "tethered-only" => {
+                format!("{t} (no compiler on the board)")
+            }
             InfoValue::Text(t) => t.clone(),
         };
         s.push_str(&format!("{k:w$}  {v}\n"));
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ADR 0014 D7: mismatch messages say which side is older.
+    #[test]
+    fn mismatch_messages_say_which_side_is_older() {
+        let v = |maj: u32, min: u32| maj << 16 | min;
+        // The board runs what this host writes, or a later minor: fine.
+        assert_eq!(format_mismatch(v(1, 2), v(1, 2)), None);
+        assert_eq!(format_mismatch(v(1, 3), v(1, 2)), None);
+        // An older board.
+        let m = format_mismatch(v(1, 1), v(1, 2)).unwrap();
+        assert!(m.starts_with("the board runs bytecode 1.1, this compiler writes 1.2: the board's firmware is older than this microraku: flash the firmware"), "{m}");
+        let m = format_mismatch(v(1, 2), v(99, 0)).unwrap();
+        assert!(m.contains("the board's firmware is older"), "{m}");
+        // A newer board (another major).
+        let m = format_mismatch(v(2, 0), v(1, 2)).unwrap();
+        assert!(m.ends_with("this microraku is older than the board's firmware: update microraku (use the one of the board's release)"), "{m}");
+        assert!(protocol_mismatch(2).contains("this microraku is older"));
+        assert!(protocol_mismatch(0).contains("the board's firmware is older"));
+    }
 }

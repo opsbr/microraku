@@ -1129,6 +1129,59 @@ Cortex-M33 and UNVERIFIED on an RP2040):
 * Expected skips on the M33 lane and the Pico 2: `limits-d20.txt` and
   `nesting-d20.txt` (`max-depth 20`).
 
+**Step 6** (2026-12-03, image versioning, the board's identity, the
+tethered profile's text, the new spec and hw files; no RP2040 was
+connected: `t/hw/num-rom.raku` is written, tagged `chip rp2040`, and
+UNVERIFIED):
+
+* Landed as decided: `?abi <build id> <prelude CRC>` from
+  `CompileOptions::abi` in program images (`microraku --board` runs and
+  installs from the board's `HELLO`, `--compile -o` from the host's own
+  build id and prelude blob CRC), never refused, named by a failed link
+  and by the banner for an installed program compiled for other builtins
+  or another prelude (`INFO` `installed-abi`); `?mmio <chip>` from
+  `CompileOptions::chip` (the tethered host from `HELLO`, the board's own
+  REPL, `--compile --chip NAME`), refused at load on another chip;
+  `HELLO` appends `chip` and `repl` under protocol 1 (both directions
+  tested); mismatch messages by direction; `Pin.new('LED')`,
+  `Board::name()`, `Board::chip()` (`sim`/`qemu` and `rp2350` on the host
+  and QEMU); the tethered profile's banner, console refusal, `:help`,
+  `HELLO`/`INFO` `repl` and `--info` text; `t/repl/tethered-only.txt`
+  (target `console`), `t/spec/num-edges.raku`, `t/spec/board-names.raku`,
+  `t/hw/num-rom.raku`. Format 1.2 and protocol 1 unchanged.
+* Deviations: (1) `?mmio` is written for an image that declares a
+  `repr('MMIO')` class as well as one with `MMIOREAD`/`MMIOWRITE`: the
+  declaration carries the register addresses. (2) `INFO` comes in two
+  pages (`cmd::INFO` with payload `1`): page 0 was nearly full (512-byte
+  frame), so the M6 keys (`repl`, `chip`, `max-depth`, `installed-abi`,
+  `rust-heap-idle`, `handler-stack-peak`) are page 1; an M5 board answers
+  page 0 again and the host keeps the first value of each key. (3) The
+  board identity is `vm_core::BoardIdentity` (name, chip, a pin-name
+  lookup), a `&'static` the port sets on each VM (`Vm::board`), not a HAL
+  method: `?mmio` is checked in `Vm::load_image`, which has no HAL. Two
+  natives, `__board` (name, chip) and `__board-pin`. (4) The link note is
+  `LoadError::render_for(ours, who)`: the runtime and the host pass their
+  own `?abi` halves, so the VM holds no copy. (5) The host's in-process
+  runs (`microraku FILE`, `-e`) write no `?abi`: their images never
+  outlive the process; `-e` with `--board` does. (6) The tethered banner
+  keeps the bytecode and protocol versions: `microraku 0.1.0 on pico
+  (tethered-only; bytecode 1.2, tether protocol 1)`. (7) Of the `board`
+  transcripts only `run-none.txt` also runs on the tethered console:
+  `run-blink.txt` types Raku after `:run`. `--repl-transcripts` picks the
+  `console` transcripts when the board's `:info` says `repl:
+  tethered-only`. (8) `tools/run-hw`'s `MICRORAKU_HW_PROFILE=tethered`
+  is not done: that variable already selects run-hw's cargo profile, and
+  run-hw's board selection is step 7's.
+* Measured (QEMU, both lanes): every program image's `?abi` costs about
+  2.0k instructions at load (A/B on `hello`: 28,325 without, 30,332 with;
+  for small programs it is the first global they define, which grows the
+  VM's globals table once); the `?mmio` scan of an image's globals reads
+  flags first (with `ImageView::global`'s UTF-8 re-validation it cost
+  vm-boot +59k instead of +35k); the boot heap's two natives and two subs
+  cost each collection ~757 instructions; the run path's stack +48 B on
+  v6m (the `Runtime` in `main`'s frame and the `Vm` in it grew). Budgets
+  in `budgets.toml` with the reasons.
+
 ## Rejected
 
 * Two workspaces or a crate per board (D1): duplicated board code.

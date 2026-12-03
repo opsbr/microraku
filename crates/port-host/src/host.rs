@@ -9,7 +9,7 @@ use bytecode::Image;
 use compiler::{CompileError, CompileOptions, ConstVal, Env, Evaluator, UnitKind};
 use hal::{Events, Wake};
 use hal_fake::{ConsoleMode, FakeConfig, FakeHal};
-use vm_core::{PauseClock, Status, Value, Vm, VmConfig};
+use vm_core::{BoardIdentity, PauseClock, Status, Value, Vm, VmConfig};
 
 /// Command-line options.
 pub struct Opts {
@@ -31,6 +31,9 @@ pub struct Opts {
     pub program_args: Vec<String>,
     /// `-I DIR` module search directories, in order (ADR 0013).
     pub include: Vec<std::path::PathBuf>,
+    /// `--chip NAME`: the chip `--compile` writes MMIO programs for
+    /// (`?mmio`, ADR 0014 D7); `None`: chip-neutral.
+    pub chip: Option<String>,
 }
 
 impl Default for Opts {
@@ -48,6 +51,7 @@ impl Default for Opts {
             hal_trace: None,
             program_args: Vec::new(),
             include: Vec::new(),
+            chip: None,
         }
     }
 }
@@ -94,6 +98,9 @@ impl Host {
         })
         .map_err(|e| format!("microraku: {}", e.message()))?;
         vm.pause_clock = Some(PauseClock::micros(clock_us));
+        // The simulated board (ADR 0014 D6): `Board::name()` is `sim`, its
+        // chip the RP2350 whose registers `hal-fake` simulates.
+        vm.board = &SIM_BOARD;
         builtins::install(&mut vm);
         // When measuring the Rust heap (`--stats`, `--rust-heap-limit`) the
         // console goes straight to stdout, as on a board (a capture buffer
@@ -202,7 +209,17 @@ impl Host {
         let idx = match self.vm.load_image(bytes) {
             Ok(i) => i,
             Err(e) => {
-                eprintln!("microraku: cannot load {what}: {}", e.render());
+                // A precompiled image that fails to link says what it was
+                // compiled for and what this microraku has (ADR 0014 D7);
+                // worked out only then (it compiles the prelude once more).
+                let ours = match &e {
+                    vm_core::LoadError::Unresolved(_, Some(_)) => host_abi().ok(),
+                    _ => None,
+                };
+                eprintln!(
+                    "microraku: cannot load {what}: {}",
+                    e.render_for(ours, "this microraku")
+                );
                 return Err(());
             }
         };
@@ -429,10 +446,20 @@ impl Host {
             kind,
             ..Default::default()
         };
+        self.compile_with(name, src, &opts)
+    }
+
+    /// [`compile`](Self::compile) with the given options.
+    fn compile_with(
+        &mut self,
+        name: &str,
+        src: &str,
+        opts: &CompileOptions,
+    ) -> Result<Vec<u8>, String> {
         let env = self.env.clone();
         let cfg = self.search_config(Some(name));
         let mut ev = HostEval { host: self };
-        modules::compile_program(cfg, name, src, &env, &opts, Some(&mut ev)).map(|l| l.image)
+        modules::compile_program(cfg, name, src, &env, opts, Some(&mut ev)).map(|l| l.image)
     }
 
     /// Compiles a parsed REPL line with the modules it loaded (not linked
@@ -521,7 +548,24 @@ impl Host {
                 return 2;
             }
         };
-        match self.compile(file, &src, UnitKind::Program) {
+        // An image file outlives this process: it records what it was
+        // compiled against (`?abi`) and, with `--chip`, the chip of its
+        // registers (`?mmio`; ADR 0014 D7).
+        let abi = match host_abi() {
+            Ok(a) => a,
+            Err(m) => {
+                eprintln!("{m}");
+                return 1;
+            }
+        };
+        let opts = CompileOptions {
+            source_name: String::from(file),
+            kind: UnitKind::Program,
+            abi: Some(abi),
+            chip: self.opts.chip.clone().map(|c| &*Box::leak(c.into_boxed_str())),
+            ..Default::default()
+        };
+        match self.compile_with(file, &src, &opts) {
             Ok(img) => write_file(out, &img),
             Err(m) => {
                 eprintln!("{m}");
@@ -581,7 +625,24 @@ impl Host {
     }
 }
 
-/// Natives the prelude may import even though they start with `&__`.
+/// The simulated board (ADR 0014 D6).
+static SIM_BOARD: BoardIdentity = BoardIdentity {
+    name: hal_fake::BOARD_NAME,
+    chip: hal_fake::BOARD_CHIP,
+    pin: hal_fake::pin_named,
+};
+
+/// What this microraku's images are compiled against (`?abi`, ADR 0014
+/// D7): the VM build id and the CRC of the prelude blob that a board
+/// built from this checkout holds (what its `HELLO` reports).
+pub fn host_abi() -> Result<bytecode::meta::Abi, String> {
+    let front = tether::FrontEnd::new()?;
+    Ok(bytecode::meta::Abi {
+        build_id: front.build_id(),
+        prelude_crc: front.prelude_crc(),
+    })
+}
+
 fn write_file(path: &str, bytes: &[u8]) -> u8 {
     match std::fs::write(path, bytes) {
         Ok(()) => 0,

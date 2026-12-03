@@ -35,9 +35,21 @@ pub use compile::compile_abort;
 /// The bytecode image format this VM runs, as `HELLO` reports it.
 pub const IMAGE_VERSION: u32 = ((VERSION_MAJOR as u32) << 16) | VERSION_MINOR as u32;
 
+/// What compiles on this board, as `HELLO` and `INFO` report it (ADR 0014
+/// D3): built without `standalone-repl`, the board is tethered-only.
+pub const REPL_KIND: u8 = if cfg!(feature = "standalone-repl") {
+    proto::repl_kind::STANDALONE
+} else {
+    proto::repl_kind::TETHERED_ONLY
+};
+
 /// Exit status reported for an interrupted job (128 + SIGINT, as a shell
 /// reports a program stopped with Ctrl-C).
 pub const EXIT_INTERRUPTED: u8 = 130;
+
+/// How a failed link names what this VM is part of (`LoadError::render_for`,
+/// ADR 0014 D7).
+const FIRMWARE: &str = "this firmware";
 
 /// The message `microraku` prints for a deadlock.
 const DEADLOCK: &str =
@@ -229,6 +241,10 @@ pub struct Runtime<P: Platform> {
     /// GC heap bytes free once a VM has booted with the prelude (`INFO`
     /// `heap-free-boot`; the `gc-free` requirement tags, ADR 0014 D8).
     heap_free_boot: Option<u32>,
+    /// Rust heap in use once the first VM booted with the prelude (`INFO`
+    /// `rust-heap-idle`, ADR 0014 D7; the boards' Rust-heap contract).
+    /// 0: not known (a port without the guarded heap).
+    rust_heap_idle: u32,
     /// The standalone REPL's input so far (lines joined with `\n`).
     input: String,
     /// `input` waits to be parsed (by the main loop: [`Runtime::step`]).
@@ -295,6 +311,7 @@ impl<P: Platform> Runtime<P> {
             fresh: false,
             booted_us,
             heap_free_boot: None,
+            rust_heap_idle: 0,
             input: String::new(),
             input_ready: false,
             repl_stats: repl::ReplStats::default(),
@@ -422,7 +439,7 @@ impl<P: Platform> Runtime<P> {
     /// Locates and checks the prelude, computes the build id, and opens
     /// the first VM.
     fn boot_prelude(&mut self) {
-        let mut s = match Session::open(&mut self.region, self.plat.pause_clock()) {
+        let mut s = match Session::open(&mut self.region, self.plat.pause_clock(), self.plat.info().identity) {
             Ok(s) => s,
             Err(m) => {
                 self.prelude = Prelude::Bad(String::from(m));
@@ -450,6 +467,7 @@ impl<P: Platform> Runtime<P> {
                     Ok(()) => {
                         self.prelude = Prelude::Ok { images, crc, names };
                         self.note_boot_heap(&s);
+                        self.rust_heap_idle = self.plat.rust_heap().map_or(0, |r| r.used as u32);
                         self.session = Some(s);
                         self.fresh = true;
                     }
@@ -471,6 +489,32 @@ impl<P: Platform> Runtime<P> {
     fn note_boot_heap(&mut self, s: &Session) {
         let st = s.vm_ref().stats();
         self.heap_free_boot = Some(st.capacity.saturating_sub(st.used_bytes) as u32);
+    }
+
+    /// What this firmware's programs are compiled against: its build id
+    /// and its prelude's CRC (`None` without a usable prelude).
+    fn abi(&self) -> Option<bytecode::meta::Abi> {
+        match &self.prelude {
+            Prelude::Ok { crc, .. } => Some(bytecode::meta::Abi {
+                build_id: self.build_id,
+                prelude_crc: *crc,
+            }),
+            _ => None,
+        }
+    }
+
+    /// The installed program's `?abi` and how it differs from this
+    /// firmware's (`None` when it has no `?abi`, i.e. it was installed
+    /// before M6, or there is no program).
+    /// (Verifies the image: for the banner and `INFO`, which are rare;
+    /// nothing is kept, so the runtime's state does not grow.)
+    #[inline(never)]
+    fn installed_abi(&self) -> Option<(bytecode::meta::Abi, Option<&'static str>)> {
+        let image = self.store.image(&self.flash)?;
+        let view = Image::from_bytes(image).ok()?;
+        let a = bytecode::meta::abi(&view)?;
+        let ours = self.abi()?;
+        Some((a, a.differs(&ours)))
     }
 
     #[allow(clippy::type_complexity)]
@@ -575,21 +619,31 @@ impl<P: Platform> Runtime<P> {
             board: String::from(info.name),
             firmware: String::from(info.firmware),
             detail: self.prelude_message(),
+            chip: String::from(info.identity.chip),
+            repl: REPL_KIND,
         };
         self.con.hello = h.encode();
     }
 
     fn banner(&mut self) {
         let info = self.plat.info();
+        let tethered = REPL_KIND == proto::repl_kind::TETHERED_ONLY;
         let mut s = String::from("\nmicroraku ");
         s.push_str(info.firmware);
         s.push_str(" on ");
         s.push_str(info.name);
-        s.push_str(" (bytecode ");
+        s.push_str(if tethered { " (tethered-only; bytecode " } else { " (bytecode " });
         push_version(&mut s, IMAGE_VERSION);
         s.push_str(", tether protocol ");
         push_num(&mut s, u64::from(PROTOCOL_VERSION));
         s.push_str(")\n");
+        if tethered {
+            // ADR 0014 D3: a board without the compiler says so wherever
+            // someone would look.
+            s.push_str(
+                "This board has no compiler: run programs and the REPL from your\ncomputer with `microraku --board PORT` (docs/board.md).\n",
+            );
+        }
         match self.store.installed() {
             Some(p) => {
                 s.push_str("installed: ");
@@ -604,14 +658,25 @@ impl<P: Platform> Runtime<P> {
             }
             None => s.push_str("no program installed\n"),
         }
+        if let Some((_, Some(what))) = self.installed_abi() {
+            // ADR 0014 D7: the program still autoruns (linking refuses what
+            // cannot run; safe boot stops a crash loop).
+            s.push_str("installed program ");
+            s.push_str(self.installed_name().unwrap_or("?"));
+            s.push_str(" was compiled for ");
+            s.push_str(what);
+            s.push_str("; reinstall it if it misbehaves\n");
+        }
         if !self.vm_ok() {
             s.push_str("error: ");
             s.push_str(&self.prelude_message());
             s.push('\n');
         }
-        s.push_str(
-            "Type Raku code; :help for commands. Ctrl-C interrupts, Ctrl-D starts a new session.\n",
-        );
+        s.push_str(if tethered {
+            "Commands: :run, :info, :reset, :bootsel, :help.\n"
+        } else {
+            "Type Raku code; :help for commands. Ctrl-C interrupts, Ctrl-D starts a new session.\n"
+        });
         self.con.say(&s);
     }
 
@@ -642,7 +707,7 @@ impl<P: Platform> Runtime<P> {
             _ => return Err(self.prelude_message()),
         };
         let mut s =
-            Session::open(&mut self.region, self.plat.pause_clock()).map_err(String::from)?;
+            Session::open(&mut self.region, self.plat.pause_clock(), self.plat.info().identity).map_err(String::from)?;
         match self.run_prelude(&mut s, &images, names) {
             Ok(()) => {
                 self.note_boot_heap(&s);
@@ -1086,9 +1151,12 @@ impl<P: Platform> Runtime<P> {
             .ok_or_else(|| self_msg("no program installed"))?;
         self.stop_job();
         self.new_session()?;
+        let ours = self.abi();
         let s = self.session.as_mut().ok_or_else(|| self_msg("no VM"))?;
         self.fresh = false;
-        let idx = s.load_static(image).map_err(|e| e.render())?;
+        let idx = s
+            .load_static(image)
+            .map_err(|e| e.render_for(ours, FIRMWARE))?;
         // The REPL continues in this VM when the program ends: it starts
         // with the program's modules imported (`use Board`).
         s.repl.uses = repl::program_uses(image);
@@ -1271,6 +1339,47 @@ impl<P: Platform> Runtime<P> {
         v
     }
 
+    /// The `INFO` keys M6 added (ADR 0014 D7), page 1 of a framed reply:
+    /// what compiles here and the chip, the board compiler's nesting
+    /// limit, the installed program's `?abi`, the Rust heap after boot and
+    /// the handler stack's peak (boards with one of their own).
+    #[inline(never)]
+    pub(super) fn info_pairs_more(&self) -> Vec<(&'static str, InfoValue)> {
+        let info = self.plat.info();
+        let mut v = Vec::new();
+        v.push((
+            "repl",
+            InfoValue::Text(String::from(proto::repl_kind::name(REPL_KIND))),
+        ));
+        if !info.identity.chip.is_empty() {
+            v.push(("chip", InfoValue::Text(String::from(info.identity.chip))));
+        }
+        if REPL_KIND == proto::repl_kind::STANDALONE {
+            v.push(("max-depth", InfoValue::Num(self.config.max_depth)));
+        }
+        if self.store.installed().is_some() {
+            let t = match self.installed_abi() {
+                Some((a, None)) => a.text(),
+                Some((a, Some(what))) => {
+                    let mut t = a.text();
+                    t.push_str(" (");
+                    t.push_str(what);
+                    t.push(')');
+                    t
+                }
+                None => String::from("none"),
+            };
+            v.push(("installed-abi", InfoValue::Text(t)));
+        }
+        if self.rust_heap_idle != 0 {
+            v.push(("rust-heap-idle", InfoValue::Num(self.rust_heap_idle)));
+        }
+        if let Some(p) = self.plat.handler_stack_peak() {
+            v.push(("handler-stack-peak", InfoValue::Num(p as u32)));
+        }
+        v
+    }
+
     /// A tether request.
     fn request(&mut self, kind: u8, seq: u8, p: &[u8]) {
         match kind {
@@ -1304,7 +1413,11 @@ impl<P: Platform> Runtime<P> {
                 self.interrupt_job();
             }
             cmd::INFO => {
-                let pairs = self.info_pairs();
+                // The keys come in pages ([`cmd::INFO`]): 1 has M6's.
+                let pairs = match p.first() {
+                    Some(1) => self.info_pairs_more(),
+                    _ => self.info_pairs(),
+                };
                 let body = encode_info(&pairs);
                 self.con.ok(seq, &body);
             }
@@ -1502,11 +1615,12 @@ impl<P: Platform> Runtime<P> {
                 let trial = self.vm_ok() && self.new_session().is_ok();
                 self.fresh = false;
                 let headroom = self.config.install_headroom;
+                let ours = self.abi();
                 let session = &mut self.session;
                 let r = self.store.commit(&mut self.flash, |b| {
                     Image::from_bytes(b).map_err(|e| e.render())?;
                     if let (true, Some(s)) = (trial, session.as_mut()) {
-                        s.load_static(b).map_err(|e| e.render())?;
+                        s.load_static(b).map_err(|e| e.render_for(ours, FIRMWARE))?;
                         let mut probe: Vec<u8> = Vec::new();
                         if probe.try_reserve_exact(headroom).is_err() {
                             let mut m = String::from("the program loads, but leaves less than ");
@@ -1568,9 +1682,12 @@ impl<P: Platform> Runtime<P> {
         if target == proto::target::PROGRAM || self.session.is_none() {
             self.new_session()?;
         }
+        let ours = self.abi();
         let s = self.session.as_mut().ok_or_else(|| self_msg("no VM"))?;
         self.fresh = false;
-        let idx = s.load_owned(image).map_err(|e| e.render())?;
+        let idx = s
+            .load_owned(image)
+            .map_err(|e| e.render_for(ours, FIRMWARE))?;
         let kind = if target == proto::target::REPL {
             Kind::Repl
         } else {

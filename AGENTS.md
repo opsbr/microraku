@@ -89,7 +89,8 @@ feature outside the profile, changing the bytecode format, the value tag scheme
 - `t/repl/*.txt`: REPL transcripts; the host REPL (`microraku --repl-echo`),
   the board's standalone REPL and the tethered REPL must print each one byte
   for byte (`crates/port-host/tests/repl.rs`; `MICRORAKU_REPL_SHOW=1` prints
-  what they printed, to write a new one).
+  what they printed, to write a new one). `# targets: console` ones are for
+  the plain console of a tethered-only board (`ports/common/runtime/tests/console.rs`).
 
 - Roast: fudged with `#?microraku skip|todo` directives (see `xtask fudge`);
   `roast-whitelist.txt` lists files that run after fudging. The passing count is

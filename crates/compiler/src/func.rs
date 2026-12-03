@@ -153,6 +153,10 @@ pub struct Compiler<'a> {
     /// A code buffer could not grow: the compile fails at the next
     /// [`Compiler::check`] (emission goes on harmlessly until then).
     pub(crate) oom: bool,
+    /// The image declares an MMIO class or accesses registers
+    /// (`MMIOREAD`/`MMIOWRITE`): it gets `?mmio <chip>` when the target
+    /// chip is known ([`CompileOptions::chip`]).
+    pub(crate) uses_mmio: bool,
     pub(crate) opts: &'a CompileOptions,
     pub(crate) eval: Option<&'a mut dyn Evaluator>,
     pub(crate) b: ImageBuilder,
@@ -251,6 +255,7 @@ impl<'a> Compiler<'a> {
         Compiler {
             env,
             oom: false,
+            uses_mmio: false,
             opts,
             eval,
             b: ImageBuilder::new(),

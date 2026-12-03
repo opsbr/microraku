@@ -1074,3 +1074,73 @@ fn ncoerce_and_mmio_opcodes() {
         "Cannot read SIO.cpuid: the invocant is an Int, not an MMIO class or instance"
     );
 }
+
+/// ADR 0014 D7: a failed link names the image's `?abi` and the VM's; an
+/// image without `?abi`, or compiled for exactly this VM, gets no note.
+/// `?mmio` images load only on their chip (or a VM that knows none).
+#[test]
+fn abi_note_and_mmio_chip_at_load() {
+    use bytecode::meta::Abi;
+    let img = |meta: &[&str]| {
+        image(|b| {
+            for m in meta {
+                b.add_global(m, bytecode::image::global::DEFINE).ok().unwrap();
+            }
+            let g = b.add_global("&nope", 0).ok().unwrap();
+            main_desc(1, vec![abx(Op::GetGlobal, 0, g), abc(Op::Ret, 0, 0, 0)])
+        })
+    };
+    let mut vm = new_vm(false);
+    let plain = vm.load_image(leak(img(&[]))).err().unwrap().render();
+    assert!(plain.ends_with("which no loaded image or builtin provides"), "{plain}");
+    let tagged = leak(img(&["?abi 5c491a8e 77aa0e13"]));
+    let m = vm.load_image(tagged).err().unwrap().render();
+    assert!(
+        m.ends_with("provides (compiled for builtins 5c491a8e and prelude 77aa0e13: recompile it)"),
+        "{m}"
+    );
+    let ours = Some(Abi {
+        build_id: 0x0d1e_2f3a,
+        prelude_crc: 0x77aa_0e13,
+    });
+    let m = vm
+        .load_image(tagged)
+        .err()
+        .unwrap()
+        .render_for(ours, "this firmware");
+    assert!(
+        m.ends_with("(compiled for builtins 5c491a8e and prelude 77aa0e13; this firmware has 0d1e2f3a and 77aa0e13: recompile it)"),
+        "{m}"
+    );
+    let same = Some(Abi {
+        build_id: 0x5c49_1a8e,
+        prelude_crc: 0x77aa_0e13,
+    });
+    let m = vm
+        .load_image(tagged)
+        .err()
+        .unwrap()
+        .render_for(same, "this firmware");
+    assert!(m.ends_with("provides"), "{m}");
+
+    let chip = |c: &str| {
+        let t = alloc::format!("?mmio {c}");
+        leak(image(|b| {
+            b.add_global(&t, bytecode::image::global::DEFINE).ok().unwrap();
+            main_desc(1, vec![abc(Op::Ret, 0, 0, 0)])
+        }))
+    };
+    // A VM that knows no chip loads it.
+    assert!(vm.load_image(chip("rp2040")).is_ok());
+    static PICO: crate::BoardIdentity = crate::BoardIdentity {
+        chip: "rp2040",
+        ..crate::BoardIdentity::UNKNOWN
+    };
+    vm.board = &PICO;
+    assert!(vm.load_image(chip("rp2040")).is_ok());
+    let m = vm.load_image(chip("rp2350")).err().unwrap().render();
+    assert_eq!(
+        m,
+        "this program uses the registers of the rp2350 (compiled for it); this board is an rp2040"
+    );
+}

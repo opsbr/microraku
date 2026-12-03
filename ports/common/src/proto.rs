@@ -88,7 +88,13 @@ pub mod cmd {
     pub const POLL: u8 = 0x03;
     /// Ctrl-C: stop the running job at the next budget slice.
     pub const INTERRUPT: u8 = 0x04;
-    /// Board statistics. Reply: [`super::encode_info`] key/value pairs.
+    /// Board statistics. Request: empty, or `page:u8`. Reply:
+    /// [`super::encode_info`] key/value pairs. One frame holds
+    /// [`super::MAX_PAYLOAD`] bytes, so the keys come in pages: page 0 (an
+    /// empty request) has the M5 keys, page 1 those M6 added (ADR 0014
+    /// D7: `chip`, `repl`, `max-depth`, `installed-abi`, ...). An older
+    /// board ignores the page and answers page 0: a host keeps the first
+    /// value of each key.
     pub const INFO: u8 = 0x05;
     /// Reboot the board (the reply is sent first).
     pub const RESET: u8 = 0x06;
@@ -412,6 +418,23 @@ pub mod prelude_state {
     pub const BAD: u8 = 2;
 }
 
+/// What compiles on a board ([`Hello::repl`], `INFO` `repl`; ADR 0014 D3).
+pub mod repl_kind {
+    /// The standalone REPL: the parser and the compiler on the board.
+    pub const STANDALONE: u8 = 0;
+    /// No compiler on the board (the `tethered` size profile): programs
+    /// and REPL lines are compiled by `microraku --board`.
+    pub const TETHERED_ONLY: u8 = 1;
+
+    /// The kind's name, as `INFO` and `--info` show it.
+    pub fn name(k: u8) -> &'static str {
+        match k {
+            TETHERED_ONLY => "tethered-only",
+            _ => "standalone",
+        }
+    }
+}
+
 /// The board's reply to [`cmd::HELLO`].
 #[derive(Clone, Default, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "sim"), derive(Debug))]
@@ -439,6 +462,13 @@ pub struct Hello {
     pub firmware: String,
     /// Why the prelude is unusable (empty when it is fine).
     pub detail: String,
+    /// The chip whose registers programs see (`rp2350`, `rp2040`; ADR
+    /// 0014 D7): appended under protocol 1, empty when the board did not
+    /// say (every M5 firmware).
+    pub chip: String,
+    /// What compiles on the board ([`repl_kind`]); appended under protocol
+    /// 1, [`repl_kind::STANDALONE`] when the board did not say.
+    pub repl: u8,
 }
 
 impl Hello {
@@ -456,12 +486,20 @@ impl Hello {
             .u16(self.max_payload)
             .str(&self.board)
             .str(&self.firmware)
-            .str(&self.detail);
+            .str(&self.detail)
+            // Appended in M6 (ADR 0014 D7): an older host stops reading
+            // after `detail`.
+            .str(&self.chip)
+            .u8(self.repl);
         w.finish()
     }
 
     /// Decodes a reply payload. A board of another protocol version still
     /// starts with the magic and its version: [`HelloError::Version`].
+    /// Fields appended under protocol 1 are optional (absent from an
+    /// older board's reply: unknown chip, standalone REPL), and bytes
+    /// after the fields this host knows are ignored, so an older host
+    /// reads a newer board's reply.
     pub fn decode(p: &[u8]) -> Result<Hello, HelloError> {
         let mut r = Reader::new(p);
         if r.take(4) != Some(&BOARD_MAGIC[..]) {
@@ -484,9 +522,16 @@ impl Hello {
                 board: r.str()?,
                 firmware: r.str()?,
                 detail: r.str()?,
+                chip: String::new(),
+                repl: repl_kind::STANDALONE,
             })
         };
-        f().ok_or(HelloError::NotABoard)
+        let mut h = f().ok_or(HelloError::NotABoard)?;
+        if let Some(chip) = r.str() {
+            h.chip = chip;
+            h.repl = r.u8().unwrap_or(repl_kind::STANDALONE);
+        }
+        Ok(h)
     }
 }
 
@@ -694,6 +739,8 @@ mod tests {
             board: "pico2".into(),
             firmware: "0.1.0".into(),
             detail: String::new(),
+            chip: "rp2350".into(),
+            repl: repl_kind::STANDALONE,
         };
         assert_eq!(Hello::decode(&h.encode()), Ok(h.clone()));
         let mut other = h.encode();
@@ -701,6 +748,62 @@ mod tests {
         assert_eq!(Hello::decode(&other), Err(HelloError::Version(9)));
         assert_eq!(Hello::decode(b"junk"), Err(HelloError::NotABoard));
         assert_eq!(Hello::decode(&h.encode()[..20]), Err(HelloError::NotABoard));
+    }
+
+    /// The fields M6 appends under protocol 1 (ADR 0014 D7) work in both
+    /// directions: an M5 host reads the prefix it knows from an M6 board's
+    /// reply (`decode` ignores trailing bytes), and an M6 host reads an M5
+    /// board's reply with the new fields at their defaults.
+    #[test]
+    fn hello_appended_fields_both_directions() {
+        // What an M5 board sent: everything up to `detail`.
+        fn m5_encode(h: &Hello) -> Vec<u8> {
+            let mut w = Writer::new();
+            w.bytes(&BOARD_MAGIC)
+                .u16(h.protocol)
+                .u32(h.image_version)
+                .u32(h.build_id)
+                .u8(h.prelude_state)
+                .u32(h.prelude_crc)
+                .u32(h.heap_bytes)
+                .u32(h.slot_bytes)
+                .u16(h.max_payload)
+                .str(&h.board)
+                .str(&h.firmware)
+                .str(&h.detail);
+            w.finish()
+        }
+        let pico = Hello {
+            protocol: PROTOCOL_VERSION,
+            image_version: 0x0001_0002,
+            build_id: 0x5c49_1a8e,
+            prelude_state: prelude_state::OK,
+            prelude_crc: 0x77aa_0e13,
+            heap_bytes: 141_488,
+            slot_bytes: 256 * 1024,
+            max_payload: MAX_PAYLOAD as u16,
+            board: "pico".into(),
+            firmware: "0.1.0".into(),
+            detail: String::new(),
+            chip: "rp2040".into(),
+            repl: repl_kind::TETHERED_ONLY,
+        };
+        let wire = pico.encode();
+        // An M5 host's decoder reads exactly the M5 prefix: same values.
+        let m5 = m5_encode(&pico);
+        assert!(wire.starts_with(&m5));
+        assert_eq!(wire.len(), m5.len() + 1 + "rp2040".len() + 1);
+        // An M6 host and an M5 board: chip unknown, standalone.
+        let old = Hello::decode(&m5).expect("decodes");
+        assert_eq!(old.chip, "");
+        assert_eq!(old.repl, repl_kind::STANDALONE);
+        assert_eq!(old.board, "pico");
+        // A future board that appends more: ignored.
+        let mut more = wire.clone();
+        more.extend_from_slice(b"later");
+        assert_eq!(Hello::decode(&more), Ok(pico.clone()));
+        assert_eq!(repl_kind::name(pico.repl), "tethered-only");
+        assert_eq!(repl_kind::name(repl_kind::STANDALONE), "standalone");
     }
 
     #[test]

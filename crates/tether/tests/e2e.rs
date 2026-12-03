@@ -634,10 +634,22 @@ fn prelude_problems_fail_cleanly() {
     sim.power_off();
 }
 
-/// A fake board that answers HELLO as another protocol version would.
+/// A fake board that answers HELLO as another protocol version would:
+/// the message says which side is older (ADR 0014 D7).
 #[test]
 fn protocol_version_mismatch_is_explained() {
     let f = front();
+    // A newer board: update microraku.
+    let m = fake_protocol(&f, 7);
+    assert!(m.contains("tether protocol 7"), "{m}");
+    assert!(m.contains("this microraku is older than the board's firmware: update microraku"), "{m}");
+    // An older board: flash it.
+    let m = fake_protocol(&f, 0);
+    assert!(m.contains("tether protocol 0"), "{m}");
+    assert!(m.contains("the board's firmware is older than this microraku: flash the firmware"), "{m}");
+}
+
+fn fake_protocol(f: &FrontEnd, version: u16) -> String {
     let (b_end, h) = sim::loopback();
     let stop = Arc::new(AtomicBool::new(false));
     let s2 = stop.clone();
@@ -652,7 +664,7 @@ fn protocol_version_mismatch_is_explained() {
                 if let proto::Received::Frame(fr) = r.feed(byte) {
                     let mut p = vec![proto::status::OK];
                     p.extend_from_slice(&proto::BOARD_MAGIC);
-                    p.extend_from_slice(&7u16.to_le_bytes());
+                    p.extend_from_slice(&version.to_le_bytes());
                     let reply = proto::frame_bytes(proto::kind::RESP, fr.seq, &p);
                     t.write(&reply);
                 }
@@ -660,16 +672,14 @@ fn protocol_version_mismatch_is_explained() {
             std::thread::sleep(Duration::from_millis(1));
         }
     });
-    match Board::connect(Loop(h), &f, fast()) {
-        Err(Error::Mismatch(m)) => {
-            assert!(m.contains("tether protocol 7"), "{m}");
-            assert!(m.contains("flash the firmware"), "{m}");
-        }
+    let m = match Board::connect(Loop(h), f, fast()) {
+        Err(Error::Mismatch(m)) => m,
         Err(e) => panic!("{e}"),
         Ok(_) => panic!("connected"),
-    }
+    };
     stop.store(true, Ordering::SeqCst);
     fake.join().unwrap();
+    m
 }
 
 #[test]
@@ -1034,10 +1044,16 @@ fn info_reply_holds_every_key() {
     let info = b.info().unwrap();
     let keys: Vec<&str> = info.iter().map(|(k, _)| k.as_str()).collect();
     assert!(keys.contains(&"installed-slot"), "{keys:?}");
+    // Page 1 of INFO (ADR 0014 D7) comes on top of the frame below.
+    const PAGE_1: [&str; 6] = ["repl", "chip", "max-depth", "installed-abi", "rust-heap-idle", "handler-stack-peak"];
+    for k in ["repl", "chip", "max-depth", "installed-abi"] {
+        assert!(keys.contains(&k), "{k} missing from {keys:?}");
+    }
     // The boards add rust-heap-used/-peak/-bytes and idle-ms (about 70
     // bytes): they must fit too.
     let bytes: usize = info
         .iter()
+        .filter(|(k, _)| !PAGE_1.contains(&k.as_str()))
         .map(|(k, v)| {
             2 + k.len()
                 + match v {
@@ -1148,5 +1164,105 @@ fn a_paste_over_a_limit_runs_none_of_its_rest() {
     let all = out + &after;
     assert!(after.contains("say 'again'\r\nagain\r\n> "), "{all:?}");
     assert!(!all.contains("\r\n199\r\n") && !all.contains("Expected a term"), "{all:?}");
+    sim.power_off();
+}
+
+/// ADR 0014 D7: a program compiled for the board records its build id and
+/// prelude CRC (`?abi`); one installed for other builtins still autoruns,
+/// with a banner line and `INFO` `installed-abi` saying what differs; a
+/// failed link names both halves; `?mmio` images run only on their chip.
+#[test]
+fn abi_and_mmio_metadata_on_a_board() {
+    let mut f = front();
+    let (sim, h) = spawn(fresh_flash(&f), Config::default());
+    let mut b = connect(&f, &h);
+    let hello = b.hello().clone();
+    assert_eq!(hello.chip, "rp2350");
+    assert_eq!(hello.repl, proto::repl_kind::STANDALONE);
+    f.set_board(&hello);
+    let ours = format!("{:08x} {:08x}", hello.build_id, hello.prelude_crc);
+    let info_text = |b: &mut Board<Loop>, k: &str| {
+        b.info()
+            .unwrap()
+            .into_iter()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| match v {
+                proto::InfoValue::Text(t) => t,
+                proto::InfoValue::Num(n) => n.to_string(),
+            })
+    };
+
+    // Compiled for this board: same abi, no banner line.
+    let img = f.compile_program("p.raku", "say 'p ran'").unwrap();
+    let view = bytecode::Image::from_bytes(&img).ok().unwrap();
+    assert_eq!(bytecode::meta::abi(&view).map(|a| a.text()), Some(ours.clone()));
+    b.install(&img, "p.raku").unwrap();
+    assert_eq!(info_text(&mut b, "installed-abi"), Some(ours.clone()));
+    assert_eq!(info_text(&mut b, "chip").as_deref(), Some("rp2350"));
+    assert_eq!(info_text(&mut b, "repl").as_deref(), Some("standalone"));
+    assert_eq!(info_text(&mut b, "max-depth").as_deref(), Some("32"));
+    drop(b);
+    let (flash, _) = sim.power_off();
+    let (sim, h) = spawn(flash, Config::default());
+    let text = read_until(&h, "p ran\r\n", Duration::from_secs(10));
+    assert!(!text.contains("was compiled for"), "{text}");
+
+    // Compiled for other builtins: it links (same names), autoruns, and
+    // the banner says so.
+    let mut b = connect(&f, &h);
+    let mut other = hello.clone();
+    other.build_id ^= 1;
+    f.set_board(&other);
+    let img = f.compile_program("p.raku", "say 'p ran'").unwrap();
+    b.install(&img, "p.raku").unwrap();
+    let t = info_text(&mut b, "installed-abi").unwrap();
+    assert!(t.ends_with(" (other builtins)"), "{t}");
+    // A failed link names both halves.
+    let mut env = f.base_env().clone();
+    env.add("&no-such-sub");
+    let opts = compiler::CompileOptions {
+        abi: Some(bytecode::meta::Abi {
+            build_id: other.build_id,
+            prelude_crc: other.prelude_crc,
+        }),
+        ..Default::default()
+    };
+    let bad = compiler::compile_str("no-such-sub()", &env, &opts, None).ok().unwrap();
+    let mut out = Captured::default();
+    match b.exec(&bad, "bad.raku", &mut out, &AtomicBool::new(false)) {
+        Err(Error::Board(m)) => assert!(
+            m.contains(&format!(
+                "image needs '&no-such-sub', which no loaded image or builtin provides (compiled for builtins {:08x} and prelude {:08x}; this firmware has {:08x} and {:08x}: recompile it)",
+                other.build_id, other.prelude_crc, hello.build_id, hello.prelude_crc
+            )),
+            "{m}"
+        ),
+        r => panic!("{r:?}"),
+    }
+    // MMIO compiled for another chip is refused; for this one it runs.
+    let mmio = "class SIO is repr('MMIO') is address(0xD000_0000) { has uint32 $.cpuid }\nsay SIO.cpuid;\n";
+    let mut pico = hello.clone();
+    pico.chip = String::from("rp2040");
+    f.set_board(&pico);
+    let img = f.compile_program("m.raku", mmio).unwrap();
+    match b.exec(&img, "m.raku", &mut Captured::default(), &AtomicBool::new(false)) {
+        Err(Error::Board(m)) => assert_eq!(
+            m,
+            "this program uses the registers of the rp2040 (compiled for it); this board is an rp2350"
+        ),
+        r => panic!("{r:?}"),
+    }
+    f.set_board(&hello);
+    let (end, out) = exec(&mut b, &f, mmio);
+    assert_eq!((end.exit, out.out_text().as_str()), (0, "0\n"));
+    drop(b);
+    let (flash, _) = sim.power_off();
+    let (sim, h) = spawn(flash, Config::default());
+    let text = read_until(&h, "p ran\r\n", Duration::from_secs(10));
+    assert!(
+        text.contains("installed program p.raku was compiled for other builtins; reinstall it if it misbehaves\r\n"),
+        "{text}"
+    );
+    assert!(text.contains("p ran\r\n"), "it still autoruns: {text}");
     sim.power_off();
 }
