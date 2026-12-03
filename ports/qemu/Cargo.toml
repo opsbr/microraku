@@ -13,13 +13,24 @@ default-run = "microraku-qemu"
 # `suite/` is the program partition: a data-only ELF holding the bytecode
 # images and expected outputs that `tools/run-qemu` loads next to the
 # firmware (docs/adr/0006-ports-and-runners.md, "Program suites").
+# `prelude/` is the same for the tether firmware's flash: the prelude blob
+# at the flash plan's prelude region (`tools/test-qemu-tether`).
 [workspace]
-members = ["suite"]
+members = ["suite", "prelude"]
 # MSRV-aware resolution: lock only versions that support `rust-version`.
 resolver = "3"
 
 [[bin]]
 name = "microraku-qemu"
+test = false
+bench = false
+
+# The tether firmware: the shared board runtime over UART0, with a NOR
+# flash emulated over file-backed PSRAM (`tools/test-qemu-tether`,
+# `src/tether/main.rs`). Shares the suite firmware's board modules.
+[[bin]]
+name = "microraku-qemu-tether"
+path = "src/tether/main.rs"
 test = false
 bench = false
 
@@ -41,6 +52,9 @@ gc = { path = "../../crates/gc" }
 hal = { path = "../../crates/hal" }
 vm-core = { path = "../../crates/vm-core" }
 builtins = { path = "../../crates/builtins" }
+# The shared board runtime (tether protocol, program store, VM life cycle),
+# for the tether firmware only; the suite firmware does not link it.
+board-runtime = { path = "../common/runtime" }
 # The prelude is not a dependency: the firmware runs it as precompiled
 # images from the program partition, like any other program.
 

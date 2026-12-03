@@ -1,0 +1,441 @@
+//! [`Board`]: the commands of the tether protocol over a [`Link`].
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use port_common::crc32::crc32;
+use port_common::proto::{
+    self, cmd, job, outcome, prelude_state, status, stream, target, Hello, HelloError, InfoValue,
+    PollReply, Reader, Writer, CHUNK, HELLO_MAGIC, PROTOCOL_VERSION,
+};
+
+use crate::front::{FrontEnd, IMAGE_VERSION};
+use crate::link::{Link, LinkConfig, LinkError};
+use crate::transport::HostTransport;
+
+/// Where a job's output goes.
+pub trait Output {
+    /// Standard-output bytes.
+    fn stdout(&mut self, bytes: &[u8]);
+    /// Standard-error bytes.
+    fn stderr(&mut self, bytes: &[u8]);
+}
+
+/// The process's own standard output and error.
+pub struct StdOutput;
+
+impl Output for StdOutput {
+    fn stdout(&mut self, bytes: &[u8]) {
+        use std::io::Write;
+        let mut o = std::io::stdout();
+        let _ = o.write_all(bytes);
+        let _ = o.flush();
+    }
+    fn stderr(&mut self, bytes: &[u8]) {
+        use std::io::Write;
+        let mut e = std::io::stderr();
+        let _ = e.write_all(bytes);
+        let _ = e.flush();
+    }
+}
+
+/// Output kept in memory (tests).
+#[derive(Default, Debug, Clone)]
+pub struct Captured {
+    /// Standard output.
+    pub out: Vec<u8>,
+    /// Standard error.
+    pub err: Vec<u8>,
+}
+
+impl Captured {
+    /// Standard output as text.
+    pub fn out_text(&self) -> String {
+        String::from_utf8_lossy(&self.out).into_owned()
+    }
+    /// Standard error as text.
+    pub fn err_text(&self) -> String {
+        String::from_utf8_lossy(&self.err).into_owned()
+    }
+}
+
+impl Output for Captured {
+    fn stdout(&mut self, bytes: &[u8]) {
+        self.out.extend_from_slice(bytes);
+    }
+    fn stderr(&mut self, bytes: &[u8]) {
+        self.err.extend_from_slice(bytes);
+    }
+}
+
+/// How a job ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JobEnd {
+    /// `proto::outcome` code.
+    pub outcome: u8,
+    /// Exit status.
+    pub exit: u8,
+}
+
+/// A failure talking to the board.
+#[derive(Debug)]
+pub enum Error {
+    /// The link failed.
+    Link(LinkError),
+    /// The board refused the request (its message).
+    Board(String),
+    /// The board and this host cannot work together (an actionable
+    /// message).
+    Mismatch(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Link(e) => write!(f, "{e}"),
+            Error::Board(m) => write!(f, "{m}"),
+            Error::Mismatch(m) => write!(f, "{m}"),
+        }
+    }
+}
+
+impl From<LinkError> for Error {
+    fn from(e: LinkError) -> Self {
+        Error::Link(e)
+    }
+}
+
+/// Information about an installed program, from `INFO`.
+pub type Info = Vec<(String, InfoValue)>;
+
+/// A connected board.
+pub struct Board<T: HostTransport> {
+    link: Link<T>,
+    hello: Hello,
+    /// Warnings from the handshake (print them).
+    pub warnings: Vec<String>,
+    /// How often an idle job is polled at most.
+    pub poll_max: Duration,
+}
+
+impl<T: HostTransport> Board<T> {
+    /// Handshake: switches the board to framed mode and checks that it
+    /// runs images from `front` (protocol, bytecode format, builtins,
+    /// prelude). Every mismatch is an error with a message saying what to
+    /// do, except a prelude that differs from the host's (a warning:
+    /// programs that use only what both have still work).
+    pub fn connect(t: T, front: &FrontEnd, config: LinkConfig) -> Result<Board<T>, Error> {
+        let mut link = Link::new(t, config);
+        let mut w = Writer::new();
+        w.bytes(&HELLO_MAGIC).u16(PROTOCOL_VERSION);
+        let p = w.finish();
+        let r = link.request(cmd::HELLO, &p).map_err(|e| match e {
+            LinkError::NoReply { .. } => Error::Mismatch(format!(
+                "no answer from {}: is it a microraku board? (flash the firmware: docs/board.md; a board busy in a long computation answers between slices)",
+                link_name(&mut link)
+            )),
+            e => Error::Link(e),
+        })?;
+        if r.status != status::OK {
+            return Err(Error::Mismatch(String::from(
+                "the board refused the handshake",
+            )));
+        }
+        let hello = match Hello::decode(&r.payload) {
+            Ok(h) => h,
+            Err(HelloError::NotABoard) => {
+                return Err(Error::Mismatch(String::from(
+                    "the device answered, but not as a microraku board",
+                )))
+            }
+            Err(HelloError::Version(v)) => {
+                // Leave it in plain mode for a terminal.
+                let _ = link.request(cmd::BYE, &[]);
+                return Err(Error::Mismatch(format!(
+                    "the board speaks tether protocol {v}, this microraku speaks {PROTOCOL_VERSION}: flash the firmware built from this checkout (docs/board.md)"
+                )));
+            }
+        };
+        let mut board = Board {
+            link,
+            hello,
+            warnings: Vec::new(),
+            poll_max: Duration::from_millis(20),
+        };
+        board.check(front)?;
+        Ok(board)
+    }
+
+    fn check(&mut self, front: &FrontEnd) -> Result<(), Error> {
+        let h = self.hello.clone();
+        let (bmaj, bmin) = (h.image_version >> 16, h.image_version & 0xFFFF);
+        let host = claimed_image_version();
+        let (hmaj, hmin) = (host >> 16, host & 0xFFFF);
+        let fail = |this: &mut Self, m: String| {
+            let _ = this.link.request(cmd::BYE, &[]);
+            Err(Error::Mismatch(m))
+        };
+        if bmaj != hmaj || hmin > bmin {
+            return fail(
+                self,
+                format!(
+                    "the board runs bytecode {bmaj}.{bmin}, this compiler writes {hmaj}.{hmin}: flash the firmware built from this checkout (docs/board.md)"
+                ),
+            );
+        }
+        if h.build_id != front.build_id() {
+            return fail(
+                self,
+                format!(
+                    "the board's firmware has different builtins (build id {:08x}, this host {:08x}): flash the firmware built from this checkout (docs/board.md)",
+                    h.build_id,
+                    front.build_id()
+                ),
+            );
+        }
+        match h.prelude_state {
+            prelude_state::OK => {}
+            _ => {
+                let what = if h.detail.is_empty() {
+                    String::from("the board has no usable prelude")
+                } else {
+                    h.detail.clone()
+                };
+                return fail(self, format!("{}: {what}", h.board));
+            }
+        }
+        if h.prelude_crc != front.prelude_crc() {
+            self.warnings.push(format!(
+                "warning: the prelude on the board differs from this host's (board {:08x}, host {:08x}); programs using changed builtins may fail to load. Flash the firmware and prelude from this checkout (docs/board.md)",
+                h.prelude_crc,
+                front.prelude_crc()
+            ));
+        }
+        Ok(())
+    }
+
+    /// What the board said in the handshake.
+    pub fn hello(&self) -> &Hello {
+        &self.hello
+    }
+
+    /// The link (statistics, transport).
+    pub fn link(&mut self) -> &mut Link<T> {
+        &mut self.link
+    }
+
+    /// A request that the board may answer `BUSY` (inside a program's
+    /// output call): retried with a fresh sequence number.
+    fn call(&mut self, kind: u8, payload: &[u8]) -> Result<Vec<u8>, Error> {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let r = self.link.request(kind, payload)?;
+            match r.status {
+                status::OK => return Ok(r.payload),
+                status::BUSY if Instant::now() < end => std::thread::sleep(Duration::from_millis(10)),
+                status::BUSY => return Err(Error::Board(String::from("the board stayed busy"))),
+                status::ERROR => return Err(Error::Board(String::from_utf8_lossy(&r.payload).into_owned())),
+                status::UNKNOWN => {
+                    return Err(Error::Mismatch(format!(
+                        "the board does not know request 0x{kind:02x}: flash the firmware built from this checkout"
+                    )))
+                }
+                _ => return Err(Error::Board(format!("the board rejected request 0x{kind:02x} as malformed"))),
+            }
+        }
+    }
+
+    /// Sends an image (`target`: program, REPL line or install).
+    fn upload(&mut self, tgt: u8, image: &[u8], name: &str) -> Result<Vec<u8>, Error> {
+        let mut w = Writer::new();
+        w.u8(tgt)
+            .u32(image.len() as u32)
+            .u32(crc32(image))
+            .str(name);
+        self.call(cmd::LOAD_BEGIN, &w.finish())?;
+        for (i, chunk) in image.chunks(CHUNK).enumerate() {
+            let mut w = Writer::new();
+            w.u32((i * CHUNK) as u32).bytes(chunk);
+            self.call(cmd::LOAD_DATA, &w.finish())?;
+        }
+        self.call(cmd::LOAD_END, &[])
+    }
+
+    /// Runs a program image in a fresh VM on the board, streaming its
+    /// output. Setting `interrupt` sends `INTERRUPT` (Ctrl-C).
+    pub fn exec(
+        &mut self,
+        image: &[u8],
+        name: &str,
+        out: &mut dyn Output,
+        interrupt: &AtomicBool,
+    ) -> Result<JobEnd, Error> {
+        let r = self.upload(target::PROGRAM, image, name)?;
+        self.follow(job_id(&r)?, out, interrupt)
+    }
+
+    /// Runs a REPL line image in the session's VM. `Err(Error::Board)`
+    /// means the board did not load it (it never ran).
+    pub fn exec_repl(
+        &mut self,
+        image: &[u8],
+        name: &str,
+        out: &mut dyn Output,
+        interrupt: &AtomicBool,
+    ) -> Result<JobEnd, Error> {
+        let r = self.upload(target::REPL, image, name)?;
+        self.follow(job_id(&r)?, out, interrupt)
+    }
+
+    /// Starts a new REPL session on the board (a fresh VM).
+    pub fn repl_reset(&mut self) -> Result<(), Error> {
+        self.call(cmd::REPL_RESET, &[]).map(|_| ())
+    }
+
+    /// Installs a program image (power-loss safe); returns the header
+    /// sequence number.
+    pub fn install(&mut self, image: &[u8], name: &str) -> Result<u32, Error> {
+        let r = self.upload(target::INSTALL, image, name)?;
+        Ok(Reader::new(&r).u32().unwrap_or(0))
+    }
+
+    /// Removes the installed program.
+    pub fn uninstall(&mut self) -> Result<(), Error> {
+        self.call(cmd::UNINSTALL, &[]).map(|_| ())
+    }
+
+    /// Runs the installed program, streaming its output.
+    pub fn run_installed(
+        &mut self,
+        out: &mut dyn Output,
+        interrupt: &AtomicBool,
+    ) -> Result<JobEnd, Error> {
+        let r = self.call(cmd::RUN_INSTALLED, &[])?;
+        self.follow(job_id(&r)?, out, interrupt)
+    }
+
+    /// Board statistics.
+    pub fn info(&mut self) -> Result<Info, Error> {
+        let r = self.call(cmd::INFO, &[])?;
+        Ok(proto::decode_info(&r))
+    }
+
+    /// Reboots the board. The connection may drop (USB re-enumerates).
+    pub fn reset(&mut self) -> Result<(), Error> {
+        self.call(cmd::RESET, &[]).map(|_| ())
+    }
+
+    /// Returns the board to its plain console.
+    pub fn bye(&mut self) -> Result<(), Error> {
+        self.call(cmd::BYE, &[]).map(|_| ())
+    }
+
+    /// Stops the running job.
+    pub fn interrupt(&mut self) -> Result<(), Error> {
+        self.call(cmd::INTERRUPT, &[]).map(|_| ())
+    }
+
+    /// Polls a job until it is done, writing its output.
+    pub fn follow(
+        &mut self,
+        id: u16,
+        out: &mut dyn Output,
+        interrupt: &AtomicBool,
+    ) -> Result<JobEnd, Error> {
+        let mut idle = Duration::from_millis(1);
+        let mut interrupted_at: Option<Instant> = None;
+        loop {
+            if interrupt.swap(false, Ordering::SeqCst) && interrupted_at.is_none() {
+                self.interrupt()?;
+                interrupted_at = Some(Instant::now());
+            }
+            let r = self.call(cmd::POLL, &[])?;
+            let Some((reply, records)) = PollReply::decode(&r) else {
+                return Err(Error::Board(String::from("malformed POLL reply")));
+            };
+            let mut got = false;
+            for rec in records {
+                let Ok((st, bytes)) = rec else { break };
+                got = true;
+                if st == stream::STDERR {
+                    out.stderr(bytes);
+                } else {
+                    out.stdout(bytes);
+                }
+            }
+            if reply.job != id {
+                // Another job replaced ours (a second host, or a reset).
+                return Ok(JobEnd {
+                    outcome: outcome::INTERRUPTED,
+                    exit: 130,
+                });
+            }
+            if reply.state == job::DONE {
+                return Ok(JobEnd {
+                    outcome: reply.outcome,
+                    exit: reply.exit,
+                });
+            }
+            if let Some(t) = interrupted_at {
+                if t.elapsed() > Duration::from_secs(5) {
+                    return Err(Error::Board(String::from(
+                        "the board did not stop the program; reset it: `microraku --board PORT --reset`, unplug and replug it, or short RUN to GND",
+                    )));
+                }
+            }
+            if got {
+                idle = Duration::from_millis(1);
+            } else {
+                std::thread::sleep(idle);
+                idle = (idle * 2).min(self.poll_max);
+            }
+        }
+    }
+}
+
+/// The bytecode format this host checks the board against: the one its
+/// compiler writes ([`IMAGE_VERSION`]), unless
+/// `MICRORAKU_TETHER_IMAGE_VERSION=MAJOR.MINOR` is set. That variable is a
+/// test hook: it makes this host claim another format, so the QEMU board
+/// tests (`tools/test-qemu-tether`) can check that a host and a board of
+/// different formats refuse each other cleanly. A malformed value is
+/// ignored.
+fn claimed_image_version() -> u32 {
+    std::env::var("MICRORAKU_TETHER_IMAGE_VERSION")
+        .ok()
+        .and_then(|v| {
+            let (maj, min) = v.split_once('.')?;
+            Some((
+                maj.trim().parse::<u16>().ok()?,
+                min.trim().parse::<u16>().ok()?,
+            ))
+        })
+        .map_or(IMAGE_VERSION, |(maj, min)| {
+            (u32::from(maj) << 16) | u32::from(min)
+        })
+}
+
+fn job_id(r: &[u8]) -> Result<u16, Error> {
+    Reader::new(r)
+        .u16()
+        .ok_or_else(|| Error::Board(String::from("malformed job reply")))
+}
+
+fn link_name<T: HostTransport>(link: &mut Link<T>) -> String {
+    link.transport().describe()
+}
+
+/// Formats `INFO` pairs as aligned `key: value` lines.
+pub fn format_info(info: &Info) -> String {
+    let w = info.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
+    let mut s = String::new();
+    for (k, v) in info {
+        let v = match v {
+            InfoValue::Num(n) if k.ends_with("-crc") || k == "build-id" => format!("{n:08x}"),
+            InfoValue::Num(n) => n.to_string(),
+            InfoValue::Text(t) => t.clone(),
+        };
+        s.push_str(&format!("{k:w$}  {v}\n"));
+    }
+    s
+}

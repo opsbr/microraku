@@ -1,0 +1,605 @@
+#!/usr/bin/env bash
+# The M2 workflow end to end on the QEMU tether board: the real host client
+# (`microraku --board`) against the shared board runtime on an emulated
+# Cortex-M33, as a rehearsal of the Pico 2 (docs/board.md). Prints TAP.
+#
+#   tools/test-qemu-tether                build everything and run the checks
+#   tools/test-qemu-tether FIRMWARE PRELUDE_ELF   use prebuilt ELFs
+#
+# The board (ports/qemu/src/tether, tools/lib/qemu-tether.bash): UART0 on a
+# TCP port, a NOR flash emulated over QEMU's PSRAM and backed by a host
+# file (so installs survive a restart, and killing QEMU is a power cut),
+# the prelude baked into the flash by the prelude ELF, the simulated pins
+# and timers of tier 1 behind the alarm interrupt, real time.
+#
+# Checks, in order (one board unless noted; each reboot is a new QEMU on
+# the same flash file):
+#   1. handshake: `--info` (protocol, bytecode version, build id, prelude);
+#   2. the plain console a terminal sees (`help`, `info`);
+#   3. the tethered REPL: persistent lexicals, a line's value, an error
+#      that does not end the session; output equal to the host REPL's;
+#   4. every t/qemu program (no event script), and a 3000-line output that
+#      fills the board's output queue: stdout, stderr and exit status equal
+#      to `microraku FILE` on the host;
+#   5. Ctrl-C (SIGINT to the host tool) stops `loop { }` and a sleeping
+#      `react`: exit 130, "Interrupted", and the board keeps working;
+#   6. a host claiming another bytecode format is refused cleanly
+#      (MICRORAKU_TETHER_IMAGE_VERSION, a test hook of the host client);
+#   7. random bytes on the line: the board recovers;
+#   8. the RESET command reboots the board;
+#   9. INSTALL the second program, then examples/blink.raku (so later
+#      installs write over stale slot and header data), power off, power
+#      on: blink.raku autoruns from the program partition (no RAM image),
+#      its output reaches a terminal that connects, and its LED timeline
+#      matches the host's
+#      (`microraku --trace-pins`): same writes, none early, none later than
+#      the tolerance;
+#  10. power cuts injected by the firmware at chosen flash operations of
+#      an INSTALL of a second program (first erase, first and middle page,
+#      last slot page, header erase, header program torn), each followed by
+#      a reboot: the old program is still installed and runs;
+#  11. SIGKILL of QEMU after the N-th page program of an install, with the
+#      Pico 2 flash chip's typical timings emulated: the old program, or
+#      the new one only if the kill came after the commit point;
+#  12. a completed install of the second program, with the flash chip's
+#      worst-case timings emulated, then wins, also after a reboot; no
+#      flash byte was ever programmed without an erase;
+#  13. UNINSTALL, and a reboot starts nothing;
+#  14. programs larger than RAM: a 3000-line program installs and autoruns
+#      in place; one whose load would not fit in the Rust heap is refused
+#      at install time and the old program stays;
+#  15. a board without a prelude explains itself and refuses to run code.
+#
+# Exit status: 0 when every check passed, 1 when one failed, 2 when it
+# could not run (Bail out!).
+#
+# Settings (runners.toml [qemu], overridable):
+#   MICRORAKU_QEMU_TETHER_PIN_TOLERANCE_MS  how late a pin write may be
+#                           against the host's virtual time (tether_pin_tolerance_ms)
+#   MICRORAKU_QEMU_PROFILE  cargo profile (profile)
+#   MICRORAKU_BIN           host microraku instead of building port-host
+#   MICRORAKU_QEMU_TETHER_PROGRAMS  `all`: check 4 also runs every t/spec and
+#                           examples program (about 16 s more)
+#   MICRORAKU_QEMU_TETHER_KEEP  set: keep the work directory (flash images,
+#                           every boot's debug log) and print its path
+#   CARGO_TARGET_DIR        where builds go
+# Tools from PATH: cargo, qemu-system-arm, cmp, awk, and bash's /dev/tcp.
+set -uo pipefail
+
+runner_name="test-qemu-tether"
+runner_tier=qemu
+# shellcheck source=lib/runner.bash source-path=SCRIPTDIR
+source "$(dirname "${BASH_SOURCE[0]}")/lib/runner.bash"
+# shellcheck source=lib/qemu-tether.bash source-path=SCRIPTDIR
+source "$(dirname "${BASH_SOURCE[0]}")/lib/qemu-tether.bash"
+
+profile="$(tier_env PROFILE || setting profile release)"
+tolerance_ms="${MICRORAKU_QEMU_TETHER_PIN_TOLERANCE_MS:-$(setting tether_pin_tolerance_ms 100)}"
+[[ $tolerance_ms =~ ^[0-9]+$ ]] || die "tether_pin_tolerance_ms must be whole milliseconds, got '$tolerance_ms'"
+
+started=$SECONDS
+work="$(mktemp -d "${TMPDIR:-/tmp}/test-qemu-tether.XXXXXX")"
+qemu_pid=""
+cleanup() {
+    qemu_kill
+    [[ -n ${reader_pid:-} ]] && kill "$reader_pid" 2>/dev/null
+    if [[ -n ${MICRORAKU_QEMU_TETHER_KEEP:-} ]]; then
+        [[ -n ${log:-} && -f $log ]] && cat "$log" >>"$work/all.log"
+        echo "# test-qemu-tether: kept $work (all.log: every boot's debug channel)"
+    else
+        rm -rf "$work"
+    fi
+}
+trap cleanup EXIT
+
+# ---- build ------------------------------------------------------------------
+
+if [[ -n ${MICRORAKU_BIN:-} ]]; then
+    mr="$MICRORAKU_BIN"
+else
+    require cargo
+    (cd "$root" && cargo build --quiet --profile test-fast -p port-host >&2) ||
+        die "cargo build -p port-host failed"
+    mr="$(port_target_dir "$root")/test-fast/microraku"
+fi
+[[ -x $mr ]] || die "no host microraku at $mr"
+
+if [[ $# -eq 2 ]]; then
+    tether_elf="$1"
+    prelude_elf="$2"
+    [[ -f $tether_elf && -f $prelude_elf ]] || die "no such ELF: $tether_elf or $prelude_elf"
+elif [[ $# -eq 0 ]]; then
+    tether_build "$mr" "$profile" "$(port_target_dir "$tether_port_dir")/qemu-tether"
+else
+    die "usage: tools/test-qemu-tether [FIRMWARE PRELUDE_ELF]"
+fi
+echo "# tether-firmware: ${tether_elf#"$root"/}"
+report_firmware "$tether_elf" | grep -E '^# (flash-bytes|ram-static-bytes|ram-code-bytes|ram-func-flash-calls):' |
+    sed 's/^# /# tether-/'
+echo "# build: $((SECONDS - started)) s"
+
+# ---- TAP helpers ----------------------------------------------------------------
+
+n=0
+failed=0
+plan=15
+echo "1..$plan"
+
+# ok STATUS NAME: one TAP line, passing when STATUS is 0.
+ok() {
+    n=$((n + 1))
+    if [[ $1 == 0 ]]; then
+        echo "ok $n - $2"
+    else
+        echo "not ok $n - $2"
+        failed=$((failed + 1))
+    fi
+}
+
+# note TEXT...: a diagnostic line.
+note() {
+    echo "#   $*"
+}
+
+# show FILE [LINES]: a file's first lines as diagnostics.
+show() {
+    sed 's/^/#     /' "$1" | head -"${2:-15}"
+}
+
+# same NAME EXPECTED ACTUAL: compares two files; prints a short diff.
+same() {
+    if cmp -s "$2" "$3"; then
+        return 0
+    fi
+    note "$1 differs (host, then board):"
+    diff "$2" "$3" | head -12 | sed 's/^/#     /'
+    return 1
+}
+
+# on_board ARG...: `microraku --board $board ARG...` in the repo root,
+# stdout to $work/out, stderr to $work/err; returns its status.
+on_board() {
+    (cd "$root" && "$mr" --board "$board" "$@") >"$work/out" 2>"$work/err"
+}
+
+# info_value KEY: the value of KEY in the last `--info` output ($work/out).
+info_value() {
+    awk -v k="$1" '$1 == k { $1 = ""; sub(/^ +/, ""); print; exit }' "$work/out"
+}
+
+# wait_log FILE REGEX SECONDS: waits until a line of FILE matches.
+wait_log() {
+    local i
+    for ((i = 0; i < $3 * 20; i++)); do
+        grep -Eq -- "$2" "$1" 2>/dev/null && return 0
+        sleep 0.05
+    done
+    return 1
+}
+
+# pins LOG [PIN]: the pin-write trace lines of LOG (of PIN only, if given).
+pins() {
+    grep -E "^[0-9]+ pin\\.set pin=${2:-[0-9]+} level=[01]\$" "$1" || true
+}
+
+# reader_start: connects to the board's UART as a terminal would and
+# copies what it says to $work/term until reader_stop.
+reader_start() {
+    : >"$work/term"
+    exec 3<>"/dev/tcp/127.0.0.1/$qemu_port" || return 1
+    cat <&3 >"$work/term" &
+    reader_pid=$!
+}
+
+reader_stop() {
+    exec 3>&-
+    exec 3<&-
+    kill "$reader_pid" 2>/dev/null
+    wait "$reader_pid" 2>/dev/null
+    reader_pid=""
+}
+
+flash="$work/flash.bin"
+log="$work/qemu.log"
+flash_erase "$flash"
+
+# The second program to install: GPIO 15 on, and padding (a sub never
+# called) so its image spans about a hundred flash pages.
+second="$work/second.raku"
+{
+    echo "# The second program: lights GPIO 15."
+    echo "use Board;"
+    echo "my \$led = Pin.new(15, :out).high;"
+    echo "say \"second program: GPIO 15 is {\$led.read ?? 'on' !! 'off'}\";"
+    echo "sub padding(\$i) {"
+    for ((i = 1; i <= 200; i++)); do
+        echo "    say \"padding line $i: the quick brown fox jumps over the lazy dog\" if \$i == $i;"
+    done
+    echo "}"
+} >"$second"
+
+# boot [ARG...]: boots the board on $flash (qemu_boot); the previous
+# boot's log is kept in $work/all.log.
+boot() {
+    [[ -f $log ]] && cat "$log" >>"$work/all.log"
+    qemu_boot "$flash" "$log" "$@" || die "the tether board did not boot" "$(tail -20 "$log")"
+}
+
+# ---- 1-8: one board ----------------------------------------------------------
+
+boot trace-pins trace-mem
+t0=$SECONDS
+
+# 1. Handshake.
+r=0
+if on_board --info; then
+    [[ $(info_value board) == qemu-an505 ]] || { note "board: $(info_value board)"; r=1; }
+    [[ $(info_value prelude) == ok ]] || { note "prelude: $(info_value prelude)"; r=1; }
+    [[ $(info_value installed) == none ]] || { note "installed: $(info_value installed)"; r=1; }
+    # The host warns when the board's prelude is not the one it compiles
+    # against.
+    [[ ! -s $work/err ]] || { note "warnings:"; show "$work/err" 5; r=1; }
+else
+    note "--info failed:"
+    show "$work/err"
+    r=1
+fi
+ok $r "handshake and INFO (protocol, bytecode, build id, prelude in flash)"
+
+# 2. The plain console.
+r=0
+reader_start || r=1
+if [[ $r == 0 ]]; then
+    printf 'help\r' >&3
+    wait_log "$work/term" 'Commands here: help, info' 5 || { note "no help text"; r=1; }
+    printf 'info\r' >&3
+    wait_log "$work/term" '^board: qemu-an505' 5 || { note "no info text"; r=1; }
+    printf 'say 1\r' >&3
+    wait_log "$work/term" 'the compiler is not on the board yet' 5 || { note "no hint for Raku code"; r=1; }
+    reader_stop
+fi
+[[ $r == 0 ]] || show "$work/term"
+ok $r "plain console: help, info, and a hint for Raku code"
+
+# 3. The tethered REPL against the host REPL.
+r=0
+printf '%s\n' 'my $x = 41' 'say $x + 1' '$x * 2' 'sub double($n) { $n * 2 }' \
+    'say double($x)' 'die "oops"' 'say "still here: $x"' 'my @a = 1..5;' \
+    'say @a.map(* ** 2).sum' >"$work/repl.in"
+(cd "$root" && "$mr" <"$work/repl.in") >"$work/repl.host.out" 2>"$work/repl.host.err"
+host_status=$?
+(cd "$root" && "$mr" --board "$board" <"$work/repl.in") >"$work/repl.out" 2>"$work/repl.err"
+status=$?
+[[ $status == "$host_status" ]] || { note "exit $status, host $host_status"; r=1; }
+same "REPL stdout" "$work/repl.host.out" "$work/repl.out" || r=1
+same "REPL stderr" "$work/repl.host.err" "$work/repl.err" || r=1
+grep -qx 42 "$work/repl.out" || { note "no 42 from \$x + 1"; r=1; }
+ok $r "tethered REPL keeps lexicals and survives errors, as the host REPL"
+
+# 4. Programs: t/qemu, or with MICRORAKU_QEMU_TETHER_PROGRAMS=all also
+# every t/spec and examples program.
+programs=("$root"/t/qemu/*.raku)
+[[ ${MICRORAKU_QEMU_TETHER_PROGRAMS:-} == all ]] &&
+    programs+=("$root"/t/spec/*.raku "$root"/examples/*.raku)
+r=0
+count=0
+for f in "${programs[@]}"; do
+    rel="${f#"$root"/}"
+    [[ -f ${f%.raku}.events ]] && continue
+    grep -q '# microraku-args:' "$f" && continue
+    count=$((count + 1))
+    (cd "$root" && "$mr" "$rel") >"$work/p.host.out" 2>"$work/p.host.err"
+    host_status=$?
+    on_board "$rel"
+    status=$?
+    cp "$work/out" "$work/p.out"
+    cp "$work/err" "$work/p.err"
+    if [[ $status != "$host_status" ]]; then
+        note "$rel: exit $status on the board, $host_status on the host"
+        show "$work/p.err" 5
+        r=1
+    fi
+    same "$rel stdout" "$work/p.host.out" "$work/p.out" || r=1
+    same "$rel stderr" "$work/p.host.err" "$work/p.err" || r=1
+done
+[[ $count -gt 0 ]] || { note "no t/qemu programs"; r=1; }
+# A long output fills the board's output queue (4 KiB): the program's output
+# call then serves POLL itself until the host has read enough.
+code='for ^3000 { say "line $_ of a long output" }; note "done"'
+(cd "$root" && "$mr" -e "$code") >"$work/p.host.out" 2>"$work/p.host.err"
+on_board -e "$code" || { note "the long output failed"; show "$work/err" 5; r=1; }
+same "long output stdout" "$work/p.host.out" "$work/out" || r=1
+same "long output stderr" "$work/p.host.err" "$work/err" || r=1
+ok $r "$count programs and a 3000-line output: stdout, stderr and exit status as on the host"
+
+# 5. Ctrl-C.
+r=0
+for code in 'my $i = 0; loop { $i++ }' 'react { whenever Supply.interval(1) { say "tick" } }'; do
+    (cd "$root" && exec "$mr" --board "$board" -e "$code") >"$work/int.out" 2>"$work/int.err" &
+    pid=$!
+    sleep 1.5
+    kill -INT "$pid"
+    wait "$pid"
+    status=$?
+    [[ $status == 130 ]] || { note "'$code': exit $status, expected 130"; r=1; }
+    grep -q '^Interrupted$' "$work/int.err" || { note "'$code': no 'Interrupted'"; show "$work/int.err" 5; r=1; }
+done
+on_board -e 'say "alive"' && grep -qx alive "$work/out" || { note "the board did not run code after Ctrl-C"; r=1; }
+ok $r "Ctrl-C stops a busy loop and a sleeping react; the board keeps working"
+
+# 6. Bytecode version mismatch.
+r=0
+(cd "$root" && MICRORAKU_TETHER_IMAGE_VERSION=99.0 "$mr" --board "$board" -e 'say 1') \
+    >"$work/out" 2>"$work/err"
+status=$?
+[[ $status == 2 ]] || { note "exit $status, expected 2"; r=1; }
+grep -Eq 'the board runs bytecode [0-9]+\.[0-9]+, this compiler writes 99\.0: flash the firmware' "$work/err" ||
+    { note "no clear message:"; show "$work/err" 5; r=1; }
+[[ ! -s $work/out ]] || { note "the program ran anyway"; r=1; }
+on_board --info || { note "the board is unusable after the refused handshake"; r=1; }
+ok $r "a host of another bytecode format is refused with a clear message"
+
+# 7. Garbage on the line.
+r=0
+if reader_start; then
+    head -c 8192 /dev/urandom >&3
+    printf '\0\0\x03garbage\0' >&3
+    sleep 0.5
+    reader_stop
+else
+    r=1
+fi
+on_board -e 'say 6 * 7' && grep -qx 42 "$work/out" || { note "no answer after garbage:"; show "$work/err" 5; r=1; }
+ok $r "8 KiB of random bytes on the line: the board recovers"
+
+# 8. RESET.
+r=0
+ups=$(grep -c '^# microraku-qemu-tether: up' "$log")
+on_board --reset || { note "--reset failed"; show "$work/err" 5; r=1; }
+for ((i = 0; i < 100; i++)); do
+    [[ $(grep -c '^# microraku-qemu-tether: up' "$log") -gt $ups ]] && break
+    sleep 0.05
+done
+[[ $(grep -c '^# microraku-qemu-tether: up' "$log") -gt $ups ]] || { note "no reboot in the log"; r=1; }
+on_board --info || { note "no handshake after the reset"; r=1; }
+# The memory peaks of checks 1-7 (the last job end before the reset).
+mem="$(grep '^# mem: ' "$log" | tail -1)"
+echo "# tether-mem: ${mem#\# mem: }"
+ok $r "RESET reboots the board"
+echo "# board checks: $((SECONDS - t0)) s"
+
+# ---- 9: install, power cycle, autorun ----------------------------------------------
+
+t0=$SECONDS
+r=0
+# The second program first, so blink.raku lands in the other slot and
+# header copy, and every later install of the second program writes over
+# stale data (each sector needs its erase; a stale header names it).
+on_board --install "$second" || { note "--install second.raku failed:"; show "$work/err" 5; r=1; }
+on_board --install examples/blink.raku || { note "--install failed:"; show "$work/err" 5; r=1; }
+grep -q 'installed blink.raku' "$work/err" || { note "no install message"; r=1; }
+qemu_kill
+boot trace-pins
+grep -q '^# microraku-qemu-tether: up, installed: blink.raku (running)' "$log" ||
+    { note "blink.raku did not autorun:"; show "$log" 5; r=1; }
+reader_start || r=1
+# Ten toggles at 0.5 s, then the final line.
+wait_log "$work/term" 'blinked 5 times; the LED is off' 15 || { note "no output on the console"; show "$work/term" 5; r=1; }
+reader_stop
+(cd "$root" && "$mr" --trace-pins examples/blink.raku) 2>&1 >/dev/null | pins /dev/stdin >"$work/pins.host"
+pins "$log" >"$work/pins.board"
+if ! awk -v tol="$((tolerance_ms * 1000))" '
+    NR == FNR { ht[FNR] = $1; hw[FNR] = $3 " " $4; hn = FNR; next }
+    {
+        bn = FNR
+        if (FNR > hn) { print "#   extra write on the board: " $0; bad = 1; next }
+        if ($3 " " $4 != hw[FNR]) { print "#   write " FNR ": board " $3 " " $4 ", host " hw[FNR]; bad = 1 }
+        d = $1 - ht[FNR]
+        if (d < -1000) { print "#   write " FNR " early: board " $1 " us, host " ht[FNR] " us"; bad = 1 }
+        if (d > tol) { print "#   write " FNR " late: board " $1 " us, host " ht[FNR] " us"; bad = 1 }
+        if (d > max) max = d
+    }
+    END {
+        if (bn != hn) { print "#   " bn + 0 " writes on the board, " hn + 0 " on the host"; bad = 1 }
+        print "# blink-pin-late-max-us: " max + 0
+        exit bad
+    }' "$work/pins.host" "$work/pins.board"; then
+    r=1
+fi
+on_board --info
+[[ $(info_value installed) == blink.raku ]] || { note "installed: $(info_value installed)"; r=1; }
+[[ $(info_value ram-images) == 0 ]] || { note "ram-images: $(info_value ram-images) (expected the program to run in place)"; r=1; }
+ok $r "installed blink.raku autoruns after a power cycle, in place, LED timeline as on the host (tolerance ${tolerance_ms} ms)"
+qemu_kill
+cp "$flash" "$work/flash-blink.bin"
+echo "# install and autorun: $((SECONDS - t0)) s"
+
+# ---- 10-12: power loss during an install -------------------------------------------
+
+t0=$SECONDS
+# The operations of a complete install of the second program, with blink
+# installed and running (as in every case below).
+boot trace-flash
+on_board --install "$second" || die "installing the second program failed" "$(cat "$work/err")"
+qemu_kill
+mapfile -t ops < <(sed -n 's/^# flash op \([0-9]*\): \([a-z]*\) .*/\2/p' "$log")
+total=${#ops[@]}
+echo "# install-flash-ops: $total"
+[[ $total -ge 8 ]] || die "an install took only $total flash operations" "$(cat "$log")"
+
+# check_old WHAT: reboots the board on the current flash and checks that
+# blink.raku is installed and runs (its first LED write).
+check_old() {
+    local what="$1" r=0
+    boot trace-pins
+    on_board --info
+    if [[ $(info_value installed) != blink.raku ]]; then
+        note "$what: installed $(info_value installed), expected blink.raku"
+        r=1
+    elif ! wait_log "$log" '^[0-9]+ pin\.set pin=25 level=1$' 5; then
+        note "$what: blink.raku did not run"
+        r=1
+    fi
+    qemu_kill
+    return $r
+}
+
+# 10. Injected power cuts: (operation, bytes of it that complete).
+first_program=0
+while [[ ${ops[first_program]} != program ]]; do first_program=$((first_program + 1)); done
+cuts=(
+    "0:100"                                 # the first sector erase, torn
+    "$first_program:0"                      # the first page program, none of it
+    "$(((first_program + total - 2) / 2)):128" # half-way through the slot
+    "$((total - 3)):1"                      # the last slot page
+    "$((total - 2)):2048"                   # the header sector erase, torn
+    "$((total - 1)):32"                     # the header program, half
+    "$((total - 1)):63"                     # the header program, all but one byte
+)
+r=0
+for cut in "${cuts[@]}"; do
+    cp "$work/flash-blink.bin" "$flash"
+    boot trace-flash "cut=$cut"
+    if on_board --install "$second"; then
+        note "cut=$cut: the install succeeded through a power cut"
+        r=1
+    fi
+    if ! qemu_wait_exit 10; then
+        note "cut=$cut: QEMU did not stop"
+        r=1
+    fi
+    grep -q "^# power cut in flash op ${cut%%:*}:" "$log" || { note "cut=$cut: no power cut in the log"; r=1; }
+    check_old "cut=$cut" || r=1
+done
+ok $r "power cut in ${#cuts[@]} chosen flash operations of an install: the old program survives and runs"
+
+# 11. SIGKILL after the N-th page program, at the flash chip's typical speed.
+r=0
+programs=$(printf '%s\n' "${ops[@]}" | grep -c program)
+for k in 2 $((programs / 4)) $((programs / 2)); do
+    cp "$work/flash-blink.bin" "$flash"
+    boot trace-flash flash-timing=typ
+    (cd "$root" && exec "$mr" --board "$board" --install "$second") >"$work/out" 2>"$work/err" &
+    pid=$!
+    wait_log "$log" "^# flash op [0-9]+: program" 20
+    for ((i = 0; i < 2000; i++)); do
+        [[ $(grep -c '^# flash op [0-9]*: program' "$log") -ge $k ]] && break
+        sleep 0.005
+    done
+    qemu_kill
+    wait "$pid" 2>/dev/null
+    last=$(sed -n 's/^# flash op \([0-9]*\):.*/\1/p' "$log" | tail -1)
+    echo "# killed after flash op $last of $total (target: page program $k)"
+    if [[ ${last:-0} -ge $((total - 1)) ]]; then
+        # The header program (the commit point) may have completed: either
+        # program is right, as long as one is installed and runs.
+        boot
+        on_board --info
+        [[ $(info_value installed) =~ ^(blink|second)\.raku$ ]] ||
+            { note "after a kill at the commit: installed $(info_value installed)"; r=1; }
+        qemu_kill
+    else
+        check_old "kill after flash op $last" || r=1
+    fi
+done
+ok $r "QEMU killed during an install (typical flash timing): the old program survives"
+
+# 12. A completed install wins, also after a reboot. The flash takes the
+# chip's worst-case times (400 ms per sector erase, 3 ms per page): the
+# host's link timeouts must hold.
+r=0
+boot flash-timing=max
+on_board --install "$second" || { note "--install failed:"; show "$work/err" 5; r=1; }
+qemu_kill
+boot trace-pins
+grep -q '^# microraku-qemu-tether: up, installed: second.raku' "$log" || { note "second.raku not installed after reboot"; r=1; }
+wait_log "$log" '^[0-9]+ pin\.set pin=15 level=1$' 5 || { note "second.raku did not run"; r=1; }
+on_board --info
+[[ $(info_value installed) == second.raku ]] || { note "installed: $(info_value installed)"; r=1; }
+if grep -q '^# flash overprogram' "$work/all.log" "$log" 2>/dev/null; then
+    note "a flash byte was programmed without an erase"
+    r=1
+fi
+ok $r "a completed install (worst-case flash timing) wins and autoruns after a reboot; no byte programmed without an erase"
+echo "# power-loss checks: $((SECONDS - t0)) s"
+
+# ---- 13: uninstall ------------------------------------------------------------------
+
+r=0
+on_board --uninstall || { note "--uninstall failed:"; show "$work/err" 5; r=1; }
+on_board --info
+[[ $(info_value installed) == none ]] || { note "installed: $(info_value installed)"; r=1; }
+qemu_kill
+boot trace-pins
+grep -q '^# microraku-qemu-tether: up, installed: none$' "$log" || { note "something is installed after a reboot"; show "$log" 3; r=1; }
+sleep 1
+[[ -z $(pins "$log") ]] || { note "a program ran after the uninstall"; r=1; }
+qemu_kill
+if grep -q '^# flash overprogram' "$work/all.log" "$log" 2>/dev/null; then
+    note "the uninstall programmed a flash byte without an erase"
+    r=1
+fi
+ok $r "UNINSTALL: nothing runs after a reboot"
+
+# ---- 14: programs larger than RAM ----------------------------------------------
+
+# An installed program runs in place, so it may be far larger than RAM;
+# what limits it is the Rust heap that verifying and linking it takes. A
+# 3000-line program (about 190 KB) installs and autoruns; one whose inline
+# caches would not fit in the Rust heap is refused at install time (it
+# used to be accepted and then abort the firmware at every boot), and the
+# installed program stays.
+r=0
+for ((i = 1; i <= 3000; i++)); do echo "say \"line $i of a long program\";"; done >"$work/long.raku"
+{
+    echo 'my $s = "abc"; my $n = 0;'
+    for ((i = 1; i <= 4000; i++)); do echo '$n += $s.chars;'; done
+    echo 'say $n;'
+} >"$work/caches.raku"
+boot
+on_board --install "$work/long.raku" || { note "--install of a 3000-line program failed:"; show "$work/err" 5; r=1; }
+if on_board --install "$work/caches.raku"; then
+    note "a program too large for the Rust heap was installed"
+    r=1
+elif ! grep -q 'too large for this board' "$work/err"; then
+    note "no clear refusal:"
+    show "$work/err" 5
+    r=1
+fi
+on_board --info
+[[ $(info_value installed) == long.raku ]] || { note "installed: $(info_value installed)"; r=1; }
+qemu_kill
+boot
+grep -q '^# microraku-qemu-tether: up, installed: long.raku (running)$' "$log" ||
+    { note "long.raku does not autorun:"; show "$log" 5; r=1; }
+if reader_start; then
+    printf '\x03run\r' >&3
+    wait_log "$work/term" 'line 3000 of a long program' 20 || { note "long.raku did not finish"; show "$work/term" 5; r=1; }
+    reader_stop
+else
+    r=1
+fi
+if grep -Eq 'panic|Bail out' "$log"; then
+    note "the firmware crashed:"
+    grep -E 'panic|Bail out' "$log" | head -3 | sed 's/^/#     /'
+    r=1
+fi
+on_board --uninstall || r=1
+qemu_kill
+ok $r "a 190 KB program installs and runs in place; one too large for the Rust heap is refused at install"
+
+# ---- 15: no prelude --------------------------------------------------------------
+
+r=0
+flash_erase "$flash"
+tether_no_prelude=1 boot
+on_board -e 'say 1'
+status=$?
+[[ $status == 2 ]] || { note "exit $status, expected 2"; r=1; }
+grep -q 'no prelude in flash' "$work/err" || { note "no explanation:"; show "$work/err" 5; r=1; }
+qemu_kill
+ok $r "a board without a prelude explains itself and runs nothing"
+
+echo "# test-qemu-tether: $n checks in $((SECONDS - started)) s"
+[[ $failed -eq 0 ]] || { echo "# test-qemu-tether: $failed of $n checks FAILED"; exit 1; }
+exit 0

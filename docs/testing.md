@@ -39,7 +39,10 @@ Exit status: 0 success (or SKIP), 1 failures, 2 usage or setup errors.
 ## Tier 0 on the host
 
 `just test-host` runs `unit`, `spec`, `roast` and `difftest`. `just gate` is
-`just check` + `just test-host`.
+`just check` + `just test-host`. `just check` also type-checks the Pico 2
+firmware (`ports/rp2350`, built without a prelude), and `just unit` also
+runs the port workspaces' host tests: `cargo test` in `ports/common` and
+`cargo test -p rp2350-logic --target <host>` in `ports/rp2350`.
 
 ### Unit tests: `tools/summarize-cargo-test`
 
@@ -322,6 +325,11 @@ The tools are written against this `microraku` CLI (crate `port-host`):
   bundle supplies the prelude); see `docs/adr/0007-bytecode-and-image-format.md`.
 - `MICRORAKU_PRELUDE_DIR=dir` reads the prelude sources from disk instead of
   the embedded copies (no Rust rebuild when editing the prelude).
+- `--compile-prelude --blob -o OUT.mrpl` writes the prelude blob a board's
+  flash holds, and `--board PORT [FILE.raku | -e CODE | --install FILE |
+  --uninstall | --info | --reset]` compiles on the host and runs on a board
+  (REPL without a program; exit status = the program's, 2 when the board
+  cannot be used); see `docs/board.md`.
 
 ## Testing the tooling
 
@@ -336,3 +344,77 @@ sizing, the `xtask` binary end to end (`tests/cli.rs`: relative paths, the
 `say 1` probe, side-file checks), and the shell tools (`tests/tools.rs` runs
 `summarize-cargo-test` on captured cargo output, including crashed test
 binaries, and `stop-hook` against fake gates).
+
+## The tethered board on the host (M2)
+
+The board runtime, the tether protocol and the program store are tested
+on the host with the real VM; no board is needed
+(`docs/adr/0010-tethered-protocol-and-install.md`):
+
+| Where | Command | What |
+| --- | --- | --- |
+| `ports/common` (`port-common`, `board-runtime`) | `cargo test` in `ports/common` | COBS, CRC-32, frames (every single-bit flip rejected), `HELLO`/`POLL`/`INFO` payloads, flash plans, the NOR flash simulator, the prelude blob, the console state machine (plain lines, frame capture, reply cache, NAKs, idle return to plain text, `POLL` packing) and the **power-loss tests** of the program store |
+| `crates/tether` | `cargo test -p tether` | end to end: the host client drives the runtime on a simulated board (`board-runtime` feature `sim`: `hal-fake`, simulated flash, in-process loopback) |
+| `crates/port-host` | `cargo test -p port-host --test board` | the `microraku --board` CLI against a simulated board on a TCP or Unix socket |
+
+All three run in `just unit`: the last two in `cargo test --workspace`,
+the `ports/common` unit tests with `cargo test` in that directory (the
+root workspace builds `board-runtime` and `port-common` only as path
+dependencies, so their own tests do not run there).
+
+**Power-loss tests** (`port-common::store`): the flash simulator
+(`flash::SimFlash`, feature `sim`) counts erase and program operations and
+can cut the power during operation N after K bytes (the next byte half
+done, every later operation failing until a reboot). The tests run an
+install (and an uninstall) once to record its operations, then for every
+operation (and several tear points inside each erase and page program,
+every byte of the header program) restore the flash, cut the power there,
+reboot, and require the old or the new program (exactly the old one
+before the header write starts), then a successful install. The simulator
+also fails a test that programs a byte without erasing it first. Real NOR
+need not tear in order, so the simulator can also tear an operation all
+over its range (`SimFlash::set_scattered_tears`: a torn erase sets random
+bits, a torn program clears a random subset of its bits); the store is
+cut that way at every operation of an install and an uninstall with
+several seeds, and after each cut again at every operation of the
+recovery install (a double fault), with the same old-or-new rule.
+
+**End-to-end tests** (`crates/tether/tests/e2e.rs`): plain console (banner,
+echo, `help`, `info`) then framed mode and back; programs with output,
+stderr, uncaught exceptions with backtraces, `exit`/`END` statuses,
+deadlocks, 3000 lines of output through `POLL` backpressure, blink on the
+fake HAL's pins; the tethered REPL (globals, multi-line input, errors,
+`exit`) printing exactly what the host REPL prints; Ctrl-C of an infinite
+loop and of a sleeping `react`; install, simulated power-off, reboot and
+autorun, `RESET`, safe boot, uninstall; power cuts during an install
+through the whole stack; missing, corrupt and mismatched preludes, another
+protocol version, no board at all; RAM limits; a host that stops polling;
+a host that dies in the middle of a transfer (the next `HELLO` abandons
+it); an install refused because the program would not leave enough RAM in
+a booted VM;
+and a **fuzzed link** (bit flips, dropped bytes, duplicated frames and
+garbage in both directions, six seeds) that must give exactly the clean
+results.
+
+**CLI tests** (`crates/port-host/tests/board.rs`): every program in
+`t/qemu`, `t/spec` and `examples` without an event script or
+`# microraku-args:` runs through `microraku --board tcp:...` and must print
+the same standard output and exit with the same status as `microraku
+FILE`; `--install`/`--info`/`--uninstall`, `-e`, compile errors, host-only
+options, unreachable ports; the tethered REPL over a Unix socket against
+the host REPL; `--compile-prelude --blob` against the board's checks.
+
+The simulated board gives each program a fresh `hal-fake` HAL (virtual
+clock from 0, like a fresh `microraku` process), so timing assertions in
+spec files hold as on the host.
+
+**Rust heap of image loading.** The verifier's and loader's tables
+(bitmaps over the image, global links, inline caches) are reserved
+fallibly, so a board too small for an image gets `not enough RAM to load
+the image` rather than an allocation-failure abort. The host counts them
+in its Rust-heap model: `--rust-heap-limit` / `MICRORAKU_RUST_HEAP_LIMIT`
+(`just spec`'s 32 KiB) apply from just before the program's image is
+loaded, not only once it runs (`crates/port-host/tests/cli.rs`,
+`loading_a_big_program_counts_and_fails_cleanly`). `tools/test-qemu-tether`
+installs a 190 KB program (it runs in place) and one whose inline caches
+would not fit (refused at install).

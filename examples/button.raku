@@ -5,6 +5,11 @@
 #   microraku --events examples/button.events examples/button.raku
 #   microraku --trace-pins --events examples/button.events examples/button.raku
 #
+# On a Pico 2, with a push button between GPIO 15 and GND, press it while
+# the LED blinks (`--board` takes no event script: the presses are real):
+#
+#   microraku --board auto examples/button.raku
+#
 # button.events scripts the presses on hal-fake's virtual clock, so the
 # output is the same every run. The body prints the edge's own time (the
 # Instant the interrupt recorded), not `now`: `now` is a little later on a

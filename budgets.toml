@@ -31,8 +31,20 @@ passing_min = 0            # never decreases
 # punctuality check, the vm-boot breakdown and their diagnostics (+2,176).
 # Raised on 2026-12-03 by +88 B: gc's first-fit search skips fully
 # allocated bitmap bytes and words (see [qemu]).
-vm_bytes_max = 292888  # [292800]
+# Raised on 2026-12-03 by +828 B (M2): the bytecode verifier and
+# `Vm::load_image` reserve their tables with `try_reserve` and return
+# NoMemory/Limit instead of aborting, so a program too big for the board's
+# RAM is refused at install instead of crash-looping the board at boot.
+vm_bytes_max = 293716  # [292888]
 vm_compiler_bytes_max = 307200  # provisional: VM + compiler, ~300 KB
+# Per-ELF flash, first recorded 2026-12-03 (M2). rp2350 and tether are the
+# board firmwares (VM + board runtime + tether server + chip HAL); rp2350
+# includes the 60,048-byte prelude blob linked at the prelude partition,
+# which `microraku_qemu_prelude_bytes` measures on its own.
+microraku_qemu_suite_bytes = 66272
+microraku_qemu_prelude_bytes = 60048
+microraku_qemu_tether_bytes = 310616
+microraku_rp2350_bytes = 357000
 
 [heap]
 peak_bytes_max = 0         # 0 = not measured yet
@@ -65,6 +77,11 @@ max_pause_us = 0           # tier 2, not measured yet
 # skip test is pure overhead there), vm-boot +0.17%, hello and exit-status
 # +10 and +44 instructions, react-idle-event-latency-max +0.9%.
 #
+# Re-baselined on 2026-12-03 by M2 (fallible verifier and image loading,
+# see [flash]): vm-boot -2.8% (the verifier's bitmaps replace its per-word
+# tables), most programs -0.1% to -1%; raised: gc-churn +0.1% (+245k),
+# hello +26 and exit-status +5 instructions (the reserve calls).
+#
 # Earlier re-baseline (2026-12-02, the QEMU review fixes; they included
 # the core review fixes' +0.4% to +5.4%):
 # - the clock is now a polled 32-bit timer: SysTick's wrap interrupt used
@@ -75,18 +92,18 @@ max_pause_us = 0           # tier 2, not measured yet
 #   (-10%);
 # - join builds its result on the GC heap in two passes (formatting
 #   non-Str elements twice): arith-strings +0.6%, collections +0.6%.
-vm-boot = 5658281  # [5648822]
-arith-strings = 796784  # [796797]
-blink = 533609  # [536592]
-classes = 6988780  # [6948682]
-collections = 1349925  # [1355703]
-exceptions = 568733  # [576417]
-exit-status = 28273  # [28229]
-gc-churn = 244863261  # [323036604]
-hello = 27510  # [27500]
-subs-closures = 45619776  # [45066450]
-test-module = 837327  # [865969]
-uncaught = 43422  # [44764]
+vm-boot = 5498039  # [5648822]
+arith-strings = 791074  # [796797]
+blink = 528377  # [536592]
+classes = 6977557  # [6948682]
+collections = 1348420  # [1355703]
+exceptions = 566375  # [576417]
+exit-status = 28278  # [28273]
+gc-churn = 245108210  # [244863261]
+hello = 27536  # [27510]
+subs-closures = 45612873  # [45066450]
+test-module = 835158  # [865969]
+uncaught = 43222  # [44764]
 
 # The tier-1 event path (ports/qemu/src/board.rs; ADR 0006, "The board's
 # event path"), first measured 2026-12-02 and recorded as ratchets:

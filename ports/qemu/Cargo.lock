@@ -18,6 +18,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "46afbd2983a5d5a7bd740ccb198caf5b82f45c40c09c0eed36052d91cb92e719"
 
 [[package]]
+name = "board-runtime"
+version = "0.1.0"
+dependencies = [
+ "builtins",
+ "bytecode",
+ "gc",
+ "hal",
+ "port-common",
+ "vm-core",
+]
+
+[[package]]
 name = "builtins"
 version = "0.1.0"
 dependencies = [
@@ -144,6 +156,7 @@ checksum = "2b23ac50abb8261cb38c6e2a7192d3302e0836dac1628f6a93b82b4fad185897"
 name = "microraku-qemu"
 version = "0.1.0"
 dependencies = [
+ "board-runtime",
  "builtins",
  "bytecode",
  "cortex-m",
@@ -155,6 +168,13 @@ dependencies = [
  "hal",
  "port-common",
  "vm-core",
+]
+
+[[package]]
+name = "microraku-qemu-prelude"
+version = "0.1.0"
+dependencies = [
+ "port-common",
 ]
 
 [[package]]

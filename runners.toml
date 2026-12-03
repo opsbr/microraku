@@ -34,12 +34,21 @@ timeout = 180              # seconds; the default suite is ~2.5e9 guest instruct
 # needs more fails on the host instead of panicking the firmware. 0: no limit.
 rust_heap_limit = 32768
 profile = "release"        # cargo profile when no artifact is given
+# The tether board (tools/test-qemu-tether: ports/qemu's tether firmware,
+# driven by `microraku --board` over UART0). It runs in real time (no
+# icount), so its LED writes land a little after the host's virtual times:
+# how late one may be (ms) before the timeline check fails. Overridden by
+# MICRORAKU_QEMU_TETHER_PIN_TOLERANCE_MS.
+tether_pin_tolerance_ms = 100
 
 # Tier 2: real Pico 2 boards.
 [hw]
-runner = "probe-rs"        # probe-rs (SWD via a Debug Probe) | picotool (USB, board in BOOTSEL)
+runner = "picotool"        # picotool (USB: a board running microraku is sent `bootsel`;
+                           # otherwise hold BOOTSEL while plugging it in) | probe-rs (SWD
+                           # via a Debug Probe) | none (use the board as flashed)
 chip = "RP235x"            # probe-rs chip name
-timeout = 60               # seconds for flash + enumerate + TAP
+timeout = 60               # seconds for flash + USB enumeration + `--board --info`
+program_timeout = 60       # seconds per program on the board (real time: sleeps take time)
 profile = "release"
 lock_dir = "/tmp"          # per-board lock: <lock_dir>/microraku-board-<name>.lock
 lock_wait = 600            # seconds to wait when every board is busy

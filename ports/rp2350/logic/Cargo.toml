@@ -1,0 +1,27 @@
+[package]
+name = "rp2350-logic"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+license = "Artistic-2.0 OR MIT OR Apache-2.0"
+description = "The chip-independent logic of the microraku Pico 2 firmware (HAL semantics, timers, MMIO allow-list, safe boot, byte rings), tested on the host"
+publish = false
+
+# Part of the `ports/rp2350` workspace, but free of Embassy and of any
+# target-specific code, so its unit tests run on the host:
+#
+#   cd ports/rp2350 && cargo test -p rp2350-logic --target "$(rustc -vV | sed -n 's/^host: //p')"
+#
+# The firmware (`src/`) only moves bytes between these types and the chip's
+# registers and Embassy's drivers.
+
+[dependencies]
+hal = { path = "../../../crates/hal" }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unsafe_code = "forbid"
+
+# Host tests compare HAL values with `assert_eq!`, which needs `Debug`.
+[dev-dependencies]
+hal = { path = "../../../crates/hal", features = ["debug"] }

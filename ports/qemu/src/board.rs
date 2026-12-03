@@ -414,6 +414,86 @@ pub fn wait(deadline_us: Option<u64>) -> Wake {
     }
 }
 
+// ---- the live board of the tether firmware (`src/tether`) -------------------
+
+/// The tether firmware's sleep (`board_runtime::Platform::wait`): like
+/// [`wait`], and it also returns [`Wake::Event`] as soon as `input(cs)`
+/// is true (the host link has bytes to read: the UART's receive
+/// interrupt wakes the WFI). [`Wake::Exhausted`] when there is no input,
+/// no deadline, and no timer that could ever queue an event: on this
+/// board nothing outside a program moves its pins (there is no event
+/// script), so the program waits for something that cannot happen, as
+/// the host's `hal-fake` reports it.
+///
+/// Check and WFI share one critical section (ADR 0005), so a byte or an
+/// alarm arriving between them still wakes the sleep. Nothing is
+/// measured: the tether firmware runs in real time, not under the
+/// suite's deterministic `-icount`.
+#[allow(dead_code)] // the tether firmware's; the suite firmware uses `wait`
+pub fn wait_live(deadline_us: Option<u64>, input: impl Fn(CriticalSection<'_>) -> bool) -> Wake {
+    loop {
+        let woke = with(|cs, b| {
+            if !EVENTS.is_empty_in(cs) || input(cs) {
+                return Some(Wake::Event);
+            }
+            if let Some(d) = deadline_us {
+                if b.now_counts() >= d.saturating_mul(COUNTS_PER_US) {
+                    return Some(Wake::Deadline);
+                }
+            }
+            if deadline_us.is_none() && b.next_happening().is_none() {
+                return Some(Wake::Exhausted);
+            }
+            b.rearm(deadline_us);
+            cortex_m::asm::wfi();
+            None
+        });
+        // An interrupt handler ran here (the alarm, or the UART's).
+        if let Some(wake) = woke {
+            return wake;
+        }
+    }
+}
+
+/// The tether firmware's idle sleep (`board_runtime::Platform::idle`): one
+/// WFI unless `input(cs)` or an event is already there. The alarm is
+/// armed for the next timer firing or, when none is running, for the
+/// longest wait ([`alarm::MAX_COUNTS`]), so the polled clock
+/// ([`crate::cycles`]) is read at least once per wrap however long the
+/// board waits for its host. Spurious returns are fine: the caller loops.
+#[allow(dead_code)] // the tether firmware's
+pub fn idle(input: impl Fn(CriticalSection<'_>) -> bool) {
+    with(|cs, b| {
+        if !EVENTS.is_empty_in(cs) || input(cs) {
+            return;
+        }
+        if b.next_happening().is_some() {
+            b.rearm(None);
+        } else {
+            alarm::arm(alarm::MAX_COUNTS);
+        }
+        cortex_m::asm::wfi();
+    });
+}
+
+/// The tether firmware's end of a job (`board_runtime::Platform::quiesce`):
+/// no timer runs, no pin edge is listened to, nothing is queued. Pins
+/// keep their mode and level, as on a real board (an LED a program left on
+/// stays on), and the clock keeps its base until the next program starts
+/// ([`start`]).
+#[allow(dead_code)] // the tether firmware's
+pub fn quiesce() {
+    with(|_, b| {
+        b.timers = [None; TIMER_SLOTS as usize];
+        b.rising = 0;
+        b.falling = 0;
+        b.script = Table::EMPTY;
+        b.cursor = 0;
+        EVENTS.clear();
+        b.rearm(None);
+    });
+}
+
 // ---- pins and timers (the `hal` traits of `QemuHal` forward here) ---------------------
 
 /// `Pins::pin_configure`.

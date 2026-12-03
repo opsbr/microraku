@@ -13,16 +13,25 @@ export RUSTFLAGS := env_var_or_default("RUSTFLAGS", `command -v mold >/dev/null 
 default:
     @just --list
 
-# Type errors only: host workspace + core crates for every embedded target.
+# Type errors only: host workspace + core crates for every embedded target,
+# then the Pico 2 firmware (built without a prelude, so no host tool is
+# needed; a board-runtime API change that breaks it fails here).
 check:
     cargo check --workspace --all-targets --quiet
     for t in {{embedded_targets}}; do RUSTFLAGS= cargo check {{core}} --target $t --quiet; done
+    cd ports/rp2350 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
 
 # Tier 0: unit tests + spec tests + fudged roast subset + differential tests.
 test-host: unit spec roast difftest
 
+# Unit tests: the root workspace, then the port workspaces' host-testable
+# crates (ports/common: tether protocol, program store with its power-loss
+# tests, board runtime; ports/rp2350/logic: the firmware's decisions), which
+# the root workspace builds only as dependencies.
 unit:
     cargo test --workspace --quiet 2>&1 | tools/summarize-cargo-test
+    cd ports/common && ../../tools/summarize-cargo-test cargo test --quiet
+    cd ports/rp2350 && ../../tools/summarize-cargo-test cargo test --quiet -p rp2350-logic --target "$(rustc -vV | sed -n 's/^host: //p')"
 
 # Spec tests in t/spec (all, or the given files). The Rust heap may grow by
 # at most 32 KiB while a program runs: what a booted VM leaves free of the
@@ -44,10 +53,13 @@ difftest:
     cargo run --quiet -p xtask -- difftest
 
 # Tier 1: VM core on Cortex-M33 under QEMU mps2-an505, then the runner's
-# self-test (checks that broken programs and suites are caught).
+# self-test (checks that broken programs and suites are caught), then the
+# M2 workflow (`microraku --board`: REPL, run, install, power cuts) against
+# the shared board runtime on the QEMU tether board.
 test-qemu:
     tools/run-qemu
     tools/test-run-qemu
+    tools/test-qemu-tether
 
 # Tier 2: real hardware, one board at a time.
 test-hw:

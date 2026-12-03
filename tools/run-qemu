@@ -376,9 +376,11 @@ if [[ -z $firmware_elf ]]; then
     stage="$(port_target_dir "$port_dir")/qemu-suite"
     stage_suite "$mr" "$stage"
 
-    # 3. Firmware and suite ELFs (one workspace).
+    # 3. Firmware and suite ELFs (one workspace; the tether firmware and
+    # the prelude ELF are tools/test-qemu-tether's).
     MICRORAKU_QEMU_SUITE="$stage/manifest" \
-        build_port "$port_dir" microraku-qemu "$triple" "$profile" --workspace
+        build_port "$port_dir" microraku-qemu "$triple" "$profile" \
+        --workspace --bin microraku-qemu --bin microraku-qemu-suite
     firmware_elf="$elf"
     suite_elf="$(dirname "$elf")/microraku-qemu-suite"
 fi

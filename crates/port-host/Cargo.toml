@@ -19,6 +19,13 @@ builtins = { workspace = true }
 prelude = { workspace = true }
 hal = { workspace = true }
 hal-fake = { workspace = true }
+tether = { path = "../tether" }
+
+[dev-dependencies]
+# End-to-end tests of `--board` against the real board runtime on a
+# simulated board (host only).
+board-runtime = { path = "../../ports/common/runtime", features = ["sim"] }
+port-common = { path = "../../ports/common", features = ["sim"] }
 
 [lints]
 workspace = true

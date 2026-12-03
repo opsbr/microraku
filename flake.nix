@@ -26,6 +26,7 @@
             rust
             pkgs.just
             pkgs.probe-rs-tools
+            pkgs.picotool
             pkgs.qemu
             pkgs.sccache
             pkgs.mold

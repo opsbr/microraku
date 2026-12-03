@@ -1,0 +1,28 @@
+[package]
+name = "board-runtime"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+license = "Artistic-2.0 OR MIT OR Apache-2.0"
+description = "The shared board runtime of microraku: VM lifecycle, plain console, tether server, program install"
+publish = false
+
+[features]
+default = []
+# The host-side board simulator (`sim` module): std threads, a loopback
+# and TCP/Unix transports, `hal-fake` and the flash simulator. Used by the
+# host tests and by `crates/tether`'s tests; never by firmware.
+sim = ["std", "port-common/sim", "dep:hal-fake"]
+std = []
+
+[dependencies]
+port-common = { path = ".." }
+bytecode = { path = "../../../crates/bytecode" }
+gc = { path = "../../../crates/gc" }
+hal = { path = "../../../crates/hal" }
+vm-core = { path = "../../../crates/vm-core" }
+builtins = { path = "../../../crates/builtins" }
+hal-fake = { path = "../../../crates/hal-fake", optional = true }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

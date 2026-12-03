@@ -1,0 +1,1374 @@
+//! [`Runtime`]: the board's main loop. Boot, the plain console, the tether
+//! server, jobs (programs, REPL lines, the installed program) and installs.
+
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use bytecode::image::{VERSION_MAJOR, VERSION_MINOR};
+use bytecode::Image;
+use hal::{Clock, Timers, Wake};
+use port_common::crc32::crc32;
+use port_common::flash::Flash;
+use port_common::layout::FlashPlan;
+use port_common::prelude::PreludeBlob;
+use port_common::proto::{
+    self, cmd, encode_info, outcome, prelude_state, status, stream, Hello, InfoValue, Reader,
+    Writer, MAX_PAYLOAD, PROTOCOL_VERSION,
+};
+use port_common::store::{ProgramStore, StoreError};
+use vm_core::{Status, Value, Vm};
+
+use crate::console::{Console, Input, JobState, Mode};
+use crate::platform::{Platform, Transport as _};
+use crate::rthal::RtHal;
+use crate::session::{GcRegion, Session};
+
+/// The bytecode image format this VM runs, as `HELLO` reports it.
+pub const IMAGE_VERSION: u32 = ((VERSION_MAJOR as u32) << 16) | VERSION_MINOR as u32;
+
+/// Exit status reported for an interrupted job (128 + SIGINT, as a shell
+/// reports a program stopped with Ctrl-C).
+pub const EXIT_INTERRUPTED: u8 = 130;
+
+/// The message `microraku` prints for a deadlock.
+const DEADLOCK: &str =
+    "microraku: deadlock: every task is waiting and no timer or event can wake one\n";
+
+/// Runtime settings.
+#[derive(Clone, Copy)]
+pub struct Config {
+    /// Interpreter steps per slice: the transport is serviced (Ctrl-C,
+    /// `POLL`) between slices, so this bounds how long the board is deaf.
+    pub slice: u32,
+    /// Run the installed program at boot. A port may clear it for a safe
+    /// boot (a button held at reset, or a crash on the previous boot).
+    pub autorun: bool,
+    /// Largest program or REPL line accepted into RAM, in bytes.
+    pub max_ram_image: usize,
+    /// RAM all REPL lines of one session may use, in bytes (images live
+    /// as long as the VM).
+    pub repl_budget: usize,
+    /// Rust heap (one contiguous block) that must remain free after an
+    /// installed program is loaded into a booted VM, or the install is
+    /// refused: a floor for what the program needs while it runs, so a
+    /// program that only just loads is not committed to autorun.
+    pub install_headroom: usize,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            slice: 20_000,
+            autorun: true,
+            max_ram_image: 32 * 1024,
+            repl_budget: 16 * 1024,
+            install_headroom: 16 * 1024,
+        }
+    }
+}
+
+/// What a port hands to [`Runtime::new`].
+pub struct Parts<P: Platform> {
+    /// The platform.
+    pub platform: P,
+    /// Its HAL.
+    pub hal: P::Hal,
+    /// Its host link.
+    pub transport: P::Transport,
+    /// Its flash.
+    pub flash: P::Flash,
+    /// The GC heap region (zeroed by the runtime for each VM).
+    pub gc_region: &'static mut [u8],
+    /// The flash plan (slots, headers, prelude).
+    pub plan: FlashPlan,
+    /// Settings.
+    pub config: Config,
+}
+
+/// What one [`Runtime::step`] did.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "std", derive(Debug))]
+pub enum Step {
+    /// Ran a slice of a job.
+    Ran,
+    /// Nothing to run: slept until input.
+    Idle,
+    /// The host asked for a reboot and [`Platform::reset`] returned (only
+    /// in the simulator).
+    Reset,
+}
+
+/// Is the prelude usable?
+enum Prelude {
+    Ok {
+        images: Vec<&'static [u8]>,
+        crc: u32,
+    },
+    Missing,
+    Bad(String),
+}
+
+/// A transfer in progress.
+enum Transfer {
+    None,
+    Ram {
+        target: u8,
+        buf: Vec<u8>,
+        size: usize,
+        crc: u32,
+    },
+    Install,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Program,
+    Repl,
+    Installed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Main,
+    End,
+}
+
+struct Job {
+    kind: Kind,
+    phase: Phase,
+    /// The program's own `exit` code, saved while `END` phasers run.
+    prior_exit: Option<i32>,
+    /// Exit status if neither `exit` nor an `END` phaser sets one.
+    code: u8,
+    outcome: u8,
+}
+
+/// How a synchronous run ended.
+enum Sync {
+    Done(Value),
+    Died,
+    Other(&'static str),
+}
+
+/// The board runtime (see the crate docs).
+pub struct Runtime<P: Platform> {
+    plat: P,
+    hal: P::Hal,
+    transport: P::Transport,
+    flash: P::Flash,
+    con: Console,
+    region: GcRegion,
+    session: Option<Session>,
+    store: ProgramStore,
+    plan: FlashPlan,
+    config: Config,
+    prelude: Prelude,
+    build_id: u32,
+    job: Option<Job>,
+    transfer: Transfer,
+    reset_requested: bool,
+    /// When to greet a new connection (see [`BANNER_DELAY_US`]).
+    banner_due: Option<u64>,
+    /// The session has run nothing since its prelude: a new program can
+    /// use it as is (saves booting the prelude twice at power-up).
+    fresh: bool,
+    booted_us: u64,
+}
+
+/// How long after a host opens the port the banner waits. Until the host
+/// puts its end in raw mode, its tty echoes what it receives back to the
+/// board, and an immediate banner came back as a line of input ("microraku
+/// 0.1." → an error message). Host tools that start a frame within this
+/// time get no banner at all.
+pub const BANNER_DELAY_US: u64 = 150_000;
+
+fn push_num(s: &mut String, n: u64) {
+    vm_core::numfmt::push_u64(s, n);
+}
+
+fn verify(bytes: &'static [u8]) -> bool {
+    Image::from_bytes(bytes).is_ok()
+}
+
+impl<P: Platform> Runtime<P> {
+    /// Boots: opens the program store, starts a VM with the prelude from
+    /// flash, prints the banner, and starts the installed program (with
+    /// [`Config::autorun`]). Never fails: a missing or bad prelude is
+    /// reported on the console and in `HELLO`, and the VM stays down.
+    pub fn new(parts: Parts<P>) -> Runtime<P> {
+        let Parts {
+            platform,
+            hal,
+            transport,
+            mut flash,
+            gc_region,
+            plan,
+            config,
+        } = parts;
+        let store = ProgramStore::open(&mut flash, plan, &mut verify);
+        let booted_us = platform.now_us();
+        let mut rt = Runtime {
+            con: Console::new(transport.connected()),
+            plat: platform,
+            hal,
+            transport,
+            flash,
+            region: GcRegion::new(gc_region),
+            session: None,
+            store,
+            plan,
+            config,
+            prelude: Prelude::Missing,
+            build_id: 0,
+            job: None,
+            transfer: Transfer::None,
+            reset_requested: false,
+            banner_due: None,
+            fresh: false,
+            booted_us,
+        };
+        rt.boot_prelude();
+        rt.update_hello();
+        let mut failed = None;
+        if rt.config.autorun && rt.store.installed().is_some() && rt.vm_ok() {
+            failed = rt.run_installed().err();
+        }
+        rt.banner();
+        if let Some(m) = failed {
+            rt.con.say("cannot run the installed program: ");
+            rt.con.say(&m);
+            rt.con.say("\n");
+        }
+        if rt.job.is_none() {
+            rt.prompt();
+        }
+        rt.con.flush(&mut rt.transport);
+        rt
+    }
+
+    /// One iteration of the main loop: serve the host, then run one slice
+    /// of the current job, or sleep until input when there is none.
+    pub fn step(&mut self) -> Step {
+        self.service();
+        if self.reset_requested {
+            self.reset_requested = false;
+            return Step::Reset;
+        }
+        if self.job.is_some() {
+            self.run_slice();
+            self.con.flush(&mut self.transport);
+            self.con.discard_tx_if_disconnected();
+            Step::Ran
+        } else {
+            self.con.flush(&mut self.transport);
+            self.con.discard_tx_if_disconnected();
+            if self.con.tx_pending() > 0 {
+                // Output still queued for a slow host: come back soon.
+                let d = self.hal.now_us().saturating_add(1_000);
+                let _ = self
+                    .plat
+                    .wait(&mut self.hal, &mut self.transport, Some(d), true);
+            } else if let Some(due) = self.banner_due {
+                // A new connection's banner (`plat`'s clock, as `service`).
+                let wait = due.saturating_sub(self.plat.now_us());
+                let d = self.hal.now_us().saturating_add(wait);
+                let _ = self
+                    .plat
+                    .wait(&mut self.hal, &mut self.transport, Some(d), true);
+            } else {
+                self.plat.idle(&mut self.hal, &mut self.transport);
+            }
+            Step::Idle
+        }
+    }
+
+    /// The main loop of a board: [`step`](Self::step) forever.
+    pub fn run(&mut self) -> ! {
+        loop {
+            if self.step() == Step::Reset {
+                self.plat.reset();
+            }
+        }
+    }
+
+    /// Takes the runtime apart (the simulator's "reboot"): the VM is
+    /// dropped and the parts are returned for a new [`Runtime::new`].
+    pub fn into_parts(mut self) -> Parts<P> {
+        self.close_session();
+        Parts {
+            platform: self.plat,
+            hal: self.hal,
+            transport: self.transport,
+            flash: self.flash,
+            gc_region: self.region.into_inner(),
+            plan: self.plan,
+            config: self.config,
+        }
+    }
+
+    /// The HAL (tests inspect pin writes).
+    pub fn hal_mut(&mut self) -> &mut P::Hal {
+        &mut self.hal
+    }
+
+    /// The platform.
+    pub fn platform_mut(&mut self) -> &mut P {
+        &mut self.plat
+    }
+
+    /// True while a job runs.
+    pub fn busy(&self) -> bool {
+        self.job.is_some()
+    }
+
+    /// The name of the installed program, if any.
+    pub fn installed_name(&self) -> Option<&str> {
+        self.store.installed().map(|p| p.name.as_str())
+    }
+
+    // ---- boot -------------------------------------------------------------
+
+    fn vm_ok(&self) -> bool {
+        matches!(self.prelude, Prelude::Ok { .. })
+    }
+
+    /// Locates and checks the prelude, computes the build id, and opens
+    /// the first VM.
+    fn boot_prelude(&mut self) {
+        let mut s = match Session::open(&mut self.region, self.plat.pause_clock()) {
+            Ok(s) => s,
+            Err(m) => {
+                self.prelude = Prelude::Bad(String::from(m));
+                return;
+            }
+        };
+        self.build_id = proto::build_id(s.vm_ref().global_names());
+        let region = self
+            .flash
+            .mapped(self.plan.prelude.offset, self.plan.prelude.size);
+        let checked = match region.map(PreludeBlob::parse) {
+            None => Err(String::from("the flash is not memory-mapped")),
+            Some(Err(port_common::prelude::PreludeError::Missing)) => {
+                s.close(&mut self.region);
+                self.prelude = Prelude::Missing;
+                return;
+            }
+            Some(Err(e)) => Err(String::from(e.as_str())),
+            Some(Ok(blob)) => self.check_blob(&blob),
+        };
+        match checked {
+            Ok((images, crc)) => {
+                let r = self.run_prelude(&mut s, &images);
+                match r {
+                    Ok(()) => {
+                        self.prelude = Prelude::Ok { images, crc };
+                        self.session = Some(s);
+                        self.fresh = true;
+                    }
+                    Err(m) => {
+                        s.close(&mut self.region);
+                        self.prelude = Prelude::Bad(m);
+                    }
+                }
+            }
+            Err(m) => {
+                s.close(&mut self.region);
+                self.prelude = Prelude::Bad(m);
+            }
+        }
+    }
+
+    fn check_blob(&self, blob: &PreludeBlob<'static>) -> Result<(Vec<&'static [u8]>, u32), String> {
+        let major = (blob.image_version >> 16) as u16;
+        let minor = blob.image_version as u16;
+        if major != VERSION_MAJOR || minor > VERSION_MINOR {
+            let mut m = String::from("the prelude is bytecode format ");
+            push_version(&mut m, blob.image_version);
+            m.push_str(", this VM runs ");
+            push_version(&mut m, IMAGE_VERSION);
+            return Err(m);
+        }
+        if blob.build_id != self.build_id {
+            return Err(String::from(
+                "the prelude was compiled for a different firmware build (its builtins differ)",
+            ));
+        }
+        let mut images = Vec::new();
+        for img in blob.images() {
+            images.push(img.map_err(|e| String::from(e.as_str()))?);
+        }
+        Ok((images, blob.crc))
+    }
+
+    /// Loads (verifies) the prelude images in place and runs their main
+    /// code.
+    fn run_prelude(&mut self, s: &mut Session, images: &[&'static [u8]]) -> Result<(), String> {
+        for (n, img) in images.iter().enumerate() {
+            let fail = |what: &str| {
+                let mut m = String::from("prelude image ");
+                push_num(&mut m, n as u64 + 1);
+                m.push_str(": ");
+                m.push_str(what);
+                m
+            };
+            let idx = s.load_static(img).map_err(|e| fail(&e.render()))?;
+            s.vm().start_main(idx).map_err(|e| fail(&e))?;
+            match self.run_sync(s, 4_000) {
+                Sync::Done(_) => {}
+                Sync::Died => {
+                    s.vm().reset();
+                    return Err(fail("its main code died"));
+                }
+                Sync::Other(why) => return Err(fail(why)),
+            }
+        }
+        Ok(())
+    }
+
+    fn prelude_message(&self) -> String {
+        match &self.prelude {
+            Prelude::Ok { .. } => String::new(),
+            Prelude::Missing => String::from(
+                "no prelude in flash: flash the firmware together with its prelude (docs/board.md)",
+            ),
+            Prelude::Bad(m) => {
+                let mut s = String::from("the prelude in flash is unusable: ");
+                s.push_str(m);
+                s.push_str("; flash the firmware and prelude from one build (docs/board.md)");
+                s
+            }
+        }
+    }
+
+    fn update_hello(&mut self) {
+        let (state, crc) = match &self.prelude {
+            Prelude::Ok { crc, .. } => (prelude_state::OK, *crc),
+            Prelude::Missing => (prelude_state::MISSING, 0),
+            Prelude::Bad(_) => (prelude_state::BAD, 0),
+        };
+        let info = self.plat.info();
+        let h = Hello {
+            protocol: PROTOCOL_VERSION,
+            image_version: IMAGE_VERSION,
+            build_id: self.build_id,
+            prelude_state: state,
+            prelude_crc: crc,
+            heap_bytes: self.region.len() as u32,
+            slot_bytes: self.store.slot_size(),
+            max_payload: MAX_PAYLOAD as u16,
+            board: String::from(info.name),
+            firmware: String::from(info.firmware),
+            detail: self.prelude_message(),
+        };
+        self.con.hello = h.encode();
+    }
+
+    fn banner(&mut self) {
+        let info = self.plat.info();
+        let mut s = String::from("\nmicroraku ");
+        s.push_str(info.firmware);
+        s.push_str(" on ");
+        s.push_str(info.name);
+        s.push_str(" (bytecode ");
+        push_version(&mut s, IMAGE_VERSION);
+        s.push_str(", tether protocol ");
+        push_num(&mut s, u64::from(PROTOCOL_VERSION));
+        s.push_str(")\n");
+        match self.store.installed() {
+            Some(p) => {
+                s.push_str("installed: ");
+                s.push_str(p.name.as_str());
+                s.push_str(" (");
+                push_num(&mut s, u64::from(p.len));
+                s.push_str(" bytes)");
+                if self.job.as_ref().is_some_and(|j| j.kind == Kind::Installed) {
+                    s.push_str(", running (Ctrl-C stops it)");
+                }
+                s.push('\n');
+            }
+            None => s.push_str("no program installed\n"),
+        }
+        if !self.vm_ok() {
+            s.push_str("error: ");
+            s.push_str(&self.prelude_message());
+            s.push('\n');
+        }
+        s.push_str(
+            "The compiler runs on the host: connect with `microraku --board PORT`. Type `help`.\n",
+        );
+        self.con.say(&s);
+    }
+
+    fn prompt(&mut self) {
+        if self.con.mode() == Mode::Plain {
+            self.con.end_line();
+            self.con.say("> ");
+        }
+    }
+
+    // ---- sessions -------------------------------------------------------
+
+    fn quiesce(&mut self) {
+        for id in 0..self.hal.timer_slots() {
+            let _ = self.hal.timer_cancel(id);
+        }
+        self.plat.quiesce(&mut self.hal);
+    }
+
+    fn close_session(&mut self) {
+        if let Some(s) = self.session.take() {
+            self.quiesce();
+            s.close(&mut self.region);
+        }
+    }
+
+    /// A fresh VM with the prelude loaded.
+    fn new_session(&mut self) -> Result<(), String> {
+        if self.fresh && self.session.is_some() {
+            return Ok(());
+        }
+        self.close_session();
+        let images = match &self.prelude {
+            Prelude::Ok { images, .. } => images.clone(),
+            _ => return Err(self.prelude_message()),
+        };
+        let mut s =
+            Session::open(&mut self.region, self.plat.pause_clock()).map_err(String::from)?;
+        match self.run_prelude(&mut s, &images) {
+            Ok(()) => {
+                self.session = Some(s);
+                self.fresh = true;
+                Ok(())
+            }
+            Err(m) => {
+                s.close(&mut self.region);
+                Err(m)
+            }
+        }
+    }
+
+    /// Runs started code to completion without serving the host (the
+    /// prelude, an exception's `message` method), at most `max_slices`
+    /// slices.
+    fn run_sync(&mut self, s: &mut Session, max_slices: u32) -> Sync {
+        for _ in 0..max_slices {
+            let st = {
+                let mut h = RtHal {
+                    plat: &mut self.plat,
+                    hal: &mut self.hal,
+                    transport: &mut self.transport,
+                    con: &mut self.con,
+                };
+                P::run_slice(s.vm(), &mut h, self.config.slice)
+            };
+            let err = s.vm().take_stderr();
+            if !err.is_empty() {
+                self.con.write_out(stream::STDERR, &err);
+            }
+            match st {
+                Status::Yielded => {}
+                Status::Done(v) => return Sync::Done(v),
+                Status::Error(_) => return Sync::Died,
+                Status::NeedsEvent => {
+                    s.vm().reset();
+                    return Sync::Other("it waits for an event");
+                }
+            }
+        }
+        s.vm().reset();
+        Sync::Other("it runs too long")
+    }
+
+    // ---- jobs -----------------------------------------------------------
+
+    fn start_job(&mut self, kind: Kind, idx: usize) -> Result<u16, String> {
+        if kind != Kind::Repl {
+            self.plat.program_start(&mut self.hal);
+        }
+        let s = self.session.as_mut().ok_or_else(|| self_msg("no VM"))?;
+        s.vm().exit_code = None;
+        s.vm().start_main(idx)?;
+        let id = match self.con.job.id.wrapping_add(1) {
+            0 => 1,
+            n => n,
+        };
+        self.con.job = JobState {
+            id,
+            running: true,
+            ..JobState::default()
+        };
+        self.con.interrupt = false;
+        self.con.start_job_output();
+        self.fresh = false;
+        self.con.touch_poll(self.plat.now_us());
+        self.job = Some(Job {
+            kind,
+            phase: Phase::Main,
+            prior_exit: None,
+            code: 0,
+            outcome: outcome::OK,
+        });
+        Ok(id)
+    }
+
+    /// Stops the running job without a message (a new job replaces it).
+    fn stop_job(&mut self) {
+        if self.job.is_some() {
+            if let Some(s) = self.session.as_mut() {
+                s.vm().reset();
+            }
+            self.end_job(outcome::INTERRUPTED, EXIT_INTERRUPTED, true);
+        }
+    }
+
+    /// Ctrl-C / `INTERRUPT`.
+    fn interrupt_job(&mut self) {
+        self.con.interrupt = false;
+        if self.job.is_some() {
+            if let Some(s) = self.session.as_mut() {
+                s.vm().reset();
+            }
+            self.con.end_line();
+            self.con.write_out(stream::STDERR, b"Interrupted\n");
+            self.end_job(outcome::INTERRUPTED, EXIT_INTERRUPTED, true);
+        }
+    }
+
+    fn end_job(&mut self, out: u8, exit: u8, quiesce: bool) {
+        let job = self.job.take();
+        self.con.job.running = false;
+        self.con.job.outcome = out;
+        self.con.job.exit = exit;
+        if quiesce {
+            self.quiesce();
+        }
+        if self.con.mode() == Mode::Plain {
+            if let Some(j) = job {
+                if j.kind != Kind::Repl && (exit != 0 || out != outcome::OK) {
+                    self.con.end_line();
+                    let mut m = String::from("[program ended: exit status ");
+                    push_num(&mut m, u64::from(exit));
+                    m.push_str("]\n");
+                    self.con.say(&m);
+                }
+            }
+            self.prompt();
+        }
+    }
+
+    fn run_slice(&mut self) {
+        let Some(s) = self.session.as_mut() else {
+            self.job = None;
+            return;
+        };
+        let st = {
+            let mut h = RtHal {
+                plat: &mut self.plat,
+                hal: &mut self.hal,
+                transport: &mut self.transport,
+                con: &mut self.con,
+            };
+            P::run_slice(s.vm(), &mut h, self.config.slice)
+        };
+        let err = s.vm().take_stderr();
+        if !err.is_empty() {
+            self.con.write_out(stream::STDERR, &err);
+        }
+        if self.con.interrupt {
+            self.interrupt_job();
+            return;
+        }
+        match st {
+            Status::Yielded => {}
+            Status::NeedsEvent => {
+                let deadline = s.vm().next_deadline();
+                let w = self
+                    .plat
+                    .wait(&mut self.hal, &mut self.transport, deadline, true);
+                if w == Wake::Exhausted {
+                    if let Some(s) = self.session.as_mut() {
+                        s.vm().reset();
+                    }
+                    self.con.write_out(stream::STDERR, DEADLOCK.as_bytes());
+                    self.part_done(1, outcome::DEADLOCK);
+                }
+            }
+            Status::Done(v) => {
+                if self
+                    .job
+                    .as_ref()
+                    .is_some_and(|j| j.kind == Kind::Repl && j.phase == Phase::Main)
+                {
+                    self.show_value(v);
+                }
+                self.part_done(0, outcome::OK);
+            }
+            Status::Error(e) => {
+                let exited = self
+                    .session
+                    .as_mut()
+                    .is_some_and(|s| s.vm().exit_code.is_some());
+                if exited {
+                    self.part_done(0, outcome::EXIT);
+                } else {
+                    self.report_exception(e);
+                    if let Some(s) = self.session.as_mut() {
+                        s.vm().reset();
+                    }
+                    self.part_done(1, outcome::DIED);
+                }
+            }
+        }
+    }
+
+    /// The REPL shows a line's value when the line printed nothing.
+    fn show_value(&mut self, v: Value) {
+        if self.con.job.stdout_bytes > 0 || v == Value::NIL || v.is_empty() {
+            return;
+        }
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
+        if let Ok(mut text) = s.vm().format(v, vm_core::fmt::Mode::Gist) {
+            text.push('\n');
+            let mut h = RtHal {
+                plat: &mut self.plat,
+                hal: &mut self.hal,
+                transport: &mut self.transport,
+                con: &mut self.con,
+            };
+            hal::Console::console_write(&mut h, text.as_bytes());
+        }
+    }
+
+    /// The main code, or an `END` phaser, finished.
+    fn part_done(&mut self, code: u8, out: u8) {
+        let Some(job) = self.job.as_mut() else { return };
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
+        if job.phase == Phase::Main {
+            job.code = code;
+            job.outcome = out;
+            if job.kind == Kind::Repl {
+                // The REPL runs END phasers when it ends, like the host's.
+                let exit = match s.vm().exit_code {
+                    Some(c) => c.clamp(0, 255) as u8,
+                    None => code,
+                };
+                let quiesce = out != outcome::OK;
+                self.end_job(out, exit, quiesce);
+                return;
+            }
+            job.prior_exit = s.vm().exit_code.take();
+            job.phase = Phase::End;
+        }
+        self.next_end_phaser();
+    }
+
+    /// Starts the next `END` phaser (last registered first) or finishes
+    /// the job with `microraku`'s exit status rules: the program's `exit`
+    /// wins, then one from an `END` phaser, then 0/1.
+    fn next_end_phaser(&mut self) {
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
+        while let Some(b) = s.vm().take_end_phaser() {
+            s.vm().reset();
+            if s.vm().start_call(b, &[]).is_ok() {
+                return;
+            }
+        }
+        let Some(job) = self.job.as_ref() else { return };
+        let from_end = s.vm().exit_code;
+        let exit = match job.prior_exit.or(from_end) {
+            Some(c) => c.clamp(0, 255) as u8,
+            None => job.code,
+        };
+        let out = job.outcome;
+        s.vm().exit_code = job.prior_exit.or(from_end);
+        self.end_job(out, exit, true);
+    }
+
+    /// Writes an uncaught exception's message and backtrace to standard
+    /// error, like `microraku` on the host.
+    fn report_exception(&mut self, e: Value) {
+        let Some(mut s) = self.session.take() else {
+            return;
+        };
+        let trace: Vec<(Value, u32)> = s.vm().last_trace().to_vec();
+        let mut msg = self.exception_message(&mut s, e);
+        if !msg.ends_with('\n') {
+            msg.push('\n');
+        }
+        let vm: &Vm = s.vm_ref();
+        let mut last = String::new();
+        let mut repeats = 0u64;
+        for (callable, pc) in trace {
+            let Some((line, name, src)) = vm.trace_info(callable, pc) else {
+                continue;
+            };
+            let file = src.unwrap_or("<unknown>");
+            if file.starts_with("prelude/") {
+                continue;
+            }
+            let mut l = String::from("  in ");
+            match name {
+                Some(n) => {
+                    l.push_str("sub ");
+                    l.push_str(n);
+                }
+                None => l.push_str("block <unit>"),
+            }
+            l.push_str(" at ");
+            l.push_str(file);
+            l.push_str(" line ");
+            push_num(&mut l, u64::from(line));
+            l.push('\n');
+            if l == last {
+                repeats += 1;
+                continue;
+            }
+            if repeats > 0 {
+                push_repeats(&mut msg, repeats);
+                repeats = 0;
+            }
+            msg.push_str(&l);
+            last = l;
+        }
+        if repeats > 0 {
+            push_repeats(&mut msg, repeats);
+        }
+        self.session = Some(s);
+        self.con.end_line();
+        self.con.write_out(stream::STDERR, msg.as_bytes());
+    }
+
+    /// The exception's message, calling a user `message` method if its
+    /// class defines one (bounded: a method that loops or waits falls
+    /// back to the builtin message).
+    fn exception_message(&mut self, s: &mut Session, e: Value) -> String {
+        let vm = s.vm();
+        let cls = vm.class_of(e);
+        if let Some(m) = vm.find_method(cls, b"message") {
+            if vm.kind_of(m) != vm_core::object::kind::NATIVE {
+                let root = vm.heap.save();
+                vm.heap.push(e.0);
+                let started = vm.start_call(m, &[e]).is_ok();
+                let r = if started {
+                    match self.run_sync(s, 50) {
+                        Sync::Done(v) => Some(s.vm().plain_str(v)),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                s.vm().heap.restore(root);
+                if let Some(text) = r {
+                    return text;
+                }
+            }
+        }
+        s.vm().builtin_message(e)
+    }
+
+    fn run_installed(&mut self) -> Result<u16, String> {
+        let image = self
+            .store
+            .image(&self.flash)
+            .ok_or_else(|| self_msg("no program installed"))?;
+        self.stop_job();
+        self.new_session()?;
+        let s = self.session.as_mut().ok_or_else(|| self_msg("no VM"))?;
+        self.fresh = false;
+        let idx = s.load_static(image).map_err(|e| e.render())?;
+        self.start_job(Kind::Installed, idx)
+    }
+
+    // ---- input ----------------------------------------------------------
+
+    /// Handles everything the transport has delivered.
+    fn service(&mut self) {
+        loop {
+            self.con.flush(&mut self.transport);
+            let now = self.plat.now_us();
+            let Some(input) = self.con.poll_input(&mut self.transport, now) else {
+                break;
+            };
+            match input {
+                Input::Request { kind, seq, payload } => self.request(kind, seq, &payload),
+                Input::Line(l) => self.line(&l),
+                Input::CtrlC => {
+                    if self.job.is_some() {
+                        self.con.echo_cancel();
+                        self.interrupt_job();
+                    } else {
+                        self.con.echo_cancel();
+                        self.prompt();
+                    }
+                }
+                Input::Connected => {
+                    self.banner_due = Some(now.saturating_add(BANNER_DELAY_US));
+                }
+                Input::Disconnected => {
+                    self.banner_due = None;
+                    self.abandon_transfer();
+                }
+            }
+            if self.reset_requested {
+                break;
+            }
+        }
+        if self.con.interrupt {
+            self.interrupt_job();
+        }
+        if let Some(due) = self.banner_due {
+            if self.con.host_tool() || !self.con.connected() {
+                self.banner_due = None;
+            } else if self.plat.now_us() >= due {
+                self.banner_due = None;
+                self.banner();
+                if self.job.is_none() {
+                    self.prompt();
+                }
+            }
+        }
+        self.con.flush(&mut self.transport);
+    }
+
+    /// A line typed on the plain console.
+    fn line(&mut self, l: &[u8]) {
+        let text = core::str::from_utf8(l).unwrap_or("").trim();
+        match text {
+            "" => {}
+            "help" => self.con.say(
+                "microraku board console. The compiler runs on the host:\n\
+                 \x20 microraku --board PORT                    tethered REPL\n\
+                 \x20 microraku --board PORT FILE.raku          run a program\n\
+                 \x20 microraku --board PORT --install FILE.raku  run it at power-up\n\
+                 Commands here: help, info, run (the installed program), reset,\n\
+                 bootsel (reboot into the USB bootloader to flash firmware).\n\
+                 Ctrl-C stops a running program.\n",
+            ),
+            "info" => {
+                let mut s = String::new();
+                for (k, v) in self.info_pairs() {
+                    s.push_str(k);
+                    s.push_str(": ");
+                    match v {
+                        // In hex, as `microraku --board PORT --info` and
+                        // the host's handshake messages show them.
+                        InfoValue::Num(n) if k == "build-id" || k.ends_with("-crc") => {
+                            push_hex32(&mut s, n)
+                        }
+                        InfoValue::Num(n) => push_num(&mut s, u64::from(n)),
+                        InfoValue::Text(t) => s.push_str(&t),
+                    }
+                    s.push('\n');
+                }
+                self.con.say(&s);
+            }
+            "run" => match self.run_installed() {
+                Ok(_) => return,
+                Err(m) => {
+                    self.con.say(&m);
+                    self.con.say("\n");
+                }
+            },
+            "bootsel" => {
+                self.con.say("rebooting into the USB bootloader: flash with picotool or copy a UF2\n");
+                self.con.flush(&mut self.transport);
+                self.plat.reboot_to_bootloader();
+                self.con.say("this board has no USB bootloader\n");
+            }
+            "reset" => {
+                self.con.say("resetting\n");
+                self.con.flush(&mut self.transport);
+                self.reset_requested = true;
+                self.plat.reset();
+                return;
+            }
+            _ => self.con.say(
+                "microraku: the compiler is not on the board yet; run Raku code from the host with \
+                 `microraku --board PORT` (type `help`)\n",
+            ),
+        }
+        if self.job.is_none() {
+            self.prompt();
+        }
+    }
+
+    fn info_pairs(&mut self) -> Vec<(&'static str, InfoValue)> {
+        let info = self.plat.info();
+        let mut v = Vec::new();
+        v.push(("board", InfoValue::Text(String::from(info.name))));
+        v.push(("firmware", InfoValue::Text(String::from(info.firmware))));
+        let mut ver = String::new();
+        push_version(&mut ver, IMAGE_VERSION);
+        v.push(("bytecode", InfoValue::Text(ver)));
+        v.push(("protocol", InfoValue::Num(u32::from(PROTOCOL_VERSION))));
+        v.push(("build-id", InfoValue::Num(self.build_id)));
+        match &self.prelude {
+            Prelude::Ok { images, crc } => {
+                v.push(("prelude", InfoValue::Text(String::from("ok"))));
+                v.push(("prelude-images", InfoValue::Num(images.len() as u32)));
+                v.push(("prelude-crc", InfoValue::Num(*crc)));
+            }
+            _ => v.push(("prelude", InfoValue::Text(self.prelude_message()))),
+        }
+        v.push(("heap-bytes", InfoValue::Num(self.region.len() as u32)));
+        if let Some(s) = self.session.as_ref() {
+            let st = s.vm_ref().stats();
+            v.push(("heap-used", InfoValue::Num(st.used_bytes as u32)));
+            v.push(("heap-peak", InfoValue::Num(st.peak_bytes as u32)));
+            v.push(("gc-runs", InfoValue::Num(st.collections)));
+            v.push(("gc-max-pause-us", InfoValue::Num(st.max_pause_us)));
+            let (n, bytes) = s.ram_images();
+            v.push(("ram-images", InfoValue::Num(n as u32)));
+            v.push(("ram-image-bytes", InfoValue::Num(bytes as u32)));
+        }
+        if let Some(r) = self.plat.rust_heap() {
+            v.push(("rust-heap-used", InfoValue::Num(r.used as u32)));
+            v.push(("rust-heap-peak", InfoValue::Num(r.peak as u32)));
+            v.push(("rust-heap-bytes", InfoValue::Num(r.size as u32)));
+        }
+        v.push(("slot-bytes", InfoValue::Num(self.store.slot_size())));
+        match self.store.installed() {
+            Some(p) => {
+                v.push(("installed", InfoValue::Text(String::from(p.name.as_str()))));
+                v.push(("installed-bytes", InfoValue::Num(p.len)));
+                v.push(("installed-crc", InfoValue::Num(p.crc)));
+                v.push(("installed-slot", InfoValue::Num(u32::from(p.slot))));
+            }
+            None => v.push(("installed", InfoValue::Text(String::from("none")))),
+        }
+        v.push(("install-seq", InfoValue::Num(self.store.seq())));
+        let up = self.plat.now_us().saturating_sub(self.booted_us) / 1000;
+        v.push((
+            "uptime-ms",
+            InfoValue::Num(up.min(u64::from(u32::MAX)) as u32),
+        ));
+        v
+    }
+
+    /// A tether request.
+    fn request(&mut self, kind: u8, seq: u8, p: &[u8]) {
+        match kind {
+            cmd::HELLO => {
+                // Any HELLO gets ours, even one from another protocol
+                // version (or without our magic): the host explains a
+                // mismatch better than the board can.
+                let _ = p;
+                // A new host session: a transfer the previous host left
+                // behind (it died mid-INSTALL) is abandoned.
+                self.abandon_transfer();
+                let h = core::mem::take(&mut self.con.hello);
+                self.con.ok(seq, &h);
+                self.con.hello = h;
+            }
+            cmd::BYE => {
+                self.abandon_transfer();
+                self.con.ok(seq, &[]);
+                self.con.flush(&mut self.transport);
+                self.con.leave_framed();
+                if self.job.is_none() {
+                    self.prompt();
+                }
+            }
+            cmd::POLL => {
+                let now = self.plat.now_us();
+                self.con.reply_poll(seq, now);
+            }
+            cmd::INTERRUPT => {
+                self.con.ok(seq, &[]);
+                self.interrupt_job();
+            }
+            cmd::INFO => {
+                let pairs = self.info_pairs();
+                let body = encode_info(&pairs);
+                self.con.ok(seq, &body);
+            }
+            cmd::RESET => {
+                self.con.ok(seq, &[]);
+                self.drain_tx();
+                self.reset_requested = true;
+                self.plat.reset();
+            }
+            cmd::LOAD_BEGIN => self.load_begin(seq, p),
+            cmd::LOAD_DATA => self.load_data(seq, p),
+            cmd::LOAD_END => self.load_end(seq),
+            cmd::REPL_RESET => {
+                self.stop_job();
+                match self.new_session() {
+                    Ok(()) => self.con.ok(seq, &[]),
+                    Err(m) => self.con.error(seq, &m),
+                }
+            }
+            cmd::UNINSTALL => {
+                self.stop_job();
+                self.transfer = Transfer::None;
+                // The VM may be running the installed program in place.
+                self.close_session();
+                match self.store.uninstall(&mut self.flash) {
+                    Ok(()) => self.con.ok(seq, &[]),
+                    Err(e) => self.con.error(seq, e.as_str()),
+                }
+            }
+            cmd::RUN_INSTALLED => match self.run_installed() {
+                Ok(id) => self.con.ok(seq, &id.to_le_bytes()),
+                Err(m) => self.con.error(seq, &m),
+            },
+            _ => self.con.reply(seq, status::UNKNOWN, &[]),
+        }
+    }
+
+    /// Drops a transfer in progress: frees a RAM image buffer, and
+    /// abandons an install (safe at any point: flash changes state only
+    /// when `LOAD_END` commits the header).
+    fn abandon_transfer(&mut self) {
+        self.transfer = Transfer::None;
+        self.store.abort();
+    }
+
+    /// Sends what is queued before a reset (bounded wait).
+    fn drain_tx(&mut self) {
+        let start = self.plat.now_us();
+        while self.con.tx_pending() > 0 && self.plat.now_us().saturating_sub(start) < 100_000 {
+            self.con.flush(&mut self.transport);
+            if self.con.tx_pending() > 0 {
+                let d = self.hal.now_us().saturating_add(1_000);
+                let _ = self
+                    .plat
+                    .wait(&mut self.hal, &mut self.transport, Some(d), false);
+            }
+        }
+    }
+
+    fn load_begin(&mut self, seq: u8, p: &[u8]) {
+        let mut r = Reader::new(p);
+        let (Some(target), Some(size), Some(crc), Some(name)) = (r.u8(), r.u32(), r.u32(), r.str())
+        else {
+            self.con.reply(seq, status::BAD_REQUEST, &[]);
+            return;
+        };
+        self.transfer = Transfer::None;
+        self.stop_job();
+        if !self.vm_ok() && target != proto::target::INSTALL {
+            let m = self.prelude_message();
+            self.con.error(seq, &m);
+            return;
+        }
+        let size_us = size as usize;
+        match target {
+            proto::target::INSTALL => {
+                // Installing erases the other slot, which the VM may be
+                // running (the previously installed program).
+                self.close_session();
+                match self.store.begin::<()>(size, crc, &name) {
+                    Ok(()) => {
+                        self.transfer = Transfer::Install;
+                        self.con.ok(seq, &[]);
+                    }
+                    Err(e) => {
+                        let m = store_message(&e, size);
+                        self.con.error(seq, &m);
+                    }
+                }
+            }
+            proto::target::PROGRAM | proto::target::REPL => {
+                if size_us == 0 || size_us > self.config.max_ram_image {
+                    let mut m = String::from("the image is ");
+                    push_num(&mut m, u64::from(size));
+                    m.push_str(" bytes; the board accepts at most ");
+                    push_num(&mut m, self.config.max_ram_image as u64);
+                    self.con.error(seq, &m);
+                    return;
+                }
+                if target == proto::target::REPL {
+                    let used = self.session.as_ref().map_or(0, |s| s.ram_images().1);
+                    if used + size_us > self.config.repl_budget {
+                        self.con.error(
+                            seq,
+                            "this REPL session has used all of its image memory; start a new one",
+                        );
+                        return;
+                    }
+                }
+                let mut buf = Vec::new();
+                if buf.try_reserve_exact(size_us).is_err() {
+                    let mut m = String::from("not enough RAM for a ");
+                    push_num(&mut m, u64::from(size));
+                    m.push_str("-byte image; install it instead (`--install` runs it from flash)");
+                    self.con.error(seq, &m);
+                    return;
+                }
+                self.transfer = Transfer::Ram {
+                    target,
+                    buf,
+                    size: size_us,
+                    crc,
+                };
+                self.con.ok(seq, &[]);
+            }
+            _ => self.con.reply(seq, status::BAD_REQUEST, &[]),
+        }
+    }
+
+    fn load_data(&mut self, seq: u8, p: &[u8]) {
+        let mut r = Reader::new(p);
+        let Some(offset) = r.u32() else {
+            self.con.reply(seq, status::BAD_REQUEST, &[]);
+            return;
+        };
+        let data = r.rest();
+        match &mut self.transfer {
+            Transfer::None => self.con.error(seq, "no transfer in progress"),
+            Transfer::Ram { buf, size, .. } => {
+                let off = offset as usize;
+                if off == buf.len() && off + data.len() <= *size {
+                    buf.extend_from_slice(data);
+                    self.con.ok(seq, &[]);
+                } else if off + data.len() <= buf.len() {
+                    self.con.ok(seq, &[]);
+                } else {
+                    self.transfer = Transfer::None;
+                    self.con.error(seq, "image chunk out of order");
+                }
+            }
+            Transfer::Install => match self.store.write::<_, ()>(&mut self.flash, offset, data) {
+                Ok(()) => self.con.ok(seq, &[]),
+                Err(e) => {
+                    self.transfer = Transfer::None;
+                    let m = store_message(&e, 0);
+                    self.con.error(seq, &m);
+                }
+            },
+        }
+    }
+
+    fn load_end(&mut self, seq: u8) {
+        match core::mem::replace(&mut self.transfer, Transfer::None) {
+            Transfer::None => self.con.error(seq, "no transfer in progress"),
+            Transfer::Install => {
+                // Load the program into a booted VM before committing: the
+                // Rust heap is then as full as when the program starts at
+                // power-up, so a program too large for this board is
+                // refused here instead of failing at every boot.
+                let trial = self.vm_ok() && self.new_session().is_ok();
+                self.fresh = false;
+                let headroom = self.config.install_headroom;
+                let session = &mut self.session;
+                let r = self.store.commit(&mut self.flash, |b| {
+                    Image::from_bytes(b).map_err(|e| e.render())?;
+                    if let (true, Some(s)) = (trial, session.as_mut()) {
+                        s.load_static(b).map_err(|e| e.render())?;
+                        let mut probe: Vec<u8> = Vec::new();
+                        if probe.try_reserve_exact(headroom).is_err() {
+                            let mut m = String::from("the program loads, but leaves less than ");
+                            push_num(&mut m, headroom as u64);
+                            m.push_str(" bytes of RAM to run it: it is too large for this board");
+                            return Err(m);
+                        }
+                    }
+                    Ok(())
+                });
+                // The trial VM linked the image; the next job gets a new one.
+                self.close_session();
+                match r {
+                    Ok(p) => {
+                        let mut w = Writer::new();
+                        w.u32(self.store.seq()).u32(p.len).u32(p.crc);
+                        let body = w.finish();
+                        self.con.ok(seq, &body);
+                    }
+                    Err(StoreError::Rejected(m)) => {
+                        let mut s = String::from("the board refused the image: ");
+                        s.push_str(&m);
+                        self.con.error(seq, &s);
+                    }
+                    Err(e) => {
+                        let m = store_message(&e, 0);
+                        self.con.error(seq, &m);
+                    }
+                }
+            }
+            Transfer::Ram {
+                target,
+                buf,
+                size,
+                crc,
+            } => {
+                if buf.len() != size {
+                    self.con
+                        .error(seq, "the image was not completely transferred");
+                    return;
+                }
+                if crc32(&buf) != crc {
+                    self.con
+                        .error(seq, "the image was corrupted in transfer (CRC mismatch)");
+                    return;
+                }
+                let image: Box<[u8]> = buf.into_boxed_slice();
+                let r = self.exec(target, image);
+                match r {
+                    Ok(id) => self.con.ok(seq, &id.to_le_bytes()),
+                    Err(m) => self.con.error(seq, &m),
+                }
+            }
+        }
+    }
+
+    /// Verifies, loads and starts a RAM image.
+    fn exec(&mut self, target: u8, image: Box<[u8]>) -> Result<u16, String> {
+        if target == proto::target::PROGRAM || self.session.is_none() {
+            self.new_session()?;
+        }
+        let s = self.session.as_mut().ok_or_else(|| self_msg("no VM"))?;
+        self.fresh = false;
+        let idx = s.load_owned(image).map_err(|e| e.render())?;
+        let kind = if target == proto::target::REPL {
+            Kind::Repl
+        } else {
+            Kind::Program
+        };
+        self.start_job(kind, idx)
+    }
+}
+
+fn self_msg(m: &str) -> String {
+    String::from(m)
+}
+
+fn push_version(s: &mut String, v: u32) {
+    push_num(s, u64::from(v >> 16));
+    s.push('.');
+    push_num(s, u64::from(v & 0xFFFF));
+}
+
+/// Appends `n` as eight lowercase hex digits (`{:08x}`, without
+/// `core::fmt`).
+fn push_hex32(s: &mut String, n: u32) {
+    for i in (0..8).rev() {
+        let d = (n >> (i * 4)) & 0xF;
+        s.push(char::from_digit(d, 16).unwrap_or('0'));
+    }
+}
+
+fn push_repeats(msg: &mut String, n: u64) {
+    msg.push_str("  ... (repeated ");
+    push_num(msg, n);
+    msg.push_str(" more times)\n");
+}
+
+fn store_message<E>(e: &StoreError<E>, size: u32) -> String {
+    let mut m = String::from(e.as_str());
+    if let StoreError::TooBig(max) = e {
+        m.push_str(" (");
+        push_num(&mut m, u64::from(size));
+        m.push_str(" bytes; a slot holds ");
+        push_num(&mut m, u64::from(*max));
+        m.push(')');
+    }
+    m
+}

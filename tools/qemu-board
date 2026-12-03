@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Boots the QEMU tether board for interactive use: the M2 workflow without
+# a Pico 2. Stays in the foreground; Ctrl-C powers the board off.
+#
+#   tools/qemu-board [--flash FILE] [--port N] [ARG...]
+#
+# then, in another terminal:
+#
+#   microraku --board tcp:127.0.0.1:N              tethered REPL
+#   microraku --board tcp:127.0.0.1:N prog.raku     run a program
+#   microraku --board tcp:127.0.0.1:N --install examples/blink.raku
+#   socat - TCP:127.0.0.1:N   (or any terminal)     the plain console
+#
+# --flash FILE  the board's flash image (created erased if missing; kept, so
+#               an installed program autoruns at the next boot). Default:
+#               the qemu-board.flash under the port's target directory.
+# --port N      the TCP port of the board's UART (default: a free one).
+# ARG...        firmware settings: trace-pins (print LED writes), trace-flash,
+#               safe-boot (no autorun), flash-timing=typ|max, cut=N[:K].
+#
+# The board's debug channel (boot lines, traces) prints here. Builds like
+# tools/test-qemu-tether (MICRORAKU_BIN, MICRORAKU_QEMU_PROFILE,
+# CARGO_TARGET_DIR apply).
+set -euo pipefail
+
+runner_name="qemu-board"
+runner_tier=qemu
+# shellcheck source=lib/runner.bash source-path=SCRIPTDIR
+source "$(dirname "${BASH_SOURCE[0]}")/lib/runner.bash"
+# shellcheck source=lib/qemu-tether.bash source-path=SCRIPTDIR
+source "$(dirname "${BASH_SOURCE[0]}")/lib/qemu-tether.bash"
+
+flash=""
+port=""
+args=()
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --flash) flash="${2:?--flash needs a file}"; shift 2 ;;
+        --port) port="${2:?--port needs a number}"; shift 2 ;;
+        -h | --help) sed -n '2,25s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        *) args+=("$1"); shift ;;
+    esac
+done
+
+if [[ -n ${MICRORAKU_BIN:-} ]]; then
+    mr="$MICRORAKU_BIN"
+else
+    require cargo
+    (cd "$root" && cargo build --quiet --profile test-fast -p port-host >&2) ||
+        die "cargo build -p port-host failed"
+    mr="$(port_target_dir "$root")/test-fast/microraku"
+fi
+profile="$(tier_env PROFILE || setting profile release)"
+stage="$(port_target_dir "$tether_port_dir")/qemu-tether"
+tether_build "$mr" "$profile" "$stage"
+[[ -n $flash ]] || flash="$stage/qemu-board.flash"
+[[ -f $flash ]] || flash_erase "$flash"
+
+require qemu-system-arm
+[[ -n $port ]] || {
+    for _ in 1 2 3 4 5 6 7 8; do
+        port=$((20000 + RANDOM % 40000))
+        port_free "$port" && break
+    done
+}
+semi="enable=on,target=native,arg=microraku"
+for a in "${args[@]}"; do
+    semi+=",arg=$a"
+done
+echo "qemu-board: flash $flash"
+echo "qemu-board: connect with: microraku --board tcp:127.0.0.1:$port"
+echo "qemu-board: Ctrl-C powers the board off"
+exec qemu-system-arm \
+    -object "memory-backend-file,id=qflash,size=$tether_flash_bytes,mem-path=$flash,share=on" \
+    -M "mps2-an505,memory-backend=qflash" \
+    -nographic -monitor none \
+    -serial "tcp:127.0.0.1:$port,server=on,wait=off,nodelay=on" \
+    -semihosting-config "$semi" \
+    -kernel "$tether_elf" -device "loader,file=$prelude_elf"

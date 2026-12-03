@@ -5,7 +5,9 @@
 # test is skipped. `tools/run-qemu` is the full equivalent: it builds the
 # suite (programs compiled on the host) and loads it into the program
 # partition, adds the size report and the TAP check. `just test-qemu` calls
-# that, never this runner directly.
+# that, never this runner directly. The second binary, the tether firmware
+# (`microraku-qemu-tether`), needs a flash file, a TCP port and the prelude
+# ELF: use `tools/qemu-board` or `tools/test-qemu-tether`.
 
 [build]
 target = "thumbv8m.main-none-eabihf"

@@ -110,6 +110,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "board-runtime"
+version = "0.1.0"
+dependencies = [
+ "builtins",
+ "bytecode",
+ "gc",
+ "hal",
+ "port-common",
+ "vm-core",
+]
+
+[[package]]
+name = "builtins"
+version = "0.1.0"
+dependencies = [
+ "hal",
+ "vm-core",
+]
+
+[[package]]
+name = "bytecode"
+version = "0.1.0"
+
+[[package]]
 name = "bytemuck"
 version = "1.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -729,6 +753,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1944426bf7d03f1d14f708785e4b33efd750b36d48a157b836b3efc15ede8e1d"
 
 [[package]]
+name = "gc"
+version = "0.1.0"
+
+[[package]]
 name = "generator"
 version = "0.8.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -751,6 +779,13 @@ checksum = "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a"
 dependencies = [
  "typenum",
  "version_check",
+]
+
+[[package]]
+name = "hal"
+version = "0.1.0"
+dependencies = [
+ "critical-section",
 ]
 
 [[package]]
@@ -936,18 +971,24 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 name = "microraku-rp2350"
 version = "0.1.0"
 dependencies = [
+ "board-runtime",
  "cortex-m",
  "cortex-m-rt",
+ "critical-section",
  "defmt",
  "defmt-rtt",
  "embassy-executor",
+ "embassy-futures",
  "embassy-rp",
+ "embassy-sync",
  "embassy-time",
  "embassy-usb",
  "embedded-alloc",
- "panic-probe",
+ "hal",
  "port-common",
+ "rp2350-logic",
  "static_cell",
+ "vm-core",
 ]
 
 [[package]]
@@ -1015,16 +1056,6 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
-
-[[package]]
-name = "panic-probe"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd402d00b0fb94c5aee000029204a46884b1262e0c443f166d86d2c0747e1a1a"
-dependencies = [
- "cortex-m",
- "defmt",
-]
 
 [[package]]
 name = "parking_lot"
@@ -1272,6 +1303,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7c92f344f63f950ee36cf4080050e4dce850839b9175da38f9d2ffb69b4dbb21"
 dependencies = [
  "crc-any",
+]
+
+[[package]]
+name = "rp2350-logic"
+version = "0.1.0"
+dependencies = [
+ "hal",
 ]
 
 [[package]]
@@ -1673,6 +1711,15 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "vm-core"
+version = "0.1.0"
+dependencies = [
+ "bytecode",
+ "gc",
+ "hal",
+]
 
 [[package]]
 name = "void"

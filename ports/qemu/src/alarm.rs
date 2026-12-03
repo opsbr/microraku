@@ -14,9 +14,10 @@
 //! jumps straight to the alarm when the CPU sleeps in WFI, so sleeping costs
 //! neither instructions nor wall-clock time and stays deterministic.
 //!
-//! The vector table's device part ([`__INTERRUPTS`], cortex-m-rt's `device`
-//! feature) has entries up to this interrupt only: no other interrupt is
-//! ever enabled.
+//! The vector table's device part (`__INTERRUPTS`, cortex-m-rt's `device`
+//! feature) lives in each firmware's `main.rs` and names [`interrupt`] at
+//! entry [`Irq::Timer1`]: the suite firmware has entries up to this
+//! interrupt only, the tether firmware adds the UART's.
 
 use core::ptr::write_volatile;
 
@@ -47,36 +48,21 @@ pub enum Irq {
 }
 
 // SAFETY: `number` returns a valid interrupt line of the AN505 (QEMU's
-// `armsse` wires TIMER1 to external interrupt 4), and the table below has an
-// entry for it.
+// `armsse` wires TIMER1 to external interrupt 4), and every firmware's
+// vector table (`__INTERRUPTS` in its `main.rs`) has an entry for it.
 unsafe impl InterruptNumber for Irq {
     fn number(self) -> u16 {
         self as u16
     }
 }
 
-extern "C" {
-    /// cortex-m-rt's default handler (an infinite loop): lines that are
-    /// never enabled.
-    fn DefaultHandler();
-}
-
-/// The device-specific part of the vector table (cortex-m-rt's `device`
-/// feature; `build.rs` provides the `device.x` it includes): interrupt 4 is
-/// the alarm, every line below it the default handler.
-#[link_section = ".vector_table.interrupts"]
-#[no_mangle]
-#[used]
-pub static __INTERRUPTS: [unsafe extern "C" fn(); 5] = [
-    DefaultHandler,
-    DefaultHandler,
-    DefaultHandler,
-    DefaultHandler,
-    alarm_handler,
-];
-
-/// Interrupt 4.
-unsafe extern "C" fn alarm_handler() {
+/// The handler of interrupt 4 (TIMER1); each firmware's vector table names
+/// it.
+///
+/// # Safety
+///
+/// Only the NVIC may call it, as the handler of [`Irq::Timer1`].
+pub unsafe extern "C" fn interrupt() {
     crate::board::on_alarm();
 }
 

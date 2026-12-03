@@ -33,6 +33,27 @@ use crate::console::Console;
 /// which proves the whole region is mapped, writable RAM.
 const LARGE_BLOCK: usize = heap::RUST_HEAP_SIZE - 16 * 1024;
 
+extern "C" {
+    /// cortex-m-rt's default handler (an infinite loop): lines that are
+    /// never enabled.
+    fn DefaultHandler();
+}
+
+/// The device-specific part of the vector table (cortex-m-rt's `device`
+/// feature; `build.rs` provides the `device.x` it includes): interrupt 4 is
+/// the alarm ([`alarm::interrupt`]), every line below it the default
+/// handler. No other interrupt is ever enabled.
+#[link_section = ".vector_table.interrupts"]
+#[no_mangle]
+#[used]
+pub static __INTERRUPTS: [unsafe extern "C" fn(); 5] = [
+    DefaultHandler,
+    DefaultHandler,
+    DefaultHandler,
+    DefaultHandler,
+    alarm::interrupt,
+];
+
 const CASES: &[Case] = &[
     Case::new("boot", smoke::boot),
     Case::new("alloc", smoke::alloc_vec),

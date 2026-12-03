@@ -1,0 +1,29 @@
+[package]
+name = "microraku-qemu-prelude"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+license = "Artistic-2.0 OR MIT OR Apache-2.0"
+description = "microraku tether firmware's prelude: the prelude blob at the emulated flash's prelude region, as a data-only ELF"
+publish = false
+build = "build.rs"
+
+# Data only, like `../suite`: the build script takes the prelude blob that
+# `tools/test-qemu-tether` compiled on the host (`microraku
+# --compile-prelude --blob`, named by MICRORAKU_QEMU_PRELUDE) and
+# `src/main.rs` places it at the flash plan's prelude region in QFLASH
+# (`../memory.x`, `port_common::layout::RP2350`). QEMU loads this ELF next to
+# the tether firmware with `-device loader`, as a programmer writes the
+# Pico 2's prelude with its firmware. Changing the prelude never relinks
+# the VM.
+
+[[bin]]
+name = "microraku-qemu-prelude"
+test = false
+bench = false
+
+[build-dependencies]
+port-common = { path = "../../common" }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

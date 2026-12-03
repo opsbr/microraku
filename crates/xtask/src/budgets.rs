@@ -802,7 +802,10 @@ mod tests {
             &mut all,
             vec![Measurement::missing("flash.vm_bytes_max", "skipped")],
         );
-        let vm: Vec<_> = all.iter().filter(|m| m.key == "flash.vm_bytes_max").collect();
+        let vm: Vec<_> = all
+            .iter()
+            .filter(|m| m.key == "flash.vm_bytes_max")
+            .collect();
         assert_eq!(vm.len(), 1);
         assert_eq!(vm[0].value, Some(249636.0));
         let doc = toml::parse("[flash]\nvm_bytes_max = 225836\n").unwrap();

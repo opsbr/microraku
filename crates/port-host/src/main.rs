@@ -7,6 +7,14 @@
 //! microraku --compile FILE -o OUT.mrbc     write the program's bytecode image
 //! microraku --compile-prelude -o OUT.mrbc  write the prelude image bundle
 //! microraku --run-image OUT.mrbc           run a precompiled image (bundle)
+//! microraku --compile-prelude --blob -o P.mrpl  the prelude blob for a board's flash
+//!
+//! microraku --board PORT                   tethered REPL on a board
+//! microraku --board PORT FILE.raku | -e CODE  compile here, run on the board
+//! microraku --board PORT --install FILE.raku  install (runs at power-up, and now)
+//! microraku --board PORT --uninstall | --info | --reset
+//!     PORT: a serial device (/dev/ttyACM0), tcp:HOST:PORT, unix:PATH or auto
+//!     (docs/board.md)
 //! options: --heap-limit BYTES  --rust-heap-limit BYTES  --stats  --events FILE
 //!          --event-queue N (fake HAL event queue capacity, default 32)
 //!          --trace-pins (pin writes on stderr at exit)  --hal-trace FILE
@@ -37,6 +45,8 @@ fn usage() -> ExitCode {
          \x20      microraku --compile FILE.raku -o OUT.mrbc\n\
          \x20      microraku --compile-prelude -o OUT.mrbc\n\
          \x20      microraku [--no-prelude] --run-image IMAGE.mrbc...\n\
+         \x20      microraku --compile-prelude --blob -o PRELUDE.mrpl\n\
+         \x20      microraku --board PORT [FILE.raku | -e CODE | --install FILE.raku | --uninstall | --info | --reset]\n\
          \x20      microraku            (REPL)"
     );
     ExitCode::from(2)
@@ -46,7 +56,7 @@ enum Action {
     Run { name: String, src: String },
     Repl,
     Compile { file: String, out: String },
-    CompilePrelude { out: String },
+    CompilePrelude { out: String, blob: bool },
     RunImages(Vec<String>),
 }
 
@@ -58,6 +68,10 @@ fn main() -> ExitCode {
     let mut compile_file = None;
     let mut compile_prelude = false;
     let mut images = Vec::new();
+    let mut board: Option<String> = None;
+    let mut board_action: Option<tether::session::Action> = None;
+    let mut blob = false;
+    let mut host_only: Vec<&'static str> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -80,6 +94,7 @@ fn main() -> ExitCode {
                 break;
             }
             "--heap-limit" => {
+                host_only.push("--heap-limit");
                 let Some(v) = value(&mut i) else {
                     return usage();
                 };
@@ -95,6 +110,7 @@ fn main() -> ExitCode {
                 }
             }
             "--rust-heap-limit" => {
+                host_only.push("--rust-heap-limit");
                 let Some(v) = value(&mut i) else {
                     return usage();
                 };
@@ -106,16 +122,21 @@ fn main() -> ExitCode {
                     }
                 }
             }
-            "--stats" => opts.stats = true,
+            "--stats" => {
+                host_only.push("--stats");
+                opts.stats = true;
+            }
             "--disasm" => opts.disasm = true,
             "--no-prelude" => opts.no_prelude = true,
             "--events" => {
+                host_only.push("--events");
                 let Some(v) = value(&mut i) else {
                     return usage();
                 };
                 opts.events = Some(v);
             }
             "--event-queue" => {
+                host_only.push("--event-queue");
                 let Some(v) = value(&mut i) else {
                     return usage();
                 };
@@ -127,8 +148,12 @@ fn main() -> ExitCode {
                     }
                 }
             }
-            "--trace-pins" => opts.trace_pins = true,
+            "--trace-pins" => {
+                host_only.push("--trace-pins");
+                opts.trace_pins = true;
+            }
             "--hal-trace" => {
+                host_only.push("--hal-trace");
                 let Some(v) = value(&mut i) else {
                     return usage();
                 };
@@ -141,6 +166,29 @@ fn main() -> ExitCode {
                 compile_file = Some(v);
             }
             "--compile-prelude" => compile_prelude = true,
+            "--blob" => blob = true,
+            "--board" => {
+                let Some(v) = value(&mut i) else {
+                    return usage();
+                };
+                board = Some(v);
+            }
+            "--install" => {
+                let Some(v) = value(&mut i) else {
+                    return usage();
+                };
+                let src = match std::fs::read_to_string(&v) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("microraku: cannot read {v}: {e}");
+                        return ExitCode::from(2);
+                    }
+                };
+                board_action = Some(tether::session::Action::Install { name: v, src });
+            }
+            "--uninstall" => board_action = Some(tether::session::Action::Uninstall),
+            "--info" => board_action = Some(tether::session::Action::Info),
+            "--reset" => board_action = Some(tether::session::Action::Reset),
             "-o" => {
                 let Some(v) = value(&mut i) else {
                     return usage();
@@ -176,6 +224,21 @@ fn main() -> ExitCode {
         }
         i += 1;
     }
+    if let Some(port) = board {
+        return board_main(
+            &port,
+            action,
+            board_action,
+            &host_only,
+            &opts,
+            &images,
+            compile_file.is_some() || compile_prelude,
+        );
+    }
+    if board_action.is_some() {
+        eprintln!("microraku: --install, --uninstall, --info and --reset need --board PORT");
+        return usage();
+    }
     if let Some(file) = compile_file {
         let Some(out) = out.clone() else {
             return usage();
@@ -185,7 +248,7 @@ fn main() -> ExitCode {
         let Some(out) = out.clone() else {
             return usage();
         };
-        action = Some(Action::CompilePrelude { out });
+        action = Some(Action::CompilePrelude { out, blob });
     } else if !images.is_empty() {
         action = Some(Action::RunImages(images));
     }
@@ -219,7 +282,8 @@ fn run(action: Action, opts: Opts) -> ExitCode {
         Action::Run { name, src } => host.run_source(&name, &src),
         Action::Repl => repl::run(&mut host),
         Action::Compile { file, out } => host.compile_to_file(&file, &out),
-        Action::CompilePrelude { out } => host.compile_prelude_to_file(&out),
+        Action::CompilePrelude { out, blob: false } => host.compile_prelude_to_file(&out),
+        Action::CompilePrelude { out, blob: true } => prelude_blob_to_file(&out),
         Action::RunImages(files) => host.run_image_files(&files),
     };
     host.flush();
@@ -230,4 +294,64 @@ fn run(action: Action, opts: Opts) -> ExitCode {
         host.print_stats();
     }
     ExitCode::from(code)
+}
+
+/// `--compile-prelude --blob`: the prelude blob a board's flash holds
+/// (`port_common::prelude`), compiled exactly as `--board` expects it.
+fn prelude_blob_to_file(out: &str) -> u8 {
+    match tether::FrontEnd::new() {
+        Ok(front) => match std::fs::write(out, front.prelude_blob()) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("microraku: cannot write {out}: {e}");
+                2
+            }
+        },
+        Err(m) => {
+            eprintln!("{m}");
+            1
+        }
+    }
+}
+
+/// `--board PORT ...`: compile here, run on a board (crate `tether`).
+fn board_main(
+    port: &str,
+    action: Option<Action>,
+    board_action: Option<tether::session::Action>,
+    host_only: &[&str],
+    opts: &Opts,
+    images: &[String],
+    compiling: bool,
+) -> ExitCode {
+    use tether::session::Action as B;
+    if let Some(o) = host_only.first() {
+        eprintln!("microraku: {o} is not supported with --board (it configures the host's own VM)");
+        return ExitCode::from(2);
+    }
+    if !images.is_empty() || compiling || opts.disasm || opts.no_prelude {
+        eprintln!("microraku: --board runs programs from source; --run-image, --compile, --disasm and --no-prelude are host-only");
+        return ExitCode::from(2);
+    }
+    if !opts.program_args.is_empty() {
+        eprintln!("microraku: program arguments are not supported with --board yet");
+        return ExitCode::from(2);
+    }
+    let act = match (board_action, action) {
+        (Some(a), None) => a,
+        (None, Some(Action::Run { name, src })) => B::Run { name, src },
+        (None, None) => B::Repl,
+        (Some(_), Some(_)) => {
+            eprintln!(
+                "microraku: give a program, or one of --install, --uninstall, --info, --reset"
+            );
+            return usage();
+        }
+        (None, Some(_)) => return usage(),
+    };
+    ExitCode::from(tether::session::main(
+        port,
+        act,
+        tether::LinkConfig::default(),
+    ))
 }

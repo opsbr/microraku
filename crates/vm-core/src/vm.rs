@@ -695,11 +695,27 @@ impl Vm {
         if base + bytes.len() >= bytecode::image::MAX_IMAGE_BYTES {
             return Err(LoadError::Limit("image segment space exhausted"));
         }
-        // Link globals: definitions first, then imports.
+        // The per-image tables grow with the image, so they are reserved
+        // fallibly: an image too large for a board's Rust heap is refused
+        // with an error instead of aborting the firmware. (Exported names
+        // still go into the name map infallibly; there are few of them.)
+        let oom = || LoadError::Limit(bytecode::verify::NO_MEMORY);
         let n = view.global_count();
-        let globals_before = self.globals.len();
-        let mut link = alloc::vec![0u32; n];
+        let ndefs = (0..n)
+            .filter(|&i| view.global(i).flags & global::DEFINE != 0)
+            .count();
+        let mut link = Vec::new();
+        link.try_reserve_exact(n).map_err(|_| oom())?;
+        link.resize(n, 0u32);
+        let mut caches = Vec::new();
+        caches.try_reserve_exact(view.ncache()).map_err(|_| oom())?;
+        caches.resize(view.ncache(), Cache::default());
         let mut exports = Vec::new();
+        exports.try_reserve_exact(ndefs).map_err(|_| oom())?;
+        self.globals.try_reserve(ndefs).map_err(|_| oom())?;
+        self.images.try_reserve(1).map_err(|_| oom())?;
+        // Link globals: definitions first, then imports.
+        let globals_before = self.globals.len();
         for (i, slot) in link.iter_mut().enumerate() {
             let g = view.global(i);
             if g.flags & global::DEFINE != 0 {
@@ -732,7 +748,7 @@ impl Vm {
             rebase,
             base,
             link,
-            caches: alloc::vec![Cache::default(); view.ncache()],
+            caches,
         });
         Ok(idx)
     }

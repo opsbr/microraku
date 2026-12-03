@@ -11,6 +11,7 @@ members = [
     "crates/hal",
     "crates/hal-fake",
     "crates/port-host",
+    "crates/tether",
     "crates/vm-capi",
     "crates/xtask",
 ]

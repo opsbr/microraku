@@ -5,7 +5,11 @@ program suites, memory budget, exact instruction counts); amended
 2026-12-02 (tier 1 board event path: alarm interrupt, simulated pins and
 timers, event scripts, pin timelines; suite format version 2); amended
 2026-12-02 (alarm punctuality check, `late-alarm` self-test flag, pure
-event-path ratchets)
+event-path ratchets); amended 2026-12-03 (tier 1 tether board: the shared
+board runtime over UART0, a persistent emulated flash, the M2 workflow
+against the real host client); amended 2026-12-03 (tier 2 runs the VM: the board
+runtime on Embassy, prelude in the ELF, safe boot, UF2, `run-hw` over the
+tether protocol)
 
 ## Context
 
@@ -19,9 +23,9 @@ memory and flash layouts they commit to, and the dependency crates they add
 
 Tier 1 runs the VM: Raku programs compiled on the host execute on the
 Cortex-M33 under QEMU, from the same bytecode images the host ran, and must
-print exactly what the host printed. Tier 2 (`ports/rp2350`) is still a
-skeleton that boots, proves the allocator and RAM-placed code, and reports
-TAP; it is structured so the VM drops in the same way.
+print exactly what the host printed. Tier 2 (`ports/rp2350`) runs the same
+VM through the shared board runtime on a Pico 2 (built, not yet run on a
+board).
 
 ## Decision
 
@@ -32,13 +36,20 @@ ports/common/        port-common: TAP writer, line editor, smoke cases, program
                      suite format, streaming output check (no deps)
 ports/qemu/          microraku-qemu: the VM on a Cortex-M33, QEMU mps2-an505 (tier 1)
 ports/qemu/suite/    microraku-qemu-suite: the program partition as a data-only ELF
+ports/qemu/src/tether/  microraku-qemu-tether: the board runtime on the M33 (second binary)
+ports/qemu/prelude/  microraku-qemu-prelude: the tether board's prelude blob as a data-only ELF
 ports/qemu/ram-func-allow.txt  flash calls the RAM-placed loop may make
-ports/rp2350/        microraku-rp2350: Pico 2 on Embassy (tier 2)
+ports/rp2350/        microraku-rp2350: the VM on a Pico 2, Embassy + the board runtime (tier 2)
+ports/rp2350/logic/  rp2350-logic: the firmware's chip-independent decisions (host tests)
+ports/rp2350/ram-func-allow.txt  the same for the Pico 2's RAM-placed loop
 t/qemu/              tier-1 programs; spec-list.txt selects t/spec files
 runners.toml         runner selection and settings
 tools/run-qemu       tier-1 runner
 tools/run-hw         tier-2 runner
+tools/test-qemu-tether  the M2 workflow against the QEMU tether board
+tools/qemu-board     boots the QEMU tether board for interactive use
 tools/lib/runner.bash  helpers shared by the runners
+tools/lib/qemu-tether.bash  build, flash and boot the QEMU tether board
 ```
 
 - Each port directory is its own cargo workspace (`[workspace]` in its
@@ -371,54 +382,301 @@ Tier 1 follows the RP2350 flash plan of tier 2:
   per-instruction counts from QEMU itself would need the `libinsn` TCG
   plugin, which the nixpkgs QEMU does not ship.
 
-### Tier 2: `ports/rp2350`
+### Tier 1: the tether board (added 2026-12-03)
 
-- Embassy: `embassy-rp` 0.10 (`rp235xa`, `time-driver`,
-  `critical-section-impl`), `embassy-executor` 0.10 (`platform-cortex-m`,
-  `executor-thread`), `embassy-time` 0.5, `embassy-usb` 0.6. embassy-rp emits
-  the RP2350 `IMAGE_DEF` block (Secure executable) into `.start_block`.
-- `src/layout.rs` is the single source of truth for memory: `build.rs`
-  includes it and generates `memory.x` (FLASH = the firmware partition), and
-  the firmware includes it as `mod layout`. Compile-time assertions check that
-  the partitions tile the 4 MiB flash, are sector aligned, and that image slots
-  are 64 KiB aligned. The plan:
+The suite firmware proves the VM; it cannot prove the M2 workflow
+(docs/milestones.md: a blink program installed into the program partition
+and run at power-up, the tethered REPL), which lives in the shared board
+runtime (`ports/common/runtime`, ADR 0010) and the host client
+(`crates/tether`). No Pico 2 is attached to the development machines, so
+`ports/qemu` has a second binary, `microraku-qemu-tether`
+(`src/tether/`), that runs the runtime on the emulated M33, and
+`tools/test-qemu-tether` drives it with the real `microraku --board`. It is
+a rehearsal of the board, with the Pico 2's parts swapped for what QEMU has:
 
-  | Offset | Size | Region |
-  | --- | --- | --- |
-  | `0x000000` | 1 MiB | `FIRMWARE` (this ELF) |
-  | `0x100000` | 512 KiB | `PROGRAM_SLOTS[0]` (image A, XIP) |
-  | `0x180000` | 512 KiB | `PROGRAM_SLOTS[1]` (image B, XIP) |
-  | `0x200000` | 8 KiB | `PROGRAM_HEADER` (two copies, one per sector) |
-  | `0x202000` | 2040 KiB | `LITTLEFS` (4 KiB blocks) |
+| Pico 2 | QEMU tether board |
+| --- | --- |
+| USB CDC | CMSDK UART0 on `-serial tcp:127.0.0.1:PORT,server=on,wait=off,nodelay=on` |
+| QSPI flash, XIP | a NOR flash emulated over the AN505's 16 MiB PSRAM (`0x8000_0000`), backed by a host file |
+| prelude written with the firmware | a data-only ELF (`ports/qemu/prelude`) loaded into the flash's prelude region |
+| GPIO, alarms | the suite firmware's simulated board (`src/board.rs`): pins, HAL timers on the TIMER1 interrupt, the `EventRing` |
+| RTT / logic analyser | semihosting: boot lines, pin and flash traces, test settings |
 
-  Install writes the slot the current header does not name, verifies it,
-  then writes a header with a higher sequence number into the sector holding
-  the older header copy; boot picks the valid copy with the highest sequence.
-  The header format belongs to the `bytecode` crate. The RP2350 boot ROM's own
-  partition tables are not used. A program slot can hold a
-  `port_common::suite` blob, which is how tier 2 will run the tier-1 suite.
-- The boot ROM blocks (`.start_block`, `.bi_entries`, `.end_block`) are
-  placed as in embassy's rp235x examples, except `.end_block` goes after
-  `.gnu.sgstubs` instead of after `.uninit`: the latter moves cortex-m-rt's
-  `_stack_end` into flash and silently disables the stack guard.
-- Heap: 400 KiB linked-list allocator in `.uninit`; stack guard via
-  `MSPLIM`, rounded up as on tier 1. Not
-  `embassy_rp::install_core0_stack_guard`: on rp235x it writes `_stack_end`
-  to `MSPLIM` unrounded (it is not an MPU region there). `heap::init` takes
-  effect once (an `AtomicBool` guard), so a second call cannot re-initialise
-  the allocator under live allocations; the same holds on tier 1. When the
-  VM lands, split it like tier 1 (384 KiB GC heap, 80 KiB Rust heap).
-- Console: USB CDC-ACM, VID:PID `1209:0001` (pid.codes test PID, private use
-  only; a real PID is needed before distributing boards), manufacturer
-  `microraku`, product `microraku-pico2`, serial number = the chip ID in hex,
-  so Linux names it `/dev/serial/by-id/usb-microraku_microraku-pico2_<ID>-if00`.
-  Input is echoed as typed; a line `tap` prints the smoke-test TAP; any other
-  line is echoed back. This is the stand-in for the tethered REPL.
-- GPIO25 (the Pico 2 LED) blinks at 1 Hz from an Embassy task as a heartbeat.
-- `panic-probe` is the panic handler. `defmt` + `defmt-rtt` are an optional
-  `defmt` feature (off by default); test output never goes through defmt.
+- **One port, two binaries.** The tether firmware includes the suite
+  firmware's `alarm`, `board`, `cycles`, `console` and `fault` modules with
+  `#[path]` (so the suite binary's code, and its size and instruction-count
+  ratchets, are untouched) and adds `uart`, `flash`, `platform`, `semi` and
+  its own `heap`. The device vector table moved from `alarm.rs` to each
+  binary's `main.rs` (the suite's is unchanged: five entries; the tether
+  one has 33, with UART0 RX at line 32). `board.rs` gained `wait_live`
+  (the sleep that also wakes on UART input), `idle` and `quiesce`, used
+  by the tether binary only. `board-runtime` is a path dependency; the suite
+  binary does not link it. `tools/run-qemu` builds only the suite binaries
+  (`--bin`), `tools/test-qemu-tether` only the tether ones.
+- **The `Platform`** (`src/tether/platform.rs`) is thin glue: `run_slice` is
+  the same RAM-placed function as the suite's, for `RtHal<Qemu>`; `wait`
+  and `idle` check the event ring and the UART and execute WFI in one
+  critical section; `now_us` is the polled TIMER0 clock (idle sleeps arm
+  the alarm at most 2^31 counts ahead, so the clock never misses a wrap);
+  `program_start` re-bases the board's clock and resets the simulated pins
+  and timers, as a fresh `microraku` process on the host starts;
+  `quiesce` stops timers and pin listening but leaves pin levels (an LED a
+  program left on stays on); `reset` is `SYSRESETREQ` (QEMU resets the
+  machine and reloads the ELFs; the flash file keeps its contents). A wait
+  with no deadline, no timer and no input is `Exhausted` (nothing outside
+  a program can move this board's pins), which the runtime reports as a
+  deadlock, as the host does.
+- **UART0** (`src/tether/uart.rs`): the RX interrupt moves bytes into a
+  2 KiB static ring inside a critical section; no allocation. QEMU's CMSDK
+  UART holds one byte and reads the next from the socket only after the
+  guest read that one, so when the ring is full the handler leaves the
+  byte in the UART and the socket pushes back: nothing is lost. `read`
+  also drains the UART itself. `write` fills the transmitter while it has
+  room. A UART has no DTR, so `connected()` is always true. `nodelay=on`
+  matters: without it, QEMU's byte-at-a-time socket writes met the host's
+  delayed ACKs and every tether round trip took about 45 ms (a 24 KB
+  install took 4.8 s; now 0.7 s, bounded by QEMU delivering one byte per
+  main-loop iteration).
+- **Flash** (`src/tether/flash.rs`). QEMU's AN505 has no flash controller,
+  and only the machine's main RAM (the PSRAM at `0x8000_0000`) can be backed
+  by a file: `-object memory-backend-file,id=qflash,size=16M,mem-path=FILE,share=on
+  -M mps2-an505,memory-backend=qflash`. With `share=on` QEMU maps the file
+  shared, so every guest store is in the file at once: contents survive a
+  restart, and `kill -9` of QEMU is a power cut at an instruction boundary.
+  The first 4 MiB (`QFLASH` in `memory.x`) carry the Pico 2's plan
+  (`port_common::layout::RP2350`) unchanged: slots at `+0x100000` and
+  `+0x180000`, headers at `+0x200000`, the prelude at `+0x202000`; the
+  plan's firmware region stays empty (the firmware runs from SSRAM1).
+  `QemuFlash` gives it NOR semantics in software, as `SimFlash` does on the
+  host: erase to `0xFF` by sector, program clears bits only, no program
+  crosses a page; a program that would set a cleared bit is reported
+  (`# flash overprogram`) and fails the test. PSRAM is Non-secure memory:
+  the Secure core reads the images in place as data, never executes there.
+  The alternative, keeping the flash in SSRAM1 and persisting it through
+  semihosting file writes, would have matched the Pico 2's XIP address but
+  needed a host call per write and made a kill lose the last writes
+  instead of tearing them.
+- **Prelude.** `microraku --compile-prelude --blob` makes the blob on the
+  host; `ports/qemu/prelude` places it at the prelude region (its build
+  script reads `MICRORAKU_QEMU_PRELUDE` and generates the linker script
+  from the same `layout::RP2350`). QEMU's `-device loader` writes it into
+  the flash at every reset, as flashing it with the firmware would. Like
+  the suite ELF, a prelude change never relinks the VM. The runtime
+  checks it (format, CRC, bytecode version, build id), verifies its
+  images and runs them in place.
+- **Heaps.** The suite firmware's 384 KiB GC heap (a program that fits
+  tier 1 fits here; at 352 KiB `t/spec/recursion.raku` ran out) and an
+  88 KiB Rust heap (the suite's is 80 KiB): the runtime keeps its queues
+  (~10 KB), RAM images (`EXEC`, REPL lines; at most 32 KiB,
+  `MAX_RAM_IMAGE`) and the VM's side tables there. The stack gives up the
+  8 KiB (~24 KiB left). Measured with `trace-mem` over every `t/spec` and
+  `examples` program through `microraku --board`: Rust heap ~48 KB idle
+  after boot, peak 73.5 KB; stack peak 16 KB. The host's 32 KiB
+  `rust_heap_limit` model therefore holds here only for programs whose
+  RAM image is under ~8 KB (installed programs need no RAM image).
+- **Real time.** The tether board runs without `-icount`: QEMU's virtual
+  clock is the host's, WFI sleeps in real time. Under the suite's
+  `sleep=off`, virtual time would race through every timeout the runtime
+  keeps for its host (the 2 s output stall, the 10 s framed-mode silence)
+  while the host answered in real time. Pin times are therefore only
+  approximately the host's: the blink check allows `tether_pin_tolerance_ms`
+  (runners.toml [qemu], 100 ms; measured about 15 ms, the board's real
+  compute time before the first timer started).
+- **Debug channel and settings.** Semihosting stdout carries
+  `# microraku-qemu-tether: ...` boot and `up` lines, pin writes in the
+  host's `--trace-pins` format (`trace-pins`), every flash operation
+  (`trace-flash`) and power cuts. The semihosting command line
+  (`-semihosting-config ...,arg=WORD`) carries `trace-pins`,
+  `trace-flash`, `safe-boot` (no autorun: the port's safe-boot policy),
+  `flash-timing=typ|max` (busy-waits the W25Q32's typical or worst-case
+  sector erase and page program times, 45/400 ms and 0.7/3 ms, so the
+  host's link timeouts meet realistic delays) and `cut=N[:K]` (the power
+  fails in flash operation `N` after `K` bytes, the rest of it torn as in
+  `SimFlash`; the firmware prints the cut and exits QEMU).
+- **`tools/test-qemu-tether`** (run by `just test-qemu` after
+  `tools/test-run-qemu`; about 26 s after the build): handshake and
+  `INFO`; the plain console; the tethered REPL against the host REPL; every
+  `t/qemu` program and a 3000-line output against `microraku FILE`
+  (stdout, stderr, exit status); Ctrl-C of `loop { }` and of a sleeping
+  `react`; a host claiming another bytecode format
+  (`MICRORAKU_TETHER_IMAGE_VERSION`, a test hook of the host client);
+  8 KiB of random bytes on the line; `RESET`; `--install` of the second
+  program and then of `examples/blink.raku` (so every later install
+  writes over stale slot and header data, and an erase that does not
+  erase fails the run), a power cycle, autorun in place (`ram-images 0`),
+  its output on a terminal that connects, and its LED timeline against
+  the host's; injected power cuts at seven flash operations of an install
+  (first erase, first, middle and last slot page, header erase, header
+  program torn at 32 and 63 bytes) and SIGKILLs after the 2nd page program, a quarter and
+  half of the way, at typical flash timing, each followed by a reboot
+  that must find and run the old program; a completed install at the chip's worst-case timing (about 4 s for
+  24 KB; the host's 1 s link timeout holds) that then wins; `UNINSTALL`; a board without a prelude. `tools/qemu-board` boots
+  the same board for interactive use.
+- **Not rehearsed:** USB enumeration and DTR, `stty` on a tty, real flash
+  timing beyond the data-sheet numbers, the XIP cache after a program
+  (QEMU has none), BOOTSEL/UF2, and the Pico 2's second core. Link speed
+  does not carry over either: QEMU moves one UART byte per main-loop
+  iteration (~35 KB/s), far below USB CDC.
+
+### Tier 2: `ports/rp2350` (the VM on the Pico 2: amended 2026-12-03)
+
+The Pico 2 firmware links the shared board runtime (`board-runtime`,
+ADR 0010) and plugs in the chip. Nothing here has run on a board yet (none
+is attached to the development machines); what needs one to confirm is
+listed under Consequences.
+
+- **Execution model.** Thread mode (`cortex_m_rt::entry`, no thread-mode
+  executor) runs the runtime's synchronous main loop
+  (`Runtime::run`). Embassy runs in an `InterruptExecutor` on the
+  `SWI_IRQ_0` software interrupt (priority P3, as embassy-rp's GPIO
+  interrupt): the USB device and CDC task, the HAL timer task and one edge
+  task per claimed pin. We rejected running the runtime inside an Embassy
+  task: it never awaits (the VM's HAL is synchronous by design), so it
+  would block that executor; the interrupt executor preempts it instead.
+  Interrupt-level code only moves bytes and pushes events into fixed-size
+  rings; it never allocates and never runs Raku. Core 1 is not started.
+- **Sleep.** `Platform::wait` asks the timer task for an alarm at the
+  deadline (at most 1 s ahead, for the watchdog), then checks the event
+  ring and the USB receive ring (when the runtime wants to wake on input)
+  and executes WFI inside one critical section (ADR 0005). Every producer
+  is an interrupt (TIMER0 alarm, `IO_IRQ_BANK0`, `USBCTRL_IRQ`, then the
+  software interrupt), so nothing is missed and nothing busy-spins.
+  embassy-rp's critical section also takes SIO spinlock 31; sleeping while
+  holding it is fine with one core.
+- **Memory** (`build.rs` generates `memory.x` from
+  `port_common::layout::RP2350`, the single source of truth for flash; the
+  former `src/layout.rs` is gone). Measured on the release build:
+
+  | Region | Address | Size | Holds |
+  | --- | --- | --- | --- |
+  | `.data` | `0x2000_0000` | 13.3 KiB | the RAM-placed interpreter loop (`vm::run_slice`, 12.0 KiB) and embassy-rp's flash routines |
+  | `.bss` | `0x2000_3530` | 8.1 KiB | USB rings (1 KiB in, 2 KiB out), descriptors, Embassy task arenas (USB 1.1 KiB, 30 edge tasks 1.9 KiB), event ring, timer table |
+  | `.uninit` | `0x2000_55A0` | 472 KiB | Rust heap 88 KiB, GC heap 384 KiB, as the tier-1 tether board |
+  | stack | `0x2007_B5A0`-`0x2008_2000` | 26.6 KiB | guarded by `MSPLIM`; its top 8 KiB are SRAM8/9; the tether board measures a 16 KB peak; interrupts and the executor share it |
+
+  The linker's `RAM` is the 512 KiB of main SRAM plus the scratch banks
+  SRAM8 and SRAM9, which follow it directly: core 1 is never started, so
+  (as the Pico SDK does for core 0) the stack's top lives there, and the
+  8 KiB went to the Rust heap. The Rust heap (88 KiB) and the largest RAM
+  image (`MAX_RAM_IMAGE`, 32 KiB; `Config::max_ram_image`) now match the
+  tier-1 tether board, where the runtime's use of them was measured
+  (~48 KB with a booted VM, 73.5 KB peak over the test programs); at
+  80 KiB with the runtime's 128 KiB default image limit the Pico 2 would
+  have had ~8 KB of headroom at peak and an untested limit.
+
+  Flash: firmware ~297 KB in the 1 MiB `FIRMWARE` region (flash-bytes
+  357,004 with the 60 KB prelude), plan as in ADR 0010 (slots at
+  `0x100000`/`0x180000`, headers at `0x200000`, prelude at `0x202000`,
+  littlefs from `0x222000`). The boot ROM blocks are placed as before
+  (`.end_block` after `.gnu.sgstubs`, so `_stack_end` stays in RAM).
+- **Prelude in the ELF.** `build.rs` runs the host `microraku
+  --compile-prelude --blob` (`MICRORAKU_BIN`, else the newest
+  `{$CARGO_TARGET_DIR,<repo>/target}/{release,test-fast,debug}/microraku`; a warning when the
+  tool is older than its sources; `MICRORAKU_PRELUDE=FILE|none`), checks the
+  blob (`PreludeBlob::parse`, size against the region) and links it into
+  `.microraku_prelude` at the region's address (`ORIGIN(PRELUDE)` in the
+  linker script). One ELF, and so one UF2, carries firmware and prelude:
+  they cannot be flashed from different builds by accident. At boot the
+  runtime finds it through `Flash::mapped`, checks it and verifies every
+  image before running it in place.
+- **RAM placement** as tier 1: `vm::run_slice` in `.data.ram_func.*`,
+  the firmware crate at `opt-level = "s"`. 72 flash calls from the loop,
+  checked by `tools/run-hw` against `ports/rp2350/ram-func-allow.txt`
+  (tier 1's list; the panic paths differ slightly, and between the
+  default and the `--features defmt` build: entries only one build calls
+  are marked optional with a leading `?`, which the stale-entry report
+  skips, so both builds pass with no stale entries; 73 calls with defmt).
+- **HAL** (`src/picohal.rs`) over `rp2350-logic` (`ports/rp2350/logic`), a
+  dependency-free `no_std` crate in the port's workspace with the
+  chip-independent decisions, unit-tested on the host (`cargo test -p
+  rp2350-logic --target <host>`, 27 tests):
+  - *Pins* (`PinBank` over `PinIo`): `hal-fake`'s semantics (GPIO 0-29; an
+    output starts low, latched before its driver is enabled; reads of an
+    output give its latch; listening only on inputs; stale events purged;
+    `$pin.dropped` tracked). A finished program's listening stops and its
+    configuration is forgotten, but levels stay. Levels and directions go
+    straight to SIO's atomic `GPIO_OUT/OE_SET/CLR` and the pad's pull bits.
+  - *Edges*: embassy-rp owns `IO_IRQ_BANK0` (a strong `#[interrupt]`
+    symbol; a second handler cannot link) and its handler only wakes an
+    embassy-rp input future, so a pin's edges are awaited by an Embassy
+    task owning the pin's `Flex` (created at its first `pin_configure`,
+    never dropped). When it wakes it reads and clears the edges
+    `IO_BANK0.INTR` latched (embassy-rp leaves them latched), stamps them
+    with the HAL clock and pushes the listened ones (`decode_edges`: both
+    edges of a short pulse are ordered by the level now). Edges latch in
+    hardware, so only an edge in the few cycles between the task's clear
+    and its re-arm can be lost; the timestamp is the task's, microseconds
+    after the interrupt.
+  - *Timers* (`TimerTable`): 16 HAL timers, absolute periodic schedule,
+    firings stamped with their scheduled time, ties in id order, as
+    `hal-fake`; one task sleeps on `embassy_time::Timer::at` until the
+    earliest and pushes the due firings. When the ring rejects a firing, a
+    periodic timer skips its missed firings instead of looping through
+    them with interrupts masked.
+  - *Clock*: embassy-time's 1 MHz TIMER0 count; the HAL clock is re-based
+    at each program's start (`Platform::program_start`), as tier 1 and the
+    host; the runtime's own timeouts and GC pause timing use time since
+    boot.
+  - *MMIO* (`rp2350_logic::mmio`): 32-bit access to an allow-list only:
+    SIO `CPUID`/`GPIO_IN`/`GPIO_HI_IN` (read), `GPIO_OUT`/`GPIO_OE` and
+    their SET/CLR/XOR (bank 0), `IO_BANK0` GPIO 0-29 status (read) and
+    control (with atomic aliases), `INTR0-3` (read), `PADS_BANK0` GPIO 0-29
+    pads (with aliases) and `VOLTAGE_SELECT` (read), `TIMER0`
+    `TIMERAWH/L` (read). Not the bank-1 outputs (the QSPI flash pins),
+    spinlocks, interrupt enables, alarms or `VOLTAGE_SELECT` writes.
+- **Host link** (`src/usb.rs`): USB CDC-ACM through embassy-usb, as before
+  (VID:PID `1209:0001`, `microraku`/`microraku-pico2`, chip ID serial; so
+  `--board auto` and `tools/run-hw` find `/dev/serial/by-id/
+  usb-microraku_microraku-pico2_<ID>-if00`). `CdcAcmClass::split_with_control`;
+  one task joins the device, a receive loop (packets into a 1 KiB ring; when
+  full it waits and USB NAKs the host), a transmit loop (a 2 KiB ring in
+  64-byte packets, a zero-length packet after a full one) and a control
+  loop (`ControlChanged::dtr` is the runtime's `connected`; a drop clears
+  the transmit ring). `Transport::write` never blocks: without DTR it
+  discards, so an installed program never waits for an absent host.
+- **Flash** (`src/flash.rs`): embassy-rp's `Flash::new_blocking`
+  (`blocking_read/erase/write`, which run from RAM with interrupts off,
+  call the boot ROM, flush the XIP cache and restore XIP through the boot
+  ROM's saved setup), confined to the program slots and header copies so
+  no store bug can overwrite the firmware or the prelude; `mapped` is the
+  XIP alias at `0x1000_0000`.
+- **Safe boot and crashes** (`src/safeboot.rs`, policy in
+  `rp2350_logic::safeboot`): the 8 s hardware watchdog is fed from thread
+  mode only (every slice, every sleep step); a panic or HardFault (the
+  HardFault vector clears `MSPLIM` and resets SP first, as on tier 1)
+  records its cause in watchdog scratch 0 and resets through the watchdog,
+  or halts on `bkpt` when a debugger is attached. At boot the record and the
+  watchdog's reset reason (`WATCHDOG.REASON.TIMER` alone, as the Pico
+  SDK's `watchdog_caused_reboot`: hardware resets and debugger warm resets
+  clear `REASON`, and the record's magic, which a power-on or RUN-pin
+  reset clears, is required too) count consecutive crash resets. We do not
+  use `POWMAN.CHIP_RESET`'s `HAD_WATCHDOG_RESET_*` flags: they describe
+  watchdog resets routed through `POWMAN_WDSEL`, ours goes through
+  `PSM_WDSEL`, so a hang might never have counted; the count clears after 30 s up or a requested reset. At three,
+  autorun is skipped once (`Config::autorun = false`) and the board's name
+  in the banner and `HELLO` says so. We chose this over "hold a pin or
+  BOOTSEL at boot": the Pico 2 has no reset button, holding BOOTSEL while
+  plugging in starts the boot ROM's USB loader instead, and a strap pin
+  needs wiring. The watchdog reset selects every PSM stage but the
+  oscillators (`0x01FF_FFF3`, the Pico SDK's choice): embassy-rp 0.10's
+  `Watchdog` writes the RP2040 layout (`0x0001_FFFC`), which on the RP2350
+  selects the oscillators and leaves out the processors, so the firmware
+  does not use it.
+- `panic-probe` is gone (the firmware has its own handler, above).
+  `defmt` + `defmt-rtt` stay an optional `defmt` feature (panics and faults
+  are logged there); the console and the tether protocol never use defmt.
 - `.cargo/config.toml` runner: `probe-rs run --chip RP235x` for interactive
   `cargo run`.
+- **UF2** (`cargo run -p xtask -- uf2 ELF [--out F] [--family F]`,
+  `crates/xtask/src/uf2.rs`): every `PT_LOAD` segment with contents at its
+  physical address (so `.data`'s load image and the prelude are included),
+  256-byte payloads at 256-byte-aligned addresses, family `RP2350_ARM_S`
+  (`0xe48bff59`), uncovered bytes of a touched page zero, errors for
+  segments outside the 16 MiB XIP window or overlapping. Unit tests check
+  the block layout byte by byte against the UF2 specification, the
+  addresses and family; the firmware's UF2 is byte-identical to an
+  independent implementation's (a throwaway Python script). No external
+  tool is needed; picotool is not in the flake.
 
 ### Runners
 
@@ -474,7 +732,7 @@ Tier 1 follows the RP2350 flash plan of tier 2:
   stderr; then `runners.toml`. `timeout` and `profile` follow the same order
   (`MICRORAKU_<TIER>_TIMEOUT`, then `MICRORAKU_TIMEOUT`; likewise `PROFILE`)
   since flashing a board needs a longer timeout than QEMU. Runners known
-  today: `qemu` (tier 1); `probe-rs` and `picotool` (tier 2). The file uses a flat TOML
+  today: `qemu` (tier 1); `probe-rs`, `picotool` and `none` (tier 2). The file uses a flat TOML
   subset that the scripts read with awk, so the runners need only bash and
   coreutils-level tools, called by name from PATH (plus `cmp`).
 - Firmware size comes from the ELF program headers and symbol table, read
@@ -487,16 +745,28 @@ Tier 1 follows the RP2350 flash plan of tier 2:
 - `tools/run-qemu` runs QEMU under `timeout` with `-nographic -monitor none
   -serial none`, semihosting and `-icount shift=7,sleep=off`, and checks QEMU's exit
   status as well as the TAP plan.
-- `tools/run-hw` takes a per-board `flock` (`<lock_dir>/microraku-board-<name>.lock`):
-  it tries every board in `[hw.boards.*]` and takes the first free one, or
-  waits up to `lock_wait` seconds for the first; `MICRORAKU_BOARD` pins one.
-  With no board tables it auto-detects exactly one probe from `probe-rs list`.
-  It flashes with `probe-rs download` + `probe-rs reset` (or `picotool load
-  -v -x <elf> -t elf [--ser S]` with the board in BOOTSEL), finds the console
-  by its by-id name (or a configured `tty`), sends `tap`, and reads TAP until
-  the plan is complete. If the console drops mid-stream (re-enumeration) the
-  attempt is discarded to stderr and retried until the deadline; only the
-  final attempt reaches stdout and the verdict, so stdout carries one plan.
+- `tools/run-hw [--list] [ELF] [FILE.raku...]` (amended 2026-12-03) builds
+  the host `microraku` (`MICRORAKU_BIN` overrides) and the firmware with it
+  (so the baked-in prelude matches), prints the size report and checks the
+  RAM loop's flash calls against `ports/rp2350/ram-func-allow.txt` (and that
+  there is code in RAM). It takes a per-board `flock`
+  (`<lock_dir>/microraku-board-<name>.lock`): it tries every board in
+  `[hw.boards.*]` and takes the first free one, or waits up to `lock_wait`
+  seconds for the first; `MICRORAKU_BOARD` pins one. With no board tables it
+  auto-detects exactly one probe from `probe-rs list`. It flashes with
+  `probe-rs download` + `probe-rs reset`, `picotool load -v -x <elf> -t elf
+  [--ser S]` (board in BOOTSEL), or not at all (runner `none`: a board
+  flashed by UF2), waits until the by-id console (or a configured `tty`, or
+  `MICRORAKU_HW_PORT`, any `--board` port) answers `microraku --board PORT
+  --info` (test 1), then runs each program with `microraku FILE` on the host
+  and `microraku --board PORT FILE` on the board and compares stdout and exit
+  status (one test each; a difference prints the first differing line, both
+  statuses and the board's stderr; `program_timeout` per program), and one
+  tethered REPL exchange against the host REPL. Programs default to
+  `tools/run-qemu --list`; those with an event script or `# microraku-args:`
+  are skipped (a board run cannot take arguments yet). No board: `Bail out!`
+  with the reason, exit 2. The old `tap` console command is gone with the
+  skeleton's console.
 
 ### New dependency crates
 
@@ -507,16 +777,21 @@ Tier 1 follows the RP2350 flash plan of tier 2:
 | `cortex-m-semihosting` | 0.6 | qemu | Console and exit status under QEMU |
 | `embedded-alloc` | 0.7 (`llff`) | both | Global allocator (pulls `linked_list_allocator`) |
 | `embassy-rp` | 0.10 | rp2350 | RP2350 HAL, `IMAGE_DEF`, time driver, USB driver, OTP chip ID |
-| `embassy-executor` | 0.10 | rp2350 | Async executor (thread mode) |
+| `embassy-executor` | 0.10 | rp2350 | Async executor (an interrupt executor since 2026-12-03) |
+| `embassy-sync` | 0.8 | rp2350 | `Signal` between the runtime and the tasks (already a dependency of embassy-rp and embassy-usb) |
+| `embassy-futures` | 0.1 | rp2350 | `select`, `join4` (already a dependency of embassy-usb) |
+| `critical-section` | 1.2 | rp2350 | shared state with the tasks (already used by both ports and `hal`) |
 | `embassy-time` | 0.5 | rp2350 | Timers |
 | `embassy-usb` | 0.6 | rp2350 | USB device stack, CDC-ACM class |
 | `static_cell` | 2.1 | rp2350 | `'static` buffers for USB without `static mut` |
-| `panic-probe` | 1.0 | rp2350 | Panic handler (fault visible to probe-rs) |
+| ~~`panic-probe`~~ | 1.0 | removed 2026-12-03 | the firmware's own handler records the crash for safe boot |
 | `defmt`, `defmt-rtt` | 1.0 | rp2350, optional | Debug logging behind the `defmt` feature |
 
 None of these reach the core crates; `port-common` has no dependencies. The
 tier-1 VM integration added none (the core crates are path dependencies, and
-the suite crate's only build dependency is `port-common`).
+the suite crate's only build dependency is `port-common`), nor did the
+tether board (`board-runtime` is a path dependency; the prelude crate's
+only build dependency is `port-common`).
 
 ## Consequences
 
@@ -526,6 +801,11 @@ the suite crate's only build dependency is `port-common`).
   instructions) after the first build, then `tools/test-run-qemu` (a few
   seconds). Its output is the evidence that the same images
   produce byte-identical output on the host and on a Cortex-M33.
+- `just test-qemu` then runs `tools/test-qemu-tether`: the M2 workflow
+  (tethered REPL, run, install, autorun, power cuts, uninstall) through the
+  real host client against the shared board runtime on the M33, about
+  26 s, before any Pico 2 is attached. What it cannot rehearse is listed
+  in "Tier 1: the tether board".
 - `flash.vm_bytes_max` (from the firmware ELF) is the VM alone: core crates,
   builtins, HAL, port. The suite ELF is reported beside it without a budget.
   The firmware build and `xtask budgets` only see each other when the
@@ -540,19 +820,29 @@ the suite crate's only build dependency is `port-common`).
   programs and `vm-boot`; any change to the VM's code paths moves them, so
   they are re-measured (`cargo run -p xtask -- budgets --ratchet`) after
   core changes.
-- Tier 2 can only be built here, not run: no board is attached. `run-hw` was
-  exercised against a fake probe and a pseudo-terminal console (pass, fail,
-  stalled stream, console dropped mid-stream then back). The picotool command
-  line is untested until `picotool` is in the flake.
-- Integrating the VM into tier 2 means: depend on the core crates by path,
-  implement the `hal` traits over Embassy, call `run_loop` inside its
-  `vm::run_slice`, read a suite (or the installed program) from a program
-  slot, and reuse `port_common::suite` / `expect` / `timeline` to report
-  TAP. The HAL's event side is rehearsed on tier 1: the RP2350 port pushes
-  into an `EventRing` from embassy-rp's timer alarm and GPIO interrupts,
-  and sleeps exactly as `ports/qemu/src/board.rs` does.
-- `just check` does not cover the port workspaces yet; it should build them
-  (and `cargo test` in `ports/common`) so core-crate changes that break the
-  embedded build are caught at the gate.
+- Tier 2 can only be built here, not run: no board is attached. `run-hw`
+  was exercised end to end against the simulated board over TCP (runner
+  `none`, `MICRORAKU_HW_PORT`): 61 programs and the REPL pass, a board
+  that differs fails with the first differing line, no board exits 2. The
+  probe-rs and picotool command lines are unchanged from the skeleton and
+  untested (picotool is not in the flake).
+- Needs a board to confirm (docs/board.md, "Test a board", is the
+  checklist): USB enumeration and the by-id name, DTR on open and close,
+  the CDC ring flow control under load; the interrupt executor + WFI sleep
+  (wake-ups, no lost events, idle current); GPIO edges through embassy-rp's
+  handler and the `INTR` latch, and their latency; timer accuracy; flash
+  erase/program from the store while XIP runs (cache flush, timing against
+  the host's 1 s timeout); the watchdog reset selection (`0x01FF_FFF3`), that
+  a hang ended by the watchdog sets `REASON.TIMER` (banner: "restarted
+  after a hang") and that the scratch register survives it, for safe boot;
+  the stack running into SRAM8/9; the HardFault vector on a
+  stack overflow; boot time with the prelude; the UF2 drag-and-drop (the
+  boot ROM must accept the family and the prelude blocks far from the
+  firmware); `picotool load` of the ELF.
+- The gate covers the port workspaces' host-testable parts and the Pico 2
+  build: `just check` type-checks `ports/rp2350` (built without a prelude,
+  `MICRORAKU_PRELUDE=none`), and `just unit` runs `cargo test` in
+  `ports/common` (protocol, program store and its power-loss tests, board
+  runtime) and `rp2350-logic`'s host tests.
 - Bumping Embassy is a lock-file change per port, checked against the pinned
   toolchain by the MSRV-aware resolver.

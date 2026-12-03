@@ -1,163 +1,169 @@
-//! microraku tier-2 firmware: Raspberry Pi Pico 2 (RP2350A) on Embassy.
+//! microraku firmware for the Raspberry Pi Pico 2 (RP2350A) on Embassy.
 //!
-//! Today a skeleton that later hosts the VM:
-//! - blinks the on-board LED (GPIO25) as a heartbeat,
-//! - exposes a USB CDC-ACM serial console that echoes lines and answers `tap`
-//!   with the smoke-test TAP stream (read by `tools/run-hw`),
-//! - lays out flash for the program partition and littlefs (`layout`),
-//! - reserves the RAM-placed function the VM dispatch loop will live in (`vm`).
+//! The board runtime (`board-runtime`, shared with tier 1 and the host
+//! simulator) does everything that is not about this chip: it boots the VM
+//! with the prelude baked into flash, autoruns the installed program,
+//! serves the plain console and the tether protocol (`microraku --board`),
+//! runs programs and REPL lines, and installs programs power-loss safely.
+//! This crate plugs in the chip (ADR 0010, "What a port implements"):
 //!
-//! defmt logging over RTT is an optional cargo feature (`--features defmt`);
-//! test output never depends on it. See docs/adr/0006-ports-and-runners.md.
+//! | Module | Provides |
+//! | --- | --- |
+//! | [`board`] | `Platform`: sleep, clock, reset, info |
+//! | [`picohal`] | the VM's HAL: GPIO, timers, events, MMIO |
+//! | [`pins`], [`timers`], [`events`], [`clock`] | GPIO registers and edge tasks, HAL timers, the event ring, time |
+//! | [`usb`] | the host link: USB CDC-ACM |
+//! | [`flash`] | the program partition (embassy-rp's flash driver, XIP) |
+//! | [`vm`] | the RAM-placed interpreter loop |
+//! | [`heap`] | GC heap (384 KiB) and Rust heap (88 KiB) |
+//! | [`safeboot`] | stack guard, watchdog, panic/fault handlers, safe boot |
+//! | [`prelude`] | the prelude blob in its flash region |
+//!
+//! **Execution model.** Thread mode runs the runtime's synchronous main
+//! loop ([`board_runtime::Runtime::run`]). Embassy runs in an
+//! `InterruptExecutor` on the `SWI_IRQ_0` software interrupt: the USB
+//! device and CDC tasks, the HAL timer task and one edge task per claimed
+//! pin. Interrupt-level code only moves bytes and pushes events into
+//! fixed-size rings; it never allocates and never runs Raku. The runtime
+//! sleeps in WFI when there is nothing to run (`timers::sleep`). Core 1 is
+//! not started.
+//!
+//! The chip-independent decisions (HAL semantics, the timer schedule, the
+//! MMIO allow-list, the safe-boot policy, the byte rings) are in
+//! `rp2350-logic`, tested on the host. See docs/adr/0006-ports-and-runners.md
+//! and docs/board.md.
 #![no_std]
 #![no_main]
 
 extern crate alloc;
 
-mod console;
+mod board;
+mod clock;
+mod events;
+mod flash;
 mod heap;
-/// Flash partition plan and RAM map; shared with `build.rs`. Most of it is
-/// consumed by the program installer and littlefs, which do not exist yet.
-#[allow(dead_code)]
-mod layout;
+mod picohal;
+mod pins;
+mod prelude;
+mod safeboot;
+mod timers;
+mod usb;
 mod vm;
 
-use embassy_executor::Spawner;
-use embassy_rp::gpio::{Level, Output};
-use embassy_rp::peripherals::USB;
-use embassy_rp::usb::{self, Driver};
-use embassy_rp::{bind_interrupts, otp};
-use embassy_time::Timer;
-use embassy_usb::class::cdc_acm::{CdcAcmClass, State};
-use embassy_usb::UsbDevice;
-use port_common::smoke::{self, Case};
-use static_cell::{ConstStaticCell, StaticCell};
+use board_runtime::{Config, Parts, Runtime};
+use cortex_m_rt::entry;
+use embassy_executor::InterruptExecutor;
+use embassy_rp::interrupt;
+use embassy_rp::interrupt::{InterruptExt, Priority};
+use embassy_rp::otp;
+use port_common::layout::RP2350;
+use static_cell::StaticCell;
 
 #[cfg(feature = "defmt")]
 use defmt_rtt as _;
-use panic_probe as _;
 
-bind_interrupts!(struct Irqs {
-    USBCTRL_IRQ => usb::InterruptHandler<USB>;
-});
+/// The largest program or REPL line accepted into RAM, as on the tier-1
+/// tether board (`ports/qemu/src/tether/main.rs`), whose Rust heap is the
+/// same size ([`heap::RUST_HEAP_SIZE`]). Larger programs are installed and
+/// run in place from flash.
+pub const MAX_RAM_IMAGE: usize = 32 * 1024;
 
-/// USB vendor/product ID: the pid.codes test pair (VID 0x1209, PID 0x0001),
-/// valid for private development only. Allocate a real PID before boards are
-/// distributed. `tools/run-hw` finds the board by the strings below, not by ID.
-const USB_VID: u16 = 0x1209;
-const USB_PID: u16 = 0x0001;
-const USB_MANUFACTURER: &str = "microraku";
-const USB_PRODUCT: &str = "microraku-pico2";
+/// Runs Embassy (USB, timers, pin edges) above thread mode.
+static EXECUTOR: InterruptExecutor = InterruptExecutor::new();
 
-/// LED half-period of the heartbeat blink.
-const BLINK_MS: u64 = 500;
+#[interrupt]
+unsafe fn SWI_IRQ_0() {
+    // SAFETY: called only from this interrupt's handler, which is enabled
+    // only by `EXECUTOR.start` below.
+    unsafe { EXECUTOR.on_interrupt() }
+}
 
-/// The largest single block the smoke test allocates: most of the heap.
-const LARGE_BLOCK: usize = heap::HEAP_SIZE - 16 * 1024;
-
-/// Smoke cases reported by the console's `tap` command.
-const CASES: &[Case] = &[
-    Case::new("boot", smoke::boot),
-    Case::new("alloc", smoke::alloc_vec),
-    Case::new("alloc-churn", smoke::alloc_churn),
-    Case::new("alloc-large", || smoke::alloc_block(LARGE_BLOCK)),
-    Case::new("alloc-leak-free", || smoke::leak_free(heap::used)),
-    Case::new("ram-func", vm::ram_func_ok),
-    Case::new("chip-id", || otp::get_chipid().is_ok()),
-];
-
-#[embassy_executor::main]
-async fn main(spawner: Spawner) {
-    init_stack_limit();
+#[entry]
+fn main() -> ! {
+    safeboot::init_stack_limit();
     heap::init();
     let p = embassy_rp::init(Default::default());
+    let decision = safeboot::boot();
     #[cfg(feature = "defmt")]
-    defmt::info!("microraku-rp2350 booted");
+    defmt::info!("microraku-rp2350 booted; autorun: {}", decision.autorun);
 
-    if let Ok(task) = blink(Output::new(p.PIN_25, Level::Low)) {
-        spawner.spawn(task);
-    }
+    // Same priority as embassy-rp's GPIO interrupt; above thread mode.
+    interrupt::SWI_IRQ_0.set_priority(Priority::P3);
+    let spawner = EXECUTOR.start(interrupt::SWI_IRQ_0);
+    spawner.spawn(unwrap(usb::usb_task(p.USB, serial_number())));
+    spawner.spawn(unwrap(timers::timer_task()));
 
-    let mut config = embassy_usb::Config::new(USB_VID, USB_PID);
-    config.manufacturer = Some(USB_MANUFACTURER);
-    config.product = Some(USB_PRODUCT);
-    config.serial_number = Some(serial_number());
-    config.max_power = 100;
-    config.max_packet_size_0 = 64;
+    let pins = [
+        p.PIN_0.into(),
+        p.PIN_1.into(),
+        p.PIN_2.into(),
+        p.PIN_3.into(),
+        p.PIN_4.into(),
+        p.PIN_5.into(),
+        p.PIN_6.into(),
+        p.PIN_7.into(),
+        p.PIN_8.into(),
+        p.PIN_9.into(),
+        p.PIN_10.into(),
+        p.PIN_11.into(),
+        p.PIN_12.into(),
+        p.PIN_13.into(),
+        p.PIN_14.into(),
+        p.PIN_15.into(),
+        p.PIN_16.into(),
+        p.PIN_17.into(),
+        p.PIN_18.into(),
+        p.PIN_19.into(),
+        p.PIN_20.into(),
+        p.PIN_21.into(),
+        p.PIN_22.into(),
+        p.PIN_23.into(),
+        p.PIN_24.into(),
+        p.PIN_25.into(),
+        p.PIN_26.into(),
+        p.PIN_27.into(),
+        p.PIN_28.into(),
+        p.PIN_29.into(),
+    ];
 
-    static CONFIG_DESC: ConstStaticCell<[u8; 256]> = ConstStaticCell::new([0; 256]);
-    static BOS_DESC: ConstStaticCell<[u8; 256]> = ConstStaticCell::new([0; 256]);
-    static CONTROL_BUF: ConstStaticCell<[u8; 64]> = ConstStaticCell::new([0; 64]);
-    static CDC_STATE: StaticCell<State> = StaticCell::new();
-
-    let mut builder = embassy_usb::Builder::new(
-        Driver::new(p.USB, Irqs),
-        config,
-        CONFIG_DESC.take(),
-        BOS_DESC.take(),
-        &mut [], // no Microsoft OS descriptors
-        CONTROL_BUF.take(),
-    );
-    let mut class = CdcAcmClass::new(
-        &mut builder,
-        CDC_STATE.init(State::new()),
-        console::MAX_PACKET,
-    );
-    if let Ok(task) = usb_device(builder.build()) {
-        spawner.spawn(task);
-    }
-
-    loop {
-        class.wait_connection().await;
-        // An error means the host disconnected; wait for the next one.
-        let _ = console::session(&mut class, CASES).await;
-    }
+    let Some(gc_region) = heap::gc_region() else {
+        // `main` runs once; the region is taken only here.
+        panic!("GC region taken twice");
+    };
+    let mut rt = Runtime::new(Parts {
+        platform: board::Pico2::new(safeboot::board_info(&decision)),
+        hal: picohal::PicoHal::new(pins::RegIo::new(pins, spawner)),
+        transport: usb::UsbTransport::new(),
+        flash: flash::PicoFlash::new(p.FLASH, RP2350),
+        gc_region,
+        plan: RP2350,
+        config: Config {
+            autorun: decision.autorun,
+            max_ram_image: MAX_RAM_IMAGE,
+            ..Config::default()
+        },
+    });
+    rt.run()
 }
 
-extern "C" {
-    /// Lowest address of the stack region (top of `.uninit`), from cortex-m-rt.
-    static _stack_end: u32;
-}
-
-/// Arms the Armv8-M stack limit (`MSPLIM`) at the bottom of the stack (the top
-/// of the heap), so an overflow faults instead of corrupting the heap.
-///
-/// Not `embassy_rp::install_core0_stack_guard`: it writes `_stack_end` as is,
-/// and `MSPLIM` ignores bits [2:0], so a 4-byte-aligned `_stack_end` would let
-/// the stack overwrite the heap's last word before faulting.
-/// [`port_common::stack::msplim_for`] rounds the limit up instead.
-fn init_stack_limit() {
-    // A linker symbol: only its address is meaningful.
-    let limit = port_common::stack::msplim_for(core::ptr::addr_of!(_stack_end) as u32);
-    // SAFETY: this runs first in `main`, with the stack pointer far above the
-    // bottom of the stack region, so setting the limit cannot fault now.
-    unsafe { cortex_m::register::msplim::write(limit) };
-}
-
-/// Runs the USB device state machine (enumeration, control requests).
-#[embassy_executor::task]
-async fn usb_device(mut device: UsbDevice<'static, Driver<'static, USB>>) -> ! {
-    device.run().await
-}
-
-/// Heartbeat: shows the executor is alive even with no USB host.
-#[embassy_executor::task]
-async fn blink(mut led: Output<'static>) -> ! {
-    loop {
-        led.toggle();
-        Timer::after_millis(BLINK_MS).await;
+/// A task that could not be spawned: its pool is sized for exactly the
+/// spawns above, so this is a firmware bug.
+fn unwrap<T, E>(r: Result<T, E>) -> T {
+    match r {
+        Ok(t) => t,
+        Err(_) => panic!("task pool exhausted"),
     }
 }
 
 /// The USB serial number: the RP2350's 64-bit chip ID in hex, so
 /// `/dev/serial/by-id/` names each board stably and `runners.toml` can pin
-/// one. Falls back to all zeros if OTP cannot be read.
+/// one. All zeros if OTP cannot be read.
 fn serial_number() -> &'static str {
     static SERIAL: StaticCell<[u8; 16]> = StaticCell::new();
     let id = otp::get_chipid().unwrap_or(0);
     let buf = SERIAL.init([0; 16]);
     for (i, b) in buf.iter_mut().enumerate() {
-        // Take the nibble for this digit, most significant first.
+        // The nibble for this digit, most significant first.
         let nibble = ((id >> (60 - 4 * i)) & 0xF) as u8;
         *b = match nibble {
             0..=9 => b'0' + nibble,

@@ -18,11 +18,18 @@
 //!   enclosing code has; `ARG*` instructions only appear in code that
 //!   receives an argument object.
 //!
-//! The verifier never panics on any input and allocates only a
-//! boundary bitmap per code object and a sorted list of object offsets.
+//! The verifier never panics on any input. It allocates only bitmaps, and
+//! fallibly, so a board whose Rust heap is too small for an image gets
+//! [`VerifyError::NoMemory`] instead of an allocation-failure abort:
+//!
+//! * one bit per data word (where objects start): `data_len / 32` bytes;
+//! * one bit per inline-cache slot: at most 8 KiB;
+//! * one bit per instruction word of the largest code object, reused for
+//!   every code object: at most 8 KiB.
+//!
+//! [`scratch_bytes`] computes the total.
 
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::image::{
@@ -77,6 +84,9 @@ pub enum VerifyError {
         /// Offset of the code object.
         at: u32,
     },
+    /// The board ran out of RAM verifying the image: it is too large for
+    /// this board (see [`scratch_bytes`]).
+    NoMemory,
     /// An instruction is invalid.
     Insn {
         /// Offset of the code object.
@@ -119,6 +129,7 @@ impl VerifyError {
                 push_u32(&mut s, *index);
             }
             VerifyError::Main => s.push_str("invalid main or source reference"),
+            VerifyError::NoMemory => s.push_str(NO_MEMORY),
             VerifyError::CodeShape { at } => {
                 s.push_str("malformed code object at offset ");
                 push_u32(&mut s, *at);
@@ -164,10 +175,59 @@ pub fn push_u32(s: &mut String, mut n: u32) {
     }
 }
 
+/// The message for [`VerifyError::NoMemory`] (also used by loaders that
+/// run out of RAM linking an image).
+pub const NO_MEMORY: &str =
+    "not enough RAM to load the image: the program is too large for this board";
+
+/// A fixed-size bit set, allocated fallibly.
+struct Bits(Vec<u32>);
+
+impl Bits {
+    fn new(nbits: usize) -> Result<Bits, VerifyError> {
+        let mut b = Bits(Vec::new());
+        b.reset(nbits)?;
+        Ok(b)
+    }
+
+    /// Clears the set and sizes it for `nbits` bits; never aborts on an
+    /// allocation failure.
+    fn reset(&mut self, nbits: usize) -> Result<(), VerifyError> {
+        let words = nbits.div_ceil(32);
+        self.0.clear();
+        self.0
+            .try_reserve_exact(words)
+            .map_err(|_| VerifyError::NoMemory)?;
+        self.0.resize(words, 0);
+        Ok(())
+    }
+
+    #[inline]
+    fn get(&self, i: usize) -> bool {
+        self.0.get(i / 32).is_some_and(|w| w & (1 << (i % 32)) != 0)
+    }
+
+    #[inline]
+    fn set(&mut self, i: usize) {
+        if let Some(w) = self.0.get_mut(i / 32) {
+            *w |= 1 << (i % 32);
+        }
+    }
+}
+
+/// Bytes of Rust heap [`verify`] needs at most for an image with
+/// `data_len` bytes of data objects, `ncache` inline-cache slots and
+/// `max_code_words` instruction words in its largest code object.
+pub const fn scratch_bytes(data_len: usize, ncache: usize, max_code_words: usize) -> usize {
+    ((data_len / 4).div_ceil(32) + ncache.div_ceil(32) + (max_code_words + 1).div_ceil(32)) * 4
+}
+
 struct Ctx<'a> {
     bytes: &'a [u8],
-    /// Sorted `(offset, kind)` of every data object.
-    objects: Vec<(u32, u8)>,
+    /// Data words where an object starts (bit `(offset - data_off) / 4`).
+    starts: Bits,
+    data_off: usize,
+    data_len: usize,
     nconst: usize,
     nglobals: usize,
     ncache: usize,
@@ -179,11 +239,14 @@ impl Ctx<'_> {
         if !is_image_ref(word) || word >> 29 != 0 {
             return None;
         }
-        let off = image_ref_offset(word) as u32;
-        self.objects
-            .binary_search_by_key(&off, |&(o, _)| o)
-            .ok()
-            .map(|i| self.objects[i].1)
+        let off = image_ref_offset(word);
+        if off < self.data_off || off - self.data_off >= self.data_len || !off.is_multiple_of(4) {
+            return None;
+        }
+        if !self.starts.get((off - self.data_off) / 4) {
+            return None;
+        }
+        Some(word_at(self.bytes, off) as u8)
     }
 
     fn const_kind(&self, i: usize) -> Option<u8> {
@@ -243,7 +306,8 @@ pub fn verify(bytes: &[u8]) -> Result<(), VerifyError> {
     }
 
     // Walk the data area.
-    let mut objects = Vec::new();
+    let mut starts = Bits::new(data_len / 4)?;
+    let mut max_code = 0;
     let mut off = data_off;
     let end = data_off + data_len;
     while off < end {
@@ -254,12 +318,18 @@ pub fn verify(bytes: &[u8]) -> Result<(), VerifyError> {
             return Err(VerifyError::Object { at: off as u32 });
         }
         check_object(bytes, off, k, size)?;
-        objects.push((off as u32, k));
+        if k == kind::CODE {
+            let ncode = (word_at(bytes, off + code::COUNTS * 4) & 0xFFFF) as usize;
+            max_code = max_code.max(ncode);
+        }
+        starts.set((off - data_off) / 4);
         off += size * 4;
     }
     let cx = Ctx {
         bytes,
-        objects,
+        starts,
+        data_off,
+        data_len,
         nconst,
         nglobals,
         ncache,
@@ -309,11 +379,18 @@ pub fn verify(bytes: &[u8]) -> Result<(), VerifyError> {
     // Inline-cache slots in use (a bit set): each slot belongs to exactly
     // one call or attribute site, so the VM never reads a method cached by
     // a CALLM as the attribute slot of a GETATTR (or vice versa).
-    let mut caches = vec![0u32; ncache.div_ceil(32)];
-    for &(o, k) in &cx.objects {
-        if k == kind::CODE {
-            verify_code(&cx, view.code_at(o as usize), &mut caches)?;
+    let mut caches = Bits::new(ncache)?;
+    // Instruction boundaries, reused for every code object.
+    let mut boundary = Bits::new(max_code + 1)?;
+    let mut off = data_off;
+    while off < end {
+        let w = word_at(bytes, off);
+        if w as u8 == kind::CODE {
+            let c = view.code_at(off);
+            boundary.reset(c.ncode() + 1)?;
+            verify_code(&cx, c, &mut caches, &mut boundary)?;
         }
+        off += (w >> 8) as usize * 4;
     }
     Ok(())
 }
@@ -364,7 +441,13 @@ fn check_object(bytes: &[u8], off: usize, k: u8, size: usize) -> Result<(), Veri
     }
 }
 
-fn verify_code(cx: &Ctx<'_>, c: CodeView<'_>, caches: &mut [u32]) -> Result<(), VerifyError> {
+/// Verifies one code object; `boundary` is clear and sized for it.
+fn verify_code(
+    cx: &Ctx<'_>,
+    c: CodeView<'_>,
+    caches: &mut Bits,
+    boundary: &mut Bits,
+) -> Result<(), VerifyError> {
     let at = c.offset as u32;
     let shape = Err(VerifyError::CodeShape { at });
     let nregs = c.nregs();
@@ -385,11 +468,10 @@ fn verify_code(cx: &Ctx<'_>, c: CodeView<'_>, caches: &mut [u32]) -> Result<(), 
     let nstates = c.nstates();
 
     // Pass 1: instruction boundaries.
-    let mut boundary = vec![false; ncode + 1];
     let mut pc = 0;
     let mut last = Op::Nop;
     while pc < ncode {
-        boundary[pc] = true;
+        boundary.set(pc);
         let w = c.insn(pc);
         let op = match Op::from_u8(op::op_byte(w)) {
             Some(op) => op,
@@ -402,7 +484,7 @@ fn verify_code(cx: &Ctx<'_>, c: CodeView<'_>, caches: &mut [u32]) -> Result<(), 
         last = op;
         pc += len;
     }
-    boundary[ncode] = true;
+    boundary.set(ncode);
     if !matches!(last, Op::Ret | Op::Throw | Op::Jmp) {
         return insn(at, ncode - 1, "code does not end in RET, THROW or JMP");
     }
@@ -421,7 +503,7 @@ fn verify_code(cx: &Ctx<'_>, c: CodeView<'_>, caches: &mut [u32]) -> Result<(), 
         let (a, b, cc) = (op::a(w), op::b(w), op::c(w));
         let jump_ok = |off: i32| {
             let t = next as i64 + off as i64;
-            t >= 0 && (t as usize) < ncode && boundary[t as usize]
+            t >= 0 && (t as usize) < ncode && boundary.get(t as usize)
         };
         let ok: Result<(), &'static str> = match fmt {
             Format::None => Ok(()),
@@ -552,9 +634,9 @@ fn verify_code(cx: &Ctx<'_>, c: CodeView<'_>, caches: &mut [u32]) -> Result<(), 
         if s > en
             || en > ncode
             || hd >= ncode
-            || !boundary[s]
-            || !boundary[en]
-            || !boundary[hd]
+            || !boundary.get(s)
+            || !boundary.get(en)
+            || !boundary.get(hd)
             || (e.reg as usize) >= nregs
         {
             return shape;
@@ -600,13 +682,12 @@ fn check_ext(cx: &Ctx<'_>, e: u32) -> Result<(), &'static str> {
 
 /// Marks the inline-cache slot of extension word `e` as used; a slot used
 /// by a second site is rejected.
-fn claim_cache(caches: &mut [u32], e: u32) -> Result<(), &'static str> {
+fn claim_cache(caches: &mut Bits, e: u32) -> Result<(), &'static str> {
     let i = op::ext_c(e);
-    let (w, bit) = (i / 32, 1u32 << (i % 32));
-    if caches[w] & bit != 0 {
+    if caches.get(i) {
         return Err("inline-cache slot shared by two sites");
     }
-    caches[w] |= bit;
+    caches.set(i);
     Ok(())
 }
 

@@ -3,6 +3,11 @@
 #   microraku examples/blink.raku
 #   microraku --trace-pins examples/blink.raku   # + the LED's timeline
 #
+# On a Pico 2 (docs/board.md) the real LED blinks, in real time:
+#
+#   microraku --board auto examples/blink.raku
+#   microraku --board auto --install examples/blink.raku   # at every power-up
+#
 # On the host the pins and the clock are hal-fake's (a virtual clock: the
 # program finishes at once, and the pin log shows the virtual times).
 use Board;

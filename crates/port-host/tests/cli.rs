@@ -470,3 +470,35 @@ fn rust_heap_limit_aborts_like_the_board() {
         stderr(&o)
     );
 }
+
+#[test]
+fn loading_a_big_program_counts_and_fails_cleanly() {
+    // Verifying and linking an image allocates Rust-heap tables (bitmaps
+    // over the image, global links, inline caches). The host counts them
+    // like a board does, and a board too small for them refuses the image
+    // with an error instead of aborting (it used to abort the firmware at
+    // every boot when the program was installed).
+    let mut src = String::new();
+    for i in 0..3000 {
+        src.push_str(&format!("say \"line {i} of a long program\";\n"));
+    }
+    let f = tmp("huge.raku");
+    std::fs::write(&f, &src).unwrap();
+    let f = f.to_str().unwrap();
+    let o = run(&["--rust-heap-limit", "32768", "--stats", f]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let peak = field(&stderr(&o), "rust_heap_peak_bytes");
+    assert!(peak > 6000, "the verifier's bitmap is counted: {peak}");
+    let o = run(&["--rust-heap-limit", "1024", f]);
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("not enough RAM to load the image"),
+        "{}",
+        stderr(&o)
+    );
+    assert!(
+        !stderr(&o).contains("memory allocation of"),
+        "{}",
+        stderr(&o)
+    );
+}

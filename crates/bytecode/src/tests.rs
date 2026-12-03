@@ -449,3 +449,92 @@ fn rejects_shared_inline_cache_slots() {
         "inline-cache slot shared by two sites"
     );
 }
+
+#[test]
+fn boundary_bitmap_is_cleared_between_code_objects() {
+    // The verifier reuses one instruction-boundary bitmap for every code
+    // object. A larger object with a boundary at pc 1, then one whose pc 1
+    // is the extension word of a two-word instruction: a jump there must
+    // be rejected, not accepted on the first object's stale bit.
+    let mut b = ImageBuilder::new();
+    let name = b.add_str("x");
+    let k = b.add_const(name).unwrap();
+    let cache = b.add_caches(1).unwrap();
+    let big = CodeDesc {
+        name: None,
+        nregs: 1,
+        flags: code::F_SIMPLE,
+        code: vec![
+            asbx(Op::LoadI, 0, 1),
+            asbx(Op::LoadI, 0, 2),
+            asbx(Op::LoadI, 0, 3),
+            abc(Op::Ret, 0, 0, 0),
+        ],
+        ..Default::default()
+    };
+    b.add_code(&big).unwrap();
+    let main = CodeDesc {
+        name: None,
+        nregs: 2,
+        flags: code::F_SIMPLE | code::F_MAIN,
+        code: vec![
+            abc(Op::CallMethod, 0, 0, 0),
+            ext(k, cache),
+            sax(Op::Jmp, 0),
+            abc(Op::Ret, 0, 0, 0),
+        ],
+        ..Default::default()
+    };
+    let m = b.add_code(&main).unwrap();
+    b.set_main(m);
+    let good = b.finish().unwrap();
+    assert!(Image::from_bytes(&good).is_ok());
+    // JMP at pc 2 to pc 1 (offset -2 from pc 3): inside CALLM.
+    let mut bad = good.clone();
+    let off = main_code_off(&bad) + (code::CODE + 2) * 4;
+    set_word(&mut bad, off, sax(Op::Jmp, -2));
+    reseal(&mut bad);
+    assert_eq!(
+        what(Image::from_bytes(&bad).err().expect("rejected")),
+        "jump target out of range"
+    );
+}
+
+#[test]
+fn constants_must_point_at_object_starts() {
+    let good = sample();
+    let img = Image::from_bytes(&good).unwrap();
+    let k0 = img.constant(0);
+    let const_off = word_at(&good, hdr::CONST_OFF * 4) as usize;
+    let bad_ref = |w: u32| {
+        let mut bad = good.clone();
+        set_word(&mut bad, const_off, w);
+        reseal(&mut bad);
+        Image::from_bytes(&bad).err()
+    };
+    // Into the middle of the string object, or misaligned.
+    assert_eq!(
+        bad_ref(k0 + (4 << 3)),
+        Some(VerifyError::Constant { index: 0 })
+    );
+    assert_eq!(
+        bad_ref(k0 + (1 << 3)),
+        Some(VerifyError::Constant { index: 0 })
+    );
+    // Past the data area (at the constants table) and before it (header).
+    let at = |off: u32| (off << 3) | (k0 & 7);
+    assert_eq!(
+        bad_ref(at(const_off as u32)),
+        Some(VerifyError::Constant { index: 0 })
+    );
+    assert_eq!(bad_ref(at(0)), Some(VerifyError::Constant { index: 0 }));
+}
+
+#[test]
+fn scratch_bytes_counts_the_bitmaps() {
+    // 1 bit per data word, per cache slot and per instruction word (+1).
+    assert_eq!(verify::scratch_bytes(0, 0, 0), 4);
+    assert_eq!(verify::scratch_bytes(32 * 4, 32, 31), 12);
+    assert_eq!(verify::scratch_bytes(192 * 1024, 0, 0), 6 * 1024 + 4);
+    assert_eq!(VerifyError::NoMemory.render(), verify::NO_MEMORY);
+}

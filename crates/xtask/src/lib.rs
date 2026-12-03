@@ -29,4 +29,5 @@ pub mod runner;
 pub mod spec;
 pub mod tap;
 pub mod toml;
+pub mod uf2;
 pub mod util;

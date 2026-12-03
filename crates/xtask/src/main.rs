@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use xtask::cli::Args;
 use xtask::idlist::IdList;
-use xtask::{budgets, difftest, fudge, roast, spec, toml, util};
+use xtask::{budgets, difftest, fudge, roast, spec, toml, uf2, util};
 
 const USAGE: &str = "usage: cargo run -p xtask -- <command> [options]
 
@@ -23,6 +23,10 @@ commands:
       compare t/diff/*.raku output with rakudo/mutsu
   budgets [--skip GROUP]... [--qemu-log FILE] [--ratchet] [--bin PATH]
       measure ratchet metrics (groups: cycle roast heap flash qemu) vs budgets.toml
+  uf2 ELF [--out OUT.uf2] [--family NAME|ID] | uf2 --info FILE.uf2
+      convert a firmware ELF (all loadable segments, e.g. the Pico 2 firmware
+      with its prelude) to UF2 for BOOTSEL drag-and-drop (default family
+      rp2350-arm-s), or describe a UF2 file
 
 exit status: 0 ok (or SKIP), 1 failures, 2 usage or setup error";
 
@@ -51,6 +55,7 @@ fn run(args: &[String]) -> Result<i32, String> {
         "fudge" => cmd_fudge(&root, rest),
         "difftest" => cmd_difftest(&root, rest),
         "budgets" => cmd_budgets(&root, rest),
+        "uf2" => cmd_uf2(rest),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             Ok(0)
@@ -437,4 +442,54 @@ fn cmd_budgets(root: &Path, rest: &[String]) -> Result<i32, String> {
         }
     }
     Ok(budgets::exit_code(&rows))
+}
+
+/// `uf2 ELF [--out OUT] [--family F]` / `uf2 --info FILE.uf2`.
+fn cmd_uf2(rest: &[String]) -> Result<i32, String> {
+    let args = Args::parse(rest, &["info"], &["out", "family"])?;
+    let [input] = args.positional.as_slice() else {
+        return Err(
+            "usage: uf2 ELF [--out OUT.uf2] [--family NAME|ID] | uf2 --info FILE.uf2".into(),
+        );
+    };
+    let bytes = std::fs::read(input).map_err(|e| format!("{input}: {e}"))?;
+    if args.flag("info") {
+        let blocks = uf2::parse(&bytes).map_err(|e| format!("{input}: {e}"))?;
+        let families: std::collections::BTreeSet<u32> = blocks.iter().map(|b| b.family).collect();
+        println!("# blocks: {}", blocks.len());
+        for f in families {
+            let name = uf2::FAMILIES
+                .iter()
+                .find(|(_, id)| *id == f)
+                .map_or("?", |(n, _)| *n);
+            println!("# family: {f:#010x} ({name})");
+        }
+        for (start, end) in uf2::ranges(&blocks) {
+            println!(
+                "# range: {start:#010x}..{end:#010x} ({} bytes)",
+                end - start
+            );
+        }
+        return Ok(0);
+    }
+    let family = uf2::family(args.value("family").unwrap_or("rp2350-arm-s"))?;
+    let out = args
+        .value("out")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(input).with_extension("uf2"));
+    let data = uf2::from_elf(&bytes, family).map_err(|e| format!("{input}: {e}"))?;
+    std::fs::write(&out, &data).map_err(|e| format!("{}: {e}", out.display()))?;
+    let blocks = uf2::parse(&data)?;
+    println!(
+        "# uf2: {} ({} blocks, family {family:#010x})",
+        out.display(),
+        blocks.len()
+    );
+    for (start, end) in uf2::ranges(&blocks) {
+        println!(
+            "# range: {start:#010x}..{end:#010x} ({} bytes)",
+            end - start
+        );
+    }
+    Ok(0)
 }

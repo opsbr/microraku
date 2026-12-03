@@ -41,9 +41,13 @@ before you stop.
 | `prelude` | Builtins written in Raku (`.raku`), embedded as text | — |
 | `hal-fake` | Host HAL with virtual clock and event scripts (std) | `hal` |
 | `port-host` | Host CLI + REPL; injects the VM as the `Evaluator` (std) | all of the above |
+| `tether` | Host client of the tethered protocol: `microraku --board` (std) | `bytecode`, `parser`, `compiler`, `vm-core`, `builtins`, `prelude`, `port-common` |
 | `vm-capi` | C ABI for C-based ports | `vm-core`, `builtins`, `hal` |
-| `xtask` | Dev tooling: fudge, difftest, budgets (std) | anything |
+| `xtask` | Dev tooling: fudge, difftest, budgets, UF2 (std) | anything |
 | `ports/*` | Separate workspaces (target config, linker scripts) | core crates by path |
+| `port-common` (`ports/common`) | Shared board code: tether protocol, flash layout, program store, prelude blob, test runners (`no_std`) | — |
+| `board-runtime` (`ports/common/runtime`) | The board runtime both firmware ports run: VM lifecycle, console, tether server, installs (`no_std` + `alloc`) | `port-common`, `bytecode`, `gc`, `hal`, `vm-core`, `builtins` |
+| `rp2350-logic` (`ports/rp2350/logic`) | The Pico 2 firmware's chip-independent decisions, host-tested (`no_std`) | `hal` |
 
 Rules (enforced by `just check`):
 

@@ -359,11 +359,12 @@ report_firmware() {
 
 # unexpected_ram_calls REPORT ALLOW: prints, once each, every
 # `# ram-func-flash-call:` target in the REPORT file that the ALLOW file
-# (one demangled name per line, `#` comments) does not list.
+# (one demangled name per line, `#` comments; a leading `?` marks a name
+# that only some builds call, such as only the defmt build) does not list.
 unexpected_ram_calls() {
     awk '
         FILENAME == ARGV[1] {
-            sub(/#.*/, ""); gsub(/^[ \t]+|[ \t]+$/, "")
+            sub(/#.*/, ""); gsub(/^[ \t]+|[ \t]+$/, ""); sub(/^\?[ \t]*/, "")
             if ($0 != "") allow[$0] = 1
             next
         }
@@ -374,7 +375,8 @@ unexpected_ram_calls() {
 }
 
 # stale_ram_calls REPORT ALLOW: prints every name the ALLOW file lists that
-# the REPORT no longer calls (the list can be tightened).
+# the REPORT no longer calls (the list can be tightened). Names marked
+# optional (leading `?`) are not reported: another build calls them.
 stale_ram_calls() {
     awk '
         FILENAME == ARGV[1] {
@@ -384,6 +386,7 @@ stale_ram_calls() {
         }
         {
             sub(/#.*/, ""); gsub(/^[ \t]+|[ \t]+$/, "")
+            if ($0 ~ /^\?/) next
             if ($0 != "" && !($0 in used)) print
         }' "$1" "$2"
 }

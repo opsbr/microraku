@@ -13,10 +13,10 @@ fn main() {
     println!("cargo:rustc-link-search={}", out.display());
     // cortex-m-rt's `device` feature makes `link.x` INCLUDE `device.x`, the
     // weak handler aliases a device crate would provide. The firmware's own
-    // `__INTERRUPTS` (src/alarm.rs) names its handlers directly.
+    // `__INTERRUPTS` (in each firmware's main.rs) names its handlers directly.
     fs::write(
         out.join("device.x"),
-        "/* microraku-qemu: __INTERRUPTS in src/alarm.rs needs no aliases */\n",
+        "/* microraku-qemu: __INTERRUPTS in the firmware's main.rs needs no aliases */\n",
     )
     .expect("write device.x");
     println!("cargo:rerun-if-changed=memory.x");

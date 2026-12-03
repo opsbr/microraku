@@ -56,3 +56,21 @@ code before it (`t/spec/board-pins.events` starts at 1 s). A program may exit no
 
 Run one program: `tools/run-qemu t/qemu/hello.raku`. List the default set:
 `tools/run-qemu --list`.
+
+## The tether board
+
+`tools/test-qemu-tether` (also run by `just test-qemu`) runs these programs
+a second way: through `microraku --board`, the tethered workflow of M2,
+against the QEMU tether board (`ports/qemu/src/tether`: the shared board
+runtime on the same M33, UART0 as the host link, a NOR flash emulated over
+file-backed PSRAM). Every program here without an event script must print
+the same stdout and stderr and exit with the same status as `microraku
+FILE` on the host. The board runs in real time (no `-icount`), so a
+program here that sleeps or uses timers costs its real duration in that
+test. The same script installs `examples/blink.raku`, power-cycles the
+board, checks its autorun and LED timeline, and cuts the power in the
+middle of installs (docs/adr/0006-ports-and-runners.md, "Tier 1: the
+tether board").
+
+To try the workflow by hand: `tools/qemu-board trace-pins`, then
+`microraku --board tcp:127.0.0.1:PORT` with the port it prints.

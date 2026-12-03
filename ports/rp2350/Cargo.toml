@@ -10,6 +10,9 @@ publish = false
 # A standalone workspace: target, linker script and probe-rs runner live in
 # `.cargo/config.toml` here, away from the host workspace at the repo root.
 [workspace]
+# `logic/`: the firmware's chip-independent decisions, unit-tested on the
+# host (`cargo test -p rp2350-logic --target <host triple>`).
+members = ["logic"]
 # MSRV-aware resolution: lock only versions that support `rust-version`.
 resolver = "3"
 
@@ -20,13 +23,12 @@ bench = false
 
 [features]
 default = []
-# Debug logging over RTT with defmt. Off by default: test output (TAP over USB
-# CDC) never depends on it (docs/design.md, "Test results never depend on
-# defmt").
+# Debug logging over RTT with defmt. Off by default: the console and the
+# tether protocol (USB CDC) never depend on it (docs/design.md, "Test
+# results never depend on defmt").
 defmt = [
     "dep:defmt",
     "dep:defmt-rtt",
-    "panic-probe/print-defmt",
     "embassy-rp/defmt",
     "embassy-executor/defmt",
     "embassy-time/defmt",
@@ -34,31 +36,39 @@ defmt = [
 ]
 
 [dependencies]
+# The board runtime (VM life cycle, console, tether server, program store)
+# and the core crates it is built on, by path. `bytecode`, `gc` and
+# `builtins` come in through `board-runtime`.
 port-common = { path = "../common" }
+board-runtime = { path = "../common/runtime" }
+hal = { path = "../../crates/hal" }
+vm-core = { path = "../../crates/vm-core" }
+# This port's chip-independent logic (host-tested).
+rp2350-logic = { path = "logic" }
 
-embassy-rp = { version = "0.10.0", features = ["rp235xa", "time-driver", "critical-section-impl"] }
-embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread"] }
+# `unstable-pac`: the register blocks (SIO, IO_BANK0, PADS_BANK0, WATCHDOG,
+# POWMAN) for the pin HAL, the edge latches and safe boot.
+embassy-rp = { version = "0.10.0", features = ["rp235xa", "time-driver", "critical-section-impl", "unstable-pac"] }
+# `executor-interrupt`: Embassy runs in a software interrupt (USB, timers,
+# pin edges); thread mode runs the board runtime, which is synchronous.
+embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-interrupt"] }
 embassy-time = "0.5.1"
 embassy-usb = "0.6.0"
+embassy-sync = "0.8.0"
+embassy-futures = "0.1.2"
 
 cortex-m = "0.7.7"
 cortex-m-rt = "0.7.5"
+critical-section = "1.2.0"
 embedded-alloc = { version = "0.7.0", default-features = false, features = ["llff"] }
-panic-probe = "1.0.0"
 static_cell = "2.1.1"
 
 defmt = { version = "1.0.1", optional = true }
 defmt-rtt = { version = "1.0.0", optional = true }
 
-# --- VM integration point -------------------------------------------------
-# The core crates are no_std + alloc and build for this target unchanged.
-# Uncomment as they become usable; see `src/vm.rs`.
-# bytecode = { path = "../../crates/bytecode" }
-# gc = { path = "../../crates/gc" }
-# hal = { path = "../../crates/hal" }
-# vm-core = { path = "../../crates/vm-core" }
-# builtins = { path = "../../crates/builtins" }
-# prelude = { path = "../../crates/prelude" }
+# The prelude blob's checks and the flash plan, at build time.
+[build-dependencies]
+port-common = { path = "../common" }
 
 [profile.dev]
 opt-level = 1
@@ -74,9 +84,20 @@ panic = "abort"
 codegen-units = 1
 debug = true
 
+# The firmware crate itself (not its dependencies) at "s" rather than "z",
+# as on tier 1 (ports/qemu/Cargo.toml): the interpreter loop is
+# instantiated here (`src/vm.rs`, `run_slice`, copied to SRAM), and LLVM
+# sizes its inlining by the caller's attributes; at "z" the per-instruction
+# heap and object accessors stay in flash behind long-branch thunks.
+[profile.release.package.microraku-rp2350]
+opt-level = "s"
+
 # Same as release; kept separate so budgets can diverge later.
 [profile.size]
 inherits = "release"
+
+[profile.size.package.microraku-rp2350]
+opt-level = "s"
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

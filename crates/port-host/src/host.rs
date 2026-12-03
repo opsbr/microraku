@@ -177,6 +177,16 @@ impl Host {
     /// main code.
     fn load_and_run(&mut self, img: Vec<u8>, what: &str) -> Result<Value, ()> {
         let bytes: &'static [u8] = Box::leak(img.into_boxed_slice());
+        if what != "prelude" {
+            // The program starts: measure the Rust heap from here,
+            // including what verifying and linking its image takes (on a
+            // board an installed image stays in flash, but the verifier's
+            // and loader's tables are on the Rust heap).
+            crate::rheap::mark_baseline();
+            if let Some(l) = self.opts.rust_heap_limit {
+                crate::rheap::set_limit(l);
+            }
+        }
         let idx = match self.vm.load_image(bytes) {
             Ok(i) => i,
             Err(e) => {
@@ -188,13 +198,6 @@ impl Host {
         if let Err(m) = self.vm.start_main(idx) {
             eprintln!("microraku: {m}");
             return Err(());
-        }
-        if what != "prelude" {
-            // The program starts: measure the Rust heap from here.
-            crate::rheap::mark_baseline();
-            if let Some(l) = self.opts.rust_heap_limit {
-                crate::rheap::set_limit(l);
-            }
         }
         match self.run_to_end() {
             Outcome::Done(v) => Ok(v),

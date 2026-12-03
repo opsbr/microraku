@@ -1,0 +1,249 @@
+//! The host link: USB CDC-ACM (embassy-usb) carrying the plain console and
+//! the framed tether protocol (ADR 0010), as a `board_runtime::Transport`.
+//!
+//! The runtime is synchronous (thread mode); USB is async (one Embassy task
+//! in the interrupt executor, [`usb_task`], running the device, a receive
+//! loop, a transmit loop and a control-line loop). They meet in two
+//! [`ByteRing`]s guarded by `critical-section`:
+//!
+//! - **Receive**: [`usb_task`] copies each OUT packet into [`RX`]; when it
+//!   is full the task waits for [`RX_SPACE`] and the host's further packets
+//!   are NAKed (USB flow control; nothing is dropped).
+//! - **Transmit**: [`UsbTransport::write`] queues into [`TX`] and signals
+//!   [`TX_READY`]; the task sends 64-byte packets, ending a run of full
+//!   packets with a zero-length one so the host sees the data at once.
+//!   `write` never blocks: it takes what fits, and the runtime's console
+//!   decides what waits (framed replies) and what is dropped (plain output
+//!   nobody reads).
+//! - **Connection**: DTR, from the CDC `SET_CONTROL_LINE_STATE` request
+//!   (`ControlChanged::dtr`). A terminal or `microraku --board` sets it on
+//!   open and clears it on close; a USB reset clears it. While it is clear,
+//!   `write` discards everything, so an installed program never waits for
+//!   a host that is not there, and [`TX`] is emptied so a reconnecting host
+//!   does not get stale output before the banner.
+//!
+//! Descriptors: VID:PID `1209:0001` (pid.codes test PID: private use only),
+//! manufacturer `microraku`, product `microraku-pico2`, serial number = the
+//! chip ID in hex, so Linux names the port
+//! `/dev/serial/by-id/usb-microraku_microraku-pico2_<ID>-if00`, which
+//! `microraku --board auto` and `tools/run-hw` find by name.
+
+use core::cell::{Cell, RefCell};
+
+use board_runtime::Transport;
+use critical_section::{CriticalSection, Mutex};
+use embassy_futures::join::join4;
+use embassy_rp::peripherals::USB;
+use embassy_rp::usb::{Driver, InterruptHandler};
+use embassy_rp::{bind_interrupts, Peri};
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::signal::Signal;
+use embassy_usb::class::cdc_acm::{CdcAcmClass, ControlChanged, Receiver, Sender, State};
+use rp2350_logic::bytering::ByteRing;
+use static_cell::{ConstStaticCell, StaticCell};
+
+bind_interrupts!(struct Irqs {
+    USBCTRL_IRQ => InterruptHandler<USB>;
+});
+
+/// USB vendor/product ID: the pid.codes test pair (VID 0x1209, PID 0x0001),
+/// valid for private development only. Allocate a real PID before boards
+/// are distributed. Tools find the board by the strings below, not by ID.
+const USB_VID: u16 = 0x1209;
+const USB_PID: u16 = 0x0001;
+/// Must match `usb_prefix` in `tools/run-hw`; `microraku --board auto`
+/// looks for `microraku` in the by-id name.
+const USB_MANUFACTURER: &str = "microraku";
+const USB_PRODUCT: &str = "microraku-pico2";
+
+/// Full-speed bulk packet size.
+const MAX_PACKET: usize = 64;
+
+/// Bytes from the host not yet read by the runtime. Holds two tether
+/// frames (522 bytes each, encoded).
+const RX_BYTES: usize = 1024;
+/// Bytes for the host not yet sent. The runtime keeps its own queue
+/// behind this one (`board_runtime::console`).
+const TX_BYTES: usize = 2048;
+
+type UsbDriver = Driver<'static, USB>;
+
+static RX: Mutex<RefCell<ByteRing<RX_BYTES>>> = Mutex::new(RefCell::new(ByteRing::new()));
+static TX: Mutex<RefCell<ByteRing<TX_BYTES>>> = Mutex::new(RefCell::new(ByteRing::new()));
+/// DTR: a host has the port open.
+static CONNECTED: Mutex<Cell<bool>> = Mutex::new(Cell::new(false));
+/// The runtime made room in [`RX`].
+static RX_SPACE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+/// The runtime queued bytes in [`TX`].
+static TX_READY: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// The thread-mode end of the link.
+pub struct UsbTransport {
+    /// What [`Transport::connected`] last reported: a change is input
+    /// the runtime must see (banner on connect, plain mode on disconnect).
+    reported: Cell<bool>,
+}
+
+impl UsbTransport {
+    /// The link (the USB task must be running).
+    pub fn new() -> UsbTransport {
+        UsbTransport {
+            reported: Cell::new(false),
+        }
+    }
+
+    /// True when the runtime has something to read: bytes, or a change of
+    /// the connection it has not seen.
+    pub fn input_pending(&self, cs: CriticalSection<'_>) -> bool {
+        !RX.borrow_ref(cs).is_empty() || CONNECTED.borrow(cs).get() != self.reported.get()
+    }
+}
+
+impl Transport for UsbTransport {
+    fn read(&mut self, buf: &mut [u8]) -> usize {
+        let n = critical_section::with(|cs| RX.borrow_ref_mut(cs).pop(buf));
+        if n > 0 {
+            RX_SPACE.signal(());
+        }
+        n
+    }
+
+    fn write(&mut self, buf: &[u8]) -> usize {
+        let n = critical_section::with(|cs| {
+            if !CONNECTED.borrow(cs).get() {
+                // Nobody listens: accept and drop.
+                return None;
+            }
+            Some(TX.borrow_ref_mut(cs).push(buf))
+        });
+        match n {
+            None => buf.len(),
+            Some(n) => {
+                if n > 0 {
+                    TX_READY.signal(());
+                }
+                n
+            }
+        }
+    }
+
+    fn connected(&self) -> bool {
+        let c = critical_section::with(|cs| CONNECTED.borrow(cs).get());
+        self.reported.set(c);
+        c
+    }
+
+    fn senses_disconnect(&self) -> bool {
+        // DTR drops when the host's tty closes, including when the host
+        // tool dies (the kernel closes its descriptors).
+        true
+    }
+}
+
+/// Runs the USB device and the CDC-ACM link (never returns).
+#[embassy_executor::task]
+pub async fn usb_task(usb: Peri<'static, USB>, serial: &'static str) -> ! {
+    let mut config = embassy_usb::Config::new(USB_VID, USB_PID);
+    config.manufacturer = Some(USB_MANUFACTURER);
+    config.product = Some(USB_PRODUCT);
+    config.serial_number = Some(serial);
+    config.max_power = 100;
+    config.max_packet_size_0 = 64;
+
+    static CONFIG_DESC: ConstStaticCell<[u8; 256]> = ConstStaticCell::new([0; 256]);
+    static BOS_DESC: ConstStaticCell<[u8; 256]> = ConstStaticCell::new([0; 256]);
+    static CONTROL_BUF: ConstStaticCell<[u8; 64]> = ConstStaticCell::new([0; 64]);
+    static CDC_STATE: StaticCell<State> = StaticCell::new();
+
+    let mut builder = embassy_usb::Builder::new(
+        Driver::new(usb, Irqs),
+        config,
+        CONFIG_DESC.take(),
+        BOS_DESC.take(),
+        &mut [], // no Microsoft OS descriptors
+        CONTROL_BUF.take(),
+    );
+    let class = CdcAcmClass::new(
+        &mut builder,
+        CDC_STATE.init(State::new()),
+        MAX_PACKET as u16,
+    );
+    let (tx, rx, control) = class.split_with_control();
+    let mut device = builder.build();
+    // Every future loops forever.
+    let (never, _, _, _) = join4(device.run(), receive(rx), transmit(tx), lines(control)).await;
+    never
+}
+
+/// Host to board: OUT packets into [`RX`].
+async fn receive(mut rx: Receiver<'static, UsbDriver>) -> ! {
+    let mut packet = [0u8; MAX_PACKET];
+    loop {
+        rx.wait_connection().await;
+        // An error means the device was reset or deconfigured.
+        while let Ok(n) = rx.read_packet(&mut packet).await {
+            let mut rest = &packet[..n];
+            while !rest.is_empty() {
+                let taken = critical_section::with(|cs| RX.borrow_ref_mut(cs).push(rest));
+                rest = &rest[taken..];
+                if !rest.is_empty() {
+                    RX_SPACE.wait().await;
+                }
+            }
+        }
+    }
+}
+
+/// Board to host: [`TX`] in IN packets.
+async fn transmit(mut tx: Sender<'static, UsbDriver>) -> ! {
+    let mut packet = [0u8; MAX_PACKET];
+    loop {
+        tx.wait_connection().await;
+        let mut last_full = false;
+        loop {
+            let n = critical_section::with(|cs| TX.borrow_ref_mut(cs).pop(&mut packet));
+            if n == 0 {
+                if last_full {
+                    // End the transfer so the host delivers it now.
+                    last_full = false;
+                    if tx.write_packet(&[]).await.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                TX_READY.wait().await;
+                continue;
+            }
+            if tx.write_packet(&packet[..n]).await.is_err() {
+                break;
+            }
+            last_full = n == MAX_PACKET;
+        }
+    }
+}
+
+/// DTR changes: connect and disconnect.
+async fn lines(control: ControlChanged<'static>) -> ! {
+    loop {
+        control.control_changed().await;
+        let dtr = control.dtr();
+        critical_section::with(|cs| {
+            CONNECTED.borrow(cs).set(dtr);
+            if !dtr {
+                TX.borrow_ref_mut(cs).clear();
+            }
+        });
+    }
+}
+
+/// Waits up to `max_us` for the transmit queue to empty (before a reset,
+/// so its last words reach the host).
+pub fn drain(max_us: u64) {
+    let end = crate::clock::raw_us().saturating_add(max_us);
+    while crate::clock::raw_us() < end
+        && critical_section::with(|cs| CONNECTED.borrow(cs).get() && !TX.borrow_ref(cs).is_empty())
+    {
+        let next = crate::clock::hal_us().saturating_add(1_000);
+        crate::timers::sleep(Some(next), |_| false);
+    }
+}

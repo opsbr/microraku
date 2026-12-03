@@ -3,6 +3,19 @@
 version = 4
 
 [[package]]
+name = "board-runtime"
+version = "0.1.0"
+dependencies = [
+ "builtins",
+ "bytecode",
+ "gc",
+ "hal",
+ "hal-fake",
+ "port-common",
+ "vm-core",
+]
+
+[[package]]
 name = "builtins"
 version = "0.1.0"
 dependencies = [
@@ -54,9 +67,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "port-common"
+version = "0.1.0"
+
+[[package]]
 name = "port-host"
 version = "0.1.0"
 dependencies = [
+ "board-runtime",
  "builtins",
  "bytecode",
  "compiler",
@@ -64,13 +82,30 @@ dependencies = [
  "hal",
  "hal-fake",
  "parser",
+ "port-common",
  "prelude",
+ "tether",
  "vm-core",
 ]
 
 [[package]]
 name = "prelude"
 version = "0.1.0"
+
+[[package]]
+name = "tether"
+version = "0.1.0"
+dependencies = [
+ "board-runtime",
+ "builtins",
+ "bytecode",
+ "compiler",
+ "hal-fake",
+ "parser",
+ "port-common",
+ "prelude",
+ "vm-core",
+]
 
 [[package]]
 name = "vm-capi"

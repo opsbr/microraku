@@ -4,18 +4,33 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.90"
 license = "Artistic-2.0 OR MIT OR Apache-2.0"
-description = "Target-neutral pieces shared by the microraku firmware ports: TAP output and smoke tests"
+description = "Target-neutral pieces shared by the microraku firmware ports: TAP output, smoke tests, the tether protocol, flash layout and the program store"
 publish = false
 
 # Shared by the `ports/qemu` and `ports/rp2350` workspaces through a path
-# dependency. It has its own (empty) workspace so `cargo test` here runs the
-# host unit tests without touching either firmware workspace.
+# dependency, and by the host client (`crates/tether`). Its own workspace
+# also holds the board runtime (`runtime/`), so `cargo test` here runs the
+# host unit tests of both without touching either firmware workspace.
 [workspace]
+members = [".", "runtime"]
+default-members = [".", "runtime"]
 # MSRV-aware resolution: lock only versions that support `rust-version`.
 resolver = "3"
 
+[features]
+default = []
+# The flash simulator (`flash::SimFlash`), for host tests and the host-side
+# board simulator. Never enabled in firmware.
+sim = []
+
 [dependencies]
-# No dependencies: this crate must build for every embedded target.
+# No dependencies: this crate must build for every embedded target, and the
+# qemu suite crate's build script uses it.
+
+# Host tests only: real images from the compiler, checked by the verifier.
+[dev-dependencies]
+bytecode = { path = "../../crates/bytecode" }
+compiler = { path = "../../crates/compiler" }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
