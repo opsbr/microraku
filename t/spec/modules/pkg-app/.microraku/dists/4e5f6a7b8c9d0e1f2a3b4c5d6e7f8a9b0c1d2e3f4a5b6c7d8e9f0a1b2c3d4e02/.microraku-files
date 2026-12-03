@@ -1,0 +1,4 @@
+# Hand-made for t/spec/modules (the layout `microraku pkg` writes).
+538ec86f6d0313a395603b66d819bcc6b32a4fe9fc28b40bc56d5eb9bb2415aa  lib/MicroRaku/Timing.rakumod
+6e5a64234b2288965eb01d7bd95d52ee5624bb45c96a84cca29f244d4296977a  lib/MicroRaku/Timing/Ticks.rakumod
+ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356  META6.json

@@ -17,6 +17,9 @@
 # All spec files but two and both examples run on QEMU (2026-12-03;
 # t/spec/limits.raku is the slowest, ~0.3e9 instructions).
 t/spec/*.raku
+# Modules (ADR 0013): programs linked with their modules into one image.
+t/spec/modules/*.raku
+t/spec/modules/pkg-app/*.raku
 examples/*.raku
 # Its event script maps MMIO registers (`map`), a stimulus the QEMU board
 # has no counterpart for; t/spec/mmio.raku covers the RP2350 registers the

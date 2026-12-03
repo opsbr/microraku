@@ -15,10 +15,11 @@
 use std::io::{BufRead, Write};
 
 use compiler::UnitKind;
-use parser::{ParseContext, ReplParse};
+use modules::{Loader, ReplStep};
+use parser::ParseContext;
 use vm_core::Value;
 
-use crate::host::{sorry, Host, Outcome};
+use crate::host::{Host, Outcome};
 
 /// How the REPL talks to its terminal.
 #[derive(Clone, Copy, Default)]
@@ -31,6 +32,9 @@ pub fn run(host: &mut Host, style: Style) -> u8 {
     let stdin = std::io::stdin();
     let mut lines = stdin.lock().lines();
     let mut ctx = ParseContext::new();
+    // Modules `use`d by the session (ADR 0013): the new modules of a line
+    // run first, as an image of their own ([`load_modules`]).
+    let mut loader = Loader::new(host.search_config(None));
     let mut buf = String::new();
     let interactive = is_tty();
     let prompts = interactive || style.echo;
@@ -67,16 +71,16 @@ pub fn run(host: &mut Host, style: Style) -> u8 {
             buf.push('\n');
         }
         buf.push_str(&line);
-        let unit = match ctx.parse_repl(&buf) {
-            ReplParse::Incomplete(_) => continue,
-            ReplParse::Error(e) => {
+        let unit = match loader.parse_repl(&mut ctx, &format!("<repl-{}>", n + 1), &buf) {
+            ReplStep::Incomplete => continue,
+            ReplStep::Error(e) => {
                 host.flush();
                 host.end_line();
-                eprintln!("===SORRY!=== {}", e.render());
+                eprintln!("{e}");
                 buf.clear();
                 continue;
             }
-            ReplParse::Complete(u) => u,
+            ReplStep::Complete(u) => u,
         };
         buf.clear();
         if unit.stmts.is_empty() {
@@ -90,30 +94,42 @@ pub fn run(host: &mut Host, style: Style) -> u8 {
             imports: uses.clone(),
             ..Default::default()
         };
+        // The modules this line loaded run first, in an image of their
+        // own (Rakudo loads a module when its `use` compiles): a mainline
+        // that dies fails the line, and the next `use` loads it again.
+        match load_modules(host, &mut loader, &opts) {
+            Loaded::Ok => {}
+            Loaded::Failed => continue,
+            Loaded::Exit => return host.finish(0),
+        }
         // Defence in depth: a compiler bug must not end the session.
         let compiled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            host.compile_unit(&unit, &opts)
+            host.compile_line(&mut loader, &unit, &opts)
         }));
-        let img = match compiled {
-            Ok(Ok(i)) => i,
+        let linked = match compiled {
+            Ok(Ok(l)) => l,
             Ok(Err(e)) => {
+                loader.discard_pending();
                 host.flush();
                 host.end_line();
-                eprintln!("{}", sorry(&name, &e));
+                eprintln!("{e}");
                 continue;
             }
             Err(_) => {
+                loader.discard_pending();
                 host.flush();
                 host.end_line();
                 eprintln!("===SORRY!=== internal compiler error in {name} (please report)");
                 continue;
             }
         };
+        let img = linked.image;
         let before = host.written;
         let bytes: &'static [u8] = Box::leak(img.into_boxed_slice());
         let idx = match host.vm.load_image(bytes) {
             Ok(i) => i,
             Err(e) => {
+                loader.discard_pending();
                 host.flush();
                 host.end_line();
                 eprintln!("microraku: {}", e.render());
@@ -121,6 +137,10 @@ pub fn run(host: &mut Host, style: Style) -> u8 {
             }
         };
         host.env.add_repl_exports(bytes);
+        loader.mark_linked();
+        for (name, info) in linked.info {
+            host.env.add_info(&name, info);
+        }
         for m in compiler::used_modules(&unit) {
             if !uses.contains(&m) {
                 uses.push(m);
@@ -157,6 +177,75 @@ pub fn run(host: &mut Host, style: Style) -> u8 {
         host.end_line();
     }
     host.finish(0)
+}
+
+/// How [`load_modules`] went.
+enum Loaded {
+    /// No new modules, or their mainlines ran: compile the line.
+    Ok,
+    /// Reported; the line is skipped.
+    Failed,
+    /// A mainline called `exit`.
+    Exit,
+}
+
+/// Links the modules the line's `use`s loaded (if any) into an image of
+/// their own, loads it and runs their mainlines. On an error or a dying
+/// mainline the modules are forgotten, so the session has none of their
+/// imports and a later `use` loads them again (as Rakudo's REPL does).
+fn load_modules(host: &mut Host, loader: &mut Loader, opts: &compiler::CompileOptions) -> Loaded {
+    if loader.pending().is_empty() {
+        return Loaded::Ok;
+    }
+    let failed = |host: &mut Host, loader: &mut Loader, msg: Option<String>| {
+        loader.discard_pending();
+        host.flush();
+        host.end_line();
+        if let Some(m) = msg {
+            eprintln!("{m}");
+        }
+        Loaded::Failed
+    };
+    let compiled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        host.compile_modules(loader, opts)
+    }));
+    let linked = match compiled {
+        Ok(Ok(l)) => l,
+        Ok(Err(e)) => return failed(host, loader, Some(e)),
+        Err(_) => {
+            let m = format!(
+                "===SORRY!=== internal compiler error in {} (please report)",
+                opts.source_name
+            );
+            return failed(host, loader, Some(m));
+        }
+    };
+    let bytes: &'static [u8] = Box::leak(linked.image.into_boxed_slice());
+    let idx = match host.vm.load_image(bytes) {
+        Ok(i) => i,
+        Err(e) => return failed(host, loader, Some(format!("microraku: {}", e.render()))),
+    };
+    if host.vm.start_main(idx).is_err() {
+        return failed(host, loader, None);
+    }
+    match host.run_to_end() {
+        Outcome::Done(_) => {
+            host.env.add_repl_exports(bytes);
+            loader.mark_linked();
+            for (name, info) in linked.info {
+                host.env.add_info(&name, info);
+            }
+            Loaded::Ok
+        }
+        Outcome::Died => {
+            if host.vm.exit_code.is_some() {
+                host.flush();
+                return Loaded::Exit;
+            }
+            host.vm.reset();
+            failed(host, loader, None)
+        }
+    }
 }
 
 fn is_tty() -> bool {

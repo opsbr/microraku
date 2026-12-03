@@ -922,7 +922,14 @@ impl Vm {
     ) -> Option<(u32, Option<&'static str>, Option<&'static str>)> {
         let (img, code) = self.code_view(callable)?;
         let line = code.line_of(pc as usize);
-        Some((line, code.name(), self.images[img].view.source_name()))
+        let view = self.images[img].view;
+        // A linked image: the unit the code object belongs to is the one
+        // with the greatest start offset not above it.
+        let src = match unit_source(&view, code.offset as u32) {
+            Some(name) => Some(name),
+            None => view.source_name(),
+        };
+        Some((line, code.name(), src))
     }
 
     /// The trace of the last uncaught exception, innermost first.
@@ -952,4 +959,32 @@ impl Vm {
         let r = x.wrapping_mul(0x2545_F491_4F6C_DD1D);
         (r >> 11) as f64 / (1u64 << 53) as f64
     }
+}
+
+/// The source name of the unit of a linked image (ADR 0013) that the code
+/// object at `off` belongs to: the `?src <offset> <name>` global with the
+/// greatest offset not above `off`. They are `DEFINE`-only metadata (the VM
+/// gives each a slot and never reads it); only backtraces look them up, so
+/// loading an image costs nothing for them. `None` for an image of one unit.
+fn unit_source(view: &ImageView<'static>, off: u32) -> Option<&'static str> {
+    let mut best: Option<(u32, &'static str)> = None;
+    for i in 0..view.global_count() {
+        let g = view.global(i);
+        if g.flags != global::DEFINE {
+            continue;
+        }
+        let Some(rest) = g.name.strip_prefix("?src ") else {
+            continue;
+        };
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let mut start: u32 = 0;
+        for d in rest.as_bytes()[..digits].iter() {
+            start = start.saturating_mul(10).saturating_add(u32::from(d - b'0'));
+        }
+        let name = rest[digits..].strip_prefix(' ').unwrap_or("");
+        if start <= off && best.is_none_or(|(b, _)| start >= b) {
+            best = Some((start, name));
+        }
+    }
+    best.map(|(_, n)| n)
 }

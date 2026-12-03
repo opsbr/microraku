@@ -289,6 +289,10 @@ fn observe(exe: &Path, program: &Path, h: &Header, opts: &DiffOptions, cache: bo
     }
     let mut cmd = Command::new(exe);
     cmd.arg(program).current_dir(&opts.root);
+    // Rakudo prints a module's mainline output once per precompiling
+    // process when its cache is cold, and writes `.precomp/` next to the
+    // modules: run references without precompilation (ADR 0013).
+    cmd.env("RAKUDO_NO_PRECOMPILATION", "1");
     let out = runner::run_split(cmd, opts.timeout);
     let mut note = out.describe_exit();
     if let Some(first) = out.stderr.lines().find(|l| !l.trim().is_empty()) {
@@ -323,8 +327,36 @@ fn cache_path(opts: &DiffOptions, exe: &Path, program: &Path) -> Option<PathBuf>
     let ident = format!("{}|{}|{}", exe.display(), meta.len(), mtime);
     // The path matters too: a program may read $*PROGRAM or sibling files.
     let rel = util::display_rel(&opts.root, program);
-    let key = util::fnv1a64(&[&src, ident.as_bytes(), rel.as_bytes()]);
+    // Modules a program uses (`t/diff/lib`) are part of its input.
+    let lib = tree_digest(&program.parent().unwrap_or(Path::new(".")).join("lib"));
+    let key = util::fnv1a64(&[&src, ident.as_bytes(), rel.as_bytes(), &lib.to_le_bytes()]);
     Some(dir.join(format!("{key:016x}.out")))
+}
+
+/// A digest of every file under `dir` (paths and contents, in sorted
+/// order); 0 when there is no such directory.
+fn tree_digest(dir: &Path) -> u64 {
+    let mut files = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            match e.file_type() {
+                Ok(t) if t.is_dir() => stack.push(p),
+                Ok(t) if t.is_file() => files.push(p),
+                _ => {}
+            }
+        }
+    }
+    files.sort();
+    let mut parts: Vec<Vec<u8>> = Vec::new();
+    for f in files {
+        parts.push(f.display().to_string().into_bytes());
+        parts.push(fs::read(&f).unwrap_or_default());
+    }
+    let refs: Vec<&[u8]> = parts.iter().map(|p| p.as_slice()).collect();
+    util::fnv1a64(&refs)
 }
 
 /// Result of one program.

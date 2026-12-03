@@ -166,6 +166,18 @@ fn stmt(d: &mut String, s: &Stmt) {
                 },
             );
             d.push_str(&u.module);
+            for a in &u.adverbs {
+                d.push(':');
+                d.push_str(&a.name);
+                match &a.value {
+                    Some(v) => {
+                        d.push('<');
+                        d.push_str(v);
+                        d.push('>');
+                    }
+                    None => d.push_str("(?)"),
+                }
+            }
             if let Some(a) = &u.args {
                 sp(d);
                 expr(d, a);

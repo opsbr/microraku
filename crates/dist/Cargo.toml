@@ -1,0 +1,13 @@
+[package]
+name = "dist"
+description = "Distribution identities, versions, microraku.lock and the project layout (ADR 0013)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

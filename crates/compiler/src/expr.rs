@@ -452,6 +452,11 @@ impl Compiler<'_> {
 
     pub(crate) fn load_loc(&mut self, loc: Loc, dest: Option<Reg>, span: Span) -> CResult<Reg> {
         match loc {
+            Loc::Import(i) => {
+                let target = self.alias_targets[i as usize].clone();
+                let g = self.import_req(&target, span)?;
+                self.load_loc(Loc::Global(g), dest, span)
+            }
             Loc::Reg(r) => match dest {
                 Some(d) if d != r => {
                     self.emit_abc(Op::Move, d, r, 0);
@@ -489,6 +494,11 @@ impl Compiler<'_> {
 
     pub(crate) fn store_loc(&mut self, loc: Loc, src: Reg, span: Span) -> CResult<()> {
         match loc {
+            Loc::Import(i) => {
+                let target = self.alias_targets[i as usize].clone();
+                let g = self.import_req(&target, span)?;
+                self.set_global(src, g);
+            }
             Loc::Reg(r) => {
                 if r != src {
                     self.emit_abc(Op::Move, r, src, 0);
@@ -498,7 +508,7 @@ impl Compiler<'_> {
                 self.emit_abc(Op::SetBox, r, src, 0);
             }
             Loc::Global(g) => {
-                self.emit_abx(Op::SetGlobal, src, g);
+                self.set_global(src, g);
             }
             Loc::UpBox(u) => {
                 self.emit_abc(Op::SetUpBox, src, u as u8, 0);
@@ -554,7 +564,7 @@ impl Compiler<'_> {
                 let d = self.target(dest, span)?;
                 match &*v.name {
                     "FILE" => {
-                        let f = self.opts.source_name.clone();
+                        let f = self.source_name.clone();
                         self.load_str(d, &f, span)?
                     }
                     "LINE" => self.load_int(d, span.line as i64, span)?,
@@ -572,7 +582,8 @@ impl Compiler<'_> {
                             self.load_any(d, span)?;
                             return Ok(d);
                         }
-                        Err(self.undeclared(&name, span))
+                        let e = self.undeclared(&name, span);
+                        Err(self.not_found(e.message, span))
                     }
                 }
             }
@@ -620,6 +631,9 @@ impl Compiler<'_> {
             if let Some(loc) = self.resolve(n) {
                 return self.load_loc(loc, dest, span);
             }
+            if self.invisible.is_some() {
+                return Err(self.not_found(String::new(), span));
+            }
         }
         let d = self.target(dest, span)?;
         match n {
@@ -645,9 +659,15 @@ impl Compiler<'_> {
                     if crate::native::is_native_name(n) {
                         return Err(crate::native::native_as_value(n, span));
                     }
+                    if self.is_module(n) {
+                        let mut m = String::from("A module as a value (");
+                        m.push_str(n);
+                        m.push_str(") is not supported yet (PROFILE.md: Later); call its subs or use its classes");
+                        return Err(CompileError::at(span, m));
+                    }
                     let mut m = String::from("Undeclared name:\n    ");
                     m.push_str(n);
-                    return Err(CompileError::at(span, m));
+                    return Err(self.not_found(m, span));
                 }
             }
         }

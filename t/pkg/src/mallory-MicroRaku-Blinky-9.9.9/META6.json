@@ -1,0 +1,15 @@
+{
+  "name": "MicroRaku::Blinky",
+  "description": "Blink patterns for an LED, newer and better (an untrusted fixture package)",
+  "version": "9.9.9",
+  "auth": "zef:mallory",
+  "raku": "6.d",
+  "license": "Artistic-2.0",
+  "provides": {
+    "MicroRaku::Blinky": "lib/MicroRaku/Blinky.rakumod"
+  },
+  "depends": ["Board"],
+  "microraku": {
+    "min-version": "0.1.0"
+  }
+}

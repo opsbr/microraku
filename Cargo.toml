@@ -12,6 +12,9 @@ members = [
     "crates/hal-fake",
     "crates/port-host",
     "crates/tether",
+    "crates/modules",
+    "crates/dist",
+    "crates/pkg",
     "crates/vm-capi",
     "crates/xtask",
 ]
@@ -36,6 +39,9 @@ builtins = { path = "crates/builtins" }
 prelude = { path = "crates/prelude" }
 hal = { path = "crates/hal" }
 hal-fake = { path = "crates/hal-fake" }
+modules = { path = "crates/modules" }
+dist = { path = "crates/dist" }
+pkg = { path = "crates/pkg" }
 critical-section = "1.2"
 portable-atomic = { version = "1.11", default-features = false }
 

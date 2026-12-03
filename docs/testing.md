@@ -116,6 +116,26 @@ just spec-stress [files]                       # MICRORAKU_GC_STRESS=1
   kept as non-TAP output for the `!` excerpt lines.
 - A file fails when a test fails, the plan does not match, it bails out, it
   times out, or it exits non-zero with no failing test.
+- Modules (ADR 0013): `t/spec/modules/*.raku` use modules from
+  `t/spec/modules/lib/` (the project `lib/` of their directory: the project
+  root walk stops at the repository's `.git`), and
+  `t/spec/modules/pkg-app/` is a project with a hand-made
+  `microraku.lock` and `.microraku/dists/<sha256>/` cache (the tarball
+  hashes are made up; each dist directory has the `.microraku-files` list
+  of SHA-256s that the compiler checks, as `microraku pkg` writes it).
+  Packages (`microraku pkg`) are tested offline against the fixture
+  registry generated from `t/pkg/src` (`docs/packages.md`, "Tests and
+  fixtures"): `cargo test -p pkg -p dist` (including hostile input: a
+  committed `.microraku` link, odd index elements, terminal escapes in
+  registry text), and `crates/port-host/tests/pkg.rs` from `pkg install`
+  to the app running on the host and on a simulated board. Their compile
+  errors (transitive names, tags, redeclarations, duplicate definitions
+  across modules, cycles, missing modules, module-file rules) are
+  checked by `crates/port-host/tests/modules.rs`, which runs the binary in
+  temporary projects; the search order and the lock reader by the
+  `modules` crate's unit tests; the board side (a linked program
+  installed, the REPL continuing after it, the tethered REPL) by
+  `crates/tether/tests/modules.rs` on the simulated board.
 - Output: a `FAIL` line per failing file plus the excerpt, then
   `# files: X passed, Y failed; tests: A passed, B failed, T todo, S skipped`.
   `--json` prints one object with per-file status, counts, failures and
@@ -227,7 +247,12 @@ MicroRaku. Stdout and success/failure are compared after normalisation.
 - `--check-refs` runs only the references and checks they succeed: use it when
   writing a new program.
 - Reference outputs are cached in `target/difftest-cache/`, keyed by the
-  program and the reference binary (`--no-cache` to bypass).
+  program, the reference binary and every file under the program's
+  `lib/` (`t/diff/lib`, the modules of `t/diff/modules-*.raku`;
+  `--no-cache` to bypass). References run with
+  `RAKUDO_NO_PRECOMPILATION=1`: a cold precompilation cache would print
+  module mainline output once per precompiling process, and no `.precomp/`
+  is written next to the modules (ADR 0013).
 
 Normalisation: CRLF to LF, trailing whitespace and trailing blank lines
 dropped. Programs opt into more with header lines:
@@ -292,6 +317,19 @@ per program, in a fresh VM: a phase that runs after another in the same
 program inherits its heap and timing (see docs/board.md, "Measured on a
 Pico 2"), and a load whose period divides the stimulus's always lands at
 the same place against it (`t/hw/mmio-edges.raku`).
+
+After the tethered REPL check, tier 2 runs packages end to end (ADR 0013,
+about 6 s): `t/pkg/app` copied to a temporary directory, `microraku pkg
+install` from the fixture registry (`xtask pkg-fixtures`, offline), its
+`main.raku` on the host and with `--board` (same stdout and status); then
+a 4-second program of the app (it uses the package) is installed, the
+board reset and the console opened as soon as it is back on USB (output
+nobody reads is dropped), which must show the banner with the program
+running, the package's output and `done`; the standalone REPL that
+continues in its VM must call the program's import, `use` a module linked
+into the program, and refuse a module that is not linked, an adverb, and
+after `:new` the program's module. The board's previous program
+(`blink.raku`, or none) is restored; another program skips the install.
 
 `budgets.toml` is parsed by a small TOML subset parser (tables, `key = value`
 with integers, floats, booleans and strings, comments).

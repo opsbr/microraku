@@ -220,7 +220,9 @@ impl<'s> Parser<'s> {
                     "import" => UseKind::Import,
                     _ => UseKind::No,
                 };
-                StmtKind::Use(Box::new(self.parse_use(kind)?))
+                let u = self.parse_use(kind)?;
+                self.call_use_hook(&u, kw_start)?;
+                StmtKind::Use(Box::new(u))
             }
             "also" => {
                 self.pos += word.len();
@@ -411,15 +413,52 @@ impl<'s> Parser<'s> {
                 None => return Err(self.expected("a module name")),
             }
         };
-        // `:ver<...>`-style adverbs on the module name are skipped.
+        // `:ver<...>`-style adverbs on the module name (ADR 0013).
+        let mut adverbs = Vec::new();
         while self.peek() == b':' && self.char_at(self.pos + 1).is_some_and(Self::is_ident_start) {
-            let _ = self.parse_colonpair()?;
+            let (pair, _) = self.parse_colonpair()?;
+            let span = pair.span;
+            if let ExprKind::Pair { key, value } = pair.kind {
+                let ExprKind::Str(name) = key.kind else {
+                    continue;
+                };
+                let value = match value.kind {
+                    ExprKind::Str(s) => Some(s),
+                    ExprKind::Words(mut ws) if ws.len() == 1 => ws.pop(),
+                    _ => None,
+                };
+                adverbs.push(UseAdverb { name, value, span });
+            }
         }
         let save = self.pos;
         self.skip_ws();
         let args = if self.at_eof() || matches!(self.peek(), b';' | b'}') {
             self.pos = save;
             None
+        } else if self.peek() == b':'
+            && (self.peek_at(1) == b'!' || self.char_at(self.pos + 1).is_some_and(Self::is_ident_start))
+        {
+            // Import tags: `use M :a :b` (adverb-style, no comma) or
+            // `use M :a, :b`: a list of pairs either way.
+            let start = self.pos;
+            let mut items = Vec::new();
+            loop {
+                let (pair, _) = self.parse_colonpair()?;
+                items.push(pair);
+                let save = self.pos;
+                self.skip_ws();
+                if self.eat(",") {
+                    self.skip_ws();
+                }
+                if self.peek() != b':' {
+                    self.pos = save;
+                    break;
+                }
+            }
+            Some(Expr {
+                kind: ExprKind::List(items),
+                span: self.span(start),
+            })
         } else {
             Some(self.parse_expr(prec::LOWEST)?)
         };
@@ -428,7 +467,43 @@ impl<'s> Parser<'s> {
             module,
             is_version,
             args,
+            adverbs,
         })
+    }
+
+    /// Calls the [`crate::UseHook`] (if any) for a parsed `use`/`need`/
+    /// `import`/`no` statement and declares the terms and operators it
+    /// returns for the rest of the parse. A hook error stops the parse at
+    /// the statement. (Not inlined: `use` is rare, and its frame would
+    /// otherwise grow the recursive statement parser's.)
+    #[inline(never)]
+    fn call_use_hook(&mut self, u: &UseStmt, start: usize) -> PResult<()> {
+        let span = self.span(start);
+        let Some(hook) = self.hook.as_deref_mut() else {
+            return Ok(());
+        };
+        match hook.used(u, span) {
+            Ok(decls) => {
+                for t in &decls.terms {
+                    self.declare_term(t);
+                }
+                for (name, traits) in &decls.operators {
+                    // The operator's precedence is relative to another
+                    // one: it must be known here (else the default would
+                    // silently parse differently from the module).
+                    if let Some(other) = self.unknown_precedence_ref(traits) {
+                        return Err(precedence_error(name, &other, span));
+                    }
+                    self.register_operator(name, traits);
+                }
+                Ok(())
+            }
+            Err(message) => Err(crate::ParseError {
+                kind: crate::ErrorKind::Syntax,
+                message,
+                span,
+            }),
+        }
     }
 
     // ----- blocks -----
@@ -529,5 +604,22 @@ impl<'s> Parser<'s> {
             implicit: true,
             span: self.span(start),
         })
+    }
+}
+
+/// An imported operator whose precedence is relative to an operator this
+/// parse does not know.
+#[cold]
+#[inline(never)]
+fn precedence_error(name: &str, other: &str, span: crate::ast::Span) -> crate::ParseError {
+    let mut message = alloc::string::String::from("the precedence of ");
+    message.push_str(name);
+    message.push_str(" (imported by this use) is relative to &");
+    message.push_str(other);
+    message.push_str(", which is not declared here: use the module that exports it first");
+    crate::ParseError {
+        kind: crate::ErrorKind::Syntax,
+        message,
+        span,
     }
 }

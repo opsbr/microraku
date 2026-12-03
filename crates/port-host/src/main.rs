@@ -19,11 +19,16 @@
 //!     piped input, as a terminal session reads (t/repl transcripts)
 //! microraku --board PORT --repl-transcripts [--typed] FILE...  run t/repl transcripts
 //!     on the board's standalone REPL (plain console), TAP on stdout
+//!
+//! microraku pkg COMMAND ...                MicroRaku packages: add, install, update,
+//!     remove, list, search, check, prune (crate `pkg`, docs/packages.md)
 
 //! options: --heap-limit BYTES  --rust-heap-limit BYTES  --stats  --events FILE
 //!          --event-queue N (fake HAL event queue capacity, default 32)
 //!          --trace-pins (pin writes on stderr at exit)  --hal-trace FILE
 //!          --disasm  --no-prelude
+//!          -I DIR (module search directory, repeatable; also with --compile
+//!          and --board; ADR 0013)
 //! env: MICRORAKU_GC_STRESS=1, MICRORAKU_PRELUDE_DIR=dir,
 //!      MICRORAKU_RUST_HEAP_LIMIT=BYTES (as --rust-heap-limit)
 //! ```
@@ -45,7 +50,7 @@ const MIN_HEAP: usize = 48 * 1024;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: microraku [--heap-limit BYTES] [--rust-heap-limit BYTES] [--stats] [--events FILE]\n\
+        "usage: microraku [-I DIR]... [--heap-limit BYTES] [--rust-heap-limit BYTES] [--stats] [--events FILE]\n\
          \x20      [--event-queue N] [--trace-pins] [--hal-trace FILE] [--disasm] FILE.raku | -e CODE\n\
          \x20      microraku --compile FILE.raku -o OUT.mrbc\n\
          \x20      microraku --compile-prelude -o OUT.mrbc\n\
@@ -53,6 +58,7 @@ fn usage() -> ExitCode {
          \x20      microraku --compile-prelude --blob -o PRELUDE.mrpl\n\
          \x20      microraku --board PORT [FILE.raku | -e CODE | --install FILE.raku | --uninstall | --info | --reset]\n\
          \x20      microraku --board PORT --repl-transcripts [--typed] FILE...\n\
+         \x20      microraku pkg add|install|update|remove|list|search|check|prune ...  (microraku pkg help)\n\
          \x20      microraku [--repl-echo]  (REPL)"
 
     );
@@ -69,6 +75,10 @@ enum Action {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // `microraku pkg ...`: the package manager (ADR 0013, phase 2).
+    if args.first().map(String::as_str) == Some("pkg") {
+        return ExitCode::from(pkg::cli::main(&args[1..]).clamp(0, 255) as u8);
+    }
     let mut opts = Opts::default();
     let mut action = None;
     let mut out = None;
@@ -101,6 +111,14 @@ fn main() -> ExitCode {
                 opts.program_args = args[i..].to_vec();
                 break;
             }
+            "-I" => {
+                // A module search directory (ADR 0013), repeatable.
+                let Some(v) = value(&mut i) else {
+                    return usage();
+                };
+                opts.include.push(v.into());
+            }
+            _ if a.starts_with("-I") && a.len() > 2 => opts.include.push(a[2..].into()),
             "--heap-limit" => {
                 host_only.push("--heap-limit");
                 let Some(v) = value(&mut i) else {
@@ -368,9 +386,10 @@ fn board_main(
         }
         (None, Some(_)) => return usage(),
     };
-    ExitCode::from(tether::session::main(
+    ExitCode::from(tether::session::main_with(
         port,
         act,
         tether::LinkConfig::default(),
+        opts.include.clone(),
     ))
 }

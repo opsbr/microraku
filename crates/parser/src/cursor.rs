@@ -78,6 +78,9 @@ pub(crate) struct Parser<'s> {
     /// [`crate::ParseOptions::abort`]: polled at every nesting step and
     /// statement.
     abort: Option<crate::AbortHook>,
+    /// Called after each `use`/`need`/`import`/`no` statement
+    /// ([`crate::ParseContext::parse_with_hook`]).
+    pub hook: Option<&'s mut dyn crate::UseHook>,
 }
 
 impl<'s> Parser<'s> {
@@ -113,6 +116,7 @@ impl<'s> Parser<'s> {
             depth: 0,
             max_depth: opts.max_depth,
             abort: opts.abort,
+            hook: None,
         }
     }
 

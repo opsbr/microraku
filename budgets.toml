@@ -97,7 +97,34 @@ vm_bytes_max = 310564  # [293716]
 # defined by BEGIN un-hidden when a line defines them, the bare-word rule
 # for constants and types, `repl-compile-ns` as 64-bit text, the VM growth
 # of vm_bytes_max (+640).
-vm_compiler_bytes_max = 577504  # [307200 provisional]
+# Raised on 2026-12-03 by +25,880 B to 603,384 (M5 phase 1, ADR 0013:
+# modules). The board compiler now imports through export tables
+# (`compiler::module`: import arguments and tags, lexical lazy aliases,
+# redeclaration and multi checks, `our`/export/private naming with
+# mirrored export entries, qualified-name visibility, `?use`/`?mod`/`?op`
+# metadata; about 10 KB in its own symbols, the rest inlined into
+# declare_block_decls, package_decl and compile_stmts) and the standalone
+# REPL has a `use` hook (`BoardHook`, about 2 KB: linked modules only, exported
+# terms and operators with their recorded precedence) and seeds the REPL
+# that continues after the installed program with its imports. Lowering
+# it: a `modules` cargo feature of the compiler for boards that never
+# compile `use` of linked modules.
+# Raised on 2026-12-03 by +344 B to 603,728 (M5 merge, verified on a Pico 2):
+# `program_uses` falls back to the modules of imported qualified names for
+# an installed image compiled before ADR 0013 (no `?use` globals), so the
+# REPL after such a program still has `Pin` after a firmware update.
+# Raised on 2026-12-03 by +3,824 B to 607,552 (m5-fix, the M5 review
+# fixes): `our` globals of nested packages reserved before hoisted subs
+# (predeclare_package, ~0.9 KB) and qualified names relative to the
+# enclosing packages; the duplicate-definition check across linked units
+# and the package-name check for every package a module declares; the
+# import redeclaration check for non-`&` names; the board REPL declaring
+# a module's operators in dependency order, and the parser refusing an
+# imported operator whose precedence refers to an unknown one. (Measured
+# +7,704 first; a Vec instead of a second BTreeMap for the reserved
+# names, which dropped BTreeMap::remove, and exporting enum values as
+# entries instead of scanning a module's names brought it down.)
+vm_compiler_bytes_max = 607552  # [307200 provisional]
 # Per-ELF flash, first recorded 2026-12-03 (M2). rp2350 and tether are the
 # board firmwares (VM + board runtime + tether server + chip HAL); rp2350
 # includes the 60,048-byte prelude blob linked at the prelude partition,
@@ -124,8 +151,20 @@ vm_compiler_bytes_max = 577504  # [307200 provisional]
 # (the M3 agents and reviewers saw it fail). This round's new spec tests (int64, natives, mmio,
 # given-when, test-module) are part of it; a partial run-qemu builds a
 # smaller suite, which shows as "improved".
-microraku_qemu_suite_bytes = 414480  # [66272]
-microraku_qemu_prelude_bytes = 60528  # [60048]
+# Raised on 2026-12-03 by +27,984 B to 442,464 (M5 phase 1, ADR 0013):
+# the suite now also holds t/qemu/modules.raku and the spec files under
+# t/spec/modules (programs linked with their modules), and every image
+# carries its `?use` metadata.
+# Raised on 2026-12-03 by +528 B to 442,992 (m5-fix): the spec module
+# Shapes::Basics exports its enum's values as `Colour::Red`... entries
+# too, and t/spec/modules/exports.raku has two more tests (the VM in
+# this ELF is unchanged: vm_bytes_max).
+microraku_qemu_suite_bytes = 442992  # [66272]
+# Raised on 2026-12-03 by +688 B (M5 phase 1, ADR 0013): the prelude's
+# Test and Board export their symbols as `&Test::EXPORT::DEFAULT::ok`,
+# `Board::EXPORT::DEFAULT::Pin` (+ `?mod Test`, `?mod Board`), and their
+# private names are `!Test!...` (the ADR estimated about 0.5 KB).
+microraku_qemu_prelude_bytes = 61216  # [60048]
 # Raised on 2026-12-03 by +1,696 B (m3-fix): the tether firmware's VM, as
 # vm_bytes_max (+1,496), and its emulated flash (+200): a torn page
 # program now always leaves the torn byte different from the programmed
@@ -139,7 +178,10 @@ microraku_qemu_prelude_bytes = 60528  # [60048]
 # Raised on 2026-12-03 by +312 B to 574,928 (see vm_compiler_bytes_max).
 # Raised on 2026-12-03 by +2,576 B to 577,504 (m4-fix; see
 # vm_compiler_bytes_max).
-microraku_qemu_tether_bytes = 577504  # [310616]
+# Raised on 2026-12-03 to 603,384 with vm_compiler_bytes_max (M5 phase 1).
+# Raised on 2026-12-03 by +344 B to 603,728 with vm_compiler_bytes_max (M5 merge).
+# Raised on 2026-12-03 by +3,824 B to 607,552 with vm_compiler_bytes_max (m5-fix).
+microraku_qemu_tether_bytes = 607552  # [310616]
 # Raised on 2026-12-03 to 359,856 (M3 hw-events): HEAD 578d4a4 measured
 # 358,384 (+1,384 over the M2 value); M3 adds +1,472: `Pin.pull`
 # (prelude +400 B), the edge task's lost-edge check, the faster XIP setup
@@ -160,7 +202,15 @@ microraku_qemu_tether_bytes = 577504  # [310616]
 # after a job (stop listening only; forgotten when a program starts).
 # Raised on 2026-12-03 by +2,616 B to 610,972 (m4-fix): the review fixes
 # of vm_compiler_bytes_max (+2,576).
-microraku_rp2350_bytes = 610972  # [357000]
+# Raised on 2026-12-03 by +25,644 B to 636,616 (M5, ADR 0013; first measured
+# after phase 1, which did not rebuild this firmware). +25,644 B is what
+# a release build measured, not a sum of parts: the same code as
+# vm_compiler_bytes_max (the board compiler's imports and the REPL's `use`
+# hook, +26,224 there) plus the prelude blob's Test/Board renames (+688),
+# less LTO and layout differences between the two firmwares.
+# Raised on 2026-12-03 by +3,656 B to 640,272 (m5-fix; release build of
+# ports/rp2350): the same review fixes as vm_compiler_bytes_max.
+microraku_rp2350_bytes = 640272  # [357000]
 
 [heap]
 peak_bytes_max = 0         # 0 = not measured yet
@@ -440,21 +490,30 @@ repl_stack_peak_bytes = 42544
 # instructions: vm-boot +46, test-module +17, hello +5, exit-status +2,
 # uncaught +2: `Vm::new` sets the bounded standard error's fields, `say`
 # asks `streamable` before it looks at the stream, code layout.
-vm-boot = 5574028  # [5498039]
-arith-strings = 805290  # [791074]
-blink = 533676  # [528377]
-classes = 7019638  # [6977557]
-collections = 1350459  # [1348420]
-exceptions = 563917  # [566375]
-exit-status = 28477  # [28278]
-gc-churn = 235026181  # [245108210]
+# Re-baselined on 2026-12-03 by M5 phase 1 (ADR 0013): vm-boot +0.7%
+# (+38,585): the prelude's export entries (Board's classes are stored in
+# their `our` global and their export entry), `?mod` slots, and longer
+# names in the VM's name map; programs +0.0% to +0.5% (linking their
+# `?use` metadata and longer import names), test-module +1.7% (+13,170:
+# its 27 imports are `&Test::EXPORT::DEFAULT::...`). hello and uncaught
+# got slightly cheaper and keep their budgets. `modules` is new: a program
+# linked with two modules from t/qemu/lib.
+vm-boot = 5612613  # [5498039]
+arith-strings = 807737  # [791074]
+blink = 536570  # [528377]
+classes = 7026712  # [6977557]
+collections = 1356632  # [1348420]
+exceptions = 563994  # [566375]
+exit-status = 28590  # [28278]
+gc-churn = 235029315  # [245108210]
 hello = 27918  # [27536]
-subs-closures = 45828869  # [45612873]
-test-module = 795192  # [835158]
+subs-closures = 45830104  # [45612873]
+test-module = 808362  # [835158]
 uncaught = 43669  # [43222]
-int64 = 3176666
-mmio-sio = 1576201
-natives = 4126782
+int64 = 3177962
+mmio-sio = 1583055
+natives = 4126979
+modules = 215407
 
 # The tier-1 event path (ports/qemu/src/board.rs; ADR 0006, "The board's
 # event path"), first measured 2026-12-02 and recorded as ratchets:
@@ -487,8 +546,8 @@ react-idle-event-poll-max = 1778
 # +11 instructions, GC pauses +0.4% and +0.07% (more boot objects to mark).
 react-idle-event-latency-max = 19107  # [19044]
 react-blink-event-latency-max = 24527  # [24567]
-react-blink-gc-max-pause = 1995915  # [2237052]
-gc-churn-gc-max-pause = 3216874  # [3575732]
+react-blink-gc-max-pause = 1996056  # [2237052]
+gc-churn-gc-max-pause = 3216994  # [3575732]
 
 # The standalone REPL (ADR 0012), first measured 2026-12-03 by the `repl`
 # group of tools/test-qemu-tether on the QEMU tether board under
@@ -511,8 +570,26 @@ gc-churn-gc-max-pause = 3216874  # [3575732]
 #   included: 35,381 of the board's 48,576 (ADR 0012 estimated 37.4 KB).
 #   Raised on 2026-12-03 by +40 to 35,421 (m4-fix: the compile path's
 #   frames grew with the review's fixes in repl_step).
-repl-compile = 18760000
-repl-stack-peak = 35421
+# Raised on 2026-12-03 by +7.2% to 20,104,000 (measured 20,083,600 and
+#   20,084,500, plus 0.1% for noise as above; M5 phase 1, ADR 0013):
+#   every REPL line imports the session's modules through their export
+#   tables (a prefix scan of the VM's name map per module, lazy aliases),
+#   blocks handle their `use` statements first, qualified names are checked
+#   against loaded modules, and the prelude's import names are longer.
+#   Lowering it: cache each module's export table for the session.
+# Raised on 2026-12-03 by +0.33% to 20,170,000 (measured 20,149,300 and
+#   20,149,100, plus 0.1% for noise; m5-fix): resolving a qualified name
+#   tries the enclosing packages first, every package-qualified definition
+#   is checked against the other units of the image, and imports record
+#   their targets. (The first fix measured +1.4%: a prefix scan of each
+#   module's names on every line's imports, now gone.)
+# repl-stack-peak raised by +556 to 35,977 (M5 phase 1: larger frames on
+#   the compile path, declare_block_decls and the import code).
+# repl-stack-peak lowered by 276 to 35,701 on 2026-12-03 (m5-fix): the
+#   parser's `use` hook call is no longer inlined into the recursive
+#   statement parser.
+repl-compile = 20170000
+repl-stack-peak = 35701
 
 [cycle]
 incremental_test_seconds_max = 10

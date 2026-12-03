@@ -1,0 +1,18 @@
+{
+  "name": "MicroRaku::Timing",
+  "description": "Pauses and tick conversions (a fixture package for the tests)",
+  "version": "1.0.1",
+  "api": "1",
+  "auth": "zef:microraku",
+  "raku": "6.d",
+  "license": "Artistic-2.0",
+  "provides": {
+    "MicroRaku::Timing": "lib/MicroRaku/Timing.rakumod",
+    "MicroRaku::Timing::Ticks": "lib/MicroRaku/Timing/Ticks.rakumod"
+  },
+  "depends": [],
+  "tags": ["time", "fixture"],
+  "microraku": {
+    "min-version": "0.1.0"
+  }
+}

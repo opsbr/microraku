@@ -41,6 +41,7 @@ mod expr;
 mod fold;
 mod func;
 mod mmio;
+mod module;
 mod native;
 mod scan;
 mod stmt;
@@ -52,6 +53,10 @@ use alloc::vec::Vec;
 use parser::ast::{CompUnit, Span};
 
 pub use func::Compiler;
+pub use module::{
+    canonical_use, compile_linked, export_tags, import_args, module_exports, parse_spec, ExportSym,
+    ImportArgs, LinkError, LinkUnit, Linked, PRAGMAS,
+};
 
 /// What kind of unit is compiled.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,9 +66,16 @@ pub enum UnitKind {
     Program,
     /// One REPL input: like a program; its definitions persist.
     Repl,
-    /// The prelude or a module: only subs, classes and `our`/`is export`
-    /// symbols are exported; `class Int { ... }` augments a builtin class.
+    /// The prelude: only subs, classes and `our`/`is export` symbols are
+    /// exported; `class Int { ... }` augments a builtin class. A library
+    /// that declares `unit module M` (the prelude's `Test` and `Board`)
+    /// follows the module rules below for its names.
     Library,
+    /// A module (ADR 0013): its top-level lexicals are private
+    /// (`!M!&name`), `our` symbols are `<sigil>M::name`, exported symbols
+    /// `<sigil>M::EXPORT::<tags>::name`; its mainline is an init routine
+    /// of the image it is linked into ([`compile_linked`]).
+    Module,
 }
 
 /// Compilation options.
@@ -73,12 +85,17 @@ pub struct CompileOptions {
     pub source_name: String,
     /// Unit kind.
     pub kind: UnitKind,
-    /// Modules the unit starts out `use`-ing, as if it began with `use
-    /// M;` for each (in order): a REPL passes the modules earlier lines
-    /// used, so `use Test` on one line makes `ok` visible on the next
-    /// (as in Rakudo's REPL). Names that the module does not export (any
-    /// more) are skipped silently.
+    /// What the unit starts out importing, as if it began with these `use`
+    /// statements (canonical specs, [`used_modules`]: `Test`, `Foo :a`,
+    /// `Foo ()`, `need Foo`): a REPL passes what earlier lines used, so
+    /// `use Test` on one line makes `ok` visible on the next (as in
+    /// Rakudo's REPL), and a board's REPL that continues after the
+    /// installed program passes the program's `?use` specs. A module that
+    /// is gone (a fresh VM) is skipped silently.
     pub imports: Vec<String>,
+    /// The use-name of a [`UnitKind::Module`] unit (`Foo::Bar` for `use
+    /// Foo::Bar`); `None`: the unit's `unit module` name.
+    pub module: Option<String>,
     /// Polled at every statement and expression (and passed to the code
     /// that compiles compile-time code): `Some(reason)` stops the compile
     /// with that message. A board uses it to stop a compile that is
@@ -93,6 +110,7 @@ impl Default for CompileOptions {
             source_name: String::from("-e"),
             kind: UnitKind::Program,
             imports: Vec::new(),
+            module: None,
             abort: None,
         }
     }
@@ -112,6 +130,22 @@ pub trait Globals {
     /// True if `name` was defined by an earlier REPL line (a redeclaration
     /// reuses its slot).
     fn redefinable(&self, name: &str) -> bool;
+    /// What the compiler knew about the global `name` when it compiled
+    /// it ([`SymInfo`]): a host keeps it for the modules it loaded, so an
+    /// importer folds their constants and passes containers to their
+    /// `is rw` parameters. A board knows names only (`None`).
+    fn info(&self, name: &str) -> Option<SymInfo> {
+        let _ = name;
+        None
+    }
+    /// True if `name` is a module the VM provides (its image defined the
+    /// global `?mod <name>`): qualified names under it are visible only
+    /// where it was loaded (ADR 0013).
+    fn is_module(&self, name: &str) -> bool {
+        let mut n = String::from("?mod ");
+        n.push_str(name);
+        self.knows(&n)
+    }
 }
 
 impl Globals for Env {
@@ -128,7 +162,33 @@ impl Globals for Env {
     fn redefinable(&self, name: &str) -> bool {
         Env::redefinable(self, name)
     }
+
+    fn info(&self, name: &str) -> Option<SymInfo> {
+        self.info.get(name).cloned()
+    }
 }
+
+/// What the compiler knows about a module's global beyond its name, kept by
+/// a host ([`Env::add_info`]) for the modules it loaded.
+#[derive(Clone)]
+pub enum SymInfo {
+    /// A sub: the positions of its `is rw` parameters, and whether it is a
+    /// multi dispatcher.
+    Sub {
+        /// `is rw` positional parameters.
+        rw: Vec<usize>,
+        /// A multi's dispatcher.
+        multi: bool,
+    },
+    /// A constant with a compile-time value (an importer folds it).
+    Const(ConstVal),
+    /// A class (with its register map when it is `repr('MMIO')`).
+    Class(ClassInfo),
+}
+
+/// A class's compile-time facts ([`SymInfo::Class`]).
+#[derive(Clone)]
+pub struct ClassInfo(pub(crate) Option<mmio::MmioClass>);
 
 /// The message of a compile stopped because a buffer could not grow.
 pub const OUT_OF_MEMORY: &str = "Out of memory while compiling";
@@ -141,6 +201,8 @@ pub struct Env {
     /// reuses its slot instead of defining a new one (so a long REPL
     /// session does not keep every shadowed value alive).
     redefinable: BTreeSet<String>,
+    /// [`SymInfo`] of module globals (host only).
+    info: alloc::collections::BTreeMap<String, SymInfo>,
 }
 
 impl Env {
@@ -182,6 +244,12 @@ impl Env {
                 }
             }
         }
+    }
+
+    /// Records what the compiler knew about a module global (from
+    /// [`Linked::info`]).
+    pub fn add_info(&mut self, name: &str, info: SymInfo) {
+        self.info.insert(String::from(name), info);
     }
 
     /// True if `name` was defined by an earlier REPL line.
@@ -279,22 +347,25 @@ pub fn compile<'a>(
     Compiler::new(env, opts, eval).compile_unit(unit)
 }
 
-/// The modules a unit `use`s at its top level, in order (pragmas such as
-/// `lib` or `MONKEY-SEE-NO-EVAL`, versions and `no` excluded). A REPL
+/// The modules a unit `use`s, `need`s or `import`s at its top level, in
+/// order, as canonical specs ([`canonical_use`]: `Test`, `Foo :a :b`,
+/// `Foo ()`, `need Foo`; pragmas, versions and `no` excluded). A REPL
 /// remembers them and passes them to later lines as
-/// [`CompileOptions::imports`], so a `use` lasts for the session.
+/// [`CompileOptions::imports`], so a `use` lasts for the session; a
+/// program image records them as `?use <spec>` globals (ADR 0013).
 pub fn used_modules(unit: &CompUnit) -> Vec<String> {
-    use parser::ast::{StmtKind, UseKind};
+    used_specs(&unit.stmts)
+}
+
+pub(crate) fn used_specs(stmts: &[parser::ast::Stmt]) -> Vec<String> {
+    use parser::ast::StmtKind;
     let mut v: Vec<String> = Vec::new();
-    for s in &unit.stmts {
+    for s in stmts {
         if let StmtKind::Use(u) = &s.kind {
-            let m: &str = &u.module;
-            let pragma = matches!(
-                m,
-                "lib" | "MONKEY-TYPING" | "MONKEY-SEE-NO-EVAL" | "MONKEY" | "strict" | "nqp"
-            );
-            if u.kind != UseKind::No && !u.is_version && !pragma && !v.iter().any(|x| x == m) {
-                v.push(String::from(m));
+            if let Some(spec) = canonical_use(u) {
+                if !v.contains(&spec) {
+                    v.push(spec);
+                }
             }
         }
     }

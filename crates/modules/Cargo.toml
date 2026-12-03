@@ -1,0 +1,16 @@
+[package]
+name = "modules"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Finding MicroRaku module sources (use lib, -I, the project's lib/, microraku.lock packages), the host `use` hook, and compiling a program with its modules into one image (ADR 0013)"
+
+[dependencies]
+parser = { workspace = true }
+compiler = { workspace = true }
+bytecode = { workspace = true }
+dist = { workspace = true }
+
+[lints]
+workspace = true

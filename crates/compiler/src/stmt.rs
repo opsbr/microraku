@@ -271,61 +271,6 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    pub(crate) fn use_stmt(&mut self, u: &UseStmt, span: Span, dest: Option<Reg>) -> CResult<()> {
-        if let Some(d) = dest {
-            self.load_nil(d);
-        }
-        if u.is_version {
-            return Ok(());
-        }
-        let m: &str = &u.module;
-        match m {
-            "lib" | "MONKEY-TYPING" | "MONKEY-SEE-NO-EVAL" | "MONKEY" | "strict" | "nqp" => {
-                return Ok(())
-            }
-            _ => {}
-        }
-        if u.kind == UseKind::No {
-            return Ok(());
-        }
-        self.import_module(m, span)
-    }
-
-    /// Imports a module's exports (globals named `<sigil>Module::name`) as
-    /// lexical aliases: `use Test` makes `&ok` mean `&Test::ok`.
-    pub(crate) fn import_module(&mut self, m: &str, span: Span) -> CResult<()> {
-        let mut found = false;
-        let mut aliases = Vec::new();
-        for sigil in ["&", "$", "@", "%", ""] {
-            let mut prefix = String::from(sigil);
-            prefix.push_str(m);
-            prefix.push_str("::");
-            self.env.each_with_prefix(&prefix, &mut |g: &str| {
-                let rest = &g[prefix.len()..];
-                if rest.contains("::") {
-                    return;
-                }
-                let mut alias = String::from(sigil);
-                alias.push_str(rest);
-                aliases.push((alias, String::from(g)));
-                found = true;
-            });
-        }
-        for (a, g) in aliases {
-            self.aliases.insert(a, g);
-        }
-        if !found {
-
-            let mut msg = String::from("Could not find ");
-            msg.push_str(m);
-            msg.push_str(
-                " in the prelude (modules other than the prelude's are not supported yet)",
-            );
-            return Err(CompileError::at(span, msg));
-        }
-        Ok(())
-    }
-
     fn phaser(
         &mut self,
         kind: PhaserKind,

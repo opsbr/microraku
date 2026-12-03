@@ -98,3 +98,50 @@ was not included in the exported draft; this list is the working version.)
   in the review only). Known gap: `die` with a message larger than the
   free Rust heap still resets a board (checked on QEMU).
 
+- **M5:** implemented on 2026-12-03 (ADR 0013), on the host, the QEMU
+  board and a Pico 2. Not committed yet. `use` of modules from `use lib`,
+  `-I`, the project's `lib/` and `microraku.lock` packages, linked into
+  one image with the program (bytecode format, verifier and install path
+  unchanged); `microraku pkg add/install/update/remove/list/search/check/
+  prune` over 360.zef.pm filtered to `MicroRaku::` distributions, with
+  trust tiers, `microraku.lock` (sha1 and sha256) and the project's
+  `.microraku/` cache. The fixes of three independent reviews (ADR 0013,
+  "Review fixes") are in, each with a regression test.
+  **Host** (final tree): `just gate` exit 0 (unit 645, 13 doc, 103
+  `ports/common`, 39 `rp2350-logic`; spec 57 files, 1,385 tests; difftest
+  30/30 against Rakudo 2026.09, including `modules-nested`); the spec
+  suite again under `MICRORAKU_GC_STRESS=1` (57 files, 1,385 tests); the
+  `pkg` path offline end to end in the gate (fixture registry, `pkg
+  install`, the app on the host, `--compile`, a simulated board with
+  `--board` and `--install`, tampered and missing installs); hostile
+  inputs by test: committed `.microraku`/`tmp`/`dists` links (nothing
+  outside the project touched), odd elements in the index (depth 100 and
+  200,000, a 70-digit number, a 1.1 MB string, a lone surrogate) next to a
+  good entry, terminal escapes in registry text. Read-only checks
+  against the real 360.zef.pm (by the phase-2 agent, not repeated):
+  `pkg search` and a 304 revalidation (no `MicroRaku::` distribution is
+  published yet).
+  **QEMU** (`just test-qemu` exit 0): 82 programs on the M33 equal to the
+  host, including `t/qemu/modules.raku` and the three `t/spec/modules`
+  files; the tether checks 19/19, every REPL transcript (the module
+  transcripts on the host and tethered REPLs, including a module whose
+  mainline dies).
+  **Pico 2** (RP2350 A4, `just test-hw` 90/90 in 108 s, 2026-12-03):
+  everything of M4 plus test 90: `pkg install` from the offline fixture
+  registry, the app's `main.raku` equal on the host and the board, the
+  app installed with autorun (36 of 40 blink lines seen on the console
+  after the reset, then `done`), the standalone REPL after it with the
+  program's import, a linked dependency, and the refusals (a module not
+  linked, an adverb, the program's module after `:new`). Firmware
+  640,272 B (`microraku_rp2350_bytes`), the QEMU tether firmware 607,552
+  B of the 768 KiB ceiling; `just budgets` 27 ok, 0 regressed (with the
+  tier-2 log: 34 improved, 0 regressed). The board was left running this
+  firmware with `examples/blink.raku` installed.
+  Not verified: a real HTTPS download of a published package (none
+  exists), Windows, `pkg check`'s compile hook (not wired to `modules`),
+  whether the `zef:microraku` org name is free (registering it is the
+  maintainer's decision, before any release). Known gaps: the board's
+  standalone REPL does not check qualified names against what was
+  loaded; the `our` subs of a nested `module X { }` block are installed
+  when its statement runs (PROFILE.md, Simplified); a REPL line whose new
+  modules include one that dies forgets all of that line's new modules.

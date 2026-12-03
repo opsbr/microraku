@@ -29,6 +29,8 @@ pub struct Opts {
     /// Write the fake HAL's full trace to this file at exit (`--hal-trace`).
     pub hal_trace: Option<String>,
     pub program_args: Vec<String>,
+    /// `-I DIR` module search directories, in order (ADR 0013).
+    pub include: Vec<std::path::PathBuf>,
 }
 
 impl Default for Opts {
@@ -45,6 +47,7 @@ impl Default for Opts {
             trace_pins: false,
             hal_trace: None,
             program_args: Vec::new(),
+            include: Vec::new(),
         }
     }
 }
@@ -410,7 +413,15 @@ impl Host {
         self.vm.reset();
     }
 
-    /// Compiles a program (with the evaluator for BEGIN/constant).
+    /// Where modules are searched for a program (`name` is its file, or
+    /// `-e`): `use lib`, `-I`, the project's `lib/`, `microraku.lock`.
+    pub fn search_config(&self, name: Option<&str>) -> modules::SearchConfig {
+        let file = name.filter(|n| *n != "-e").map(std::path::Path::new);
+        modules::SearchConfig::for_program(file, self.opts.include.clone())
+    }
+
+    /// Compiles a program and the modules it uses into one image (with the
+    /// evaluator for BEGIN/constant).
     pub fn compile(&mut self, name: &str, src: &str, kind: UnitKind) -> Result<Vec<u8>, String> {
         let opts = CompileOptions {
             source_name: String::from(name),
@@ -418,20 +429,35 @@ impl Host {
             ..Default::default()
         };
         let env = self.env.clone();
+        let cfg = self.search_config(Some(name));
         let mut ev = HostEval { host: self };
-        compiler::compile_str(src, &env, &opts, Some(&mut ev)).map_err(|e| sorry(name, &e))
+        modules::compile_program(cfg, name, src, &env, &opts, Some(&mut ev)).map(|l| l.image)
     }
 
-    /// Compiles a parsed unit (a REPL line) with the evaluator, so its
-    /// `BEGIN` blocks and constants run at compile time as in a program.
-    pub fn compile_unit(
+    /// Compiles a parsed REPL line with the modules it loaded (not linked
+    /// yet) into one image, with the evaluator, so its `BEGIN` blocks and
+    /// constants run at compile time as in a program.
+    pub fn compile_line(
         &mut self,
+        loader: &mut modules::Loader,
         unit: &parser::CompUnit,
         opts: &CompileOptions,
-    ) -> Result<Vec<u8>, compiler::CompileError> {
+    ) -> Result<compiler::Linked, String> {
         let env = self.env.clone();
         let mut ev = HostEval { host: self };
-        compiler::compile(unit, &env, opts, Some(&mut ev))
+        loader.link(Some(unit), &env, opts, Some(&mut ev))
+    }
+
+    /// The modules a REPL line loaded, as an image of their own (a module
+    /// bundle: their inits, no program).
+    pub fn compile_modules(
+        &mut self,
+        loader: &mut modules::Loader,
+        opts: &CompileOptions,
+    ) -> Result<compiler::Linked, String> {
+        let env = self.env.clone();
+        let mut ev = HostEval { host: self };
+        loader.link(None, &env, opts, Some(&mut ev))
     }
 
 

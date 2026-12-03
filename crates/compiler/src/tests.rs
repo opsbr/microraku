@@ -28,7 +28,8 @@ fn env() -> Env {
         "&__class-method",
         "&__class-compose",
         "&__class-parent",
-        "&Test::ok",
+        "&Test::EXPORT::DEFAULT::ok",
+        "?mod Test",
         "&sprintf",
         "&__reduce-triangle",
         "&__react",
@@ -42,7 +43,7 @@ fn env() -> Env {
         "&__zip-with",
         "&__class-role",
         "&infix:<+>",
-        "&Test::plan",
+        "&Test::EXPORT::DEFAULT::plan",
         "&__fail",
         "&__bind-failure",
         "&__multi-new",
@@ -243,7 +244,14 @@ fn library_units_export_only_routines() {
         .filter(|g| g.flags & bytecode::image::global::EXPORT != 0)
         .map(|g| g.name)
         .collect();
-    assert_eq!(exported, ["&M::pub"]);
+    assert_eq!(exported, ["?mod M", "&M::EXPORT::DEFAULT::pub"]);
+    // Module-private names (ADR 0013): DEFINE only, prefixed with `!M!`.
+    let private: Vec<&str> = (0..view.global_count())
+        .map(|i| view.global(i))
+        .filter(|g| g.flags == bytecode::image::global::DEFINE)
+        .map(|g| g.name)
+        .collect();
+    assert_eq!(private, ["!M!$private", "!M!&helper"]);
 }
 
 #[test]
@@ -686,7 +694,7 @@ fn imports_option_makes_module_exports_visible() {
     let names: Vec<&str> = (0..view.global_count())
         .map(|i| view.global(i).name)
         .collect();
-    assert!(names.contains(&"&Test::ok"), "{names:?}");
+    assert!(names.contains(&"&Test::EXPORT::DEFAULT::ok"), "{names:?}");
 }
 
 /// The compiler only asks the `Globals` trait: a board implements it over
@@ -709,7 +717,7 @@ fn any_globals_implementation_works() {
             name == "$x"
         }
     }
-    let g = Fixed(alloc::vec!["&say", "Any", "&Test::ok", "$x"]);
+    let g = Fixed(alloc::vec!["&say", "Any", "&Test::EXPORT::DEFAULT::ok", "?mod Test", "$x"]);
     let opts = CompileOptions {
         source_name: "<repl-3>".into(),
         kind: UnitKind::Repl,

@@ -1036,6 +1036,7 @@ impl<P: Platform> Runtime<P> {
         // The REPL continues in this VM when the program ends: it starts
         // with the program's modules imported (`use Board`).
         s.repl.uses = repl::program_uses(image);
+        repl::seed_imports(s);
         self.input.clear();
         self.start_job(Kind::Installed, idx)
     }

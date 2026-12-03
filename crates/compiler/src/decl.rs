@@ -5,12 +5,14 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use bytecode::image::code as cflags;
+use bytecode::image::global;
 use bytecode::op::{self, Op, ARGCHECK_ANY_NAMED, ARGCHECK_UNLIMITED};
 use parser::ast::*;
 
 use crate::expr::sigil_char;
 use crate::func::{ClassCtx, Compiler, Func, FuncKind, Loc, Reg};
 use crate::scan::{self, lex_name, BlockDecl};
+use crate::module::export_tags;
 use crate::{CResult, CompileError, CompileOptions, ConstVal, UnitKind};
 
 /// A parameter, from a signature, placeholders or an implicit topic.
@@ -193,40 +195,82 @@ impl Compiler<'_> {
     // ---- block entry ----------------------------------------------------------
 
     /// Declares (and allocates registers for) everything declared directly
-    /// in `stmts`; hoists top-level subs.
+    /// in `stmts`; hoists top-level subs. The block's `use` statements come
+    /// first: their imports apply to the whole block (ADR 0013).
     pub(crate) fn declare_block_decls(&mut self, stmts: &[Stmt]) -> CResult<()> {
+        self.block_uses(stmts)?;
         let decls = scan::block_decls(stmts);
-        // Multi candidates are grouped per name.
+        // Multi candidates (and protos) are grouped per name.
         let mut multis: Vec<(String, Vec<&RoutineDecl>)> = Vec::new();
+        let mut protos: Vec<&RoutineDecl> = Vec::new();
         let mut hoisted: Vec<(u16, &RoutineDecl)> = Vec::new();
         for d in &decls {
             match d {
                 BlockDecl::Var(vd) => self.predeclare_var(vd)?,
+                BlockDecl::Package(p)
+                    if matches!(p.kind, PackageKind::Module | PackageKind::Package)
+                        && !p.unit =>
+                {
+                    self.predeclare_package(p)?;
+                }
                 BlockDecl::Package(p) => {
                     if let Some(n) = &p.name {
                         if matches!(p.kind, PackageKind::Class | PackageKind::Role)
                             && !self.is_augment(&n.name)
                         {
                             let name = String::from(&*n.name);
-                            if self.at_top() {
-                                // A class of a module is the global
-                                // `Module::Name` (`use Module` aliases
-                                // the short name), so it never clashes
-                                // with a program's own class.
-                                let export = self.export_top(true);
-                                let gname = self.qualified(&name);
-                                let g = self.define_global(&gname, export, n.span)?;
-                                self.declare(&name, Loc::Global(g));
-                            } else {
-                                let r = self.alloc(n.span)?;
-                                self.f().prealloc.insert(n.span.start, r);
-                                self.declare(&name, Loc::Reg(r));
+                            self.check_redeclare(&name, n.span)?;
+                            let tags = export_tags(&p.traits)
+                                .map_err(|m| CompileError::at(n.span, m))?;
+                            let our = p.scope != Some(Scope::My);
+                            let explicit = p.scope == Some(Scope::Our);
+                            // A class of a module is the global
+                            // `Module::Name` (`use Module` aliases the
+                            // short name), so it never clashes with a
+                            // program's own class.
+                            let package_level =
+                                self.at_top() || (self.module.is_some() && our) || tags.is_some();
+                            match package_level {
+                                true => match self.sym_globals(
+                                    &name,
+                                    our,
+                                    explicit,
+                                    tags.as_deref(),
+                                    true,
+                                    n.span,
+                                )? {
+                                    Some((g, names)) => {
+                                        self.declare(&name, Loc::Global(g));
+                                        self.record_info(
+                                            &names,
+                                            crate::SymInfo::Class(crate::ClassInfo(None)),
+                                        );
+                                        self.class_globals.push((name.clone(), names));
+                                    }
+                                    None => {
+                                        let r = self.alloc(n.span)?;
+                                        self.f().prealloc.insert(n.span.start, r);
+                                        self.declare(&name, Loc::Reg(r));
+                                    }
+                                },
+                                false => {
+                                    let r = self.alloc(n.span)?;
+                                    self.f().prealloc.insert(n.span.start, r);
+                                    self.declare(&name, Loc::Reg(r));
+                                }
                             }
                         }
                     }
                 }
                 BlockDecl::Routine(r) => {
                     if r.kind != RoutineKind::Sub {
+                        if export_tags(&r.traits).ok().flatten().is_some() {
+                            let span = r.name.as_ref().map(|n| n.span).unwrap_or(self.span);
+                            return Err(CompileError::at(
+                                span,
+                                "is export on a method is not supported yet (PROFILE.md: Later); export a sub",
+                            ));
+                        }
                         continue;
                     }
                     let n = r.name.as_ref().expect("named");
@@ -240,8 +284,10 @@ impl Compiler<'_> {
                         continue;
                     }
                     if r.multi == Multi::Proto {
+                        protos.push(r);
                         continue;
                     }
+                    self.check_redeclare(&name, n.span)?;
                     let rw: Vec<usize> = r
                         .sig
                         .as_ref()
@@ -258,9 +304,10 @@ impl Compiler<'_> {
                     if rw.is_empty() {
                         self.rw_subs.remove(&name);
                     } else {
-                        self.rw_subs.insert(name.clone(), rw);
+                        self.rw_subs.insert(name.clone(), rw.clone());
                     }
-                    if let Some(g) = self.predeclare_sub(&name, r)? {
+                    if let Some((g, names)) = self.predeclare_sub(&name, r)? {
+                        self.record_info(&names, crate::SymInfo::Sub { rw, multi: false });
                         hoisted.push((g, *r));
                     }
                 }
@@ -270,17 +317,10 @@ impl Compiler<'_> {
         // subs may call each other regardless of order.
         let mut multi_locs = Vec::new();
         for (name, cands) in &multis {
-            multi_locs.push(self.declare_multi_name(name, cands)?);
-        }
-        // Imports first: a hoisted body may call what `use Test` brings
-        // (`sub check { ok ... }`); `use` only adds compile-time aliases,
-        // so doing it again in statement order changes nothing.
-        if !hoisted.is_empty() || !multis.is_empty() {
-            for s in stmts {
-                if let StmtKind::Use(u) = &s.kind {
-                    self.use_stmt(u, s.span, None)?;
-                }
-            }
+            let proto = protos
+                .iter()
+                .find(|p| p.name.as_ref().is_some_and(|n| *n.name == name[1..]));
+            multi_locs.push(self.declare_multi_name(name, cands, proto.copied())?);
         }
         for (g, r) in hoisted {
             self.hoist_sub(g, r)?;
@@ -291,20 +331,105 @@ impl Compiler<'_> {
         Ok(())
     }
 
+    /// Reserves the globals of the `our` symbols (subs, variables, classes
+    /// and roles) of a nested `module`/`package` block, and of the
+    /// packages inside it, before any hoisted sub body of the enclosing
+    /// block is compiled: those bodies may call `Outer::f()` although the
+    /// package's statement comes later. The package's own compile defines
+    /// the names and takes the reserved slots over
+    /// ([`Compiler::define_global`]).
+    fn predeclare_package(&mut self, p: &PackageDecl) -> CResult<()> {
+        let Some(n) = &p.name else { return Ok(()) };
+        let saved = self.module.clone();
+        self.module = Some(self.qualified(&n.name));
+        let r = self.predeclare_package_body(&p.body.stmts, n.span);
+        self.module = saved;
+        r
+    }
+
+    fn predeclare_package_body(&mut self, stmts: &[Stmt], span: Span) -> CResult<()> {
+        for d in scan::block_decls(stmts) {
+            let names: Vec<String> = match d {
+                BlockDecl::Routine(r)
+                    if r.kind == RoutineKind::Sub
+                        && r.scope == Some(Scope::Our)
+                        && matches!(r.multi, Multi::None | Multi::Only) =>
+                {
+                    let Some(n) = &r.name else { continue };
+                    let mut s = String::from("&");
+                    s.push_str(&n.name);
+                    alloc::vec![s]
+                }
+                BlockDecl::Var(vd) if vd.scope == Scope::Our && !vd.constant => {
+                    decl_names(vd).into_iter().map(|(n, _, _)| n).collect()
+                }
+                BlockDecl::Package(p)
+                    if matches!(p.kind, PackageKind::Module | PackageKind::Package)
+                        && !p.unit =>
+                {
+                    self.predeclare_package(p)?;
+                    continue;
+                }
+                BlockDecl::Package(p)
+                    if matches!(p.kind, PackageKind::Class | PackageKind::Role)
+                        && !p.unit
+                        && p.scope != Some(Scope::My) =>
+                {
+                    let Some(n) = &p.name else { continue };
+                    alloc::vec![String::from(&*n.name)]
+                }
+                _ => continue,
+            };
+            for name in names {
+                let q = self.qualified(&name);
+                if self.is_predeclared(&q) || self.unit_defs.contains_key(&q) {
+                    continue;
+                }
+                let i = self
+                    .b
+                    .add_global(&q, global::DEFINE | global::EXPORT)
+                    .map_err(|e| CompileError::at(span, e.as_str()))?;
+                self.imports.insert(q.clone(), i);
+                self.defined.insert(q.clone());
+                self.predeclared.push((q, i));
+            }
+        }
+        Ok(())
+    }
+
+    /// Every reserved nested-package global was defined by its package
+    /// (checked at the end of a unit).
+    pub(crate) fn check_predeclared(&self, span: Span) -> CResult<()> {
+        match self.predeclared.first().map(|(n, _)| n) {
+            None => Ok(()),
+            Some(n) => {
+                let mut m = String::from("Internal: the package symbol ");
+                m.push_str(n);
+                m.push_str(" was reserved but never declared");
+                Err(CompileError::at(span, m))
+            }
+        }
+    }
+
     fn is_augment(&self, name: &str) -> bool {
-        self.opts.kind == UnitKind::Library && self.env.knows(name) && self.module.is_none()
+        self.kind == UnitKind::Library
+            && self.env.knows(name)
+            && self.module.is_none()
+            && self.unit_module.is_none()
     }
 
     fn predeclare_var(&mut self, vd: &VarDecl) -> CResult<()> {
         if vd.scope == Scope::Has {
             return Ok(());
         }
+        let tags = export_tags(&vd.traits).map_err(|m| CompileError::at(self.span, m))?;
         for (name, key, span) in decl_names(vd) {
+            self.check_redeclare(&name, span)?;
             if vd.constant {
-                if self.at_top() {
+                if self.at_top() || tags.is_some() {
                     // Top-level constants are declared before any hoisted
                     // sub body is compiled, so subs can use them.
-                    self.predeclare_constant(vd, &name, key, span)?;
+                    self.predeclare_constant(vd, &name, key, tags.as_deref(), span)?;
                 } else {
                     let r = self.alloc(span)?;
                     self.f().prealloc.insert(key, r);
@@ -313,10 +438,15 @@ impl Compiler<'_> {
             }
             match vd.scope {
                 Scope::Our => {
-                    let g = self.define_global(&self.qualified(&name), true, span)?;
+                    let (g, _) = self
+                        .sym_globals(&name, true, true, tags.as_deref(), false, span)?
+                        .expect("an our variable is a global");
                     self.declare(&name, Loc::Global(g));
                 }
                 Scope::State if !self.at_top() && self.fr().kind == FuncKind::Main => {
+                    if tags.is_some() {
+                        return Err(CompileError::at(span, "Can't apply trait 'is export' on a my scoped variable. Only our scoped variables are supported."));
+                    }
                     // A `state` variable in a block of the mainline: the
                     // mainline runs once, so a hidden global (initialised
                     // once, see `main_state_decl`) has the same semantics.
@@ -324,9 +454,13 @@ impl Compiler<'_> {
                     self.declare(&name, Loc::Global(g));
                 }
                 Scope::My | Scope::State | Scope::Anon => {
+                    if tags.is_some() {
+                        return Err(CompileError::at(span, "Can't apply trait 'is export' on a my scoped variable. Only our scoped variables are supported."));
+                    }
                     if self.at_top() {
-                        let export = self.export_top(false);
-                        let g = self.define_global(&name, export, span)?;
+                        let (g, _) = self
+                            .sym_globals(&name, false, false, None, false, span)?
+                            .expect("a top-level variable is a global");
                         self.declare(&name, Loc::Global(g));
                     } else {
                         let r = self.alloc(span)?;
@@ -355,14 +489,23 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    /// The global name of an `our`/exported symbol inside a module.
-    fn qualified(&self, name: &str) -> String {
+    /// The global name of an `our`/exported symbol inside a package
+    /// (`&Foo::Bar::baz`, `Foo::Bar::Point`). A name whose first part is
+    /// the first part of the package (`Foo::Error` inside `Foo`) is taken
+    /// as written, as Rakudo finds the outer package by that name.
+    pub(crate) fn qualified(&self, name: &str) -> String {
         match &self.module {
             Some(m) => {
                 let (sigil, rest) = match name.chars().next() {
                     Some(c) if "$@%&".contains(c) => (&name[..1], &name[1..]),
                     _ => ("", name),
                 };
+                let first = m.split("::").next().unwrap_or(m);
+                if rest == first
+                    || (rest.starts_with(first) && rest[first.len()..].starts_with("::"))
+                {
+                    return String::from(name);
+                }
                 let mut s = String::from(sigil);
                 s.push_str(m);
                 s.push_str("::");
@@ -373,42 +516,33 @@ impl Compiler<'_> {
         }
     }
 
-    fn is_exported(r: &RoutineDecl) -> bool {
-        r.traits.iter().any(|t| {
-            t.verb == TraitVerb::Is
-                && t.ty
-                    .as_ref()
-                    .map(|ty| &*ty.name == "export")
-                    .unwrap_or(false)
-        })
-    }
-
-    /// Declares a named sub; top-level subs become globals and are
-    /// hoisted (the caller compiles them once every name is declared).
-    fn predeclare_sub(&mut self, name: &str, r: &RoutineDecl) -> CResult<Option<u16>> {
+    /// Declares a named sub; package-level subs (top-level, `our` or
+    /// exported) become globals and are hoisted (the caller compiles them
+    /// once every name is declared).
+    fn predeclare_sub(&mut self, name: &str, r: &RoutineDecl) -> CResult<Option<(u16, Vec<String>)>> {
         let n = r.name.as_ref().expect("named");
-        if self.at_top() {
-            let gname = if Self::is_exported(r) || r.scope == Some(Scope::Our) {
-                self.qualified(name)
-            } else {
-                String::from(name)
-            };
-            let export = self.export_top(true)
-                && (self.module.is_none() || Self::is_exported(r) || r.scope == Some(Scope::Our));
-            let g = self.define_global(&gname, export, n.span)?;
-            self.declare(name, Loc::Global(g));
-            self.f().prealloc.insert(n.span.start, u8::MAX);
-            return Ok(Some(g));
-        } else {
-            let reg = self.alloc(n.span)?;
-            self.f().prealloc.insert(n.span.start, reg);
-            if self.fr().boxed.contains(name) {
-                self.load_any(reg, n.span)?;
-                self.emit_abc(Op::NewBox, reg, reg, 0);
-                self.declare(name, Loc::Boxed(reg));
-            } else {
-                self.declare(name, Loc::Reg(reg));
+        let tags = export_tags(&r.traits).map_err(|m| CompileError::at(n.span, m))?;
+        let our = r.scope == Some(Scope::Our);
+        if self.at_top() || our || tags.is_some() {
+            if let Some((g, names)) =
+                self.sym_globals(name, our, our, tags.as_deref(), true, n.span)?
+            {
+                self.declare(name, Loc::Global(g));
+                self.f().prealloc.insert(n.span.start, u8::MAX);
+                if tags.is_some() {
+                    self.operator_meta(&name[1..], &r.traits, n.span)?;
+                }
+                return Ok(Some((g, names)));
             }
+        }
+        let reg = self.alloc(n.span)?;
+        self.f().prealloc.insert(n.span.start, reg);
+        if self.fr().boxed.contains(name) {
+            self.load_any(reg, n.span)?;
+            self.emit_abc(Op::NewBox, reg, reg, 0);
+            self.declare(name, Loc::Boxed(reg));
+        } else {
+            self.declare(name, Loc::Reg(reg));
         }
         Ok(None)
     }
@@ -420,7 +554,7 @@ impl Compiler<'_> {
         let t = self.alloc(span)?;
         let k = self.kconst(code, span)?;
         self.emit_abx(Op::Closure, t, k);
-        self.emit_abx(Op::SetGlobal, t, g);
+        self.set_global(t, g);
         self.release(t as u16);
         Ok(())
     }
@@ -428,18 +562,49 @@ impl Compiler<'_> {
     /// Declares a multi sub: compiles every candidate and a matcher for
     /// each (same signature, body `True`), and binds the name to a
     /// dispatcher that tries them narrowest first (prelude
-    /// `&__multi-dispatch`).
-    fn declare_multi_name(&mut self, name: &str, cands: &[&RoutineDecl]) -> CResult<Loc> {
+    /// `&__multi-dispatch`). `is export` on the proto or on any candidate
+    /// exports the dispatcher under the union of their tags.
+    fn declare_multi_name(
+        &mut self,
+        name: &str,
+        cands: &[&RoutineDecl],
+        proto: Option<&RoutineDecl>,
+    ) -> CResult<Loc> {
         let span = cands[0].name.as_ref().map(|n| n.span).unwrap_or(self.span);
-        let loc = if self.at_top() {
-            let export = self.export_top(true);
-            let g = self.define_global(name, export, span)?;
-            Loc::Global(g)
+        self.check_redeclare(name, span)?;
+        let mut tags: Option<Vec<String>> = None;
+        let mut our = false;
+        for r in cands.iter().copied().chain(proto) {
+            if let Some(t) = export_tags(&r.traits).map_err(|m| CompileError::at(span, m))? {
+                let v = tags.get_or_insert_with(Vec::new);
+                v.extend(t);
+                v.sort();
+                v.dedup();
+            }
+            our |= r.scope == Some(Scope::Our);
+        }
+        let global = if self.at_top() || our || tags.is_some() {
+            self.sym_globals(name, our, our, tags.as_deref(), true, span)?
         } else {
-            let r = self.alloc(span)?;
-            self.load_any(r, span)?;
-            self.emit_abc(Op::NewBox, r, r, 0);
-            Loc::Boxed(r)
+            None
+        };
+        let loc = match global {
+            Some((g, names)) => {
+                self.record_info(
+                    &names,
+                    crate::SymInfo::Sub {
+                        rw: Vec::new(),
+                        multi: true,
+                    },
+                );
+                Loc::Global(g)
+            }
+            None => {
+                let r = self.alloc(span)?;
+                self.load_any(r, span)?;
+                self.emit_abc(Op::NewBox, r, r, 0);
+                Loc::Boxed(r)
+            }
         };
         self.declare(name, loc);
         Ok(loc)
@@ -538,7 +703,13 @@ impl Compiler<'_> {
 
     fn find_local(&self, name: &str) -> Option<Loc> {
         for s in self.fr().scopes.iter().rev() {
-            if let Some((_, l)) = s.vars.iter().rev().find(|(n, _)| n == name) {
+            // Imported names are not declarations of the scope.
+            if let Some((_, l)) = s
+                .vars
+                .iter()
+                .rev()
+                .find(|(n, l)| n == name && !matches!(l, Loc::Import(_)))
+            {
                 return Some(*l);
             }
         }
@@ -837,19 +1008,30 @@ impl Compiler<'_> {
         d: &VarDecl,
         name: &str,
         key: u32,
+        tags: Option<&[String]>,
         span: Span,
     ) -> CResult<()> {
         let Some(VarInit::Assign(x) | VarInit::Bind(x)) = &d.init else {
             return Ok(());
         };
+        let our = d.scope == Scope::Our;
         if let Some(c) = self.constant_value(x, span)? {
             if self.declare_constval(name, &c, span)? {
+                // A module's `our` or exported constant also gets its
+                // globals (qualified access, importers, the board).
+                self.constant_globals(name, &c, our, tags, span)?;
                 self.early_consts.insert(key, Some(c));
                 return Ok(());
             }
         }
-        let export = self.export_top(false);
-        let g = self.define_global(name, export, span)?;
+        let (g, _) = match self.sym_globals(name, our, false, tags, false, span)? {
+            Some(x) => x,
+            None => {
+                let r = self.alloc(span)?;
+                self.f().prealloc.insert(key, r);
+                return Ok(());
+            }
+        };
         self.declare(name, Loc::Global(g));
         self.early_consts.insert(key, None);
         Ok(())
@@ -901,8 +1083,9 @@ impl Compiler<'_> {
         }
         // Evaluated at run time, in program order.
         let loc = if self.at_top() {
-            let export = self.export_top(false);
-            let g = self.define_global(&name, export, span)?;
+            let (g, _) = self
+                .sym_globals(&name, d.scope == Scope::Our, false, None, false, span)?
+                .expect("a top-level constant is a global");
             Loc::Global(g)
         } else {
             match self.fr().prealloc.get(&v.span.start) {
@@ -949,6 +1132,7 @@ impl Compiler<'_> {
             source_name: self.opts.source_name.clone(),
             kind: UnitKind::Program,
             imports: self.opts.imports.clone(),
+            module: None,
             abort: self.opts.abort,
         };
         let image = match Compiler::new(self.env, &opts, None).compile_stmts(stmts, span) {
@@ -1589,9 +1773,29 @@ impl Compiler<'_> {
             PackageKind::Module | PackageKind::Package => {
                 let saved = self.module.clone();
                 if let Some(n) = &p.name {
-                    self.module = Some(String::from(&*n.name));
+                    let q = self.qualified(&n.name);
+                    self.check_unit_package(&q, n.span)?;
+                    if p.unit && self.at_top() && self.kind == UnitKind::Library {
+                        // The prelude's `unit module Test`: module rules.
+                        self.unit_module = Some(q.clone());
+                        self.meta(
+                            "?mod ",
+                            &q,
+                            bytecode::image::global::DEFINE | bytecode::image::global::EXPORT,
+                            n.span,
+                        )?;
+                    }
+                    self.declared_pkgs.insert(q.clone());
+                    self.module = Some(q);
                 }
-                self.block_inline(&p.body, Some(d))?;
+                if p.body.implicit {
+                    self.stmts_value(&p.body.stmts, Some(d), false)?;
+                } else {
+                    self.push_scope();
+                    let r = self.stmts_value(&p.body.stmts, Some(d), false);
+                    self.pop_scope();
+                    r?;
+                }
                 if !p.unit {
                     self.module = saved;
                 }
@@ -1608,7 +1812,19 @@ impl Compiler<'_> {
             .map(|n| String::from(&*n.name))
             .unwrap_or_else(|| String::from("<anon>"));
         let augment = p.name.is_some() && self.is_augment(&name);
-        let layout = self.mmio_layout(p, &name)?;
+        // Classes in a package are named after it (`.^name` is
+        // `Foo::Point`, also for a `my class`).
+        let qname = if self.module.is_some() || self.at_top() {
+            self.qualified(&name)
+        } else {
+            name.clone()
+        };
+        if let Some(n) = &p.name {
+            if p.scope != Some(Scope::My) && (self.module.is_some() || self.at_top()) {
+                self.check_unit_package(&qname, n.span)?;
+            }
+        }
+        let layout = self.mmio_layout(p, &qname)?;
         if layout.is_some() && augment {
             return Err(CompileError::at(span, "MMIO classes cannot be augmented"));
         }
@@ -1618,11 +1834,6 @@ impl Compiler<'_> {
         } else {
             let base = self.alloc_n(3, span)?;
             self.load_global(base, "&__class-new", span)?;
-            let qname = if self.at_top() {
-                self.qualified(&name)
-            } else {
-                name.clone()
-            };
             self.load_str(base + 1, &qname, span)?;
             self.load_bool(base + 2, p.kind == PackageKind::Role);
             self.emit_abc(Op::Call, base, 2, 0);
@@ -1672,6 +1883,12 @@ impl Compiler<'_> {
                 self.emit_mmio_class(cls, class, *address, span)?;
                 // Known from here on: `SIO.x` compiles to MMIOREAD.
                 self.mmio_classes.insert(name.clone(), class.clone());
+                if let Some(names) = self.class_globals.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone()) {
+                    self.record_info(
+                        &names,
+                        crate::SymInfo::Class(crate::ClassInfo(Some(class.clone()))),
+                    );
+                }
                 Some(class.clone())
             }
             None => None,
@@ -1682,9 +1899,18 @@ impl Compiler<'_> {
             natives: Vec::new(),
             mmio,
         });
+        // `unit class Foo;` is the package of the rest of the file: its
+        // `our` and exported subs are `&Foo::name`.
+        let saved = self.module.clone();
+        if p.unit && p.name.is_some() {
+            self.module = Some(qname.clone());
+        }
         self.push_scope();
         let r = self.class_body(&p.body.stmts);
         self.pop_scope();
+        if !p.unit {
+            self.module = saved;
+        }
         self.class_stack.pop();
         r?;
         if !augment {
@@ -1890,18 +2116,29 @@ impl Compiler<'_> {
                 ))
             }
         };
+        let tags = export_tags(&en.traits).map_err(|m| CompileError::at(span, m))?;
+        let our = en.scope != Some(Scope::My);
         for (i, n) in names.iter().enumerate() {
             let c = ConstVal::Int(i as i64);
             let w = self.const_word(&c).unwrap_or(1);
             let k = self.kconst(w, span)?;
             self.declare(n, Loc::Const(k));
             self.consts.insert(n.clone(), c.clone());
+            // A module's enum values are `our` constants (`Foo::Red`)
+            // and exported with the enum.
+            self.constant_globals(n, &c, our, tags.as_deref(), span)?;
             if let Some(en_name) = &en.name {
                 let mut q = String::from(&*en_name.name);
                 q.push_str("::");
                 q.push_str(n);
                 self.declare(&q, Loc::Const(k));
-                self.consts.insert(q, c);
+                self.consts.insert(q.clone(), c.clone());
+                // `Foo::Color::Red` (our), and exported with the enum as
+                // `Color::Red`, so an importer reaches the value through
+                // the enum (Rakudo).
+                if (self.module.is_some() && our) || tags.is_some() {
+                    self.constant_globals(&q, &c, our, tags.as_deref(), span)?;
+                }
             }
         }
         self.load_nil(d);

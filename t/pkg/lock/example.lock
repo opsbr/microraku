@@ -1,0 +1,30 @@
+# microraku.lock: written by `microraku pkg`. Commit it; do not edit it.
+version = 1
+
+[[package]]
+name = "MicroRaku::Blinky"
+version = "0.2.0"
+auth = "zef:microraku"
+path = "M/IC/MICRORAKU_BLINKY/7b6099f2fc4239273e608abf0f75b2a9a3bb3013.tar.gz"
+sha1 = "7b6099f2fc4239273e608abf0f75b2a9a3bb3013"
+sha256 = "2b4f6019a3f6755421c05e0b7fd35f94b60e7f9bac61b4722502f9fc79633841"
+min-version = "0.1.0"
+depends = ["MicroRaku::Timing:ver<1.0.1>:auth<zef:microraku>:api<1>"]
+
+[package.provides]
+"MicroRaku::Blinky" = "lib/MicroRaku/Blinky.rakumod"
+
+[[package]]
+name = "MicroRaku::Timing"
+version = "1.0.1"
+auth = "zef:microraku"
+api = "1"
+path = "M/IC/MICRORAKU_TIMING/8bf87c491efe8c9cddc4326172167a75e16a92e7.tar.gz"
+sha1 = "8bf87c491efe8c9cddc4326172167a75e16a92e7"
+sha256 = "9925506fb52888240f98ecd6123730b1f3b06084f92421af34b3d07c1a647ae5"
+min-version = "0.1.0"
+depends = []
+
+[package.provides]
+"MicroRaku::Timing" = "lib/MicroRaku/Timing.rakumod"
+"MicroRaku::Timing::Ticks" = "lib/MicroRaku/Timing/Ticks.rakumod"

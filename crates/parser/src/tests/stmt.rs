@@ -277,7 +277,16 @@ fn use_statements() {
         ("need Foo;", "(need Foo)"),
         ("import Foo;", "(import Foo)"),
         ("no strict;", "(no strict)"),
-        ("use Foo:ver<1.0>;", "(use Foo)"),
+        ("use Foo:ver<1.0>;", "(use Foo:ver<1.0>)"),
+        (
+            "use Foo::Bar:ver<1.2+>:auth<zef:alice>:api<1> :DEFAULT;",
+            "(use Foo::Bar:ver<1.2+>:auth<zef:alice>:api<1> (list (=> \"DEFAULT\" True)))",
+        ),
+        ("need Foo:from<Perl5>;", "(need Foo:from<Perl5>)"),
+        ("use M :a :b;", "(use M (list (=> \"a\" True) (=> \"b\" True)))"),
+        ("use M :a, :!b;", "(use M (list (=> \"a\" True) (=> \"b\" False)))"),
+        ("use M ();", "(use M (list))"),
+        ("use Foo:ver(1);", "(use Foo:ver(?))"),
         ("{ use Test; }", "(block (use Test))"),
     ]);
 }
@@ -294,4 +303,86 @@ fn bare_blocks() {
             "(block (my $x (= 1)) (block (my $x (= 2))))",
         ),
     ]);
+}
+
+/// A [`crate::UseHook`] that records the statements it sees and declares
+/// a term and an operator for `use Ops`.
+struct Recorder {
+    seen: Vec<String>,
+}
+
+impl crate::UseHook for Recorder {
+    fn used(
+        &mut self,
+        u: &crate::ast::UseStmt,
+        span: crate::ast::Span,
+    ) -> Result<crate::UseDecls, String> {
+        let mut s = std::format!("{}@{}:{}", u.module, span.line, span.col);
+        for a in &u.adverbs {
+            s.push_str(&std::format!(" {}={:?}", a.name, a.value.as_deref()));
+        }
+        self.seen.push(s);
+        match &*u.module {
+            "Ops" => {
+                // `sub infix:<+++> is tighter(&infix:<*>)` and `constant answer`.
+                let unit = crate::parse("sub infix:<+++>($a, $b) is tighter(&infix:<*>) { }")
+                    .map_err(|e| e.message)?;
+                let crate::ast::StmtKind::Expr(e) = &unit.stmts[0].kind else {
+                    unreachable!()
+                };
+                let crate::ast::ExprKind::Routine(r) = &e.kind else {
+                    unreachable!()
+                };
+                Ok(crate::UseDecls {
+                    terms: alloc::vec![String::from("answer")],
+                    operators: alloc::vec![(String::from("infix:<+++>"), r.traits.clone())],
+                })
+            }
+            "Bad" => Err(String::from("Could not find Bad in:\n    lib")),
+            _ => Ok(crate::UseDecls::default()),
+        }
+    }
+}
+
+#[test]
+fn use_hook_declares_terms_and_operators() {
+    let mut hook = Recorder { seen: Vec::new() };
+    let mut ctx = crate::ParseContext::new();
+    let src = "say 1;\nuse Ops:ver<1+>;\nsay answer + 1;\nsay 2 +++ 3 * 4;\n{ need Foo::Bar }\n";
+    let u = ctx.parse_with_hook(src, &mut hook).expect("parses");
+    assert_eq!(
+        hook.seen,
+        ["Ops@2:1 ver=Some(\"1+\")", "Foo::Bar@5:3"],
+        "the hook sees each statement once, with its position and adverbs"
+    );
+    let dump = dump_unit(&u);
+    // `answer + 1` is an addition, not `answer(+1)`; `+++` binds tighter
+    // than `*`.
+    assert!(dump.contains("(call say (+ answer 1))"), "{dump}");
+    assert!(dump.contains("(call say (* (+++ 2 3) 4))"), "{dump}");
+    // Without the hook the same text parses `answer` as a listop call.
+    let plain = d("say answer + 1;");
+    assert!(!plain.contains("(+ answer 1)"), "{plain}");
+}
+
+#[test]
+fn use_hook_error_stops_the_parse_at_the_statement() {
+    let mut hook = Recorder { seen: Vec::new() };
+    let mut ctx = crate::ParseContext::new();
+    let e = match ctx.parse_with_hook("say 1;\n  use Bad;\nsay 2", &mut hook) {
+        Ok(_) => panic!("parse should fail"),
+        Err(e) => e,
+    };
+    assert_eq!(e.message, "Could not find Bad in:\n    lib");
+    assert_eq!((e.span.line, e.span.col), (2, 3));
+    assert!(!e.is_incomplete());
+    // A failed parse leaves the context unchanged.
+    assert!(!ctx.is_term("answer"));
+    // REPL entry point: the hook is called for complete input only once.
+    let mut hook = Recorder { seen: Vec::new() };
+    match ctx.parse_repl_with_hook("use Ops; say answer", &mut hook) {
+        crate::ReplParse::Complete(_) => {}
+        _ => panic!("complete"),
+    }
+    assert!(ctx.is_term("answer"), "declared terms persist in the context");
 }

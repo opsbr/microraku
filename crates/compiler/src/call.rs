@@ -65,7 +65,7 @@ impl Compiler<'_> {
         let Some(loc) = self.resolve(&amp) else {
             let mut m = String::from("Undeclared routine:\n    ");
             m.push_str(name);
-            return Err(CompileError::at(span, m));
+            return Err(self.not_found(m, span));
         };
         let d0 = dest;
         let base = self.alloc_n(1 + args.len(), span)?;
@@ -125,6 +125,12 @@ impl Compiler<'_> {
                     return Ok(d);
                 }
             }
+            "require" => {
+                return Err(CompileError::at(
+                    span,
+                    "require is not supported: MicroRaku links modules when the program is compiled; use `use` or `need` (PROFILE.md: Later)",
+                ))
+            }
             "EVAL" => {
                 return Err(CompileError::at(
                     span,
@@ -141,6 +147,9 @@ impl Compiler<'_> {
             // variable's container (see `call_callee`).
             let rw = self.rw_subs.get(&amp).cloned().unwrap_or_default();
             return self.call_callee(CalleeSrc::Loc(loc), args, dest, &rw, span);
+        }
+        if self.invisible.is_some() {
+            return Err(self.not_found(String::new(), span));
         }
         // A zero-argument call may be a term (constant, sigilless var).
         if args.is_empty() {
@@ -164,7 +173,7 @@ impl Compiler<'_> {
         m.push_str(name);
         m.push_str(" used at line ");
         bytecode::verify::push_u32(&mut m, span.line);
-        Err(CompileError::at(span, m))
+        Err(self.not_found(m, span))
     }
 
     /// `$f(args)`, `{...}()`.

@@ -24,6 +24,9 @@ commands:
   budgets [--skip GROUP]... [--qemu-log FILE] [--hw-log FILE] [--ratchet] [--bin PATH]
       measure ratchet metrics (groups: cycle roast heap flash qemu) vs budgets.toml;
       --hw-log reads the board's [hw] and [gc] measurements from a tools/run-hw log
+  pkg-fixtures --out DIR
+      write the fixture package registry (t/pkg/src as tarballs, plus
+      DIR/index.json) for MICRORAKU_PKG_INDEX and MICRORAKU_PKG_MIRROR
   uf2 ELF [--out OUT.uf2] [--family NAME|ID] | uf2 --info FILE.uf2
       convert a firmware ELF (all loadable segments, e.g. the Pico 2 firmware
       with its prelude) to UF2 for BOOTSEL drag-and-drop (default family
@@ -57,6 +60,7 @@ fn run(args: &[String]) -> Result<i32, String> {
         "difftest" => cmd_difftest(&root, rest),
         "budgets" => cmd_budgets(&root, rest),
         "uf2" => cmd_uf2(rest),
+        "pkg-fixtures" => cmd_pkg_fixtures(&root, rest),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             Ok(0)
@@ -417,11 +421,16 @@ fn cmd_budgets(root: &Path, rest: &[String]) -> Result<i32, String> {
     } else {
         m.push(budgets::measure_heap(root, binary.as_deref()));
     }
+    // The QEMU group builds the QEMU firmwares, so it runs before the
+    // flash scan: otherwise the scan measures whatever ELFs an earlier
+    // build left in the target directories (a fresh CARGO_TARGET_DIR saw
+    // stale ports/qemu ELFs and reported them as "improved").
+    let q = (!skipped("qemu"))
+        .then(|| budgets::measure_qemu(root, args.value("qemu-log").map(Path::new)));
     if !skipped("flash") {
         m.extend(budgets::measure_flash(root));
     }
-    if !skipped("qemu") {
-        let mut q = budgets::measure_qemu(root, args.value("qemu-log").map(Path::new));
+    if let Some(mut q) = q {
         if skipped("flash") {
             q.retain(|x| !x.key.starts_with("flash."));
         }
@@ -441,6 +450,21 @@ fn cmd_budgets(root: &Path, rest: &[String]) -> Result<i32, String> {
         }
     }
     Ok(budgets::exit_code(&rows))
+}
+
+/// `pkg-fixtures --out DIR`: the fixture registry of `t/pkg/src`.
+fn cmd_pkg_fixtures(root: &Path, rest: &[String]) -> Result<i32, String> {
+    let args = Args::parse(rest, &[], &["out"])?;
+    let (Some(out), true) = (args.value("out"), args.positional.is_empty()) else {
+        return Err("usage: pkg-fixtures --out DIR".into());
+    };
+    let out = PathBuf::from(out);
+    let built = pkg::fixture::build_registry(&root.join("t/pkg/src"), &out)?;
+    for b in &built {
+        println!("{}  {}  sha256:{}", b.identity, b.path, b.sha256);
+    }
+    println!("# index: {}", out.join("index.json").display());
+    Ok(0)
 }
 
 /// `uf2 ELF [--out OUT] [--family F]` / `uf2 --info FILE.uf2`.

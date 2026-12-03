@@ -14,6 +14,7 @@ compiler = { workspace = true }
 vm-core = { workspace = true }
 builtins = { workspace = true }
 prelude = { workspace = true }
+modules = { workspace = true }
 
 [dev-dependencies]
 # The real board runtime in a simulated board (host only).

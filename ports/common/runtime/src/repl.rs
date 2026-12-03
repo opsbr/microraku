@@ -29,7 +29,8 @@ use bytecode::image::global;
 use bytecode::Image;
 use compiler::{CompileOptions, ConstVal, Evaluator, Globals, UnitKind};
 use hal::Wake;
-use parser::{ErrorKind, ParseOptions, ReplParse};
+use parser::ast::{Span, UseKind, UseStmt};
+use parser::{ErrorKind, ParseOptions, ReplParse, UseDecls, UseHook};
 use port_common::proto::{stream, InfoValue};
 use vm_core::{Status, Value, Vm};
 
@@ -682,7 +683,12 @@ impl<P: Platform> Runtime<P> {
             max_depth,
             abort: Some(compile_abort),
         };
-        let unit = match s.repl.ctx.parse_repl(text) {
+        // The board's `use` hook answers from the session VM's names (ADR
+        // 0013): no module files on the board.
+        let mut ctx = core::mem::take(&mut s.repl.ctx);
+        let parsed = ctx.parse_repl_with_hook(text, &mut BoardHook { vm: s.vm_ref() });
+        s.repl.ctx = ctx;
+        let unit = match parsed {
             ReplParse::Incomplete(_) => return Compiled::Incomplete,
             ReplParse::Error(e) => {
                 let mut m = String::from("===SORRY!=== ");
@@ -708,6 +714,7 @@ impl<P: Platform> Runtime<P> {
             source_name: name.clone(),
             kind: UnitKind::Repl,
             imports: s.repl.uses.clone(),
+            module: None,
             abort: Some(compile_abort),
         };
         let uses = compiler::used_modules(&unit);
@@ -792,25 +799,211 @@ impl<P: Platform> Runtime<P> {
 
 }
 
-/// Imports of a program image (`&Board::Pin`, ...) as the modules a REPL
-/// that continues in its VM starts with.
+/// The top-level `use`/`need`/`import`s of a program image (its `?use
+/// <spec>` globals, ADR 0013) as the imports a REPL that continues in its
+/// VM starts with (ADR 0012 R10).
+///
+/// An image compiled before ADR 0013 (installed before a firmware update;
+/// an install survives one) has no `?use` globals: for it, the modules of
+/// the qualified names it imports (`&Test::ok`, `Board::Pin`), as the
+/// board guessed them before, so the REPL after such a program still has
+/// `Pin`. An image with `use` statements always has `?use` globals, and a
+/// new image without them refers to no module's names (a qualified name
+/// needs its module loaded), so the fallback finds nothing there.
 pub(super) fn program_uses(image: &[u8]) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
+    let mut legacy: Vec<String> = Vec::new();
     if let Ok(view) = Image::from_bytes(image) {
         for i in 0..view.global_count() {
             let g = view.global(i);
-            if g.flags & global::DEFINE != 0 {
-                continue;
-            }
-            let n = g.name.trim_start_matches(['&', '$', '@', '%']);
-            if let Some((m, rest)) = n.split_once("::") {
-                if !m.is_empty() && !rest.contains("::") && !v.iter().any(|x| x == m) {
-                    v.push(String::from(m));
+            if g.flags == global::DEFINE {
+                if let Some(spec) = g.name.strip_prefix("?use ") {
+                    if !v.iter().any(|x| x == spec) {
+                        v.push(String::from(spec));
+                    }
+                }
+            } else if g.flags & global::DEFINE == 0 {
+                let n = g.name.trim_start_matches(['&', '$', '@', '%']);
+                if let Some((m, rest)) = n.split_once("::") {
+                    if !m.is_empty() && !rest.contains("::") && !legacy.iter().any(|x| x == m) {
+                        legacy.push(String::from(m));
+                    }
                 }
             }
         }
     }
-    v
+    if v.is_empty() {
+        legacy
+    } else {
+        v
+    }
+}
+
+/// The standalone REPL's [`UseHook`]: the board has no module files, so a
+/// `use` finds only modules the session's VM has (the prelude's, and those
+/// linked into the installed program when the session continues after it).
+/// It declares their sigilless exports as terms and their operators with
+/// the precedence the image records (`?op` globals); `use lib` and adverbs
+/// are errors.
+struct BoardHook<'v> {
+    vm: &'v Vm,
+}
+
+impl BoardHook<'_> {
+    /// The precedence traits of operator `op` exported by module `m`, from
+    /// its `?op <m> <op> [<rel> <other>]` global: parsed back as the
+    /// trait of a `sub` declaration, as the host parser read it.
+    fn precedence(
+        &self,
+        m: &str,
+        op: &str,
+    ) -> Result<(Vec<parser::ast::Trait>, Option<String>), String> {
+        let mut p = String::from("?op ");
+        p.push_str(m);
+        p.push(' ');
+        p.push_str(op);
+        let mut found: Option<&str> = None;
+        for n in self.vm.global_names_with_prefix(&p) {
+            let rest = &n[p.len()..];
+            if rest.is_empty() || rest.starts_with(' ') {
+                found = Some(rest.trim_start());
+            }
+        }
+        let Some(rest) = found else {
+            let mut e = String::from(m);
+            e.push_str(" exports the operator ");
+            e.push_str(op);
+            e.push_str(" without its precedence; use `microraku --board`");
+            return Err(e);
+        };
+        let Some((rel, other)) = rest.split_once(' ') else {
+            return Ok((Vec::new(), None));
+        };
+        let mut src = String::from("sub ");
+        src.push_str(op);
+        src.push_str(" is ");
+        src.push_str(rel);
+        src.push_str("(&");
+        src.push_str(other);
+        src.push_str(") { }");
+        let unit = parser::parse(&src).map_err(|e| e.message)?;
+        let traits = match unit.stmts.first().map(|s| &s.kind) {
+            Some(parser::ast::StmtKind::Expr(e)) => match &e.kind {
+                parser::ast::ExprKind::Routine(r) => r.traits.clone(),
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        Ok((traits, Some(String::from(other))))
+    }
+}
+
+/// Declares the terms and operators of a program's imports (its `?use`
+/// specs) in the parse context of the REPL that continues in its VM.
+pub(super) fn seed_imports(s: &mut Session) {
+    let mut ctx = core::mem::take(&mut s.repl.ctx);
+    for spec in &s.repl.uses {
+        if spec.starts_with("need ") {
+            continue;
+        }
+        let mut src = String::from("use ");
+        src.push_str(spec);
+        src.push(';');
+        let Ok(unit) = parser::parse(&src) else { continue };
+        let Some(parser::ast::StmtKind::Use(u)) = unit.stmts.first().map(|s| &s.kind) else {
+            continue;
+        };
+        let mut hook = BoardHook { vm: s.vm_ref() };
+        if let Ok(d) = hook.used(u, u.args.as_ref().map(|a| a.span).unwrap_or_default()) {
+            for t in &d.terms {
+                ctx.declare_term(t);
+            }
+            for (op, traits) in &d.operators {
+                ctx.declare_operator(op, traits);
+            }
+        }
+    }
+    s.repl.ctx = ctx;
+}
+
+impl UseHook for BoardHook<'_> {
+    fn used(&mut self, u: &UseStmt, _span: Span) -> Result<UseDecls, String> {
+        let mut decls = UseDecls::default();
+        if u.is_version || u.kind == UseKind::No {
+            return Ok(decls);
+        }
+        let m: &str = &u.module;
+        if m == "lib" {
+            return Err(String::from(
+                "use lib is a host directive: on the board, use finds the prelude's modules and those of the installed program",
+            ));
+        }
+        if compiler::PRAGMAS.contains(&m) {
+            return Ok(decls);
+        }
+        if !u.adverbs.is_empty() {
+            return Err(String::from(
+                "On the board, use takes no :ver, :auth or :api adverbs (they select packages when the host compiles)",
+            ));
+        }
+        let mut prefix = String::from(m);
+        prefix.push_str("::EXPORT::");
+        let mut known = false;
+        let mut modname = String::from("?mod ");
+        modname.push_str(m);
+        known |= self.vm.has_global(&modname);
+        let args = compiler::import_args(u.args.as_ref()).unwrap_or_default();
+        let mut ops: Vec<String> = Vec::new();
+        for sigil in ["", "&"] {
+            let mut p = String::from(sigil);
+            p.push_str(&prefix);
+            for n in self.vm.global_names_with_prefix(&p) {
+                known = true;
+                let Some((tags, name)) = n[p.len()..].split_once("::") else {
+                    continue;
+                };
+                let tags: Vec<String> = tags.split(',').map(String::from).collect();
+                if u.kind != UseKind::Use || !args.selects(&tags) {
+                    continue;
+                }
+                if sigil.is_empty() {
+                    decls.terms.push(String::from(name));
+                } else if ["infix:<", "prefix:<", "postfix:<"].iter().any(|o| name.starts_with(o)) {
+                    ops.push(String::from(name));
+                }
+            }
+        }
+        // Declared so that an operator comes after the one its precedence
+        // is relative to (`is tighter(&infix:<+++>)`): the global names
+        // come sorted, which is not declaration order.
+        let mut pending: Vec<(String, Vec<parser::ast::Trait>, Option<String>)> = Vec::new();
+        for op in ops {
+            let (traits, other) = self.precedence(m, &op)?;
+            pending.push((op, traits, other));
+        }
+        while !pending.is_empty() {
+            let ready = pending.iter().position(|(_, _, other)| {
+                other
+                    .as_deref()
+                    .is_none_or(|o| !pending.iter().any(|(p, _, _)| p == o))
+            });
+            let Some(i) = ready else {
+                let mut e = String::from(m);
+                e.push_str(" exports operators whose precedences refer to each other in a cycle");
+                return Err(e);
+            };
+            let (op, traits, _) = pending.remove(i);
+            decls.operators.push((op, traits));
+        }
+        if !known && u.kind != UseKind::Import {
+            let mut e = String::from(m);
+            e.push_str(
+                " is not linked into this session: on the board, use finds the prelude's modules and those of the installed program (after it ran)",
+            );
+            return Err(e);
+        }
+        Ok(decls)
+    }
 }
 
 impl<P: Platform> Runtime<P> {
@@ -930,14 +1123,46 @@ mod tests {
     #[test]
     fn program_uses_are_its_module_imports() {
         let mut env = compiler::Env::new();
-        for n in ["&say", "&Board::Pin", "Board::Pin", "&Test::ok", "&Test::plan"] {
+        for n in [
+            "&say",
+            "?mod Board",
+            "Board::Pin",
+            "Board::EXPORT::DEFAULT::Pin",
+            "?mod Test",
+            "&Test::EXPORT::DEFAULT::ok",
+            "&Test::EXPORT::DEFAULT::plan",
+        ] {
             env.add(n);
         }
         let opts = CompileOptions::default();
-        let img = compiler::compile_str("use Board; use Test; ok 1; say 2", &env, &opts, None)
+        let img = compiler::compile_str(
+            "use Board; use Test :DEFAULT; ok 1; say 2; use Board",
+            &env,
+            &opts,
+            None,
+        )
+        .ok()
+        .expect("compiles");
+        // The program's `?use` globals, in order, once each (ADR 0013).
+        let uses = program_uses(&img);
+        assert_eq!(uses, ["Board", "Test :DEFAULT"]);
+        // No `use` at all: no imports.
+        let img = compiler::compile_str("say 2", &env, &opts, None)
             .ok()
             .expect("compiles");
-        let uses = program_uses(&img);
-        assert_eq!(uses, ["Test"]);
+        assert!(program_uses(&img).is_empty());
+    }
+
+    #[test]
+    fn program_uses_of_an_image_from_before_modules() {
+        // An image compiled before ADR 0013 (no `?use` globals) imports
+        // `&Board::Pin`-style names: the REPL after it still gets Board.
+        let mut b = bytecode::ImageBuilder::new();
+        for n in ["&say", "Board::Pin", "&Test::ok", "&Test::plan", "$Foo::Bar::x"] {
+            assert!(b.add_global(n, 0).is_ok());
+        }
+        assert!(b.add_global("&main-helper", global::DEFINE).is_ok());
+        let img = b.finish().ok().expect("image");
+        assert_eq!(program_uses(&img), ["Board", "Test"]);
     }
 }

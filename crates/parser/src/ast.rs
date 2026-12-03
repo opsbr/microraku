@@ -243,6 +243,24 @@ pub struct UseStmt {
     pub is_version: bool,
     /// Import arguments (`use Foo <a b>`, `use lib 'x'`).
     pub args: Option<Expr>,
+    /// Adverbs on the module name (`use Foo:ver<1.2+>:auth<zef:x>`), in
+    /// source order (ADR 0013).
+    pub adverbs: Vec<UseAdverb>,
+}
+
+/// One adverb on a `use`d module name: `:ver<1.2+>`, `:auth<zef:alice>`,
+/// `:api<1>`, `:from<...>`.
+#[derive(Clone)]
+#[cfg_attr(any(test, feature = "dump"), derive(Debug))]
+pub struct UseAdverb {
+    /// The key (`ver`, `auth`, `api`, ...).
+    pub name: Name,
+    /// The value when it is a literal string or a one-word `<...>` list;
+    /// `None` for any other value (`:ver(1.2)`, `:!ver`), which the
+    /// compiler reports.
+    pub value: Option<Name>,
+    /// Where the adverb is.
+    pub span: Span,
 }
 
 /// Module-loading keyword.

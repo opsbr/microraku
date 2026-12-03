@@ -40,11 +40,13 @@ before you stop.
 | `builtins` | Builtin types/methods written in Rust | `vm-core`, `hal` |
 | `prelude` | Builtins written in Raku (`.raku`), embedded as text | — |
 | `hal-fake` | Host HAL with virtual clock and event scripts (std) | `hal` |
+| `dist` | Distribution identities, versions and their matching, `microraku.lock`, the project root and cache layout, SHA-1/SHA-256: the interface between the compiler and `pkg` (std, host only, ADR 0013) | — |
+| `pkg` | `microraku pkg`: the zef index, trust, resolution, curl and tar subprocesses, safe extraction, JSON, test fixtures (std, host only, ADR 0013, `docs/packages.md`) | `dist` |
+| `modules` | Modules on the host (ADR 0013): finding module sources (`use lib`, `-I`, the project's `lib/`, `microraku.lock` packages), the parser's `use` hook, linking a program and its modules into one image (std) | `parser`, `compiler`, `bytecode`, `dist` |
 | `port-host` | Host CLI + REPL; injects the VM as the `Evaluator` (std) | all of the above |
-| `tether` | Host client of the tethered protocol: `microraku --board`, the REPL transcripts (`t/repl`) and their board driver (std) | `bytecode`, `parser`, `compiler`, `vm-core`, `builtins`, `prelude`, `port-common` |
-
+| `tether` | Host client of the tethered protocol: `microraku --board`, the REPL transcripts (`t/repl`) and their board driver (std) | `bytecode`, `parser`, `compiler`, `vm-core`, `builtins`, `prelude`, `port-common`, `modules` |
 | `vm-capi` | C ABI for C-based ports | `vm-core`, `builtins`, `hal` |
-| `xtask` | Dev tooling: fudge, difftest, budgets, UF2 (std) | anything |
+| `xtask` | Dev tooling: fudge, difftest, budgets, UF2, the package fixture registry (std) | anything |
 | `ports/*` | Separate workspaces (target config, linker scripts) | core crates by path |
 | `port-common` (`ports/common`) | Shared board code: tether protocol, flash layout, program store, prelude blob, test runners (`no_std`) | — |
 | `board-runtime` (`ports/common/runtime`) | The board runtime both firmware ports run: VM lifecycle, console and standalone REPL (compiles on the board, ADR 0012), tether server, installs, the guarded Rust heap (`no_std` + `alloc`) | `port-common`, `bytecode`, `gc`, `hal`, `vm-core`, `builtins`, `parser`, `compiler` |
@@ -91,6 +93,10 @@ feature outside the profile, changing the bytecode format, the value tag scheme
 - Differential tests (`xtask difftest`): the same program on Rakudo (if
   installed) and on MicroRaku; normalised output must match, except entries in
   `known-divergences.txt`.
+- `t/pkg/`: fixture packages for `microraku pkg`, turned into a registry by
+  `pkg::fixture` (`xtask pkg-fixtures`). Package tests never use the network:
+  `just` exports `MICRORAKU_PKG_OFFLINE=1`, and tests point
+  `MICRORAKU_PKG_INDEX`/`MIRROR`/`CACHE` into a temporary directory.
 - `flaky-tests.txt`: tests whose failure never blocks the gate.
 - Output is machine-readable (TAP/JSON) and short; on failure print only failing
   names and diffs.

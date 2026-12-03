@@ -20,6 +20,8 @@ prelude = { workspace = true }
 hal = { workspace = true }
 hal-fake = { workspace = true }
 tether = { path = "../tether" }
+modules = { workspace = true }
+pkg = { workspace = true }
 
 [dev-dependencies]
 # End-to-end tests of `--board` against the real board runtime on a

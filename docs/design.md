@@ -45,14 +45,17 @@ The supported scope is pinned as the "Pico profile" in `PROFILE.md`, and only te
 | In | try/CATCH, string interpolation | — |
 | In | Failure (soft failures such as `"abc".Int`), X:: exceptions | Failures throw when sunk, as in Raku; only the exception classes the profile needs |
 | In | gather/take, start/await, react/whenever | All built on one coroutine mechanism |
+| In | Modules: `use`/`need`/`import`, `unit module`, `our`, `is export` with tags | The host compiler finds modules (`use lib`, `-I`, the project's `lib/`, `microraku.lock` packages) and links the program and its modules into one image (ADR 0013) |
 | Simplified | Int | 31-bit small int; bignum is a build option. Without bignum, overflow throws an exception and never wraps silently |
 | Simplified | Num | double or float32, chosen at build time (RP2040 has no FPU) |
 | Simplified | Str | UTF-8, codepoint-level (no NFG); `.chars` counts codepoints |
 | Simplified | Regexes, grammars | Compiled to matcher bytecode by the compiler crate, the same on the host and on the board (ADR 0012: no board-only dialect; regexes estimated at +10-20 KB of board flash, grammars not estimated yet); the VM carries only a small matcher. Not implemented yet: a regex literal is a compile error on both |
 | Simplified | BEGIN, constant | Evaluated at compile time through the compiler's `Evaluator` trait (see VM and runtime); constant-foldable expressions only until the evaluator lands |
 | Simplified | Unicode properties | ASCII and Latin-1 only |
+| Simplified | Module loading | Mainlines run when the program starts; `use lib` takes literals and maps names to files; on the board's REPL `use` finds only linked modules (ADR 0013) |
 | Later | Rat, FatRat | Optional module |
 | Later | EVAL on the board | The compiler runs on the board from M4 (ADR 0012); EVAL itself is later |
+| Later | `require`, `sub EXPORT`, modules stored on the board | ADR 0013 |
 | Out | Slangs, macros, full MOP introspection | — |
 
 ## VM and runtime
@@ -308,7 +311,7 @@ Work through M1 needs no hardware, so getting boards and a Debug Probe can happe
 - [ ] Bytecode format versioning, so a host compiler and a board VM of different versions fail cleanly.
 - [ ] Tethered REPL protocol over USB CDC (framing, retransmission on errors).
 - [x] License: Artistic-2.0, the same as mutsu, roast and the Raku ecosystem (`LICENSE`; vendored code keeps its own, see the README).
-- [ ] Modules and packages: M5 (ADR 0013, to be written): `use` of project and package modules linked into one image, and `microraku pkg` over the zef ecosystem index, limited to `MicroRaku::` distributions.
+- [ ] Modules and packages: M5 (ADR 0013; phase 1, modules, implemented): `use` of project and package modules linked into one image, and `microraku pkg` over the zef ecosystem index, limited to `MicroRaku::` distributions.
 - [ ] Second target (M6, after M5 Packages). Recommended: ESP32-C6 or C3 (RISC-V, upstream Rust targets, esp-hal with Embassy, Espressif's QEMU fork for tier 1). ESP32-S3 (Xtensa) needs Espressif's forked toolchain but brings PSRAM. Port work in either case: mapping the program partition into the flash cache window for XIP, the ESP partition table, flash writes with the cache disabled, and USB-serial for the REPL.
 
 ## References

@@ -356,6 +356,30 @@ impl<'s> Parser<'s> {
         true
     }
 
+    /// The infix a precedence trait (`is tighter(&infix:<op>)`) of
+    /// `traits` refers to when this parse does not know it.
+    pub(crate) fn unknown_precedence_ref(&self, traits: &[Trait]) -> Option<alloc::string::String> {
+        for t in traits {
+            let Some(ty) = &t.ty else { continue };
+            if !matches!(&*ty.name, "equiv" | "tighter" | "looser") {
+                continue;
+            }
+            let Some(arg) = &t.arg else { continue };
+            if let ExprKind::Var(v) = &arg.kind {
+                if let Some(other) = v
+                    .name
+                    .strip_prefix("infix:<")
+                    .and_then(|r| r.strip_suffix('>'))
+                {
+                    if self.infix_prec_of(other).is_none() {
+                        return Some(alloc::string::String::from(&*v.name));
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// A declared name at the cursor (`Foo::Bar`), registered as a term.
     fn declared_name(&mut self) -> Option<SpannedName> {
         let start = self.pos;

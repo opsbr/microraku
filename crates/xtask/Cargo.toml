@@ -7,6 +7,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+# `pkg-fixtures`: the deterministic package registry (crate pkg).
+pkg = { workspace = true }
 
 [lints]
 workspace = true

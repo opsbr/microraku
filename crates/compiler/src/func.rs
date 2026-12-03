@@ -30,6 +30,10 @@ pub(crate) enum Loc {
     Up(u16),
     /// An upvalue holding a box.
     UpBox(u16),
+    /// A name imported by `use` (index into [`Compiler::alias_targets`]):
+    /// the global is added to the image when the name is first used, so
+    /// a `use` of a module with many exports costs only what is used.
+    Import(u16),
 }
 
 pub(crate) struct Scope {
@@ -40,6 +44,15 @@ pub(crate) struct Scope {
     pub(crate) readonly: Vec<String>,
     /// First register of the scope.
     pub(crate) base: u16,
+    /// Names imported into this scope by its own `use`/`import`
+    /// statements (a declaration of one is a redeclaration), with the
+    /// global each stands for: importing a non-`&` name again from another
+    /// symbol is a redeclaration too (Rakudo; only `&` subs follow "the
+    /// later import wins").
+    pub(crate) imported: Vec<(String, String)>,
+    /// Modules loaded (`use`/`need`) in this scope: their qualified names
+    /// are visible here and in nested scopes.
+    pub(crate) loaded: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -113,7 +126,9 @@ impl Func {
                 vars: Vec::new(),
                 types: Vec::new(),
                 readonly: Vec::new(),
-                base: 0
+                base: 0,
+                imported: Vec::new(),
+                loaded: Vec::new(),
             }],
             free: 0,
             max: 0,
@@ -144,10 +159,51 @@ pub struct Compiler<'a> {
     pub(crate) funcs: Vec<Func>,
     /// Image globals: name → index, for imports (deduplicated).
     pub(crate) imports: BTreeMap<String, u16>,
-    /// Lexical aliases from `use Module` (`&ok` → `&Test::ok`).
-    pub(crate) aliases: BTreeMap<String, String>,
-    /// `unit module Name` / `module Name { }` currently compiled.
+    /// The package currently compiled (`unit module Name`, `module Name
+    /// { }`, `unit class Name`): `our` names are qualified by it.
     pub(crate) module: Option<String>,
+    /// The kind of the unit being compiled (a linked image compiles
+    /// several).
+    pub(crate) kind: UnitKind,
+    /// The unit's source name (messages, `$?FILE`).
+    pub(crate) source_name: String,
+    /// The use-name of the module unit being compiled (ADR 0013).
+    pub(crate) unit_module: Option<String>,
+    /// The module file declares no package: it is the package
+    /// `unit_module` (an explicit `our` is an error).
+    pub(crate) implicit_pkg: bool,
+    /// Globals that receive a copy of a global's value whenever it is
+    /// stored (an `our` sub's export entry).
+    pub(crate) mirrors: Vec<(u16, u16)>,
+    /// Every global name this compile defined (for export scans).
+    pub(crate) defined: BTreeSet<String>,
+    /// `our` globals of nested packages reserved before the package is
+    /// compiled (so hoisted sub bodies can refer to them): name → slot.
+    /// Its definition takes the slot over.
+    pub(crate) predeclared: Vec<(String, u16)>,
+    /// Non-metadata globals the units of a linked image defined, with the
+    /// unit (index into `unit_sources`) that defined each: a definition
+    /// by a later unit is an error, as in Rakudo.
+    pub(crate) unit_defs: BTreeMap<String, u16>,
+    /// Source names of the units compiled before the current one (whose
+    /// index is its length).
+    pub(crate) unit_sources: Vec<String>,
+    /// What the compiler knows about module globals it defined.
+    pub(crate) info: Vec<(String, crate::SymInfo)>,
+    /// Modules linked into this image.
+    pub(crate) linked_modules: BTreeSet<String>,
+    /// `use` statements handled already (by source offset).
+    pub(crate) done_uses: Vec<u32>,
+    /// Packages this unit declared (`import` of them needs no `use`).
+    pub(crate) declared_pkgs: BTreeSet<String>,
+    /// Why the last name resolution failed: a qualified name of a module
+    /// not loaded here (reported instead of "Undeclared").
+    pub(crate) invisible: Option<String>,
+    /// The globals of each package-level class declared in the unit (to
+    /// record its register map once known).
+    pub(crate) class_globals: Vec<(String, Vec<String>)>,
+    /// The global each imported name stands for ([`Loc::Import`]).
+    pub(crate) alias_targets: Vec<String>,
     pub(crate) ncache: u32,
     /// Classes declared by this unit (name → global index), for
     /// `::?CLASS` and attribute checks.
@@ -200,8 +256,26 @@ impl<'a> Compiler<'a> {
             b: ImageBuilder::new(),
             funcs: Vec::new(),
             imports: BTreeMap::new(),
-            aliases: BTreeMap::new(),
             module: None,
+            kind: opts.kind,
+            source_name: opts.source_name.clone(),
+            unit_module: match opts.kind {
+                UnitKind::Module => opts.module.clone(),
+                _ => None,
+            },
+            implicit_pkg: false,
+            mirrors: Vec::new(),
+            defined: BTreeSet::new(),
+            predeclared: Vec::new(),
+            unit_defs: BTreeMap::new(),
+            unit_sources: Vec::new(),
+            info: Vec::new(),
+            linked_modules: BTreeSet::new(),
+            done_uses: Vec::new(),
+            declared_pkgs: BTreeSet::new(),
+            invisible: None,
+            class_globals: Vec::new(),
+            alias_targets: Vec::new(),
             ncache: 0,
             class_stack: Vec::new(),
             consts: BTreeMap::new(),
@@ -222,31 +296,9 @@ impl<'a> Compiler<'a> {
 
     /// Compiles statements as a whole unit (spanning `span`).
     pub(crate) fn compile_stmts(mut self, stmts: &[parser::ast::Stmt], span: Span) -> CResult<Vec<u8>> {
-        self.b.set_source(&self.opts.source_name.clone());
-        if self.opts.kind == UnitKind::Library {
-            self.b.set_flags(bytecode::image::FLAG_LIBRARY);
-        }
-        self.funcs.push(Func::new(FuncKind::Main, None));
-        crate::scan::analyse_main(&mut self, stmts);
-        let dest = self.alloc(span)?;
         let opts = self.opts;
-        for m in &opts.imports {
-            // A module an earlier REPL line used; it may have gone (a
-            // fresh VM), then it is simply not imported.
-            let _ = self.import_module(m, span);
-        }
-        self.stmts_value(stmts, Some(dest), true)?;
-
-        self.emit_abc(Op::Ret, dest, 0, 0);
-        self.check(span)?;
-        let main = self.finish_func(span)?;
-        self.b.set_main(main);
-        self.b
-            .add_caches(self.ncache)
-            .map_err(|e| CompileError::at(span, e.as_str()))?;
-        self.b
-            .finish()
-            .map_err(|e| CompileError::at(span, e.as_str()))
+        self.b.set_source(&opts.source_name);
+        Ok(self.finish_main(stmts, span, &[])?.image)
     }
 
     /// Stops the compile when a buffer could not grow or the embedder's
@@ -346,6 +398,8 @@ impl<'a> Compiler<'a> {
             types: Vec::new(),
             readonly: Vec::new(),
             base,
+            imported: Vec::new(),
+            loaded: Vec::new(),
         });
     }
 
@@ -475,16 +529,85 @@ impl<'a> Compiler<'a> {
         let n = self.funcs.len();
         for fi in (0..n).rev() {
             if let Some(loc) = self.find_in(fi, name) {
+                if let Loc::Import(i) = loc {
+                    let target = self.alias_targets[i as usize].clone();
+                    return self.import(&target).map(Loc::Global);
+                }
                 if fi == n - 1 {
                     return Some(loc);
                 }
                 return Some(self.capture(fi, name, loc));
             }
         }
-        if let Some(g) = self.aliases.get(name).cloned() {
-            return self.import(&g).map(Loc::Global);
+        if let Some(g) = self.relative_qualified(name) {
+            return Some(Loc::Global(g));
         }
-        self.import(name).map(Loc::Global)
+        if let Some(msg) = self.hidden_qualified(name) {
+            self.invisible = Some(msg);
+            return None;
+        }
+        let r = self.import(name).map(Loc::Global);
+        if r.is_none() {
+            // A qualified name under a loaded module that has no such
+            // `our` symbol: Rakudo's message.
+            self.invisible = self.missing_qualified(name);
+        }
+        r
+    }
+
+    /// A qualified `name` relative to the enclosing packages, innermost
+    /// first: inside `Outer`, `Inner::f()` is `Outer::Inner::f` when this
+    /// unit defined (or reserved) that global, as Rakudo finds the
+    /// package `Inner` lexically.
+    fn relative_qualified(&self, name: &str) -> Option<u16> {
+        let (sigil, bare) = crate::module::split_sigil(name);
+        if !bare.contains("::") {
+            return None;
+        }
+        let mut pkg: &str = self.module.as_deref()?;
+        loop {
+            let mut n = String::from(sigil);
+            n.push_str(pkg);
+            n.push_str("::");
+            n.push_str(bare);
+            // Only this unit's own packages (never another module's).
+            if self.defined_here(&n) || self.is_predeclared(&n) {
+                if let Some(&g) = self.imports.get(&n) {
+                    return Some(g);
+                }
+            }
+            pkg = pkg.rsplit_once("::")?.0;
+        }
+    }
+
+    /// True if `name` is a reserved nested-package global.
+    pub(crate) fn is_predeclared(&self, name: &str) -> bool {
+        self.predeclared.iter().any(|(n, _)| n == name)
+    }
+
+    /// True if the unit being compiled defined global `name`.
+    pub(crate) fn defined_here(&self, name: &str) -> bool {
+        self.unit_defs.get(name).copied() == Some(self.unit_sources.len() as u16)
+    }
+
+    /// Where `name` resolves, without capturing it into the current
+    /// routine or importing it.
+    pub(crate) fn resolve_quiet(&self, name: &str) -> Option<Loc> {
+        for fi in (0..self.funcs.len()).rev() {
+            if let Some(loc) = self.find_in(fi, name) {
+                return Some(loc);
+            }
+        }
+        self.imports.get(name).map(|&g| Loc::Global(g))
+    }
+
+    /// The error for an unresolved `name`: Rakudo's message for a
+    /// qualified name of a module that is not loaded here, else `msg`.
+    pub(crate) fn not_found(&mut self, msg: String, span: Span) -> CompileError {
+        match self.invisible.take() {
+            Some(m) => CompileError::at(span, m),
+            None => CompileError::at(span, msg),
+        }
     }
 
     /// Captures `loc` (found in routine `fi`) into every routine after it.
@@ -548,7 +671,24 @@ impl<'a> Compiler<'a> {
 
     /// Defines a new global (top-level declaration); returns its index.
     pub(crate) fn define_global(&mut self, name: &str, export: bool, span: Span) -> CResult<u16> {
-        if self.opts.kind == UnitKind::Repl && export && self.env.redefinable(name) {
+        // Only package-qualified names can be defined by two units (a
+        // unit's other names are its own: `!U!...` or the program's).
+        if name.contains("::") && !name.starts_with(['?', '!']) {
+            // Two units of one linked image define the same symbol:
+            // Rakudo refuses to merge their GLOBALs.
+            let unit = self.unit_sources.len() as u16;
+            match self.unit_defs.get(name) {
+                Some(&u) if u != unit => return Err(self.merge_error(name, u, span)),
+                Some(_) => {}
+                None => {
+                    self.unit_defs.insert(String::from(name), unit);
+                }
+            }
+        }
+        if let Some(p) = self.predeclared.iter().position(|(n, _)| n == name) {
+            return Ok(self.predeclared.swap_remove(p).1);
+        }
+        if self.kind == UnitKind::Repl && export && self.env.redefinable(name) {
             // A REPL line redeclaring an earlier line's variable or sub
             // reuses its slot (the declaration stores the new value), so
             // shadowed values do not stay rooted for the whole session.
@@ -568,14 +708,35 @@ impl<'a> Compiler<'a> {
             .map_err(|e| CompileError::at(span, e.as_str()))?;
         // Later references in this unit use the new definition.
         self.imports.insert(String::from(name), i);
+        // Only qualified names and metadata are ever looked up here
+        // (export scans, `?mod`).
+        if name.contains("::") || name.starts_with('?') {
+            self.defined.insert(String::from(name));
+        }
         Ok(i)
+    }
+
+    /// Rakudo's error for a global `name` that unit `other` defined too.
+    #[cold]
+    #[inline(never)]
+    fn merge_error(&self, name: &str, other: u16, span: Span) -> CompileError {
+        let (sigil, bare) = crate::module::split_sigil(name);
+        let mut m = String::from("Merging GLOBAL symbols failed: duplicate definition of symbol ");
+        m.push_str(sigil);
+        m.push_str(bare.split("::").last().unwrap_or(bare));
+        m.push_str(" (");
+        m.push_str(name);
+        m.push_str(" is also defined by ");
+        m.push_str(&self.unit_sources[other as usize]);
+        m.push(')');
+        CompileError::at(span, m)
     }
 
     /// Whether top-level definitions of this kind are exported.
     pub(crate) fn export_top(&self, is_routine_or_class: bool) -> bool {
-        match self.opts.kind {
+        match self.kind {
             UnitKind::Program | UnitKind::Repl => true,
-            UnitKind::Library => is_routine_or_class,
+            UnitKind::Library | UnitKind::Module => is_routine_or_class,
         }
     }
 

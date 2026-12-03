@@ -304,6 +304,33 @@ loads it into a fresh VM, as the board does at power-up, and refuses it
 (`the program is too large for this board`, keeping the old one) when
 that does not leave enough RAM to run it.
 
+## Programs with modules
+
+A program may `use` modules of its project (ADR 0013): the host compiler
+finds them in `use lib` directories, `-I DIR`, the project's `lib/` (the
+program's directory, or the first directory above it with a `META6.json`
+or `microraku.lock`) and the packages in `microraku.lock`
+(`microraku pkg`, `docs/packages.md`), and links the program and every
+module it uses into **one image**. So `--install` and running with
+`--board` work exactly as for a single file:
+
+```sh
+microraku --board auto -I vendor/lib main.raku
+microraku --board auto --install main.raku     # main.raku and its modules
+```
+
+Each module's mainline runs once when the program starts, before the
+program's first statement. The image records the program's `use`
+statements (`?use` globals), so the standalone REPL that continues after
+the installed program has its imports, and `use` of a linked module
+works there too (with its exported operators, whose precedence the image
+also records). The board has no module files: in a fresh session
+(`:new`) `use` finds only `Test` and `Board` (any other module: "X is
+not linked into this session"). `use lib` and the adverbs `:ver<...>`,
+`:auth<...>` and `:api<...>` are host directives, so on the board they
+are errors of their own ("use lib is a host directive ..." and "On the board, use
+takes no :ver, :auth or :api adverbs ...").
+
 ## The standalone REPL (no computer-side compiler)
 
 The board compiles Raku itself (M4, ADR 0012): any serial terminal is a

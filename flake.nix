@@ -37,6 +37,11 @@
             pkgs.rakudo
             pkgs.perl
             pkgs.python3
+            # `microraku pkg` runs curl and tar (GNU tar comes with the
+            # shell); its tests also unpack with bsdtar (libarchive), the tar
+            # of macOS and Windows.
+            pkgs.curl
+            pkgs.libarchive
           ];
         };
       });

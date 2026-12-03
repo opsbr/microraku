@@ -6,6 +6,11 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 core := "-p bytecode -p parser -p compiler -p gc -p hal -p vm-core -p builtins -p prelude"
 embedded_targets := "thumbv8m.main-none-eabihf riscv32imac-unknown-none-elf riscv32imc-unknown-none-elf"
 
+# `microraku pkg` never downloads over the network under just: tests use the
+# fixture registry (t/pkg) through MICRORAKU_PKG_INDEX/MIRROR, and a test that
+# forgets them fails instead of reaching https://360.zef.pm/ (docs/packages.md).
+export MICRORAKU_PKG_OFFLINE := "1"
+
 # Optional accelerators: sccache and mold, used only when found on PATH.
 export RUSTC_WRAPPER := `command -v sccache >/dev/null 2>&1 && echo sccache || true`
 export RUSTFLAGS := env_var_or_default("RUSTFLAGS", `command -v mold >/dev/null 2>&1 && command -v clang >/dev/null 2>&1 && echo "-C linker=clang -C link-arg=-fuse-ld=mold" || true`)

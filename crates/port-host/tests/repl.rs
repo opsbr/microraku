@@ -164,6 +164,9 @@ impl Output for Merged {
 
 #[test]
 fn tethered_repl_prints_the_transcripts() {
+    // `use lib` is relative to the current directory: the transcripts are
+    // written for the repository root, where the host REPL runs them.
+    std::env::set_current_dir(root()).expect("cd to the repository root");
     let mut front = FrontEnd::new().expect("front end");
     let (sim, h) = board(&front);
     let config = LinkConfig {

@@ -634,6 +634,13 @@ impl ImageBuilder {
         (HEADER_BYTES + self.data.len() * 4) as u32
     }
 
+    /// The offset (from the image start) at which the next data-area
+    /// object will be placed: every object added from now on is at or after
+    /// it (a linked image records where each unit's objects begin).
+    pub fn data_end(&self) -> u32 {
+        self.data_offset()
+    }
+
     /// True once a buffer could not grow: [`finish`](Self::finish) will
     /// fail with [`BuildError::OutOfMemory`].
     pub fn out_of_memory(&self) -> bool {

@@ -143,12 +143,12 @@ fn heap_guard() {
                 // first two may raise high-water marks (the console's
                 // queues and history), a third leaves the heap as it was.
                 drop(out);
-                let mut used = vec![heap::usage().used];
+                let mut used = vec![settled_heap()];
                 for _ in 0..2 {
                     let again = input(&h, lines);
                     assert!(again.contains("Out of memory while compiling"), "{name}: {again}");
                     drop(again);
-                    used.push(heap::usage().used);
+                    used.push(settled_heap());
                 }
                 assert!(
                     used[2] <= used[1] + 256,
@@ -209,12 +209,12 @@ fn sessions_give_back_their_heap() {
         cycle();
     }
     input(&h, &[String::from(":new")]);
-    let before = heap::usage().used;
+    let before = settled_heap();
     for _ in 0..20 {
         cycle();
     }
     input(&h, &[String::from(":new")]);
-    let after = heap::usage().used;
+    let after = settled_heap();
     assert!(
         after <= before + 128,
         "20 sessions took {} bytes of Rust heap and kept them",
@@ -273,4 +273,23 @@ fn stack_guard() {
 
     assert!(out.contains("alive\n"), "{out}");
     board.power_off();
+}
+
+/// The guard's count once the simulated board's thread has gone quiet: the
+/// board prints its prompt before it has dropped everything of the input
+/// (the console's buffers, the compile's last allocations), so a reading
+/// taken right after the prompt can catch a few hundred bytes in flight on
+/// a loaded machine. Polls until two readings 20 ms apart agree (at most
+/// 2 s, then the last reading).
+fn settled_heap() -> usize {
+    let end = Instant::now() + Duration::from_secs(2);
+    let mut last = heap::usage().used;
+    loop {
+        std::thread::sleep(Duration::from_millis(20));
+        let now = heap::usage().used;
+        if now == last || Instant::now() >= end {
+            return now;
+        }
+        last = now;
+    }
 }

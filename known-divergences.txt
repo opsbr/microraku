@@ -111,3 +111,22 @@
 #   backtrace; `dd` does not print the variable name; `Bool.pick` is Nil.
 # - `fail` inside a bare block or pointy block returns from that block,
 #   not from the enclosing routine (in the mainline it throws).
+# - Modules (ADR 0013): a program and its modules link into one image, so
+#   module mainlines run when the program starts (Rakudo: while the
+#   importer compiles). A program's `BEGIN` output therefore comes before
+#   module mainline output, and a dying mainline is a run-time error (exit
+#   1, backtrace into the module file) instead of `===SORRY!===`.
+#   Compile-time code (`BEGIN`, `constant`) sees the prelude, not the
+#   modules (an initialiser calling a module sub runs in place).
+#   Qualified names of a module that is not loaded in scope (a transitive
+#   dependency, a `need` in another block) are compile errors (Rakudo
+#   reports them when the line runs). The project's `lib/` is searched
+#   without `-Ilib`, `use lib` maps names to files only (no META6.json
+#   `provides`), every package a module file declares must be named as the
+#   module is used or inside it, one file per module name links into a
+#   program, `use Test:ver<...>` says the built-in module has no versions,
+#   and an imported multi meeting another multi of its name is an error
+#   (Rakudo merges the candidates). "Could not find X in:" lists the
+#   directories as given (Rakudo prints absolute paths and its repository
+#   chain). `require`, `sub EXPORT` and `is export` on methods are compile
+#   errors. The difftests (t/diff/modules-*.raku) cover the rest.

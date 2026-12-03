@@ -74,6 +74,16 @@ fn program_name(path: &str) -> &str {
 /// Runs an action; returns the process exit status: the program's own for
 /// a run, 1 for a compile error, 2 when the board cannot be used.
 pub fn main(port: &str, action: Action, config: LinkConfig) -> u8 {
+    main_with(port, action, config, Vec::new())
+}
+
+/// [`main`] with `-I` module search directories (ADR 0013).
+pub fn main_with(
+    port: &str,
+    action: Action,
+    config: LinkConfig,
+    include: Vec<std::path::PathBuf>,
+) -> u8 {
     if let Action::Transcripts { files } = &action {
         return transcripts(port, files);
     }
@@ -84,6 +94,7 @@ pub fn main(port: &str, action: Action, config: LinkConfig) -> u8 {
             return 1;
         }
     };
+    front.set_include(include);
     // Compile before touching the board: a typo should not need a board.
     let image = match &action {
         Action::Run { name, src } | Action::Install { name, src } => {
@@ -473,7 +484,27 @@ pub fn repl_with<T: HostTransport>(
             buf.push('\n');
         }
         buf.push_str(line);
-        match front.repl_feed(&buf) {
+        let mut step = front.repl_feed(&buf);
+        if let ReplStep::Modules(name, img) = step {
+            // The modules the line loaded run first; the line compiles
+            // after them, or is dropped when one of their mainlines died.
+            sigint::take();
+            let r = board.exec_repl(&img, &name, out, sigint::flag());
+            sigint::take();
+            step = match r {
+                Ok(end) if end.outcome == outcome::OK => front.repl_modules_ran(&img, true),
+                Ok(end) if end.outcome == outcome::EXIT => return Ok(end.exit),
+                Ok(_) => front.repl_modules_ran(&img, false),
+                Err(Error::Board(m)) => {
+                    out.stderr(format!("microraku: {m}\n").as_bytes());
+                    front.repl_modules_ran(&img, false)
+                }
+                Err(e) => return Err(e),
+            };
+            buf.clear();
+        }
+        match step {
+            ReplStep::Modules(..) => unreachable!("handled above"),
             ReplStep::Incomplete => continue,
             ReplStep::Empty => buf.clear(),
             ReplStep::Error(m) => {

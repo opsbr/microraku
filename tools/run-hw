@@ -48,7 +48,14 @@
 #      read from `microraku --board --info` after the run (`idle-pct`: the
 #      share of the run the CPU spent in WFI, from `idle-ms` and
 #      `uptime-ms` before and after). Metric lines are echoed as
-#      `# metric TABLE.KEY VALUE` for `xtask budgets --hw-log`.
+#      `# metric TABLE.KEY VALUE` for `xtask budgets --hw-log`;
+#   7. packages (ADR 0013, about 10 s): t/pkg/app copied to a temp dir,
+#      `microraku pkg install` from the fixture registry (`xtask
+#      pkg-fixtures`, offline), its main.raku on the host and with --board;
+#      then a program of the project `--install`ed, the board reset, its
+#      autorun output (the package's) read on the console, and `use` in the
+#      standalone REPL that continues after it (linked modules only); the
+#      board's previous program (blink.raku, or none) is restored.
 # Exits 0 only for a complete, passing TAP stream (1 = tests failed or timed
 # out, 2 = could not run, e.g. no board found).
 #
@@ -340,7 +347,7 @@ while [[ $SECONDS -lt $deadline ]]; do
     sleep 0.5
 done
 
-total=$((1 + 3 + ${#programs[@]} + 1))
+total=$((1 + 3 + ${#programs[@]} + 1 + 1))
 echo "1..$total"
 if [[ -z $info_ok ]]; then
     echo "not ok 1 - board info"
@@ -760,6 +767,138 @@ else
     echo "not ok $n - tethered REPL"
     diff "$work/repl.host" "$work/repl.board" | sed 's/^/#     /' | head -10 || true
     failed=$((failed + 1))
+fi
+
+# ---- packages (ADR 0013) ---------------------------------------------------------
+# A project that depends on a MicroRaku:: package of the fixture registry
+# (t/pkg, written by `xtask pkg-fixtures`; offline, nothing is downloaded):
+# `microraku pkg install`; its program on the host and with `--board` (same
+# stdout and status); then a longer program of the project installed, the
+# board reset, and its autorun output (the package's) read on the console
+# while it runs; then the standalone REPL that continues in its VM: `use`
+# finds the modules linked into the program and nothing else, and a fresh
+# session (`:new`) has none of them (docs/board.md, "Programs with
+# modules"). The board ends with the program it had: blink.raku is
+# re-installed (or nothing, if nothing was); a board with another program
+# skips the install part, as test 4 does. About 10 s.
+n=$((n + 1))
+problems=()
+: >"$work/hw.diag"
+start=$SECONDS
+pkg_app="$work/pkg-app"
+pkg_reg="$work/pkg-registry"
+pkg_env=(env MICRORAKU_PKG_OFFLINE=1 "MICRORAKU_PKG_INDEX=$pkg_reg/index.json"
+    "MICRORAKU_PKG_MIRROR=$pkg_reg" "MICRORAKU_PKG_CACHE=$work/pkg-cache")
+pkg_desc="packages: pkg install (offline), the program on the board, installed with autorun, use in the REPL after it"
+mkdir -p "$pkg_app"
+cp "$root/t/pkg/app/META6.json" "$root/t/pkg/app/main.raku" "$pkg_app/"
+# Long enough (about 4 s) that the console, opened once the board is back
+# on USB after the reset, sees it running: output nobody reads is dropped.
+cat >"$pkg_app/autorun.raku" <<'EOF'
+use MicroRaku::Blinky;
+
+blink(25, :times(20), :ms(100));
+say "done";
+EOF
+if ! command -v cargo >/dev/null 2>&1; then
+    echo "ok $n - $pkg_desc # SKIP no cargo to write the fixture registry (xtask pkg-fixtures)"
+elif ! (cd "$root" && cargo run --quiet -p xtask -- pkg-fixtures --out "$pkg_reg") >"$work/pkg.out" 2>&1; then
+    problems+=("xtask pkg-fixtures failed: $(tail -n 3 "$work/pkg.out" | tr '\n' ' ')")
+    tap_result "$pkg_desc"
+else
+    if ! (cd "$pkg_app" && timeout -k 2 60 "${pkg_env[@]}" "$mr" pkg install) >"$work/pkg.out" 2>&1 </dev/null; then
+        problems+=("microraku pkg install failed")
+        sed 's/^/#     pkg: /' "$work/pkg.out" | head -8 >>"$work/hw.diag"
+    elif [[ ! -f $pkg_app/microraku.lock ]]; then
+        problems+=("microraku pkg install wrote no microraku.lock")
+    else
+        grep '^Locked ' "$work/pkg.out" | sed 's/^/#     /' >>"$work/hw.diag" || true
+        # The program on the host and on the board.
+        host_status=0
+        (cd "$pkg_app" && timeout -k 2 "$program_timeout" "$mr" main.raku) \
+            >"$work/host.out" 2>"$work/host.err" </dev/null || host_status=$?
+        board_status=0
+        (cd "$pkg_app" && timeout -k 2 "$program_timeout" "$mr" --board "$port" main.raku) \
+            >"$work/board.out" 2>"$work/board.err" </dev/null || board_status=$?
+        if [[ $host_status -ne 0 ]] || ! grep -qx 'done' "$work/host.out"; then
+            problems+=("main.raku on the host: exit status $host_status, $(head -c 200 "$work/host.err")")
+        elif ! cmp -s "$work/host.out" "$work/board.out" || [[ $board_status -ne $host_status ]]; then
+            problems+=("main.raku on the board differs from the host (exit status host $host_status, board $board_status)")
+            diff "$work/host.out" "$work/board.out" | head -6 | sed 's/^/#     /' >>"$work/hw.diag" || true
+            sed 's/^/#     board stderr: /' "$work/board.err" | head -4 >>"$work/hw.diag" || true
+        else
+            echo "#     main.raku: $(wc -l <"$work/board.out") lines, the same on the host and the board" >>"$work/hw.diag"
+        fi
+    fi
+    installed="$(info_field "$work/info" installed)"
+    if [[ ${#problems[@]} -gt 0 ]]; then
+        tap_result "$pkg_desc"
+    elif [[ $installed != blink.raku && $installed != none ]]; then
+        echo "ok $n - $pkg_desc # SKIP install: the board has $installed installed"
+        cat "$work/hw.diag"
+    elif [[ ! -c $port ]]; then
+        echo "ok $n - $pkg_desc # SKIP install: $port is not a tty"
+        cat "$work/hw.diag"
+    else
+        if ! (cd "$pkg_app" && timeout -k 2 30 "$mr" --board "$port" --install autorun.raku) >"$work/inst.out" 2>&1 </dev/null; then
+            problems+=("--install autorun.raku: $(head -c 200 "$work/inst.out")")
+        else
+            timeout -k 2 10 "$mr" --board "$port" --reset >/dev/null 2>&1 </dev/null || problems+=("--reset failed")
+            # The board leaves USB and comes back; open its console as soon
+            # as it is there.
+            sleep 0.5
+            opened=""
+            for ((i = 0; i < timeout_s * 10; i++)); do
+                if [[ -c $port ]] && console_open 2>/dev/null; then
+                    opened=1
+                    break
+                fi
+                sleep 0.1
+            done
+            if [[ -z $opened ]]; then
+                problems+=("no console within ${timeout_s}s of the reset")
+            else
+                echo "#     console open $((SECONDS - start))s into the test" >>"$work/hw.diag"
+                console_wait '^done$' 15 || problems+=("the installed program printed no 'done' after the reset")
+                console_prompt 5 || problems+=("no prompt after the installed program")
+                tr -d '\r' <"$work/term" | grep -q '^installed: autorun\.raku .*, running' ||
+                    problems+=("the banner does not show autorun.raku running")
+                seen=$(tr -d '\r' <"$work/term" | grep -cE '^blink [0-9]+: (on|off)$' || true)
+                echo "#     autorun output on the console: $seen blink lines of 40, then done" >>"$work/hw.diag"
+                [[ $seen -gt 0 ]] || problems+=("no output of the package while the installed program ran")
+                # repl_expect INPUT ERE WHAT: types a line, waits for a
+                # matching output line, then the prompt.
+                repl_expect() {
+                    : >"$work/term"
+                    printf '%s\r' "$1" >&3
+                    console_wait "$2" 5 || problems+=("REPL after the program: $3 ('$1')")
+                    console_prompt 5 || problems+=("REPL after the program: no prompt after '$1'")
+                }
+                repl_expect 'blink(25, :times(1), :ms(1))' '^blink 1: off$' "the program's import of the package is gone"
+                repl_expect 'use MicroRaku::Timing; pause-ms(1); say "timing linked"' '^timing linked$' "use of a module linked into the program failed"
+                repl_expect 'use MicroRaku::Nope' 'MicroRaku::Nope is not linked into this session' "use of a module that is not linked was not refused"
+                repl_expect 'use MicroRaku::Blinky:ver<0.2.0>' 'use takes no :ver, :auth or :api adverbs' "an adverb was not refused"
+                repl_expect ':new' '^\[new session\]' "no new session"
+                repl_expect 'use MicroRaku::Blinky' 'MicroRaku::Blinky is not linked into this session' "a fresh session still finds the program's module"
+                console_close
+                if [[ ${#problems[@]} -gt 0 ]]; then
+                    tr -d '\r' <"$work/term" | cut -c1-100 | tail -6 | sed 's/^/#     console: /' >>"$work/hw.diag"
+                fi
+            fi
+        fi
+        # Leave the board as it was.
+        if [[ $installed == blink.raku ]]; then
+            (cd "$root" && timeout -k 2 30 "$mr" --board "$port" --install examples/blink.raku) \
+                >"$work/inst.out" 2>&1 </dev/null || problems+=("re-installing examples/blink.raku: $(head -c 200 "$work/inst.out")")
+        else
+            timeout -k 2 30 "$mr" --board "$port" --uninstall >/dev/null 2>&1 </dev/null || problems+=("--uninstall failed")
+        fi
+        timeout -k 2 10 "$mr" --board "$port" --info >"$work/info.inst" 2>/dev/null || true
+        [[ $(info_field "$work/info.inst" installed) == "$installed" ]] ||
+            problems+=("installed afterwards: $(info_field "$work/info.inst" installed), was $installed")
+        echo "#     $((SECONDS - start))s" >>"$work/hw.diag"
+        tap_result "$pkg_desc"
+    fi
 fi
 
 # The board's measurements, one line each (`xtask budgets --hw-log`).

@@ -44,7 +44,7 @@ pub use ast::CompUnit;
 pub use error::{ErrorKind, ParseError};
 pub use regex::{parse_regex, RxFlags};
 
-use ast::{Name, Regex, Trait};
+use ast::{Name, Regex, Span, Trait, UseStmt};
 use cursor::{PResult, Parser, UserOp};
 
 /// A hook the parser and the compiler poll while they work (see
@@ -101,6 +101,29 @@ impl Default for ParseOptions {
             abort: None,
         }
     }
+}
+
+/// What a [`UseHook`] declares for the rest of the importing parse: the
+/// imported names that parse as terms (sigilless exported constants and
+/// variables, enum values) and the imported operators with their
+/// precedence traits (`is tighter(&infix:<+>)`), exactly as their
+/// declarations in the module read.
+#[derive(Clone, Default)]
+pub struct UseDecls {
+    /// Names to declare as terms.
+    pub terms: Vec<alloc::string::String>,
+    /// Operators: the full routine name (`infix:<+++>`) and its traits.
+    pub operators: Vec<(alloc::string::String, Vec<Trait>)>,
+}
+
+/// Called by the parser after each `use`, `need`, `import` and `no`
+/// statement (ADR 0013, "The `use` hook"). A host loads the module there,
+/// while parsing, as Rakudo does, so its exported terms and operators parse
+/// in the rest of the importing unit. An `Err(message)` stops the parse
+/// with a syntax error at the statement.
+pub trait UseHook {
+    /// The statement `u` (at `span`) was parsed.
+    fn used(&mut self, u: &UseStmt, span: Span) -> Result<UseDecls, alloc::string::String>;
 }
 
 /// Parser state that persists across parses: names declared as terms
@@ -169,7 +192,25 @@ impl ParseContext {
 
     /// Parse a complete program or module.
     pub fn parse(&mut self, src: &str) -> Result<CompUnit, ParseError> {
-        self.run(src, |p| {
+        self.parse_hooked(src, None)
+    }
+
+    /// Parse a complete program or module, calling `hook` after each
+    /// `use`/`need`/`import`/`no` statement (ADR 0013).
+    pub fn parse_with_hook<'a>(
+        &mut self,
+        src: &'a str,
+        hook: &'a mut dyn UseHook,
+    ) -> Result<CompUnit, ParseError> {
+        self.parse_hooked(src, Some(hook))
+    }
+
+    fn parse_hooked<'a>(
+        &mut self,
+        src: &'a str,
+        hook: Option<&'a mut dyn UseHook>,
+    ) -> Result<CompUnit, ParseError> {
+        self.run(src, hook, |p| {
             p.placeholders.push(Vec::new());
             let stmts = p.parse_statements(None, 0)?;
             if let Some((start, what)) = p.unterminated {
@@ -186,7 +227,16 @@ impl ParseContext {
     /// [`ErrorKind::Incomplete`] asks for more input: "Nesting too deep"
     /// and an aborted parse are errors however the input ends.
     pub fn parse_repl(&mut self, src: &str) -> ReplParse {
-        match self.parse(src) {
+        Self::repl_result(self.parse(src))
+    }
+
+    /// [`parse_repl`](Self::parse_repl) with a [`UseHook`].
+    pub fn parse_repl_with_hook<'a>(&mut self, src: &'a str, hook: &'a mut dyn UseHook) -> ReplParse {
+        Self::repl_result(self.parse_with_hook(src, hook))
+    }
+
+    fn repl_result(r: Result<CompUnit, ParseError>) -> ReplParse {
+        match r {
             Ok(u) => ReplParse::Complete(u),
             Err(e) if e.is_incomplete() => ReplParse::Incomplete(e),
             Err(e) => ReplParse::Error(e),
@@ -197,12 +247,17 @@ impl ParseContext {
     /// Parse a standalone regex pattern (see [`parse_regex`]); code blocks
     /// inside it see this context's terms and operators.
     pub fn parse_regex(&mut self, src: &str, flags: RxFlags) -> Result<Regex, ParseError> {
-        self.run(src, |p| p.parse_regex_until('\0', flags))
+        self.run(src, None, |p| p.parse_regex_until('\0', flags))
     }
 
     /// Run `f` on a parser over `src` that owns this context's registries,
     /// then take them back, dropping what `f` added if it failed.
-    fn run<T>(&mut self, src: &str, f: impl FnOnce(&mut Parser<'_>) -> PResult<T>) -> PResult<T> {
+    fn run<'s, T>(
+        &mut self,
+        src: &'s str,
+        hook: Option<&'s mut dyn UseHook>,
+        f: impl FnOnce(&mut Parser<'s>) -> PResult<T>,
+    ) -> PResult<T> {
         let (n_terms, n_ops) = (self.terms.len(), self.user_ops.len());
         let mut p = Parser::new(
             src,
@@ -210,6 +265,7 @@ impl ParseContext {
             core::mem::take(&mut self.user_ops),
             self.options,
         );
+        p.hook = hook;
         let r = f(&mut p);
         self.terms = p.terms;
         self.user_ops = p.user_ops;

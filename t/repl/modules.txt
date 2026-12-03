@@ -1,0 +1,52 @@
+# Modules on the host and the tethered REPL (ADR 0013): `use lib` lasts
+# for the session, a module is loaded (its mainline run) once, by the
+# first line that uses it; later lines keep its imports; exported
+# constants and operators parse as declared; errors do not end the
+# session; a module whose mainline dies is not loaded (no imports) and
+# the next `use` runs it again.
+# (The board's standalone REPL finds only linked modules:
+# crates/tether/tests/modules.rs.)
+# targets: host tethered
+> use lib "t/spec/modules/lib"
+> use Counter
+> next-id()
+1
+> next-id()
+2
+> use Counter; next-id()
+3
+> Counter::next-id()
+===SORRY!=== Error while compiling <repl-6>
+Could not find symbol '&next-id' in 'Counter'
+at <repl-6>:1
+> use Shapes::Basics :ALL
+> debug-info()
+debug
+> ANSWER * 2
+84
+> 2 +++ 3 ~ "!"
+2+++3!
+> $counter = 5; bump()
+6
+> use No::Such
+===SORRY!=== 1:1: Could not find No::Such in:
+    t/spec/modules/lib
+    lib
+    (no microraku.lock in the project root .)
+> say "still here"
+still here
+> use DiesOnLoad
+loading DiesOnLoad
+boom in the mainline
+  in block <unit> at t/spec/modules/lib/DiesOnLoad.rakumod line 5
+  in block <unit> at <repl-13> line 1
+> ready()
+===SORRY!=== Error while compiling <repl-14>
+Undeclared routine:
+    ready used at line 1
+at <repl-14>:1
+> use DiesOnLoad; say "not reached"
+loading DiesOnLoad
+boom in the mainline
+  in block <unit> at t/spec/modules/lib/DiesOnLoad.rakumod line 5
+  in block <unit> at <repl-15> line 1

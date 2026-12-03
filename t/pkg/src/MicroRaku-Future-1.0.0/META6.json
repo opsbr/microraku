@@ -1,0 +1,15 @@
+{
+  "name": "MicroRaku::Future",
+  "description": "Needs a MicroRaku from the future (a fixture package)",
+  "version": "1.0.0",
+  "auth": "zef:microraku",
+  "raku": "6.d",
+  "license": "Artistic-2.0",
+  "provides": {
+    "MicroRaku::Future": "lib/MicroRaku/Future.rakumod"
+  },
+  "depends": [],
+  "microraku": {
+    "min-version": "99.0.0"
+  }
+}

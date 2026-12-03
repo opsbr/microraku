@@ -1,0 +1,12 @@
+{
+  "name": "blinky-app",
+  "description": "An application using MicroRaku::Blinky (fixture for the pkg tests and tools/run-hw)",
+  "version": "0.0.1",
+  "provides": {},
+  "depends": [
+    "MicroRaku::Blinky:ver<0.2+>:auth<zef:microraku>"
+  ],
+  "microraku": {
+    "min-version": "0.1.0"
+  }
+}

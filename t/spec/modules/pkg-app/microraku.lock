@@ -1,0 +1,32 @@
+# microraku.lock: written by `microraku pkg`. Commit it; do not edit it.
+# (A hand-made fixture for t/spec/modules: the tarball hashes are not real,
+# but each dist directory has the file list the compiler checks; ADR 0013.)
+version = 1
+
+[[package]]
+name = "MicroRaku::Blinky"
+version = "0.2.0"
+auth = "zef:microraku"
+path = "M/IC/MICRORAKU_BLINKY/5f3c9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5ee1.tar.gz"
+sha1 = "5f3c9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5ee1"
+sha256 = "9a0b5c3e1d2f4a6b8c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a77"
+min-version = "0.1.0"
+depends = ["MicroRaku::Timing:ver<1.0.1>:auth<zef:microraku>:api<1>"]
+
+[package.provides]
+"MicroRaku::Blinky" = "lib/MicroRaku/Blinky.rakumod"
+
+[[package]]
+name = "MicroRaku::Timing"
+version = "1.0.1"
+auth = "zef:microraku"
+api = "1"
+path = "M/IC/MICRORAKU_TIMING/0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9f.tar.gz"
+sha1 = "0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9f"
+sha256 = "4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e02"
+min-version = "0.1.0"
+depends = []
+
+[package.provides]
+"MicroRaku::Timing" = "lib/MicroRaku/Timing.rakumod"
+"MicroRaku::Timing::Ticks" = "lib/MicroRaku/Timing/Ticks.rakumod"
