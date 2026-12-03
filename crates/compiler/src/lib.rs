@@ -40,6 +40,8 @@ mod decl;
 mod expr;
 mod fold;
 mod func;
+mod mmio;
+mod native;
 mod scan;
 mod stmt;
 

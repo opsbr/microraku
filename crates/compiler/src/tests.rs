@@ -52,6 +52,9 @@ fn env() -> Env {
         "&infix:<xx>",
         "&__end-phaser",
         "Associative",
+        "Num",
+        "&__mmio-class",
+        "&__mmio-register",
     ] {
         e.add(n);
     }
@@ -154,9 +157,18 @@ fn constant_folding() {
     let d = disasm_of("say 2 * 3 + 4");
     assert!(d.contains("LOADI r") && d.contains(" 10"), "{d}");
     assert!(!d.contains("MUL"), "{d}");
-    // Overflowing folds are left to run time (which throws).
+    // Folds beyond the small range give 64-bit image constants
+    // (ADR 0011); folds overflowing i64 are left to run time (which
+    // throws).
     let d = disasm_of("say 1073741823 + 1");
-    assert!(d.contains("ADDI"), "{d}");
+    assert!(d.contains("LOADK") && d.contains("1073741824"), "{d}");
+    let d = disasm_of("say 2 ** 62 * 2");
+    assert!(d.contains("MUL"), "{d}");
+    let d = disasm_of("say -9223372036854775808");
+    assert!(
+        d.contains("-9223372036854775808") && !d.contains("NEG"),
+        "{d}"
+    );
     let d = disasm_of("constant N = 6; say N * 7");
     assert!(d.contains(" 42"), "{d}");
 }
@@ -345,8 +357,16 @@ fn closures_in_their_own_initialiser_capture_the_box() {
 
 #[test]
 fn typed_scalars_check_assignments() {
-    let d = disasm_of("my Int $x = 1; $x = 2; $x += 1");
+    let d = disasm_of("my Int $x = 1; $x = 2; $x += 1.5");
     assert_eq!(d.matches("TYPEASSIGN").count(), 3, "{d}");
+    // An Int step of an Int variable cannot change its type: unchecked.
+    let d = disasm_of("my Int $x = 1; $x += 1; $x -= 2; $x++; --$x");
+    assert_eq!(d.matches("TYPEASSIGN").count(), 1, "{d}");
+    // Natives still wrap, and other types are still checked.
+    let d = disasm_of("my uint8 $u; $u += 1; $u++");
+    assert_eq!(d.matches("NCOERCE").count(), 2, "{d}");
+    let d = disasm_of("my Str $s = 'a'; $s++");
+    assert_eq!(d.matches("TYPEASSIGN").count(), 2, "{d}");
     let d = disasm_of("my $y = 1; $y = Nil");
     assert!(!d.contains("TYPEASSIGN") && d.contains("ITEMASSIGN"), "{d}");
 }
@@ -419,4 +439,225 @@ fn module_classes_are_qualified_globals() {
         .collect();
     assert!(names.contains(&"M::Thing"));
     assert!(!names.contains(&"Thing"));
+}
+
+// ---- native types and repr('MMIO') (ADR 0011) ------------------------------------
+
+#[test]
+fn native_stores_compile_to_ncoerce() {
+    // Declaration, assignment, op=, ++, closures, parameters, attributes.
+    let d = disasm_of("my uint8 $x = 300; $x += 1; $x++; my &f = { $x = 5 }");
+    assert_eq!(d.matches("NCOERCE").count(), 4, "{d}");
+    assert!(
+        d.contains("NCOERCE r") && d.contains("uint8 ; \"$x\""),
+        "{d}"
+    );
+    let d = disasm_of("sub f(int16 $v) { $v }");
+    assert!(d.contains("int16 ; \"$v\""), "{d}");
+    let d = disasm_of("class A { has int8 $.v is rw; method m { $!v = 1 } }");
+    assert_eq!(d.matches("NCOERCE").count(), 2, "setter and $!v: {d}");
+    // Defaults are 0 and 0e0, not type objects (no global is loaded).
+    let d = disasm_of("my int32 $a; my num32 $b;");
+    assert!(
+        d.contains("LOADI") && d.contains("<num>") && !d.contains("GETGLOBAL"),
+        "{d}"
+    );
+    // Plain Ints get no coercion.
+    assert!(!disasm_of("my Int $x = 1; $x++").contains("NCOERCE"));
+}
+
+#[test]
+fn native_declaration_errors() {
+    for (src, want) in [
+        ("my uint64 $x", "uint64 is not supported"),
+        ("my uint $x", "uint64 is not supported"),
+        ("my atomicint $x", "atomicint is not supported"),
+        ("my uint8 @a", "Native arrays"),
+        ("class A { has uint8 @.buf }", "Native arrays"),
+        (
+            "my int8 $x := 3",
+            "Cannot bind to natively typed variable '$x'",
+        ),
+        ("my int8 $x is default(5)", "is default' on a native"),
+        ("our int8 $x = 1", "cannot be 'our'"),
+        (
+            "my int8 $k = 3.7e0",
+            "Cannot assign a literal of type Num (3.7e0) to a native variable ($k) of type int",
+        ),
+        (
+            "my num $n = 1",
+            "Cannot assign a literal of type Int (1) to a native variable ($n) of type num",
+        ),
+        ("my int8 $k; $k = 1e0", "literal of type Num"),
+        (
+            "say uint8",
+            "Native type uint8 can only be the declared type",
+        ),
+        ("say 5 ~~ int8", "Native type int8"),
+        ("my $x = 1; say $x ~~ uint8", "Int where 0..255"),
+        // The message names the declaration as written.
+        ("my int8 %h", "(my int8 %h); use a Hash of Int"),
+        ("class A { has uint8 @.buf }", "(has uint8 @.buf)"),
+        // Rakudo's full literal message: the coercions, the truncation.
+        (
+            "my uint8 $k = 3.7e0",
+            "coerce the value with 3.7e0.Int or Int(3.7e0), or just write the value as 3.",
+        ),
+        ("my int8 $k = 3.5", "literal of type Rat (3.5)"),
+        ("my num32 $k = 3", "coerce the value with 3.Num or Num(3)."),
+        // Native names are not values: `of`, type arguments, multis.
+        ("my @a of uint8", "(my uint8 @a); use an Array of Int"),
+        ("my $a of uint8", "Native type uint8 can only be"),
+        ("my Array[uint8] $a", "Native type uint8 can only be"),
+        ("sub f(Array[int8] $a) { }", "Native type int8 can only be"),
+        ("my (Array[uint8] $a, $b)", "Native type uint8 can only be"),
+        (
+            "class A { has Array[uint8] $.a }",
+            "Native type uint8 can only be",
+        ),
+        (
+            "multi f(uint8 $x) { }; multi f(Int $x) { }",
+            "Native type uint8 can only be",
+        ),
+        (
+            "class A { multi method f(uint16 $x) { } }",
+            "Native type uint16 can only be",
+        ),
+        (
+            "sub f(uint8 @a) { }",
+            "Native arrays and hashes are not supported yet (uint8 @a)",
+        ),
+        ("sub f(int8 %h) { }", "(int8 %h); use a Hash of Int"),
+        ("for 1 -> uint8 @a { }", "Native arrays"),
+    ] {
+        let e = compile_err(src);
+        assert!(e.message.contains(want), "{src}: {}", e.message);
+    }
+}
+
+#[test]
+fn mmio_class_layout_and_static_access() {
+    let src = "class SIO is repr('MMIO') is address(0xD000_0000) {
+        has uint32 $.cpuid;
+        has uint32 $.gpio-in;
+        has uint32 $.gpio-out is rw is offset(0x10);
+        has int32 $!priv;
+        method out { $!gpio-out }
+        method put($v) { $!priv = $v }
+    }
+    say SIO.cpuid; SIO.gpio-out = 1; say SIO.gpio-out";
+    let d = disasm_of(src);
+    assert!(
+        d.contains("MMIOREAD r") && d.contains("\"SIO.cpuid\" +0"),
+        "{d}"
+    );
+    assert!(
+        d.contains("MMIOWRITE") && d.contains("\"SIO.gpio-out\" +16"),
+        "{d}"
+    );
+    // The private register follows gpio-out: 0x14, signed.
+    assert!(d.contains("int32 ; \"SIO.priv\" +20"), "{d}");
+    // Public accessors are registered for the dynamic path.
+    assert_eq!(d.matches("__mmio-register").count(), 3, "{d}");
+    // No method call for a static register read.
+    assert!(!d.contains("CALLM r2 pos=0 named=0 ; \"cpuid\""), "{d}");
+}
+
+#[test]
+fn mmio_compile_errors() {
+    for (src, want) in [
+        ("class A is repr('CStruct') { }", "only repr('MMIO')"),
+        ("class A is address(4) { }", "needs 'is repr('MMIO')'"),
+        (
+            "class A is repr('MMIO') is address(2) { }",
+            "4-byte aligned",
+        ),
+        (
+            "class A is repr('MMIO') is address(0x1_0000_0000) { }",
+            "below 2**32",
+        ),
+        (
+            "class A is repr('MMIO') is Any { }",
+            "MMIO classes are final",
+        ),
+        (
+            "role R { }; class A is repr('MMIO') does R { }",
+            "MMIO classes are final",
+        ),
+        (
+            "class A is repr('MMIO') { has uint8 $.x }",
+            "uint8 is not supported; registers are 32-bit (declare it uint32 and mask",
+        ),
+        (
+            "class A is repr('MMIO') { has $.x }",
+            "needs a type: uint32",
+        ),
+        (
+            "class A is repr('MMIO') { has uint32 $.x = 5 }",
+            "cannot have defaults",
+        ),
+        (
+            "class A is repr('MMIO') { has uint32 $.x is required }",
+            "only is rw and is offset",
+        ),
+        (
+            "class A is repr('MMIO') { has uint32 $.x is offset(2) }",
+            "multiple of 4",
+        ),
+        (
+            "class A is repr('MMIO') { has uint32 $.x is offset(0x10000) }",
+            "0xFFFC",
+        ),
+        (
+            "class A is repr('MMIO') { has uint32 $.x is offset(8); has uint32 $.y is offset(4) }",
+            "must increase",
+        ),
+        (
+            "class A is repr('MMIO') { has uint32 $.x; has uint32 $.y is offset(0) }",
+            "must increase",
+        ),
+        (
+            "class A is repr('MMIO') { has uint32 $.address }",
+            "'address' is reserved",
+        ),
+        (
+            "class A is repr('MMIO') { has uint32 @.r }",
+            "register arrays",
+        ),
+        (
+            "class A is repr('MMIO') { has uint32 $.x; method x { 1 } }",
+            "conflicts with the accessor",
+        ),
+        (
+            "my $o = 4; class A is repr('MMIO') { has uint32 $.x is offset($o) }",
+            "known at compile time",
+        ),
+        (
+            "class A is repr('MMIO') is address(0) { has uint32 $.x }; A.x = 1",
+            "Cannot modify A.x: the register is not declared 'is rw'",
+        ),
+        // Copy-paste mistakes the layout rules catch.
+        (
+            "class A is repr('MMIO') is address(0) is address(4) { }",
+            "only one 'is address'",
+        ),
+        (
+            "class A is repr('MMIO') { has uint32 $.x is offset(4) is offset(8) }",
+            "MMIO register $.x has more than one 'is offset'",
+        ),
+        (
+            "class A is repr('MMIO') { has uint32 $!x is rw }",
+            "'is rw' on private MMIO register $!x has no effect",
+        ),
+        (
+            "class A { has uint32 $.x is offset(4) }",
+            "'is offset' needs 'is repr('MMIO')' on the class",
+        ),
+    ] {
+        let e = compile_err(src);
+        assert!(e.message.contains(want), "{src}: {}", e.message);
+    }
+    // Constants work for offsets and addresses.
+    let d = disasm_of("constant BASE = 0x4000_0000; constant OFF = 8; class A is repr('MMIO') is address(BASE) { has uint32 $.x is offset(OFF) }; say A.x");
+    assert!(d.contains("\"A.x\" +8"), "{d}");
 }

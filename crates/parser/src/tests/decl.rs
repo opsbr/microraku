@@ -304,6 +304,14 @@ fn classes() {
         ("class A { has $.x; has $!y; has @.items; has %!map }", "(class A (block (has $.x) (has $!y) (has @.items) (has %!map)))"),
         ("class A { has $.x = 5 }", "(class A (block (has $.x (= 5))))"),
         ("class A { has $.x is rw = 5 }", "(class A (block (has $.x (is rw) (= 5))))"),
+        // repr('MMIO') register traits (ADR 0011): stacked traits, an
+        // offset argument, int32 views and private registers.
+        (
+            "class U is repr('MMIO') { has uint32 $.dr is rw is offset(0x10); has int32 $!fr is offset(OFF) }",
+            "(class U (is repr \"MMIO\") (block (has uint32 $.dr (is rw) (is offset 0x10)) (has int32 $!fr (is offset OFF))))",
+        ),
+        ("my uint8 $b = 255", "(my uint8 $b (= 255))"),
+        ("sub f(int16 $x, num32 :$y) { }", "(sub f (sig (int16 $x) (num32 :$y)) (block))"),
         ("class A { has Int $.x is required }", "(class A (block (has Int $.x (is required))))"),
         ("class A { has @.a = 1, 2 }", "(class A (block (has @.a (= (list 1 2)))))"),
         ("class A { has $.x handles <a b> }", "(class A (block (has $.x (handles (words a b)))))"),

@@ -10,6 +10,7 @@
 //! at 2s             pin 15 high           # level; an edge only if it changes
 //! at 2.5s           console "say 42\n"    # REPL / console input
 //! at 3s             mmio 0x4000_0000 = 7  # set a simulated register
+//! at 0s             map 0x4000_0008 ro = 5 # map a register (ro, rw or wo)
 //! at 3s             custom 1 42           # port-defined event, payload 42
 //! ```
 //!
@@ -64,6 +65,17 @@ pub enum Action {
         /// Register address (4-byte aligned).
         addr: u32,
         /// New value.
+        value: u32,
+    },
+    /// Maps a simulated register with access rights and a value (`map
+    /// ADDR ro|rw|wo [= VALUE]`), replacing any previous definition: lets a
+    /// script give a program registers to reach through `repr('MMIO')`.
+    MmioMap {
+        /// Register address (4-byte aligned).
+        addr: u32,
+        /// What the program may do with it.
+        access: crate::Access,
+        /// Initial value (0 when omitted).
         value: u32,
     },
     /// A port-defined event: `SourceId::custom(index)`, `EventKind::Custom(data)`.
@@ -298,7 +310,7 @@ fn parse_line(toks: &[Tok], prev_us: u64) -> Result<(u64, Action), String> {
 fn parse_action(toks: &[Tok]) -> Result<Action, String> {
     let head = word(
         toks.first(),
-        "an action (pin, uartN, console, mmio, custom)",
+        "an action (pin, uartN, console, mmio, map, custom)",
     )?;
     let (action, used) = match head.as_str() {
         "pin" => {
@@ -328,6 +340,32 @@ fn parse_action(toks: &[Tok]) -> Result<Action, String> {
             }
             let value = parse_u32(&word(toks.get(i), "a register value")?)?;
             (Action::MmioSet { addr, value }, i + 1)
+        }
+        "map" => {
+            let addr = parse_u32(&word(toks.get(1), "a register address")?)?;
+            if !addr.is_multiple_of(4) {
+                return Err(format!("map address {addr:#x} is not 4-byte aligned"));
+            }
+            let access = match word(toks.get(2), "ro, rw or wo")?.as_str() {
+                "ro" => crate::Access::ReadOnly,
+                "rw" => crate::Access::ReadWrite,
+                "wo" => crate::Access::WriteOnly,
+                other => return Err(format!("expected ro, rw or wo, found `{other}`")),
+            };
+            let mut i = 3;
+            let mut value = 0;
+            if matches!(toks.get(3), Some(Tok::Word(w)) if w == "=") {
+                value = parse_u32(&word(toks.get(4), "a register value")?)?;
+                i = 5;
+            }
+            (
+                Action::MmioMap {
+                    addr,
+                    access,
+                    value,
+                },
+                i,
+            )
         }
         "custom" => {
             let index = parse_u16(&word(toks.get(1), "a custom source index")?)?;

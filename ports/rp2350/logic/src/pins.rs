@@ -9,8 +9,9 @@
 //! | --- | --- |
 //! | `pin_configure(pin, mode, pull)` | pins `0..30`; stops listening; an output starts low; removes the pin's queued events |
 //! | `pin_set`, `pin_toggle` | outputs only (`WrongMode` otherwise) |
-//! | `pin_read` | any configured pin: an output's latch, an input's level |
+//! | `pin_read` | any configured pin: an output's latch (read from the chip, so MMIO writes show), an input's level |
 //! | `pin_listen(pin, edges)` | inputs only; removes queued edges no longer listened to; tracks the pin's drop counter |
+//! | `pin_pull(pin, pull)` | inputs only; sets the pad's pulls, keeps listening and queued events |
 //!
 //! [`PinBank::reset`] is what a finished program leaves behind: listening
 //! stops and every pin counts as unconfigured again (a new program starts
@@ -26,15 +27,22 @@ pub const PIN_COUNT: u16 = 30;
 /// and output enables, the pad registers for pulls, and an Embassy task
 /// per pin for edge interrupts.
 pub trait PinIo {
-    /// The pin's first use: route it to the GPIO function (SIO), enable
-    /// its input buffer and lift the pad isolation. Called once per pin.
+    /// Routes the pin to the GPIO function (SIO), enables its input buffer
+    /// and lifts the pad's isolation and output disable. Called at every
+    /// `pin_configure`: the first call takes the pin; later ones undo what
+    /// `repr('MMIO')` writes may have changed in `IO_BANK0` `FUNCSEL` or
+    /// the pad (`IE`, `OD`, `ISO`), as `hal-fake` and the QEMU board do.
     fn claim(&mut self, pin: u8);
     /// Drives the pin (`true`) or releases it as an input (`false`).
     fn set_output_enable(&mut self, pin: u8, on: bool);
     /// The pad's pull resistors.
     fn set_pull(&mut self, pin: u8, pull: Pull);
-    /// The output latch.
+    /// Sets the output latch.
     fn write(&mut self, pin: u8, high: bool);
+    /// The output latch as the chip holds it (SIO `GPIO_OUT`): MMIO writes
+    /// to `GPIO_OUT` and its aliases change it behind the bank's back, so
+    /// the bank never keeps a copy.
+    fn latch(&self, pin: u8) -> bool;
     /// The level at the pad.
     fn read(&self, pin: u8) -> bool;
     /// Starts or stops edge interrupts (empty: stop). The bank's
@@ -56,10 +64,8 @@ pub trait PinEvents {
 /// The state of the 30 pins, one bit per pin.
 #[derive(Clone, Copy, Default)]
 pub struct PinBank {
-    claimed: u32,
     configured: u32,
     outputs: u32,
-    latch: u32,
     rising: u32,
     falling: u32,
 }
@@ -84,10 +90,8 @@ impl PinBank {
     /// No pin configured.
     pub const fn new() -> Self {
         PinBank {
-            claimed: 0,
             configured: 0,
             outputs: 0,
-            latch: 0,
             rising: 0,
             falling: 0,
         }
@@ -104,10 +108,7 @@ impl PinBank {
     ) -> Result<(), HalError> {
         let b = bit(pin)?;
         let p = pin as u8;
-        if self.claimed & b == 0 {
-            io.claim(p);
-            self.claimed |= b;
-        }
+        io.claim(p);
         if (self.rising | self.falling) & b != 0 {
             self.rising &= !b;
             self.falling &= !b;
@@ -120,7 +121,6 @@ impl PinBank {
                 io.set_pull(p, Pull::None);
                 io.set_output_enable(p, true);
                 self.outputs |= b;
-                self.latch &= !b;
             }
             PinMode::Input => {
                 io.set_output_enable(p, false);
@@ -133,28 +133,25 @@ impl PinBank {
         Ok(())
     }
 
-    fn output(&self, pin: PinId) -> Result<u32, HalError> {
+    fn output(&self, pin: PinId) -> Result<u8, HalError> {
         let b = bit(pin)?;
         if self.configured & self.outputs & b == 0 {
             return Err(HalError::WrongMode);
         }
-        Ok(b)
+        Ok(pin as u8)
     }
 
     /// `Pins::pin_set`.
-    pub fn set(&mut self, io: &mut impl PinIo, pin: PinId, high: bool) -> Result<(), HalError> {
-        let b = self.output(pin)?;
-        io.write(pin as u8, high);
-        set_bit(&mut self.latch, b, high);
+    pub fn set(&self, io: &mut impl PinIo, pin: PinId, high: bool) -> Result<(), HalError> {
+        io.write(self.output(pin)?, high);
         Ok(())
     }
 
     /// `Pins::pin_toggle`: the new level.
-    pub fn toggle(&mut self, io: &mut impl PinIo, pin: PinId) -> Result<bool, HalError> {
-        let b = self.output(pin)?;
-        let high = self.latch & b == 0;
-        io.write(pin as u8, high);
-        set_bit(&mut self.latch, b, high);
+    pub fn toggle(&self, io: &mut impl PinIo, pin: PinId) -> Result<bool, HalError> {
+        let p = self.output(pin)?;
+        let high = !io.latch(p);
+        io.write(p, high);
         Ok(high)
     }
 
@@ -165,7 +162,7 @@ impl PinBank {
             return Err(HalError::WrongMode);
         }
         if self.outputs & b != 0 {
-            Ok(self.latch & b != 0)
+            Ok(io.latch(pin as u8))
         } else {
             Ok(io.read(pin as u8))
         }
@@ -190,6 +187,19 @@ impl PinBank {
         if !edges.is_empty() {
             q.track(SourceId::pin(pin));
         }
+        Ok(())
+    }
+
+    /// `Pins::pin_pull`: an input's pull, listening untouched. The pad
+    /// follows at once (a floating pin, through the pull's ~50 kΩ and a
+    /// few pF, in well under a microsecond), and the GPIO interrupt
+    /// reports the edge like any other.
+    pub fn pull(&self, io: &mut impl PinIo, pin: PinId, pull: Pull) -> Result<(), HalError> {
+        let b = bit(pin)?;
+        if self.configured & !self.outputs & b == 0 {
+            return Err(HalError::WrongMode);
+        }
+        io.set_pull(pin as u8, pull);
         Ok(())
     }
 
@@ -220,11 +230,28 @@ impl PinBank {
                 q.purge(SourceId::pin(pin));
             }
         }
-        *self = PinBank {
-            claimed: self.claimed,
-            ..PinBank::new()
-        };
+        *self = PinBank::new();
     }
+}
+
+/// Which edges happened since the edge task last reported `pin`, from the
+/// level it reported then (`last_level`), the edges latched since
+/// (`rose`, `fell`) and the level now.
+///
+/// The latch alone can miss an edge: re-arming the interrupt clears it
+/// (embassy-rp does, so that no stale edge fires the interrupt), so an
+/// edge between the task's last read of the latch and the re-arm leaves
+/// no trace there; only the level remembers it. So a level that differs
+/// from `last_level` is an edge in its direction, and a latched edge that
+/// could not have happened from `last_level` (falling from low) means the
+/// opposite edge came first. Two edges of one direction still count as
+/// one: the latch is a bit, not a counter.
+pub fn edges_since(last_level: bool, rose: bool, fell: bool, level_now: bool) -> (bool, bool) {
+    let from_low = !last_level;
+    (
+        rose || (from_low && (level_now || fell)),
+        fell || (!from_low && (!level_now || rose)),
+    )
 }
 
 /// The events one GPIO interrupt reports for `pin`.
@@ -292,6 +319,9 @@ mod tests {
             self.log.push(if high { "high" } else { "low" });
             set_bit(&mut self.out, 1 << pin, high);
         }
+        fn latch(&self, pin: u8) -> bool {
+            self.out & (1 << pin) != 0
+        }
         fn read(&self, pin: u8) -> bool {
             self.level & (1 << pin) != 0
         }
@@ -334,12 +364,28 @@ mod tests {
         assert_eq!(b.read(&io, 25), Ok(true));
         b.set(&mut io, 25, false).unwrap();
         assert_eq!(io.out, 0);
-        // Reconfiguring does not claim again, and starts low again.
+        // Reconfiguring claims again (undoing MMIO changes to the pad and
+        // FUNCSEL), and starts low again.
         b.set(&mut io, 25, true).unwrap();
         b.configure(&mut io, &mut q, 25, PinMode::Output, Pull::None)
             .unwrap();
-        assert_eq!(io.claims, 1);
+        assert_eq!(io.claims, 2);
         assert_eq!(b.read(&io, 25), Ok(false));
+    }
+
+    #[test]
+    fn outputs_follow_the_chip_latch_changed_by_mmio() {
+        // A repr('MMIO') write to SIO GPIO_OUT_XOR flips the latch behind
+        // the bank: reads and toggles see the chip, as on the host.
+        let (mut b, mut io, mut q) = (PinBank::new(), FakeIo::default(), FakeQ::default());
+        b.configure(&mut io, &mut q, 25, PinMode::Output, Pull::None)
+            .unwrap();
+        io.out ^= 1 << 25;
+        assert_eq!(b.read(&io, 25), Ok(true));
+        assert_eq!(b.toggle(&mut io, 25), Ok(false));
+        assert_eq!(io.out, 0);
+        io.out |= 1 << 25;
+        assert_eq!(b.toggle(&mut io, 25), Ok(false));
     }
 
     #[test]
@@ -403,6 +449,26 @@ mod tests {
     }
 
     #[test]
+    fn pull_changes_only_the_pads_of_inputs() {
+        let (mut b, mut io, mut q) = (PinBank::new(), FakeIo::default(), FakeQ::default());
+        assert_eq!(b.pull(&mut io, 2, Pull::Up), Err(HalError::WrongMode));
+        assert_eq!(b.pull(&mut io, 30, Pull::Up), Err(HalError::InvalidPin));
+        b.configure(&mut io, &mut q, 2, PinMode::Input, Pull::Down)
+            .unwrap();
+        b.listen(&mut io, &mut q, 2, Edges::BOTH).unwrap();
+        let purged = q.purged.len();
+        b.pull(&mut io, 2, Pull::Up).unwrap();
+        assert_eq!(io.pulls[2], Some(Pull::Up));
+        assert_eq!(b.listened(2), Edges::BOTH, "still listening");
+        assert_eq!(io.listening[2], Edges::BOTH.bits());
+        assert_eq!(q.purged.len(), purged, "queued edges stay");
+        b.configure(&mut io, &mut q, 25, PinMode::Output, Pull::None)
+            .unwrap();
+        assert_eq!(b.pull(&mut io, 25, Pull::Up), Err(HalError::WrongMode));
+        assert_eq!(io.pulls[25], Some(Pull::None));
+    }
+
+    #[test]
     fn reset_stops_listening_and_forgets_configuration_but_keeps_levels() {
         let (mut b, mut io, mut q) = (PinBank::new(), FakeIo::default(), FakeQ::default());
         b.configure(&mut io, &mut q, 25, PinMode::Output, Pull::None)
@@ -417,11 +483,34 @@ mod tests {
         assert_eq!(q.purged, [15, 25]);
         assert_eq!(b.listened(15), Edges::NONE);
         assert_eq!(b.read(&io, 25), Err(HalError::WrongMode));
-        // The LED stays on; pins are not claimed twice.
+        // The LED stays on.
         assert_eq!(io.out, 1 << 25);
         b.configure(&mut io, &mut q, 25, PinMode::Output, Pull::None)
             .unwrap();
-        assert_eq!(io.claims, 2);
+        assert_eq!(io.claims, 3, "every configure claims");
+    }
+
+    #[test]
+    fn edges_since_recovers_what_the_latch_lost() {
+        // Latched and consistent with the levels: as latched.
+        assert_eq!(edges_since(false, true, false, true), (true, false));
+        assert_eq!(edges_since(true, false, true, false), (false, true));
+        assert_eq!(edges_since(false, true, true, false), (true, true));
+        // Nothing latched, same level: nothing.
+        assert_eq!(edges_since(true, false, false, true), (false, false));
+        // An edge cleared by the re-arm: the level tells.
+        assert_eq!(edges_since(false, false, false, true), (true, false));
+        assert_eq!(edges_since(true, false, false, false), (false, true));
+        // A rise lost, then a latched fall back to low: both.
+        assert_eq!(edges_since(false, false, true, false), (true, true));
+        // A fall lost, then a latched rise back to high: both.
+        assert_eq!(edges_since(true, true, false, true), (true, true));
+        // Decoded in order from the level now: low means rise then fall.
+        let (r, f) = edges_since(false, false, true, false);
+        assert_eq!(
+            kinds(decode_edges(2, r, f, false, Edges::BOTH, 0)),
+            [EventKind::PinRising, EventKind::PinFalling]
+        );
     }
 
     fn kinds(evs: [Option<Event>; 2]) -> Vec<EventKind> {

@@ -25,6 +25,7 @@ pub(crate) fn install(vm: &mut Vm) {
     vm.register_sub("__pin-read", pin_read);
     vm.register_sub("__pin-toggle", pin_toggle);
     vm.register_sub("__pin-dropped", pin_dropped);
+    vm.register_sub("__pin-pull", pin_pull);
 }
 
 /// `&__spawn(&body, $arg?)`: a detached task (no Promise; an exception
@@ -150,13 +151,29 @@ fn pin_configure(vm: &mut Vm, h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     } else {
         PinMode::Input
     };
-    let pull = match int_arg(vm, u)? {
+    let pull = pull_code(vm, u)?;
+    h.pin_configure(pin, mode, pull)
+        .map_err(|e| vm.hal_error("cannot configure pin", e))?;
+    Ok(Value::NIL)
+}
+
+/// The Board module's pull code: 0 none, 1 up, 2 down.
+fn pull_code(vm: &mut Vm, v: Value) -> VmResult<Pull> {
+    Ok(match int_arg(vm, v)? {
         1 => Pull::Up,
         2 => Pull::Down,
         _ => Pull::None,
-    };
-    h.pin_configure(pin, mode, pull)
-        .map_err(|e| vm.hal_error("cannot configure pin", e))?;
+    })
+}
+
+/// `&__pin-pull($pin, $pull)` (pull codes as above): changes an input's
+/// pull and keeps its edge listening (`Pins::pin_pull`).
+fn pin_pull(vm: &mut Vm, h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    let (p, u) = (a.pos(vm, 0), a.pos(vm, 1));
+    let pin = pin_number(vm, p)?;
+    let pull = pull_code(vm, u)?;
+    h.pin_pull(pin, pull)
+        .map_err(|e| vm.hal_error("cannot change the pull of pin", e))?;
     Ok(Value::NIL)
 }
 

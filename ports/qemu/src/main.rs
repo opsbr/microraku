@@ -18,6 +18,7 @@ mod cycles;
 mod fault;
 mod hal;
 mod heap;
+mod mmio;
 mod stackmeter;
 mod suite;
 mod vm;

@@ -48,6 +48,17 @@ static TIMERS: Mutex<RefCell<TimerTable<TIMER_SLOTS>>> =
 /// When thread mode wants to be woken (raw microseconds), if at all.
 static WAKE_AT: Mutex<Cell<Option<u64>>> = Mutex::new(Cell::new(None));
 
+/// Microseconds thread mode has spent in WFI since boot ([`idle_us`]).
+static IDLE_US: Mutex<Cell<u64>> = Mutex::new(Cell::new(0));
+
+/// Time asleep in [`sleep`]'s WFI since boot, in microseconds: the board
+/// runtime's `idle-ms` (`Platform::idle_us`). Interrupt handlers that run
+/// while the CPU would otherwise sleep (USB, timers, edges) count as idle
+/// only up to the moment they wake it.
+pub fn idle_us() -> u64 {
+    critical_section::with(|cs| IDLE_US.borrow(cs).get())
+}
+
 /// Tells [`timer_task`] that the schedule or [`WAKE_AT`] changed.
 static KICK: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
@@ -143,10 +154,13 @@ pub fn sleep(deadline: Option<u64>, ready: impl Fn(CriticalSection<'_>) -> bool)
             if !EVENTS.is_empty_in(cs) || ready(cs) {
                 return true;
             }
-            if clock::raw_us() < target {
+            let before = clock::raw_us();
+            if before < target {
                 // A pending interrupt ends WFI even with interrupts masked;
                 // its handler runs when the critical section ends.
                 cortex_m::asm::wfi();
+                let idle = IDLE_US.borrow(cs);
+                idle.set(idle.get() + clock::raw_us().saturating_sub(before));
             }
             false
         });

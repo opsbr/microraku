@@ -14,6 +14,22 @@ fn push_i32(s: &mut String, v: i32) {
     push_u32(s, v.unsigned_abs());
 }
 
+fn push_u64(s: &mut String, mut v: u64) {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    for &b in &buf[i..] {
+        s.push(b as char);
+    }
+}
+
 /// Appends a readable rendering of a constant value word.
 pub fn push_value(s: &mut String, img: &ImageView<'_>, w: u32) {
     if w & 1 == 1 {
@@ -35,6 +51,13 @@ pub fn push_value(s: &mut String, img: &ImageView<'_>, w: u32) {
                 s.push('"');
             }
             kind::NUM => s.push_str("<num>"),
+            kind::INT => {
+                let v = img.int_at(off);
+                if v < 0 {
+                    s.push('-');
+                }
+                push_u64(s, v.unsigned_abs());
+            }
             kind::CODE => {
                 s.push_str("<code ");
                 s.push_str(img.code_at(off).name().unwrap_or("anon"));
@@ -169,6 +192,20 @@ pub fn disassemble(img: &ImageView<'_>) -> String {
                     reg(&mut s, a);
                     reg(&mut s, b);
                 }
+                Format::RIName => {
+                    reg(&mut s, a);
+                    s.push(' ');
+                    s.push_str(op::native::name(b as u8));
+                }
+                Format::Mmio => {
+                    reg(&mut s, a);
+                    reg(&mut s, b);
+                    s.push_str(if cc as u8 & op::MMIO_SIGNED != 0 {
+                        " int32"
+                    } else {
+                        " uint32"
+                    });
+                }
                 Format::RRRExtI => {
                     reg(&mut s, a);
                     reg(&mut s, b);
@@ -200,7 +237,11 @@ pub fn disassemble(img: &ImageView<'_>) -> String {
                     if k < img.const_count() {
                         push_value(&mut s, img, img.constant(k));
                     }
-                    s.push_str(" cache=");
+                    if fmt == Format::Mmio {
+                        s.push_str(" +");
+                    } else {
+                        s.push_str(" cache=");
+                    }
                     push_u32(&mut s, op::ext_c(e) as u32);
                 }
             }

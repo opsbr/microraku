@@ -136,7 +136,7 @@ fn seq(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 
 /// True for an infinite Range.
 fn infinite_range(vm: &Vm, v: Value) -> bool {
-    vm.kind_of(v) == kind::RANGE && matches!(vm.range_bounds(v), Some((_, i64::MAX)))
+    vm.kind_of(v) == kind::RANGE && matches!(vm.range_bounds_inf(v), Some((_, _, true)))
 }
 
 /// `.__lazy-list` (prelude): what a `for` loop should iterate without

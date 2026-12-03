@@ -5,7 +5,8 @@
 //!   `blocking_write`, which execute from RAM with interrupts disabled
 //!   (core 1 is never started, so nothing else touches flash), call the
 //!   boot ROM's flash routines, then `flash_flush_cache` (invalidating the
-//!   XIP cache) and re-enter XIP with the boot ROM's saved setup. So the
+//!   XIP cache) and re-enter XIP with the boot ROM's saved setup (which
+//!   [`crate::xip::speed_up`] then makes fast again). So the
 //!   XIP view ([`Flash::mapped`]) shows the new bytes right after a write.
 //!   A sector erase takes tens of milliseconds, during which USB is NAKed
 //!   and interrupts wait; the tether protocol's 1 s timeout covers it.
@@ -88,9 +89,12 @@ impl Flash for PicoFlash {
         }
         self.writable(offset, len)?;
         let end = offset.checked_add(len).ok_or(FlashError::OutOfRange)?;
-        self.flash
+        let r = self
+            .flash
             .blocking_erase(offset, end)
-            .map_err(|_| FlashError::Device)
+            .map_err(|_| FlashError::Device);
+        crate::xip::speed_up();
+        r
     }
 
     fn program(&mut self, offset: u32, data: &[u8]) -> Result<(), FlashError> {
@@ -105,9 +109,12 @@ impl Flash for PicoFlash {
             return Err(FlashError::Misaligned);
         }
         self.writable(offset, len)?;
-        self.flash
+        let r = self
+            .flash
             .blocking_write(offset, data)
-            .map_err(|_| FlashError::Device)
+            .map_err(|_| FlashError::Device);
+        crate::xip::speed_up();
+        r
     }
 
     fn mapped(&self, offset: u32, len: u32) -> Option<&'static [u8]> {

@@ -143,6 +143,29 @@ fn unlistened_and_reconfigured_pins_produce_no_events() {
 }
 
 #[test]
+fn pull_changes_keep_listening_and_make_edges() {
+    let mut fake = FakeHal::new();
+    fake.pin_configure(2, PinMode::Input, Pull::Down).unwrap();
+    fake.pin_listen(2, Edges::BOTH).unwrap();
+    fake.pin_pull(2, Pull::Up).unwrap();
+    assert_eq!(fake.pin_read(2), Ok(true));
+    assert_eq!(fake.pin_edges(2), Edges::BOTH, "still listening");
+    // Same pull again, or none: the level stays, so no edge.
+    fake.pin_pull(2, Pull::Up).unwrap();
+    fake.pin_pull(2, Pull::None).unwrap();
+    assert_eq!(fake.pin_read(2), Ok(true));
+    fake.pin_pull(2, Pull::Down).unwrap();
+    let kinds: Vec<_> = std::iter::from_fn(|| fake.poll_event().map(|e| e.kind)).collect();
+    assert_eq!(kinds, [EventKind::PinRising, EventKind::PinFalling]);
+    assert!(fake.trace_text().contains("pin.pull pin=2 pull=up"));
+    // Inputs only.
+    assert_eq!(fake.pin_pull(9, Pull::Up), Err(HalError::WrongMode));
+    fake.pin_configure(9, PinMode::Output, Pull::None).unwrap();
+    assert_eq!(fake.pin_pull(9, Pull::Up), Err(HalError::WrongMode));
+    assert_eq!(fake.pin_pull(30, Pull::Up), Err(HalError::InvalidPin));
+}
+
+#[test]
 fn pin_errors() {
     let mut fake = FakeHal::new();
     assert_eq!(
@@ -393,10 +416,158 @@ fn sio_reflects_and_drives_pins() {
         fake.mmio_write32(sio::BASE + 1, 0),
         Err(HalError::Misaligned)
     );
+    // Inside the SIO block but not on the Pico's allow-list (spinlocks).
     assert_eq!(
-        fake.mmio_read32(sio::BASE + 0x30),
-        Err(HalError::BadAddress)
+        fake.mmio_read32(sio::BASE + 0x100),
+        Err(HalError::AccessDenied)
     );
+    // GPIO_HI_OUT drives the QSPI flash pins on a Pico 2.
+    assert_eq!(
+        fake.mmio_write32(sio::GPIO_HI_OUT, 0),
+        Err(HalError::AccessDenied)
+    );
+    assert_eq!(fake.mmio_read32(0x5000_0000), Err(HalError::BadAddress));
+}
+
+#[test]
+fn sio_output_enable_switches_pin_direction() {
+    let mut fake = FakeHal::new();
+    // Unconfigured pins are inputs at reset.
+    assert_eq!(fake.mmio_read32(sio::GPIO_OE), Ok(0));
+    fake.mmio_write32(sio::GPIO_OUT_SET, 1 << 4).unwrap();
+    assert_eq!(
+        fake.mmio_read32(sio::GPIO_IN),
+        Ok(0),
+        "latch, but no driver"
+    );
+    fake.mmio_write32(sio::GPIO_OE_SET, 1 << 4).unwrap();
+    assert_eq!(fake.mmio_read32(sio::GPIO_OE), Ok(1 << 4));
+    assert_eq!(
+        fake.mmio_read32(sio::GPIO_IN),
+        Ok(1 << 4),
+        "the pad shows the latch"
+    );
+    assert_eq!(fake.pin_history(4), [(0, true)]);
+    fake.mmio_write32(sio::GPIO_OE_XOR, 1 << 4 | 1 << 5)
+        .unwrap();
+    assert_eq!(fake.mmio_read32(sio::GPIO_OE), Ok(1 << 5));
+    fake.mmio_write32(sio::GPIO_OE_CLR, u32::MAX).unwrap();
+    assert_eq!(fake.mmio_read32(sio::GPIO_OE), Ok(0));
+    // A HAL-configured output shows in GPIO_OE.
+    fake.pin_configure(25, PinMode::Output, Pull::None).unwrap();
+    assert_eq!(fake.mmio_read32(sio::GPIO_OE), Ok(1 << 25));
+    assert_eq!(
+        fake.mmio_read32(sio::GPIO_OE_SET),
+        Err(HalError::AccessDenied)
+    );
+}
+
+#[test]
+fn pads_pulls_drive_an_unconnected_input() {
+    use crate::{io_bank0, pads_bank0};
+    let mut fake = FakeHal::new();
+    assert_eq!(fake.mmio_read32(pads_bank0::gpio(2)), Ok(pads_bank0::RESET));
+    assert_eq!(
+        fake.mmio_read32(io_bank0::ctrl(2)),
+        Ok(io_bank0::FUNCSEL_NULL)
+    );
+    fake.pin_configure(2, PinMode::Input, Pull::None).unwrap();
+    fake.pin_listen(2, hal::Edges::BOTH).unwrap();
+    // The HAL selected SIO and enabled the input, no pulls.
+    assert_eq!(
+        fake.mmio_read32(io_bank0::ctrl(2)),
+        Ok(io_bank0::FUNCSEL_SIO)
+    );
+    let pad = fake.mmio_read32(pads_bank0::gpio(2)).unwrap();
+    assert_eq!(
+        pad & (pads_bank0::PUE | pads_bank0::PDE | pads_bank0::IE),
+        pads_bank0::IE
+    );
+    // Pull-up through the SET alias: the pin rises, one edge.
+    fake.mmio_write32(pads_bank0::gpio(2) + 0x2000, pads_bank0::PUE)
+        .unwrap();
+    assert_eq!(fake.mmio_read32(sio::GPIO_IN), Ok(1 << 2));
+    assert_eq!(
+        fake.mmio_read32(io_bank0::status(2)),
+        Ok(io_bank0::STATUS_INFROMPAD)
+    );
+    let e = fake.poll_event().unwrap();
+    assert_eq!(e.kind, EventKind::PinRising);
+    // Both pulls keep the level; pull-down alone pulls it low.
+    fake.mmio_write32(pads_bank0::gpio(2) + 0x2000, pads_bank0::PDE)
+        .unwrap();
+    assert_eq!(fake.mmio_read32(sio::GPIO_IN), Ok(1 << 2));
+    fake.mmio_write32(pads_bank0::gpio(2) + 0x3000, pads_bank0::PUE)
+        .unwrap();
+    assert_eq!(fake.mmio_read32(sio::GPIO_IN), Ok(0));
+    assert_eq!(fake.poll_event().unwrap().kind, EventKind::PinFalling);
+    // FUNCSEL reads back; aliases are write-only; GPIO 30 is not listed.
+    fake.mmio_write32(io_bank0::ctrl(2) + 0x1000, 5 ^ 4)
+        .unwrap();
+    assert_eq!(fake.mmio_read32(io_bank0::ctrl(2)).map(|c| c & 0x1F), Ok(4));
+    assert_eq!(
+        fake.mmio_read32(io_bank0::ctrl(2) + 0x1000),
+        Err(HalError::AccessDenied)
+    );
+    // IRQOVER is never set (as on the Pico): plain, XOR and SET writes
+    // that set it are refused and change nothing; CLR may clear it.
+    for alias in [0, 0x1000, 0x2000] {
+        assert_eq!(
+            fake.mmio_write32(io_bank0::ctrl(2) + alias, 4 | io_bank0::CTRL_IRQOVER),
+            Err(HalError::AccessDenied)
+        );
+    }
+    assert_eq!(fake.mmio_read32(io_bank0::ctrl(2)), Ok(4));
+    fake.mmio_write32(io_bank0::ctrl(2) + 0x3000, io_bank0::CTRL_IRQOVER)
+        .unwrap();
+    assert_eq!(
+        fake.mmio_write32(io_bank0::status(2), 0),
+        Err(HalError::AccessDenied)
+    );
+    assert_eq!(
+        fake.mmio_read32(pads_bank0::gpio(30)),
+        Err(HalError::AccessDenied)
+    );
+    assert_eq!(fake.mmio_read32(pads_bank0::BASE), Ok(0));
+}
+
+#[test]
+fn timer_raw_count_follows_virtual_time() {
+    use crate::timer0;
+    let mut fake = FakeHal::from_script("at 5_000_000_000us pin 1 high").unwrap();
+    assert_eq!(fake.mmio_read32(timer0::TIMERAWL), Ok(0));
+    fake.advance_to(5_000_000_000);
+    assert_eq!(
+        fake.mmio_read32(timer0::TIMERAWL),
+        Ok(5_000_000_000u64 as u32)
+    );
+    assert_eq!(fake.mmio_read32(timer0::TIMERAWH), Ok(1));
+    assert_eq!(
+        fake.mmio_write32(timer0::TIMERAWL, 0),
+        Err(HalError::AccessDenied)
+    );
+}
+
+#[test]
+fn script_maps_registers_with_access() {
+    let mut fake = FakeHal::from_script(
+        "at 0s map 0x4000_0000 ro = 7
+at 0s map 0x4000_0004 wo
+at 0s map 0x4000_0008 rw = 0x10",
+    )
+    .unwrap();
+    fake.advance_to(0);
+    assert_eq!(fake.mmio_read32(0x4000_0000), Ok(7));
+    assert_eq!(
+        fake.mmio_write32(0x4000_0000, 1),
+        Err(HalError::AccessDenied)
+    );
+    assert_eq!(fake.mmio_read32(0x4000_0004), Err(HalError::AccessDenied));
+    assert_eq!(fake.mmio_write32(0x4000_0004, 3), Ok(()));
+    assert_eq!(fake.mmio_read32(0x4000_0008), Ok(0x10));
+    assert!(FakeHal::from_script("at 0s map 0x4000_0002 rw").is_err());
+    assert!(FakeHal::from_script("at 0s map 0x4000_0000 rx").is_err());
+    assert!(FakeHal::from_script("at 0s map 0xD000_0000 rw").is_err());
 }
 
 #[test]
@@ -456,7 +627,7 @@ fn script_validation_against_the_config() {
     let err = FakeHal::from_script("at 0s mmio 0xD0000004 = 1")
         .err()
         .unwrap();
-    assert!(err.message.contains("SIO"));
+    assert!(err.message.contains("RP2350"));
     assert!(fake
         .inject(Action::PinLevel {
             pin: 300,
@@ -709,4 +880,18 @@ fn config_rejects_aliasing_timer_ids() {
         timers: 4097,
         ..FakeConfig::default()
     });
+}
+
+#[test]
+fn mmio_can_be_switched_off_for_compile_time_code() {
+    let mut fake = FakeHal::new();
+    fake.set_mmio_enabled(false);
+    assert_eq!(fake.mmio_read32(sio::CPUID), Err(HalError::Unsupported));
+    assert_eq!(
+        fake.mmio_write32(sio::GPIO_OUT, 1),
+        Err(HalError::Unsupported)
+    );
+    assert!(fake.trace().is_empty(), "refused accesses leave no trace");
+    fake.set_mmio_enabled(true);
+    assert_eq!(fake.mmio_read32(sio::CPUID), Ok(0));
 }

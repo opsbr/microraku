@@ -1,11 +1,13 @@
 //! Operator semantics: truthiness, definedness, numeric and string
-//! coercion, arithmetic (31-bit Int with overflow detection, Num), string
+//! coercion, arithmetic (64-bit Int with overflow detection, Num), string
 //! operators and comparisons.
 //!
-//! Int arithmetic is done in `i64` and checked against the small-Int range;
-//! out of range throws `X::Numeric::Overflow` (ADR 0002). The `bignum`
-//! build option will promote instead: [`Vm::int_result`] is the single
-//! place that decides.
+//! An Int is a small Int (31 bits, unboxed) or a boxed `i64` (ADR 0011).
+//! Int arithmetic is done in `i64` with checked operations: a result outside
+//! `i64` throws `X::Numeric::Overflow`. [`Vm::int_result`] is the only
+//! constructor of an Int from an `i64`; it boxes values outside the small
+//! range, so it allocates and every caller must root the heap values it
+//! still holds (ADR 0003).
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -15,7 +17,7 @@ use crate::class::Bt;
 use crate::fmath;
 use crate::native::Ctl;
 use crate::object::{count_chars, kind, RF_EXMAX, RF_EXMIN};
-use crate::value::{Value, INT_MAX, INT_MIN};
+use crate::value::{Value, SMALL_INT_MAX, SMALL_INT_MIN};
 use crate::vm::{Vm, VmResult};
 
 /// Nesting limit of the recursive structural operations (`cmp`, `eqv`,
@@ -91,6 +93,9 @@ pub enum ParsedNum {
     Int(i64),
     /// A Num.
     Num(f64),
+    /// Integer syntax whose value does not fit a 64-bit Int; the nearest
+    /// Num (what `.Num` gives). Int conversions throw X::Numeric::Overflow.
+    IntOverflow(f64),
     /// Not a number; the byte offset where parsing failed.
     Bad(usize),
 }
@@ -134,7 +139,10 @@ pub fn parse_numeric(s: &str) -> ParsedNum {
             b'b' => 2,
             _ => 10,
         };
-        let mut v: i64 = 0;
+        // The magnitude in a u64 (so -2**63 fits), and an f64 alongside
+        // for a value past the i64 range (what `.Num` gives).
+        let mut v: Option<u64> = Some(0);
+        let mut f = 0.0f64;
         let mut any = false;
         for (j, &c) in rb[2..].iter().enumerate() {
             if c == b'_' && any {
@@ -142,13 +150,10 @@ pub fn parse_numeric(s: &str) -> ParsedNum {
             }
             match (c as char).to_digit(radix) {
                 Some(d) => {
-                    v = match v
-                        .checked_mul(radix as i64)
-                        .and_then(|x| x.checked_add(d as i64))
-                    {
-                        Some(x) => x,
-                        None => return ParsedNum::Num(f64::INFINITY),
-                    };
+                    v = v
+                        .and_then(|x| x.checked_mul(radix as u64))
+                        .and_then(|x| x.checked_add(d as u64));
+                    f = f * radix as f64 + d as f64;
                     any = true;
                 }
                 None => return ParsedNum::Bad(offset + i + 2 + j),
@@ -157,7 +162,14 @@ pub fn parse_numeric(s: &str) -> ParsedNum {
         if !any {
             return ParsedNum::Bad(offset + i + 2);
         }
-        return ParsedNum::Int(if neg { -v } else { v });
+        let f = if neg { -f } else { f };
+        return match v {
+            Some(m) if neg && m == 1 << 63 => ParsedNum::Int(i64::MIN),
+            Some(m) if m <= i64::MAX as u64 => {
+                ParsedNum::Int(if neg { -(m as i64) } else { m as i64 })
+            }
+            _ => ParsedNum::IntOverflow(f),
+        };
     }
     // Decimal: digits [. digits] [e [sign] digits]
     let mut clean = String::with_capacity(rb.len() + 1);
@@ -218,27 +230,78 @@ pub fn parse_numeric(s: &str) -> ParsedNum {
     } else {
         match clean.parse::<i64>() {
             Ok(v) => ParsedNum::Int(v),
-            Err(_) => ParsedNum::Num(clean.parse::<f64>().unwrap_or(f64::NAN)),
+            // Only digits (and a sign) are left, so this is an overflow.
+            Err(_) => ParsedNum::IntOverflow(clean.parse::<f64>().unwrap_or(f64::NAN)),
         }
     }
 }
 
+/// What an Int overflow message names: the operation and its operands.
+#[derive(Clone, Copy)]
+pub enum Overflow<'a> {
+    /// A binary operator and its operands.
+    Op(&'a str, i64, i64),
+    /// A unary operation (`-`, `abs`, `++`) and its operand.
+    Unary(&'a str, i64),
+    /// A Num that does not fit (`.Int` of `1e30`).
+    Num(f64),
+    /// Anything else, described by the text.
+    Text(&'a str),
+}
+
+/// Saturates an `i64` count or index to `0..=i32::MAX` as a `usize`, the
+/// same on every target: a 64-bit host and a 32-bit board must not
+/// disagree on what `2**32` truncates to (no list or string can be that
+/// large anyway, so the saturated value fails the same way everywhere).
+#[inline]
+pub fn clamp_count(i: i64) -> usize {
+    i.clamp(0, i32::MAX as i64) as usize
+}
+
 impl Vm {
-    /// Makes an Int value from an `i64`, or throws `X::Numeric::Overflow`
-    /// (the bignum hook).
+    /// Makes an Int value from an `i64`: a small Int when it fits, else a
+    /// boxed Int (one 16-byte heap block). This is the only place that
+    /// creates Ints from computed values (ADR 0011), so every Int is in
+    /// canonical form. It may allocate: callers root what they hold.
     #[inline]
     pub fn int_result(&mut self, v: i64) -> VmResult<Value> {
         match Value::try_int(v) {
             Some(x) => Ok(x),
-            None => Err(self.overflow(v)),
+            None => self.new_boxed_int(v),
         }
     }
 
+    /// The `X::Numeric::Overflow` exception for a result outside the 64-bit
+    /// Int range.
     #[inline(never)]
-    fn overflow(&mut self, v: i64) -> Ctl {
+    pub fn overflow(&mut self, what: Overflow<'_>) -> Ctl {
         let mut m = String::from("Integer overflow: ");
-        crate::numfmt::push_i64(&mut m, v);
-        m.push_str(" does not fit in a 31-bit Int (this build has no bignum support)");
+        match what {
+            Overflow::Op(op, a, b) => {
+                crate::numfmt::push_i64(&mut m, a);
+                m.push(' ');
+                m.push_str(op);
+                m.push(' ');
+                crate::numfmt::push_i64(&mut m, b);
+            }
+            Overflow::Unary(op, a) => {
+                m.push_str(op);
+                if op
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|c| c.is_ascii_alphabetic())
+                {
+                    m.push('(');
+                    crate::numfmt::push_i64(&mut m, a);
+                    m.push(')');
+                } else {
+                    crate::numfmt::push_i64(&mut m, a);
+                }
+            }
+            Overflow::Num(f) => crate::numfmt::push_num(&mut m, f),
+            Overflow::Text(t) => m.push_str(t),
+        }
+        m.push_str(" does not fit in a 64-bit Int (this build has no bignum support)");
         self.throw_bt(Bt::X_Numeric_Overflow, &m)
     }
 
@@ -246,6 +309,38 @@ impl Vm {
     #[inline]
     pub fn num_result(&mut self, f: f64) -> VmResult<Value> {
         self.new_num(f)
+    }
+
+    /// The number held by a boxed number (heap or image Num or Int), or
+    /// `None` (small Ints are handled by the callers' fast paths).
+    #[inline]
+    fn boxed_numeric(&self, v: Value) -> Option<Numeric> {
+        if v.is_heap() {
+            if v.is_type_object() {
+                return None;
+            }
+            let r = v.heap_ref();
+            let k = self.heap.header(r).kind();
+            if k != kind::NUM && k != kind::INT {
+                return None;
+            }
+            let bits = (self.heap.word(r, 1) as u64) << 32 | self.heap.word(r, 0) as u64;
+            Some(if k == kind::NUM {
+                Numeric::F(f64::from_bits(bits))
+            } else {
+                Numeric::I(bits as i64)
+            })
+        } else if v.is_image() {
+            let (img, off) = self.image_of(v)?;
+            let view = self.images[img].view;
+            match view.kind_at(off) {
+                bytecode::image::kind::NUM => Some(Numeric::F(view.num_at(off))),
+                bytecode::image::kind::INT => Some(Numeric::I(view.int_at(off))),
+                _ => None,
+            }
+        } else {
+            None
+        }
     }
 
     /// Makes a value from a [`Numeric`].
@@ -260,7 +355,7 @@ impl Vm {
 
     /// Boolean value (`?$x`). Marks Failures handled.
     pub fn truthy(&mut self, v: Value) -> bool {
-        if v.is_int() {
+        if v.is_small_int() {
             return v.as_int() != 0;
         }
         match v {
@@ -274,13 +369,19 @@ impl Vm {
         if let Some((b, _)) = self.str_parts(v) {
             return !b.is_empty();
         }
-        if let Some(f) = self.num_of(v) {
-            return f != 0.0;
+        match self.boxed_numeric(v) {
+            Some(Numeric::F(f)) => return f != 0.0,
+            // A boxed Int is never 0 (canonical form).
+            Some(Numeric::I(_)) => return true,
+            None => {}
         }
         match self.kind_of(v) {
             kind::LIST => self.list_len(v) > 0,
             kind::HASH => self.hash_len(v) > 0,
-            kind::RANGE => self.range_bounds(v).map(|(a, b)| a <= b).unwrap_or(true),
+            kind::RANGE => self
+                .range_bounds_inf(v)
+                .map(|(a, b, inf)| inf || a <= b)
+                .unwrap_or(true),
             kind::FAILURE => {
                 self.failure_handle(v);
                 false
@@ -318,11 +419,11 @@ impl Vm {
 
     /// Numeric coercion (`+$x`) of any value.
     pub fn to_numeric(&mut self, v: Value) -> VmResult<Numeric> {
-        if v.is_int() {
+        if v.is_small_int() {
             return Ok(Numeric::I(v.as_int() as i64));
         }
-        if let Some(f) = self.num_of(v) {
-            return Ok(Numeric::F(f));
+        if let Some(n) = self.boxed_numeric(v) {
+            return Ok(n);
         }
         match v {
             Value::TRUE => return Ok(Numeric::I(1)),
@@ -343,7 +444,7 @@ impl Vm {
                 Ok(Numeric::I(self.list_len(v) as i64))
             }
             kind::HASH => Ok(Numeric::I(self.hash_len(v) as i64)),
-            kind::RANGE => Ok(Numeric::I(self.range_elems(v)? as i64)),
+            kind::RANGE => Ok(Numeric::I(self.range_elems(v)?)),
             kind::ENUM => Ok(Numeric::I(self.field(v, 2).as_int() as i64)),
             kind::PAIR => {
                 let val = self.field(v, 1);
@@ -369,6 +470,7 @@ impl Vm {
         match parse_numeric(&s) {
             ParsedNum::Int(i) => Ok(Numeric::I(i)),
             ParsedNum::Num(f) => Ok(Numeric::F(f)),
+            ParsedNum::IntOverflow(_) => Err(self.str_overflow(&s)),
             ParsedNum::Bad(at) => {
                 let e = self.str_numeric_exc(&s, at)?;
                 // An operator turns this into a Failure (see `interp::soften`).
@@ -376,6 +478,15 @@ impl Vm {
                 Err(Ctl::Throw(e))
             }
         }
+    }
+
+    /// The overflow of an integer string past the 64-bit range
+    /// (`"-9223372036854775809".Int`), quoting the string as written.
+    fn str_overflow(&mut self, s: &str) -> Ctl {
+        let mut t = String::from("'");
+        t.push_str(s.trim());
+        t.push('\'');
+        self.overflow(Overflow::Text(&t))
     }
 
     /// The `X::Str::Numeric` exception for a bad numeric string.
@@ -394,7 +505,7 @@ impl Vm {
 
     /// `.Int` coercion; returns a Failure for an unparsable string.
     pub fn to_int_value(&mut self, v: Value) -> VmResult<Value> {
-        if v.is_int() {
+        if self.is_int(v) {
             return Ok(v);
         }
         if self.is_str(v) {
@@ -402,6 +513,7 @@ impl Vm {
             return match parse_numeric(&s) {
                 ParsedNum::Int(i) => self.int_result(i),
                 ParsedNum::Num(f) => self.f64_to_int(f),
+                ParsedNum::IntOverflow(_) => Err(self.str_overflow(&s)),
                 ParsedNum::Bad(at) => {
                     let e = self.str_numeric_exc(&s, at)?;
                     let mark = self.heap.save();
@@ -420,6 +532,13 @@ impl Vm {
 
     /// Truncates a Num to an Int (throws on NaN/Inf/overflow).
     pub fn f64_to_int(&mut self, f: f64) -> VmResult<Value> {
+        let i = self.f64_to_i64(f)?;
+        self.int_result(i)
+    }
+
+    /// Truncates a finite Num to an `i64` (throws on NaN, Inf or a value
+    /// outside the 64-bit range). Allocates nothing.
+    pub fn f64_to_i64(&mut self, f: f64) -> VmResult<i64> {
         if !f.is_finite() {
             let mut m = String::from("Cannot coerce ");
             crate::numfmt::push_num(&mut m, f);
@@ -427,10 +546,11 @@ impl Vm {
             return Err(self.die_str(&m));
         }
         let t = fmath::trunc(f);
-        if t < INT_MIN as f64 || t > INT_MAX as f64 {
-            return Err(self.overflow(t as i64));
+        // -2^63 is exact; 2^63 is the first value above i64::MAX.
+        if !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&t) {
+            return Err(self.overflow(Overflow::Num(f)));
         }
-        Ok(Value::int(t as i32))
+        Ok(t as i64)
     }
 
     /// `.Num` coercion.
@@ -442,7 +562,7 @@ impl Vm {
             let s = String::from(self.str_of(v));
             return match parse_numeric(&s) {
                 ParsedNum::Int(i) => self.new_num(i as f64),
-                ParsedNum::Num(f) => self.new_num(f),
+                ParsedNum::Num(f) | ParsedNum::IntOverflow(f) => self.new_num(f),
                 ParsedNum::Bad(at) => {
                     let e = self.str_numeric_exc(&s, at)?;
                     let mark = self.heap.save();
@@ -476,7 +596,7 @@ impl Vm {
     /// Prefix `+`: numeric value (Int stays Int, Num stays Num, strings are
     /// parsed).
     pub fn numify(&mut self, v: Value) -> VmResult<Value> {
-        if v.is_int() || self.num_of(v).is_some() {
+        if v.is_small_int() || self.boxed_numeric(v).is_some() {
             return Ok(v);
         }
         let n = self.to_numeric(v)?;
@@ -487,20 +607,22 @@ impl Vm {
 
     /// A binary arithmetic operator on any values.
     pub fn arith(&mut self, op: Arith, a: Value, b: Value) -> VmResult<Value> {
-        if a.is_int() && b.is_int() {
+        if a.is_small_int() && b.is_small_int() {
             return self.arith_int(op, a.as_int() as i64, b.as_int() as i64);
         }
         let x = self.to_numeric(a)?;
         let y = self.to_numeric(b)?;
+        // Two Ints (boxed ones included, ADR 0011) skip the Instant checks:
+        // an Instant or Duration is always a Num here.
+        if let (Numeric::I(i), Numeric::I(j)) = (x, y) {
+            return self.arith_int(op, i, j);
+        }
         if matches!(op, Arith::Add | Arith::Sub)
             && (self.kind_of(a) == kind::INSTANT || self.kind_of(b) == kind::INSTANT)
         {
             return self.arith_time(op, a, b, x.f(), y.f());
         }
-        match (x, y) {
-            (Numeric::I(i), Numeric::I(j)) => self.arith_int(op, i, j),
-            _ => self.arith_num(op, x, y),
-        }
+        self.arith_num(op, x, y)
     }
 
     /// `+` and `-` with an Instant or Duration operand, as in Rakudo:
@@ -547,18 +669,26 @@ impl Vm {
     }
 
     fn arith_int(&mut self, op: Arith, i: i64, j: i64) -> VmResult<Value> {
+        // Every operation is checked: operands may be any i64 (boxed Ints),
+        // and release builds have no overflow checks (ADR 0011).
+        let ovf = Overflow::Op(op.symbol(), i, j);
         let r = match op {
-            Arith::Add => i + j,
-            Arith::Sub => i - j,
-            Arith::Mul => i * j,
+            Arith::Add => i.checked_add(j),
+            Arith::Sub => i.checked_sub(j),
+            Arith::Mul => i.checked_mul(j),
             Arith::Div => {
                 if j == 0 {
                     return Err(self.div_zero(op, Numeric::I(i)));
                 }
-                if i % j == 0 {
+                // `checked_rem` is None only for i64::MIN / -1, which is
+                // exact (2^63, a Num).
+                if i.checked_rem(j).unwrap_or(0) == 0 {
                     // Exact quotients are still Num (Rat is out of
                     // profile); see known-divergences.txt.
-                    return self.new_num((i / j) as f64);
+                    return self.new_num(match i.checked_div(j) {
+                        Some(q) => q as f64,
+                        None => -(i as f64),
+                    });
                 }
                 return self.new_num(i as f64 / j as f64);
             }
@@ -566,89 +696,65 @@ impl Vm {
                 if j == 0 {
                     return Err(self.div_zero(op, Numeric::I(i)));
                 }
-                let q = i / j;
-                if i % j != 0 && ((i < 0) != (j < 0)) {
-                    q - 1
-                } else {
-                    q
-                }
+                // None only for i64::MIN div -1.
+                i.checked_div(j).map(|q| {
+                    if i % j != 0 && ((i < 0) != (j < 0)) {
+                        q - 1
+                    } else {
+                        q
+                    }
+                })
             }
             Arith::Mod | Arith::IntMod => {
                 if j == 0 {
                     return Err(self.div_zero(op, Numeric::I(i)));
                 }
-                let r = i % j;
-                if r != 0 && ((r < 0) != (j < 0)) {
+                // i64::MIN % -1 is 0 (Rust's `%` would panic).
+                let r = i.checked_rem(j).unwrap_or(0);
+                // r and j have opposite signs here, so r + j cannot overflow.
+                Some(if r != 0 && ((r < 0) != (j < 0)) {
                     r + j
                 } else {
                     r
-                }
+                })
             }
             Arith::Pow => {
                 if j < 0 {
                     return self.new_num(fmath::pow(i as f64, j as f64));
                 }
-                let mut acc: i64 = 1;
-                let mut base = i;
-                let mut e = j;
-                while e > 0 {
-                    if e & 1 == 1 {
-                        acc = match acc.checked_mul(base) {
-                            Some(x) if (INT_MIN..=INT_MAX).contains(&x) => x,
-                            _ => {
-                                return Err(self.overflow(if acc < 0 {
-                                    INT_MIN - 1
-                                } else {
-                                    INT_MAX + 1
-                                }))
-                            }
-                        };
-                    }
-                    e >>= 1;
-                    if e > 0 {
-                        base = match base.checked_mul(base) {
-                            Some(x) if x.abs() <= INT_MAX * 2 => x,
-                            _ => return Err(self.overflow(INT_MAX + 1)),
-                        };
-                    }
-                }
-                acc
+                ipow(i, j)
             }
-            Arith::Gcd => gcd(i, j),
+            Arith::Gcd => {
+                // gcd(i64::MIN, 0) is 2^63, which does not fit.
+                i64::try_from(gcd_u64(i.unsigned_abs(), j.unsigned_abs())).ok()
+            }
             Arith::Lcm => {
                 if i == 0 || j == 0 {
-                    0
+                    Some(0)
                 } else {
-                    (i / gcd(i, j) * j).abs()
+                    let g = gcd_u64(i.unsigned_abs(), j.unsigned_abs());
+                    (i.unsigned_abs() / g)
+                        .checked_mul(j.unsigned_abs())
+                        .and_then(|x| i64::try_from(x).ok())
                 }
             }
-            Arith::BitAnd => i & j,
-            Arith::BitOr => i | j,
-            Arith::BitXor => i ^ j,
-            Arith::Shl => {
-                if !(0..63).contains(&j) {
-                    return Err(self.overflow(i));
-                }
-                match i.checked_shl(j as u32) {
-                    Some(x) if x >> j == i => x,
-                    _ => return Err(self.overflow(i)),
-                }
-            }
+            Arith::BitAnd => Some(i & j),
+            Arith::BitOr => Some(i | j),
+            Arith::BitXor => Some(i ^ j),
+            Arith::Shl => shl(i, j),
             Arith::Shr => {
-                if j >= 63 {
-                    if i < 0 {
-                        -1
-                    } else {
-                        0
-                    }
-                } else if j < 0 {
-                    return self.arith_int(Arith::Shl, i, -j);
+                if j >= 0 {
+                    Some(i >> j.min(63))
                 } else {
-                    i >> j
+                    // `+> -n` shifts left (Rakudo).
+                    shl(i, j.checked_neg().unwrap_or(i64::MAX))
                 }
             }
         };
-        self.int_result(r)
+        match r {
+            Some(r) => self.int_result(r),
+            None => Err(self.overflow(ovf)),
+        }
     }
 
     fn arith_num(&mut self, op: Arith, x: Numeric, y: Numeric) -> VmResult<Value> {
@@ -679,8 +785,14 @@ impl Vm {
             | Arith::Shl
             | Arith::Shr => {
                 // Integer-only operators coerce Nums to Int.
-                let i = self.f64_to_int(a)?.as_int() as i64;
-                let j = self.f64_to_int(b)?.as_int() as i64;
+                let i = match x {
+                    Numeric::I(i) => i,
+                    Numeric::F(f) => self.f64_to_i64(f)?,
+                };
+                let j = match y {
+                    Numeric::I(j) => j,
+                    Numeric::F(f) => self.f64_to_i64(f)?,
+                };
                 return self.arith_int(op, i, j);
             }
         };
@@ -689,11 +801,14 @@ impl Vm {
 
     /// Unary minus.
     pub fn negate(&mut self, v: Value) -> VmResult<Value> {
-        if v.is_int() {
+        if v.is_small_int() {
             return self.int_result(-(v.as_int() as i64));
         }
         match self.to_numeric(v)? {
-            Numeric::I(i) => self.int_result(-i),
+            Numeric::I(i) => match i.checked_neg() {
+                Some(n) => self.int_result(n),
+                None => Err(self.overflow(Overflow::Unary("-", i))),
+            },
             Numeric::F(f) => self.new_num(-f),
         }
     }
@@ -719,8 +834,11 @@ impl Vm {
     }
 
     fn step(&mut self, v: Value, d: i64) -> VmResult<Value> {
-        if v.is_int() {
+        if v.is_small_int() {
             return self.int_result(v.as_int() as i64 + d);
+        }
+        if let Some(i) = self.boxed_int_of(v) {
+            return self.int_step(i, d);
         }
         if let Some(f) = self.num_of(v) {
             return self.new_num(f + d as f64);
@@ -741,8 +859,15 @@ impl Vm {
         }
         let n = self.to_numeric(v)?;
         match n {
-            Numeric::I(i) => self.int_result(i + d),
+            Numeric::I(i) => self.int_step(i, d),
             Numeric::F(f) => self.new_num(f + d as f64),
+        }
+    }
+
+    fn int_step(&mut self, i: i64, d: i64) -> VmResult<Value> {
+        match i.checked_add(d) {
+            Some(r) => self.int_result(r),
+            None => Err(self.overflow(Overflow::Unary(if d > 0 { "succ" } else { "pred" }, i))),
         }
     }
 
@@ -750,7 +875,7 @@ impl Vm {
 
     /// Numeric comparison (`<=>` semantics); `None` for NaN.
     pub fn num_cmp(&mut self, a: Value, b: Value) -> VmResult<Option<Ordering>> {
-        if a.is_int() && b.is_int() {
+        if a.is_small_int() && b.is_small_int() {
             return Ok(Some(a.as_int().cmp(&b.as_int())));
         }
         let x = self.to_numeric(a)?;
@@ -792,10 +917,10 @@ impl Vm {
     }
 
     fn is_real(&self, v: Value) -> bool {
-        v.is_int()
+        v.is_small_int()
             || v == Value::TRUE
             || v == Value::FALSE
-            || self.num_of(v).is_some()
+            || self.boxed_numeric(v).is_some()
             || self.kind_of(v) == kind::ENUM
             || self.kind_of(v) == kind::INSTANT
     }
@@ -857,7 +982,13 @@ impl Vm {
             return x.0 == y.0;
         }
         if let (Some(x), Some(y)) = (self.num_of(a), self.num_of(b)) {
-            return x == y || (x.is_nan() && y.is_nan());
+            // By bits, as `.WHICH` (Rakudo): `0e0 === -0e0` is False; every
+            // NaN is the same value.
+            return x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan());
+        }
+        // Boxed Ints (canonical: a small and a boxed Int always differ).
+        if let (Some(x), Some(y)) = (self.boxed_int_of(a), self.boxed_int_of(b)) {
+            return x == y;
         }
         if let (Some(x), Some(y)) = (self.instant_of(a), self.instant_of(b)) {
             return x == y;
@@ -893,7 +1024,10 @@ impl Vm {
         if a.is_type_object() {
             return Ok(true);
         }
-        if self.is_str(a) || self.num_of(a).is_some() || a.is_int() || self.instant_of(a).is_some()
+        if self.is_str(a)
+            || a.is_small_int()
+            || self.boxed_numeric(a).is_some()
+            || self.instant_of(a).is_some()
         {
             return Ok(self.identical(a, b));
         }
@@ -966,72 +1100,123 @@ impl Vm {
     // ---- ranges -------------------------------------------------------------
 
     /// Integer bounds of a Range (inclusive), or `None` if it is not an Int
-    /// range. An infinite upper bound is `i64::MAX`.
+    /// range. A range without an upper end (`*`, `Inf`) has `hi ==
+    /// i64::MAX`; [`range_bounds_inf`](Self::range_bounds_inf) tells it
+    /// apart from a range that really ends at `i64::MAX`. Bounds that are
+    /// boxed Ints work like small ones; an integral Num bound outside `i64`
+    /// makes it a Num range.
+    ///
+    /// Exclusive ends never saturate: a finite range whose exclusion falls
+    /// outside `i64` is empty (`MAX^..MAX` gives `(1, 0)`), and an infinite
+    /// range whose first element is already past `i64::MAX` (`MAX^..*`)
+    /// has `lo == i64::MAX` and `hi == i64::MIN`, so `hi < lo` there means
+    /// "the first value overflows" (iteration, `.head` and indexing throw).
+    #[inline]
     pub fn range_bounds(&self, r: Value) -> Option<(i64, i64)> {
+        self.range_bounds_inf(r).map(|(lo, hi, _)| (lo, hi))
+    }
+
+    /// [`range_bounds`](Self::range_bounds) plus whether the range has no
+    /// upper end (`1..*`, `1..Inf`), computed in one pass.
+    pub fn range_bounds_inf(&self, r: Value) -> Option<(i64, i64, bool)> {
         let (min, max) = (self.field(r, 0), self.field(r, 1));
         let flags = self.field(r, 2).as_int();
-        let lo = if min.is_int() {
+        const LIM: f64 = 9_223_372_036_854_775_808.0;
+        let lo = if min.is_small_int() {
             min.as_int() as i64
-        } else if let Some(f) = self.num_of(min) {
-            if f == f64::NEG_INFINITY {
-                i64::MIN
-            } else if fmath::trunc(f) == f {
-                f as i64
-            } else {
-                return None;
+        } else if let Some(n) = self.boxed_numeric(min) {
+            match n {
+                Numeric::I(i) => i,
+                Numeric::F(f) if f == f64::NEG_INFINITY => i64::MIN,
+                Numeric::F(f) if fmath::trunc(f) == f && (-LIM..LIM).contains(&f) => f as i64,
+                Numeric::F(_) => return None,
             }
         } else {
             return None;
         };
-        let hi = if max.is_int() {
+        let mut inf = false;
+        let hi = if max.is_small_int() {
             max.as_int() as i64
-        } else if let Some(f) = self.num_of(max) {
-            if f == f64::INFINITY {
-                i64::MAX
-            } else if fmath::trunc(f) == f {
-                f as i64
-            } else {
-                // Num endpoint: the last integer step below it.
-                let steps = fmath::floor(f - lo as f64);
-                lo + steps as i64
+        } else if let Some(n) = self.boxed_numeric(max) {
+            match n {
+                Numeric::I(i) => i,
+                Numeric::F(f) if f == f64::INFINITY => {
+                    inf = true;
+                    i64::MAX
+                }
+                Numeric::F(f) if fmath::trunc(f) == f && (-LIM..LIM).contains(&f) => f as i64,
+                Numeric::F(f) if f.is_nan() || !(-LIM..LIM).contains(&f) => return None,
+                Numeric::F(f) => {
+                    // Num endpoint: the last integer step below it.
+                    let steps = fmath::floor(f - lo as f64);
+                    if steps < 0.0 {
+                        lo.saturating_sub(1)
+                    } else {
+                        lo.saturating_add(steps as i64)
+                    }
+                }
             }
         } else if max == self.wk.whatever || self.kind_of(max) == kind::INSTANCE {
+            inf = true;
             i64::MAX
         } else {
             return None;
         };
         let lo = if flags & RF_EXMIN != 0 {
-            lo.saturating_add(1)
+            match lo.checked_add(1) {
+                Some(l) => l,
+                None if inf => return Some((i64::MAX, i64::MIN, true)),
+                None => return Some((1, 0, false)),
+            }
         } else {
             lo
         };
-        let hi = if flags & RF_EXMAX != 0 && hi != i64::MAX {
-            hi - 1
+        let hi = if flags & RF_EXMAX != 0 && !inf {
+            match hi.checked_sub(1) {
+                Some(h) => h,
+                None => return Some((1, 0, false)),
+            }
         } else {
             hi
         };
-        Some((lo, hi))
+        Some((lo, hi, inf))
     }
-    /// Number of elements of a Range.
-    pub fn range_elems(&mut self, r: Value) -> VmResult<usize> {
-        if let Some((lo, hi)) = self.range_bounds(r) {
-            if hi == i64::MAX {
+
+    /// True for a Range without an upper end (`1..*`, `1..Inf`).
+    pub fn range_infinite(&self, r: Value) -> bool {
+        let max = self.field(r, 1);
+        max == self.wk.whatever
+            || self.num_of(max) == Some(f64::INFINITY)
+            || self.kind_of(max) == kind::INSTANCE
+    }
+
+    /// Number of elements of a Range (throws for an infinite one, and
+    /// `X::Numeric::Overflow` for an Int range with 2^63 or more elements).
+    pub fn range_elems(&mut self, r: Value) -> VmResult<i64> {
+        if let Some((lo, hi, inf)) = self.range_bounds_inf(r) {
+            if inf {
                 return Err(
                     self.throw_bt(crate::class::Bt::X_Cannot_Lazy, "Cannot .elems a lazy list")
                 );
             }
-            return Ok(if hi < lo { 0 } else { (hi - lo + 1) as usize });
+            if hi < lo {
+                return Ok(0);
+            }
+            return match (hi as i128 - lo as i128 + 1).try_into() {
+                Ok(n) => Ok(n),
+                Err(_) => Err(self.overflow(Overflow::Text("the number of elements of the Range"))),
+            };
         }
         let l = self.range_list(r)?;
-        Ok(self.list_len(l))
+        Ok(self.list_len(l) as i64)
     }
 
     /// The bounds of a finite Int range (`None` for infinite or non-Int
     /// ranges).
     pub fn int_range_bounds(&self, r: Value) -> Option<(i64, i64)> {
-        match self.range_bounds(r) {
-            Some((_, hi)) if hi == i64::MAX => None,
-            other => other,
+        match self.range_bounds_inf(r) {
+            Some((lo, hi, false)) => Some((lo, hi)),
+            _ => None,
         }
     }
 
@@ -1051,8 +1236,8 @@ impl Vm {
     /// Appends the elements of a finite Range to the list `l`. `l` and `r`
     /// must be rooted.
     pub fn range_push_into(&mut self, l: Value, r: Value) -> VmResult<()> {
-        if let Some((lo, hi)) = self.range_bounds(r) {
-            if hi == i64::MAX {
+        if let Some((lo, hi, inf)) = self.range_bounds_inf(r) {
+            if inf {
                 return Err(self.die_str("Cannot reify an infinite Range"));
             }
             return self.push_int_range(l, lo, hi);
@@ -1078,23 +1263,36 @@ impl Vm {
     }
 
     /// Appends the Ints `lo..=hi` to the list `l` (rooted); the buffer is
-    /// reserved up front on the GC heap.
+    /// reserved up front on the GC heap. Elements beyond the small range
+    /// are boxed (the list holds the ones already made).
     pub fn push_int_range(&mut self, l: Value, lo: i64, hi: i64) -> VmResult<()> {
         if hi < lo {
             return Ok(());
         }
-        let n = (hi - lo) as u64 + 1;
+        let n = (hi as i128 - lo as i128 + 1) as u128;
         let len = self.list_len(l);
-        if n > (1 << 24) || len as u64 + n > (1 << 24) {
+        if n > (1 << 24) || len as u128 + n > (1 << 24) {
             return Err(self.die_str("List too large"));
         }
-        // Bounds outside the small Int range overflow on the first value.
-        self.int_result(lo)?;
-        self.int_result(hi)?;
         self.list_reserve(l, len + n as usize)?;
+        if lo >= SMALL_INT_MIN && hi <= SMALL_INT_MAX {
+            // Small Ints: straight into the reserved buffer.
+            let buf = self.field(l, 0);
+            for (k, i) in (lo..=hi).enumerate() {
+                self.set_field(buf, len + k, Value::int(i as i32));
+            }
+            self.set_field(l, 1, Value::int((len + n as usize) as i32));
+            return Ok(());
+        }
         let mut i = lo;
-        while i <= hi {
-            self.list_push(l, Value::int(i as i32))?;
+        loop {
+            // Boxed values allocate; the ones already pushed are rooted
+            // through `l`, and the buffer is reserved.
+            let v = self.int_result(i)?;
+            self.list_push(l, v)?;
+            if i == hi {
+                break;
+            }
             i += 1;
         }
         Ok(())
@@ -1288,9 +1486,9 @@ impl Vm {
         if self.is_str(v) {
             return Ok(v);
         }
-        if v.is_int() {
+        if let Some(i) = self.int_of(v) {
             let mut s = String::new();
-            crate::numfmt::push_i64(&mut s, v.as_int() as i64);
+            crate::numfmt::push_i64(&mut s, i);
             return self.new_str_bytes(s.as_bytes(), s.len());
         }
         if self.kind_of(v) == kind::RANGE {
@@ -1310,19 +1508,20 @@ impl Vm {
             crate::numfmt::push_i64(&mut s, n);
             s
         };
+        if hi >= lo && (hi as i128 - lo as i128) >= 1 << 24 {
+            return Err(self.oom());
+        }
         let mut len: u64 = 0;
-        let mut n = lo;
-        while n <= hi {
+        // Inclusive and overflow-free up to i64::MAX.
+        for n in lo..=hi {
             len += digits(n).len() as u64 + u64::from(n > lo);
-            n += 1;
         }
         if len > (1 << 26) {
             return Err(self.oom());
         }
         let d = self.new_str_zeroed(len as usize, len as usize)?;
         let mut at = 0;
-        let mut n = lo;
-        while n <= hi {
+        for n in lo..=hi {
             let mut s = digits(n);
             if n > lo {
                 s.insert(0, ' ');
@@ -1331,7 +1530,6 @@ impl Vm {
                 .payload_mut(d.heap_ref(), 8 + at, s.len())
                 .copy_from_slice(s.as_bytes());
             at += s.len();
-            n += 1;
         }
         Ok(d)
     }
@@ -1348,15 +1546,52 @@ impl Vm {
     }
 }
 
-fn gcd(mut a: i64, mut b: i64) -> i64 {
-    a = a.abs();
-    b = b.abs();
+/// Greatest common divisor of two magnitudes (`gcd(0, 0)` is 0).
+pub fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
     while b != 0 {
         let t = a % b;
         a = b;
         b = t;
     }
     a
+}
+
+/// `i ** e` for `e >= 0` by squaring; `None` when the result leaves `i64`.
+/// The base is only squared when a higher exponent bit will use it, so a
+/// failing square means the result overflows too.
+pub fn ipow(i: i64, mut e: i64) -> Option<i64> {
+    let mut acc: i64 = 1;
+    let mut base = i;
+    while e > 0 {
+        if e & 1 == 1 {
+            acc = acc.checked_mul(base)?;
+        }
+        e >>= 1;
+        if e > 0 {
+            base = base.checked_mul(base)?;
+        }
+    }
+    Some(acc)
+}
+
+/// `i +< j` on `i64`: `None` when bits would be lost (or the sign would
+/// change), which is an overflow without bignum; negative `j` shifts right.
+pub fn shl(i: i64, j: i64) -> Option<i64> {
+    if j < 0 {
+        return Some(i >> j.checked_neg().unwrap_or(i64::MAX).min(63));
+    }
+    if i == 0 {
+        return Some(0);
+    }
+    if j > 63 {
+        return None;
+    }
+    let x = i << j;
+    if x >> j == i {
+        Some(x)
+    } else {
+        None
+    }
 }
 
 /// Raku's string successor: increments the last alphanumeric run with

@@ -4,13 +4,11 @@ How to put microraku on a Pico 2, talk to it from your computer, run
 programs, and make one start at power-up. The design behind it is in
 `docs/adr/0010-tethered-protocol-and-install.md`.
 
-> **Status (2026-12-02).** The host tool, the protocol and the board
-> runtime are done and tested on the host against a simulated board and
-> in QEMU. The Pico 2 firmware (`ports/rp2350`) links the runtime and
-> builds, but nothing below has been run on real hardware yet. Steps
-> marked **(unverified)** depend on it or on tool flags we could not try
-> without a board. Please report what differs (the checklist in
-> "Test a board" below is the first thing to run).
+> **Status (2026-12-03).** Runs on a Pico 2 (RP2350 A4): the console,
+> the tethered REPL, programs, installs with autorun (M2), and the event
+> path from real pin edges and timers to `whenever`, measured (M3: see
+> "Measured on a Pico 2"). `just test-hw` passes 71/71. Steps still
+> marked **(unverified)** need a Debug Probe, a button or another OS.
 
 The compiler runs on your computer, the VM on the board: `microraku
 --board` compiles each program (or REPL line) to bytecode, checks it,
@@ -138,19 +136,80 @@ its bytecode format still fits the new VM).
 
 | Part | Pico 2 |
 | --- | --- |
-| Pins | GPIO 0-29 by number (`Pin.new(25, :out)` is the LED; `:in` with `:pull-up` / `:pull-down`); `.rising`, `.falling` and `.edges` come from the GPIO interrupt, stamped with the time it was handled; no debouncing, so a mechanical switch gives several edges per press. Prefer `:pull-up` with the switch to GND: by erratum RP2350-E9 a `:pull-down` input may float at about 2 V after something drove it high (use an external pull-down of a few kΩ if you need one) |
+| Pins | GPIO 0-29 by number (`Pin.new(25, :out)` is the LED; `:in` with `:pull-up` / `:pull-down`); `.rising`, `.falling` and `.edges` come from the GPIO interrupt, stamped with the time it was handled; no debouncing, so a mechanical switch gives several edges per press. `$pin.pull('up'|'down'|'none')` changes an input's pull while it keeps listening (an unconnected pin follows it: a wire-free edge source). Prefer `:pull-up` with the switch to GND: by erratum RP2350-E9 a `:pull-down` input may float at about 2 V after something drove it high (use an external pull-down of a few kΩ if you need one); not seen on an A4 with nothing attached |
 | Timers | 16 HAL timers (`Supply.interval`, `Promise.in`) on the 1 MHz system timer, absolute schedule |
 | `now` | microseconds since the program started (as on the host) |
-| MMIO (`repr('MMIO')`, later) | an allow-list: SIO GPIO registers, `IO_BANK0` GPIO control and status, `PADS_BANK0` pads of GPIO 0-29, and the timer's raw count; anything else is an error, never a fault |
+| MMIO (`repr('MMIO')`) | an allow-list: SIO GPIO registers, `IO_BANK0` GPIO control and status, `PADS_BANK0` pads of GPIO 0-29, the timer's raw count and the PWM slices; anything else is an `X::MMIO`, never a fault (see below) |
 | RAM | 384 KiB GC heap, 88 KiB Rust heap, ~26 KiB stack, whose top is in the SRAM8/9 scratch banks (core 1 is not used); a program or REPL line sent to RAM may be at most 32 KiB |
-| Interpreter | its dispatch loop runs from SRAM, programs and the prelude run in place from flash |
+| Interpreter | its dispatch loop runs from SRAM, programs and the prelude run in place from flash (XIP: the boot ROM's `BBh` dual-I/O read at 75 MHz instead of its 50 MHz) |
 | USB | CDC-ACM serial, VID:PID `1209:0001` (pid.codes test ID: private use only) |
+
+### Registers from Raku (`repr('MMIO')`)
+
+A class declared `is repr('MMIO')` maps a block of 32-bit registers
+(ADR 0011); every read or write of one of its attributes is exactly one
+volatile bus access, checked against the firmware's allow-list
+(`ports/rp2350/logic/src/mmio.rs`, which gives the RP2350 datasheet
+section and the reason for each entry):
+
+```raku
+use Board;
+class SIO is repr('MMIO') is address(0xD000_0000) {
+    has uint32 $.cpuid;                                # 0x000
+    has uint32 $.gpio-in;                              # 0x004
+    has uint32 $.gpio-out-xor is rw is offset(0x028);
+}
+my $led = Pin.new(25, :out);
+SIO.gpio-out-xor = 1 +< 25;          # the LED toggles: one write
+say SIO.gpio-in +> 25 +& 1;          # 1, read at the pad
+```
+
+| Block | Registers | Access |
+| --- | --- | --- |
+| SIO `0xD000_0000` | `CPUID`, `GPIO_IN`, `GPIO_HI_IN` | read |
+| | `GPIO_OUT`, `GPIO_OE` | read, write |
+| | `GPIO_OUT_SET/CLR/XOR`, `GPIO_OE_SET/CLR/XOR` | write |
+| `IO_BANK0` `0x4002_8000` | `GPIOn_STATUS` (n < 30), `INTR0-3` | read |
+| | `GPIOn_CTRL` (n < 30) and its XOR/SET/CLR aliases | read, write (aliases: write); never `IRQOVER` |
+| `PADS_BANK0` `0x4003_8000` | `VOLTAGE_SELECT` | read |
+| | `GPIOn` (n < 30) and aliases | read, write |
+| `TIMER0` `0x400B_0000` | `TIMERAWH`, `TIMERAWL` (the 1 MHz count behind `now`) | read |
+| `PWM` `0x400A_8000` | `CHn_CSR/DIV/CTR/CC/TOP` (n < 12), `EN`, and aliases | read, write |
+
+Anything else is an `X::MMIO` exception, never a fault: `BadAddress` for
+other blocks (the QSPI pads and pins that hold the flash, SRAM, clocks,
+resets, ...), `AccessDenied` for the registers of a listed block that
+are not listed (the `GPIO_HI_*` outputs, which drive the flash pins;
+spinlocks; interrupt enables, forces and status, which the firmware
+owns; `VOLTAGE_SELECT` writes; the timer's alarms and latching
+registers) and for a `GPIOn_CTRL` write that sets `IRQOVER` (a forced
+interrupt would never let the firmware's main loop run again). Only the
+Pico 2 has the PWM block; the host and QEMU answer `BadAddress` there.
+
+MMIO bypasses `Pin`'s bookkeeping, with two rules that keep them in
+step: `Pin.read`/`.toggle` of an output use the latch as the chip holds
+it, so an MMIO write to `GPIO_OUT` shows; and `Pin.new` re-selects SIO
+for the pin and re-enables its pad (input buffer on, not isolated, not
+output-disabled), whatever MMIO wrote to `GPIOn_CTRL` or the pad
+before. A `FUNCSEL` (or PWM, or pad) change that a program leaves behind
+stays until the next `Pin.new` of that pin or a reset: a finished program
+does not undo its register writes. `t/hw/mmio.raku` checks all of this on
+the board, `t/hw/mmio-edges.raku` uses it for edges (below), and
+`examples/mmio-blink.raku` blinks the LED through SIO alone.
 
 ### Safe boot
 
 An installed program cannot hang the board for good: the board serves
 the host between short slices of every program, so Ctrl-C and
-`--uninstall` always work. What *can* stop the board is a crash below
+`--uninstall` always work. That holds for what a program makes the
+interrupts do too: the pin edge tasks share a re-arm budget (a burst of
+64 wake-ups, then one per 50 µs on average), so even a listened pin
+driven at 1 MHz (a PWM slice routed to it, `t/hw/edge-storm.raku`)
+leaves the CPU to the VM, the host connection and the watchdog; its
+edges merge in the pin's latch and the event ring overflows
+(`.dropped`). Before that budget (2026-12-03) such a program kept the
+CPU in interrupts until the watchdog reset the board. What *can* stop
+the board is a crash below
 Raku (a firmware bug: a panic, a fault, or a hang the 8 s watchdog ends),
 and with an installed program that crash would repeat at every power-up.
 So the firmware counts crash resets (in a watchdog scratch register,
@@ -319,7 +378,7 @@ First run on a new board, in order (each step narrows down what broke):
    interrupt and the firmware does not debounce, so contact bounce
    (1-10 ms) usually shows as extra lines: expected, not a bug. Debounce
    in Raku (ignore edges within 20 ms of the last) or with an RC filter.
-7. `MICRORAKU_HW_RUNNER=none tools/run-hw`: the whole suite.
+7. `MICRORAKU_HW_RUNNER=none tools/run-hw`: the whole suite. It ends with the board-only programs in `t/hw` (GPIO 2 and 3 must be unconnected), which measure the event path (see "Measured on a Pico 2").
 8. RAM: `--info` after step 7 shows `rust-heap-peak` well below
    `rust-heap-bytes` (90112); `--install` of a 3000-line program
    (`for i in $(seq 3000); do echo "say \"line $i\";"; done`) succeeds
@@ -337,6 +396,155 @@ First run on a new board, in order (each step narrows down what broke):
 `MICRORAKU_HW_RUNNER=none MICRORAKU_HW_PORT=tcp:127.0.0.1:PORT` points
 it at any `--board` port (the simulator in `board-runtime`'s `sim`
 feature, or the QEMU tether board described below).
+
+## Measured on a Pico 2
+
+Pico 2, RP2350 A4, 150 MHz, 2026-12-03, firmware of this checkout
+(`just test-hw`; four runs agree to a few percent). Times in µs of the
+board's 1 MHz clock. Reproduce: `just test-hw` (everything, ~70 s
+including build and flash), or for the measurements alone on a board
+already flashed:
+
+```sh
+MICRORAKU_HW_RUNNER=none tools/run-hw t/hw/*.raku | tee hw.log
+cargo run -p xtask -- budgets --skip cycle --skip roast --skip heap --skip qemu --hw-log hw.log
+```
+
+Every metric is a budget in `budgets.toml` `[hw]` (and `[gc]
+max_pause_us`), the worst of four runs plus 25%; `tools/run-hw` fails a
+program that goes over one, or that loses or drops an event it should
+not.
+
+**Edges without wires** (`t/hw/edges.raku`, 14 tests). GPIO 2 floats;
+`.pull('up')` and `('down')` move the pad, which raises the
+`IO_BANK0` edge interrupt like a button would. Every pull change is one
+edge, in order; each `Edge.at` lies between the `now` before and after
+the call that made it; a quiet pulled-up pin gives no edge in 200 ms;
+100 edges at 100 Hz all arrive, none dropped, none late or twice; 40
+edges in one body fill the 32-event ring: 32 arrive, `.dropped` says 8;
+after `Pin.new` again no stale edge arrives.
+
+| Edge path (`t/hw/latency-idle.raku`, `latency-gc.raku`: 200 edges, one per 10 ms) | median | max |
+| --- | --- | --- |
+| `now` before a `__pin-pull` native -> `Edge.at` (30 edges) | 70 | 301 |
+| `now` before `.pull(...)` -> `Edge.at` (lag) | 376-400 | 511-653 |
+| `Edge.at` -> `now` in the `whenever .edges` body, idle (hw-events) | 1,369-1,393 | 1,633-1,751 |
+| the same, this checkout (m3-fix, four runs; see below) | 1,566-1,575 | 1,901-1,958 |
+| the same for `.rising` (no `Edge` object) | 1,060 | |
+| `Edge.at` -> body, a 1.6 KB array dropped every 4.7 ms, 100 KB live (five runs) | 1,700-1,708 | 24,779-24,806 |
+
+A `now` plus a native call take about 50 µs, so the interrupt, the edge
+task and the stamp take a few tens of µs. The rest of the latency is the
+VM's: finishing the body that made the edge, draining the ring, the
+Supply pump, `Edge.new` (224 µs) and the react's lock. Under load an edge
+waits behind the bodies queued before it and behind any collection. The
+idle figures of this checkout are ~12% above hw-events' with the same
+instruction counts on the M33 (and the same with the edge budget's wait
+compiled out): the flash layout of a larger build, through the XIP
+cache (see "Why the VM paths are slow").
+
+The GC-load figures were 4.4-8.0 ms (hw-events) and then 9.9-11.3 ms
+(with ADR 0011 merged) while both phases ran in one program: the idle
+phase's `done` left its whenever body, and everything it captured,
+reachable through the VM's backtrace of that caught exception, so the
+GC phase started from a fuller, fragmented heap, collected 8 times
+instead of 5 and kept the CPU ~100% busy; the median then measured a
+growing queue, not the event path. With that leak fixed (unwind keeps a
+backtrace only for an uncaught exception) and the phase in its own
+program, it is 1.7 ms, and `tools/run-hw` checks the share of that run
+the CPU slept (`edge_gc_idle_pct_min`) so a saturated run cannot pass as
+a latency.
+
+**Edges made through MMIO** (`t/hw/mmio-edges.raku`, 12 tests, five
+runs). A timer body swaps GPIO 2's pulls with one write to its
+`PADS_BANK0` register's XOR alias; then PWM slice 1 drives GPIO 2 at
+exactly 100 Hz (`FUNCSEL` = PWM written to `GPIO2_CTRL`), so the edges
+come while the CPU sleeps and no Raku code times them. Every edge
+arrives, none dropped, one every 10 ms.
+
+| Edge path | median | max |
+| --- | --- | --- |
+| `now` before the pad register write -> `Edge.at` | 223-225 | 294-342 |
+| PWM edge: `Edge.at` -> `now` in the `whenever .rising` body, idle | 787-824 | 1,051-1,360 |
+| the same, with a GC load (churn every 5 ms; board-mmio) | 719-846 | 24,132-24,697 |
+| the same, churn every 4.7 ms (m3-fix, six runs) | 1,350-1,562 | 24,328-25,542 |
+| spread of `Edge.at` against the PWM's schedule, idle / GC load | | 19-75 / 45-140 |
+
+A register write is cheaper than `Pin.pull` (on the board: a dynamic
+register write 37 µs, a static one 10, `.pull` 89, `now` 15). The PWM
+figures are the event path alone: about 0.8 ms from an idle board to
+the body, and the stamps stay within tens of µs of the true edge even
+while a 23 ms collection runs (the edge task preempts it), so `Edge.at`
+can be trusted under load. A churn period of 5 ms divides the PWM's
+10 ms, so where the ~1.9 ms churn bodies fall against the edges was
+fixed by how the two schedules happened to line up: the median was
+0.7-1.0 ms in some runs and 2.8-2.9 ms in others. The 4.7 ms period
+sweeps across every alignment, so the median is stable.
+
+| Timers (`t/hw/timers.raku`) | median | max |
+| --- | --- | --- |
+| `Supply.interval(0.01)`, 300 ticks: lateness above the earliest tick | 114 | 619-689 |
+| the same: drift between the first and last 50 ticks | 1-16 | |
+| `sleep 0.01` (50 times): later than asked | 371-384 | 870-892 |
+| `sleep 0.001`, `sleep 0.03`, `Promise.in(0.01)` | 340-420 | 500-700 |
+| the firmware's own wake-up after a deadline | 25 | 47 |
+
+No sleep returned early and the absolute schedule does not drift. A
+`sleep` costs ~350 µs more than asked: the firmware wakes within 50 µs,
+the rest is resuming the coroutine.
+
+| Garbage collection (`t/hw/gc.raku`) | |
+| --- | --- |
+| longest pause, 100 KB live, 384 KiB heap (`gc-max-pause-us`) | 22,726-22,732 (23,660 inside a react) |
+| longest gap between two loop iterations, seen from Raku | 23,922-23,976 |
+
+**Idle** (`t/hw/idle.raku`): over the 3.2 s of a run that waits 3 s in a
+react with a 10 Hz timer (sending the program and booting its VM
+included), the CPU slept in WFI 93.5-93.7% of the time (`idle-ms` in
+`--info`). An idle board with no host: 99.9%.
+
+**Throughput.** A `Supply.interval(0.001)` with an empty body keeps up
+(501 ticks in 0.5 s). Each `.edges` event costs about 0.8 ms of CPU
+(`.falling`: 0.4-0.5 ms), so the board handles a few hundred edge events
+per second; a body that makes 2,000-slot arrays (2.5 ms each) every 3 ms
+saturates it. USB keeps up under load: 3,000 lines of 60 characters
+printed during 100 Hz pin events arrived complete.
+
+**Edge storms** (`t/hw/edge-storm.raku`). A listened pin driven faster
+than that only costs what the edge tasks' shared re-arm budget allows
+(a burst of 64 wake-ups, then one per 50 µs): with PWM driving GPIO 2
+at 1 MHz under a `whenever $p.rising`, a 0.5 s react ends after 517-538
+ms and a 10 s one after 10,040 ms, the host connection stays up, and
+`.dropped` counts the overflow (10,058 in 0.5 s; 194,084 in 10 s, with
+6,344 edges delivered). Edges arriving while a task waits merge in the
+pin's latch. Before the budget the edge interrupt kept the CPU busy and
+the watchdog reset the board after 8 s. Not fixed: the event ring is
+shared, so while a storm keeps it full, timer events are dropped too: a
+100 Hz `Supply.interval` next to the storm ticked 2 times in 0.5 s and
+24 times in 10 s (the react's own `Promise.in` still fired on time).
+
+**Why the VM paths are slow.** Raku code inside the RAM-placed
+interpreter loop runs at 1.3 cycles per instruction (QEMU's instruction
+count against the board's time): a `for` loop iteration takes 3.6 µs. A
+sub call is 17 µs (1.4 cycles per instruction), a method call 21 (1.5),
+`.new` 59 (2.0), a native about 24, and the event and sleep paths up to
+8 cycles per instruction: everything but the loop (natives, the
+scheduler, the prelude's bytecode, the runtime, USB) runs from flash
+through the 16 KiB XIP cache. On an event-heavy program 94% of its
+accesses hit; a miss costs ~110 cycles at the 75 MHz the firmware sets,
+so about a third of the time goes to waiting for flash. The boot ROM's
+50 MHz made a native call 52 µs instead of 24-32 (depending on how a
+build's code falls into the cache). Quad-I/O XIP (needs a
+flash status write), more code or the prelude in RAM (the GC heap would
+shrink) and a shorter event path in the prelude are the ways out.
+
+**Not verified on hardware:** edges from a real (bouncing) button and
+the firmware's recovery of an edge lost between the latch read and the
+re-arm (the pull stimulus never lands in that window: the edge task runs
+before the next Raku statement; PWM edges are asynchronous, but 100 Hz
+is too slow to hit a window of a few µs often enough to tell); idle
+current; safe boot after real crashes; behaviour with things attached to
+GPIO 2/3 (the t/hw programs then fail: they need those pins floating).
 
 ## Without a board
 

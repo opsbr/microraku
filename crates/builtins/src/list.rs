@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 use hal::Hal;
 use vm_core::object::{kind, LF_ARRAY, LF_SEQ};
+use vm_core::ops::Overflow;
 use vm_core::{Args, Bt, Ctl, Value, Vm, VmResult};
 
 use crate::{as_list, int_arg, is_array, methods, prelude_call, seq_from, text};
@@ -197,7 +198,7 @@ fn one_arg(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 /// infinite Range), which list methods must not reify.
 fn lazy_inv(vm: &Vm, v: Value) -> bool {
     vm.is_lazy_list(v)
-        || (vm.kind_of(v) == kind::RANGE && matches!(vm.range_bounds(v), Some((_, i64::MAX))))
+        || (vm.kind_of(v) == kind::RANGE && matches!(vm.range_bounds_inf(v), Some((_, _, true))))
 }
 
 /// Reifies the pending lazy positional arguments of a lazy-ok native that
@@ -313,7 +314,7 @@ fn elems(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
         kind::HASH => Ok(Value::int(vm.hash_len(v) as i32)),
         kind::RANGE => {
             let n = vm.range_elems(v)?;
-            vm.int_result(n as i64)
+            vm.int_result(n)
         }
         _ => with_list(vm, a, |vm, l| Ok(Value::int(vm.list_len(l) as i32))),
     }
@@ -321,7 +322,9 @@ fn elems(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 
 fn end(vm: &mut Vm, h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let n = elems(vm, h, a)?;
-    Ok(Value::int(n.as_int() - 1))
+    // A Range's .elems may be a boxed Int.
+    let n = vm.int_of(n).unwrap_or(0);
+    vm.int_result(n - 1)
 }
 
 fn list(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
@@ -602,9 +605,10 @@ fn sum_of(vm: &mut Vm, l: Value) -> VmResult<Value> {
         match vm.to_numeric(x)? {
             vm_core::ops::Numeric::I(n) => match acc_f {
                 Some(f) => acc_f = Some(f + n as f64),
+                // Like `+`: an Int sum past 64 bits overflows (ADR 0011).
                 None => match acc_i.checked_add(n) {
                     Some(s) => acc_i = s,
-                    None => acc_f = Some(acc_i as f64 + n as f64),
+                    None => return Err(vm.overflow(vm_core::ops::Overflow::Op("+", acc_i, n))),
                 },
             },
             vm_core::ops::Numeric::F(f) => acc_f = Some(acc_f.unwrap_or(acc_i as f64) + f),
@@ -718,7 +722,7 @@ fn count_arg(vm: &mut Vm, a: &Args, i: usize, default: i64, len: usize) -> VmRes
     if vm.is_callable(v) {
         return Err(vm.die_str("head/tail with a WhateverCode is not supported yet"));
     }
-    Ok(int_arg(vm, v)?.max(0) as usize)
+    Ok(vm_core::ops::clamp_count(int_arg(vm, v)?))
 }
 
 fn head(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
@@ -734,20 +738,33 @@ fn head(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
         vm.need_elems(r, k)?;
     }
     if vm.kind_of(r) == kind::RANGE {
-        if let Some((lo, hi)) = vm.range_bounds(r) {
-            if hi == i64::MAX {
-                if a.pos(vm, 1).is_empty() {
-                    return vm.int_result(lo);
-                }
-                let k = count_arg(vm, a, 1, 1, usize::MAX)?;
-                let l = vm.new_list_cap(LF_SEQ, 4)?;
-                let mark = vm.heap.save();
-                vm.heap.push(l.0);
-                let end = lo.saturating_add(k.min(1 << 24) as i64 - 1);
-                let res = vm.push_int_range(l, lo, end);
-                vm.heap.restore(mark);
-                return res.map(|_| l);
+        if let Some((lo, hi, true)) = vm.range_bounds_inf(r) {
+            // `hi < lo`: even the first value is past i64::MAX (`MAX^..*`,
+            // see `range_bounds_inf`). Otherwise the last value taken must
+            // fit, as `for` over the same range throws once past i64::MAX.
+            let k = if a.pos(vm, 1).is_empty() {
+                None
+            } else {
+                Some(count_arg(vm, a, 1, 1, usize::MAX)?)
+            };
+            let end = match k {
+                Some(0) => return vm.new_list_cap(LF_SEQ, 0),
+                _ if hi < lo => None,
+                Some(k) => lo.checked_add(k.min(1 << 24) as i64 - 1),
+                None => Some(lo),
+            };
+            let Some(end) = end else {
+                return Err(vm.overflow(Overflow::Unary("succ", i64::MAX)));
+            };
+            if k.is_none() {
+                return vm.int_result(lo);
             }
+            let l = vm.new_list_cap(LF_SEQ, 4)?;
+            let mark = vm.heap.save();
+            vm.heap.push(l.0);
+            let res = vm.push_int_range(l, lo, end);
+            vm.heap.restore(mark);
+            return res.map(|_| l);
         }
     }
     if a.pos(vm, 1).is_empty() {
@@ -1261,7 +1278,7 @@ fn exists_pos1(vm: &mut Vm, l: Value, i: Value) -> VmResult<Value> {
     if vm.kind_of(l) != kind::LIST || i < 0 {
         return Ok(Value::FALSE);
     }
-    let i = i as usize;
+    let i = vm_core::ops::clamp_count(i);
     vm.need_elems(l, i + 1)?;
     Ok(Value::bool(
         i < vm.list_len(l) && !vm.list_get(l, i).is_empty(),
@@ -1277,14 +1294,20 @@ fn delete_pos1(vm: &mut Vm, arr: Value, i: Value) -> VmResult<Value> {
     let arr = arr.decont();
     let i = int_arg(vm, i)?;
     let n = vm.list_len(arr);
-    if i < 0 || i as usize >= n {
+    if i < 0 {
         return Ok(vm.type_object(Bt::Any));
     }
-    let v = vm.list_get(arr, i as usize);
-    if i as usize == n - 1 {
+    // Saturated the same on every target: `@a[2**32]:delete` must not wrap
+    // to index 0 on the 32-bit board.
+    let i = vm_core::ops::clamp_count(i);
+    if i >= n {
+        return Ok(vm.type_object(Bt::Any));
+    }
+    let v = vm.list_get(arr, i);
+    if i == n - 1 {
         vm.list_set_len(arr, n - 1, Value::EMPTY)?;
     } else {
-        vm.list_set_raw(arr, i as usize, Value::EMPTY);
+        vm.list_set_raw(arr, i, Value::EMPTY);
     }
     Ok(if v.is_empty() {
         vm.type_object(Bt::Any)
@@ -1296,7 +1319,7 @@ fn delete_pos1(vm: &mut Vm, arr: Value, i: Value) -> VmResult<Value> {
 /// Elements from index `n` on (list assignment of the rest).
 fn rest_from(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let n = a.pos(vm, 1);
-    let n = int_arg(vm, n)?.max(0) as usize;
+    let n = vm_core::ops::clamp_count(int_arg(vm, n)?);
     with_list(vm, a, |vm, l| {
         let items: Vec<Value> = (n..vm.list_len(l).max(n))
             .map(|i| vm.list_get(l, i))
@@ -1587,11 +1610,7 @@ fn range_exmax(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 
 fn range_infinite(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let r = range_inv(vm, a)?;
-    Ok(Value::bool(
-        vm.range_bounds(r)
-            .map(|(_, h)| h == i64::MAX)
-            .unwrap_or(false),
-    ))
+    Ok(Value::bool(vm.range_infinite(r)))
 }
 
 fn range_is_int(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
@@ -1601,12 +1620,16 @@ fn range_is_int(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 
 fn range_sum_fast(vm: &mut Vm, r: Value) -> VmResult<Option<Value>> {
     match vm.range_bounds(r) {
-        Some((lo, hi)) if hi != i64::MAX => {
+        Some((lo, hi)) if !vm.range_infinite(r) => {
             if hi < lo {
                 return Ok(Some(Value::int(0)));
             }
-            let s = (lo + hi) as i128 * (hi - lo + 1) as i128 / 2;
-            Ok(Some(vm.int_result(s as i64)?))
+            let (lo, hi) = (lo as i128, hi as i128);
+            let s = (lo + hi) * (hi - lo + 1) / 2;
+            match i64::try_from(s) {
+                Ok(s) => Ok(Some(vm.int_result(s)?)),
+                Err(_) => Err(vm.overflow(vm_core::ops::Overflow::Text("the sum of the Range"))),
+            }
         }
         _ => Ok(None),
     }
@@ -1619,7 +1642,7 @@ fn range_sum(vm: &mut Vm, h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 fn range_elems(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let r = range_inv(vm, a)?;
     let n = vm.range_elems(r)?;
-    vm.int_result(n as i64)
+    vm.int_result(n)
 }
 
 // ---- code ---------------------------------------------------------------------------
@@ -1706,6 +1729,10 @@ fn clone(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
         }
         kind::INSTANCE => {
             let cls = vm.field(v, 0);
+            if vm.is_mmio_class(cls) {
+                // Only `:address` may change, checked as `.new` checks it.
+                return vm.mmio_clone(a, v);
+            }
             let o = vm.new_instance(cls)?;
             let n = vm
                 .heap

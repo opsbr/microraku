@@ -1,6 +1,9 @@
 # ADR 0002: Value representation (32-bit tagged word)
 
-Status: accepted (2026-12-02)
+Status: accepted (2026-12-02); the Int range amended by ADR 0011
+(2026-12-03): an Int outside the small range is a boxed 64-bit Int (a heap
+or image `INT` object), never a small Int's word, and past 64 bits
+arithmetic throws `X::Numeric::Overflow`. The tag scheme is unchanged.
 
 ## Context
 
@@ -42,7 +45,8 @@ after masking the I bit.
 - Image references are never traced: images outlive every value that points
   into them (an image is only unloaded after a full collection that finds no
   references into it, or with the whole VM).
-- Small-int overflow promotes to bignum when the `bignum` feature is on and
-  otherwise throws `X::Numeric::Overflow`; it never wraps silently. Native
-  integer types (`int8`…`uint32`) wrap, as the profile says.
+- Small-int overflow promotes to a boxed 64-bit Int (ADR 0011); a result
+  outside 64 bits throws `X::Numeric::Overflow` (there is no bignum
+  build); it never wraps silently. Native integer types (`int8`…`uint32`,
+  `int64`) wrap on store, as the profile says.
 - Num is a boxed `f64` (or `f32` in the `num32` build) on the heap.

@@ -1,8 +1,9 @@
 //! Constant folding of literal arithmetic, concatenation and constants.
 //!
 //! Only composite expressions are folded here (literals compile directly).
-//! Int results must stay in the 31-bit range; anything that would overflow
-//! is left to run time, where it throws as Raku code expects.
+//! Int results are 64-bit (ADR 0011; values outside the small range become
+//! image `INT` constants); anything that would overflow `i64` is left to
+//! run time, where it throws `X::Numeric::Overflow` as Raku code expects.
 
 use alloc::string::String;
 
@@ -11,15 +12,19 @@ use parser::ast::*;
 use crate::func::Compiler;
 use crate::ConstVal;
 
-const INT_MIN: i64 = -(1 << 30);
-const INT_MAX: i64 = (1 << 30) - 1;
+fn int_ok(v: Option<i64>) -> Option<ConstVal> {
+    v.map(ConstVal::Int)
+}
 
-fn int_ok(v: i64) -> Option<ConstVal> {
-    if (INT_MIN..=INT_MAX).contains(&v) {
-        Some(ConstVal::Int(v))
-    } else {
-        None
-    }
+/// The value of an Int literal, if it fits `i64`.
+pub(crate) fn int_lit(l: &IntLit) -> Option<i64> {
+    l.to_u64().and_then(|v| i64::try_from(v).ok())
+}
+
+/// `2**63` as a literal: only valid negated (`-9223372036854775808` is
+/// `i64::MIN`).
+fn is_min_magnitude(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Int(l) if l.to_u64() == Some(1u64 << 63))
 }
 
 impl Compiler<'_> {
@@ -27,9 +32,12 @@ impl Compiler<'_> {
     pub(crate) fn fold(&self, e: &Expr) -> Option<ConstVal> {
         match &e.kind {
             ExprKind::Prefix { op, expr } => {
+                if *op == PrefixOp::Neg && is_min_magnitude(expr) {
+                    return Some(ConstVal::Int(i64::MIN));
+                }
                 let v = self.fold_leaf(expr)?;
                 match (op, v) {
-                    (PrefixOp::Neg, ConstVal::Int(i)) => int_ok(-i),
+                    (PrefixOp::Neg, ConstVal::Int(i)) => int_ok(i.checked_neg()),
                     (PrefixOp::Neg, ConstVal::Num(f)) => Some(ConstVal::Num(-f)),
                     (PrefixOp::Num, v @ (ConstVal::Int(_) | ConstVal::Num(_))) => Some(v),
                     _ => None,
@@ -51,10 +59,7 @@ impl Compiler<'_> {
 
     fn fold_leaf(&self, e: &Expr) -> Option<ConstVal> {
         match &e.kind {
-            ExprKind::Int(l) => l
-                .to_u64()
-                .filter(|&v| v <= INT_MAX as u64)
-                .map(|v| ConstVal::Int(v as i64)),
+            ExprKind::Int(l) => int_lit(l).map(ConstVal::Int),
             ExprKind::Num(t) | ExprKind::Dec(t) => Some(ConstVal::Num(num_value(t))),
             ExprKind::Str(s) => Some(ConstVal::Str(String::from(&**s))),
             _ => self.fold(e),
@@ -65,9 +70,9 @@ impl Compiler<'_> {
 fn fold_binop(b: BinOp, x: ConstVal, y: ConstVal) -> Option<ConstVal> {
     use ConstVal::*;
     match (b, x, y) {
-        (BinOp::Add, Int(a), Int(c)) => int_ok(a + c),
-        (BinOp::Sub, Int(a), Int(c)) => int_ok(a - c),
-        (BinOp::Mul, Int(a), Int(c)) => int_ok(a.checked_mul(c)?),
+        (BinOp::Add, Int(a), Int(c)) => int_ok(a.checked_add(c)),
+        (BinOp::Sub, Int(a), Int(c)) => int_ok(a.checked_sub(c)),
+        (BinOp::Mul, Int(a), Int(c)) => int_ok(a.checked_mul(c)),
         (BinOp::Add, Num(a), Num(c)) => Some(Num(a + c)),
         (BinOp::Sub, Num(a), Num(c)) => Some(Num(a - c)),
         (BinOp::Mul, Num(a), Num(c)) => Some(Num(a * c)),
@@ -76,15 +81,19 @@ fn fold_binop(b: BinOp, x: ConstVal, y: ConstVal) -> Option<ConstVal> {
             s.push_str(&c);
             Some(Str(s))
         }
-        (BinOp::Pow, Int(a), Int(c)) if (0..=30).contains(&c) => {
-            let mut acc: i64 = 1;
-            for _ in 0..c {
-                acc = acc.checked_mul(a)?;
-                if acc.abs() > INT_MAX + 1 {
-                    return None;
+        (BinOp::Pow, Int(a), Int(c)) if c >= 0 => {
+            // By squaring, as the VM does (`2 ** 63` overflows at run time).
+            let (mut acc, mut base, mut e) = (1i64, a, c);
+            while e > 0 {
+                if e & 1 == 1 {
+                    acc = acc.checked_mul(base)?;
+                }
+                e >>= 1;
+                if e > 0 {
+                    base = base.checked_mul(base)?;
                 }
             }
-            int_ok(acc)
+            Some(Int(acc))
         }
         _ => None,
     }

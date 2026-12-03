@@ -26,7 +26,11 @@ pub const MAGIC: u32 = u32::from_le_bytes(*b"MRBC");
 pub const VERSION_MAJOR: u16 = 1;
 /// Minor format version: images with a newer minor version are rejected
 /// (they may use opcodes this VM does not know); older ones are accepted.
-pub const VERSION_MINOR: u16 = 1;
+///
+/// * 1.1: `ITEMASSIGN`, `TYPEASSIGN`, `RWPARAM`.
+/// * 1.2 (ADR 0011): the `INT` data object (64-bit Int constants), and the
+///   `NCOERCE`, `MMIOREAD` and `MMIOWRITE` instructions.
+pub const VERSION_MINOR: u16 = 2;
 
 /// Header size in words.
 pub const HEADER_WORDS: usize = 16;
@@ -85,7 +89,17 @@ pub mod kind {
     pub const NUM: u8 = 2;
     /// Code object; see [`super::code`].
     pub const CODE: u8 = 3;
+    /// A 64-bit Int outside the small-Int range: `[hdr, low word, high
+    /// word]` (two's complement). Values that fit a small Int are always
+    /// small Ints, never `INT` objects (the verifier checks), so each Int
+    /// has exactly one form (ADR 0011).
+    pub const INT: u8 = 4;
 }
+
+/// Smallest small Int (31-bit, ADR 0002).
+pub const SMALL_INT_MIN: i64 = -(1 << 30);
+/// Largest small Int.
+pub const SMALL_INT_MAX: i64 = (1 << 30) - 1;
 
 /// Code-object word layout.
 pub mod code {
@@ -338,6 +352,14 @@ impl<'a> ImageView<'a> {
         f64::from_bits(hi << 32 | lo)
     }
 
+    /// The Int object at `off`.
+    #[inline]
+    pub fn int_at(&self, off: usize) -> i64 {
+        let lo = word_at(self.bytes, off + 4) as u64;
+        let hi = word_at(self.bytes, off + 8) as u64;
+        (hi << 32 | lo) as i64
+    }
+
     /// The code object at `off`.
     #[inline]
     pub fn code_at(&self, off: usize) -> CodeView<'a> {
@@ -550,6 +572,7 @@ pub struct ImageBuilder {
     globals: Vec<(u32, u32)>,
     strs: Vec<(alloc::string::String, u32)>,
     nums: Vec<(u64, u32)>,
+    ints: Vec<(i64, u32)>,
     main: u32,
     ncache: u32,
     flags: u32,
@@ -632,6 +655,24 @@ impl ImageBuilder {
         self.data.push((bits >> 32) as u32);
         let r = image_ref(off);
         self.nums.push((bits, r));
+        r
+    }
+
+    /// The constant word of the Int `v`: a small Int when it fits, else an
+    /// `INT` data object (added once per value).
+    pub fn add_int(&mut self, v: i64) -> u32 {
+        if (SMALL_INT_MIN..=SMALL_INT_MAX).contains(&v) {
+            return small_int(v as i32);
+        }
+        if let Some(&(_, r)) = self.ints.iter().find(|(x, _)| *x == v) {
+            return r;
+        }
+        let off = self.data_offset();
+        self.data.push(kind::INT as u32 | 3 << 8);
+        self.data.push(v as u64 as u32);
+        self.data.push((v as u64 >> 32) as u32);
+        let r = image_ref(off);
+        self.ints.push((v, r));
         r
     }
 

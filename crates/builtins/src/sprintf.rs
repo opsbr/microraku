@@ -148,7 +148,14 @@ pub(crate) fn format(vm: &mut Vm, fmt: &str, args: &[Value]) -> VmResult<String>
         let mut sign = String::new();
         match conv {
             'd' | 'i' | 'u' => {
-                let n = crate::int_arg(vm, arg)?;
+                let n = int_directive_arg(vm, arg, conv)?;
+                if n < 0 && conv == 'u' {
+                    // As Rakudo (first line of its message).
+                    let mut m = String::from("negative value '");
+                    numfmt::push_i64(&mut m, n);
+                    m.push_str("' for %u in sprintf");
+                    return Err(vm.die_str(&m));
+                }
                 if n < 0 {
                     sign.push('-');
                 } else if plus {
@@ -164,7 +171,7 @@ pub(crate) fn format(vm: &mut Vm, fmt: &str, args: &[Value]) -> VmResult<String>
                 }
             }
             'x' | 'X' | 'o' | 'b' | 'B' => {
-                let n = crate::int_arg(vm, arg)?;
+                let n = int_directive_arg(vm, arg, conv)?;
                 let radix = match conv {
                     'x' | 'X' => 16,
                     'o' => 8,
@@ -175,7 +182,9 @@ pub(crate) fn format(vm: &mut Vm, fmt: &str, args: &[Value]) -> VmResult<String>
                 } else if plus {
                     sign.push('+');
                 }
-                numfmt::push_radix(&mut body, n.abs(), radix, conv == 'X');
+                // Sign and magnitude, as Rakudo: `%x` of -255 is `-ff`
+                // (mask with `+& 0xFFFF_FFFF` for two's complement).
+                numfmt::push_radix_u64(&mut body, n.unsigned_abs(), radix, conv == 'X');
                 if let Some(p) = prec {
                     while body.len() < p {
                         body.insert(0, '0');
@@ -221,8 +230,11 @@ pub(crate) fn format(vm: &mut Vm, fmt: &str, args: &[Value]) -> VmResult<String>
                 }
             }
             'c' => {
-                let n = crate::int_arg(vm, arg)?;
-                body.push(char::from_u32(n as u32).unwrap_or('\u{FFFD}'));
+                let n = int_directive_arg(vm, arg, conv)?;
+                match u32::try_from(n).ok().and_then(char::from_u32) {
+                    Some(c) => body.push(c),
+                    None => return Err(not_applicable(vm, conv, "Int")),
+                }
             }
             other => {
                 let mut m = String::from("Unsupported printf directive '%");
@@ -392,5 +404,27 @@ fn count_mismatch(vm: &mut Vm, fmt: &str, want: usize, have: usize) -> vm_core::
     m.push_str(" to format '");
     m.push_str(fmt);
     m.push_str("'.");
+    vm.die_str(&m)
+}
+
+/// The Int an integer directive (`%d %u %x %X %o %b %B %c`) formats: an
+/// infinite or NaN Num is not applicable (Rakudo), and a finite Num
+/// outside the 64-bit range throws `X::Numeric::Overflow` (`int_arg`),
+/// never a saturated value.
+fn int_directive_arg(vm: &mut Vm, arg: Value, conv: char) -> VmResult<i64> {
+    if let Some(f) = vm.num_of(arg.decont()) {
+        if !f.is_finite() {
+            return Err(not_applicable(vm, conv, "Num"));
+        }
+    }
+    crate::int_arg(vm, arg)
+}
+
+/// Rakudo's "Directive %d not applicable for value of type Num".
+fn not_applicable(vm: &mut Vm, conv: char, ty: &str) -> vm_core::Ctl {
+    let mut m = String::from("Directive %");
+    m.push(conv);
+    m.push_str(" not applicable for value of type ");
+    m.push_str(ty);
     vm.die_str(&m)
 }

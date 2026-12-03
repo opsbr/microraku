@@ -76,6 +76,13 @@ pub enum Format {
     /// `A`, `B` registers plus an extension word naming a string
     /// constant (`Kx`; `Cx` must be 0).
     RRName,
+    /// `A` register, `B` a native type code ([`native`]), plus an
+    /// extension word naming a string constant (`Kx`; `Cx` must be 0).
+    RIName,
+    /// `A`, `B` registers, `C` MMIO flags ([`MMIO_SIGNED`]), plus an
+    /// extension word: `Kx` a string constant (the register's name for
+    /// messages), `Cx` the register's byte offset (a multiple of 4).
+    Mmio,
 }
 
 impl Format {
@@ -83,7 +90,13 @@ impl Format {
     pub const fn has_ext(self) -> bool {
         matches!(
             self,
-            Format::CallExt | Format::RRExt | Format::RRPairExt | Format::RRRExtI | Format::RRName
+            Format::CallExt
+                | Format::RRExt
+                | Format::RRPairExt
+                | Format::RRRExtI
+                | Format::RRName
+                | Format::RIName
+                | Format::Mmio
         )
     }
 
@@ -374,6 +387,81 @@ opcodes! {
     /// container (the caller passes the box of a variable), else
     /// "expected a writable container" naming the parameter `K[Kx]` (B = A).
     RwParam = 125, RRName, "RWPARAM";
+
+    // ---- native types and MMIO (format 1.2, ADR 0011) ----
+    /// Store coercion into a native container of type `B` ([`native`]):
+    /// `R[A]` is replaced, in place, by the value the container holds
+    /// (integers wrap to the width, `num32` rounds through `f32`);
+    /// anything that cannot be stored throws `X::TypeCheck::Assignment`
+    /// naming the container `K[Kx]`. `R[A]` must be a temporary.
+    NCoerce = 126, RIName, "NCOERCE";
+    /// `R[A]` = one 32-bit read of the register at offset `Cx` of the MMIO
+    /// type object or instance `R[B]` (`K[Kx]` names it); C bit 0
+    /// ([`MMIO_SIGNED`]) sign-extends (`int32`).
+    MmioRead = 127, Mmio, "MMIOREAD";
+    /// One 32-bit write of `R[B]`, coerced as a `uint32` store, to the
+    /// register at offset `Cx` of the MMIO type object or instance `R[A]`;
+    /// `R[B]` is replaced by the value written (as `int32` when C bit 0
+    /// is set). `R[B]` must be a temporary.
+    MmioWrite = 128, Mmio, "MMIOWRITE";
+}
+
+/// `MMIOREAD`/`MMIOWRITE` flag: the register is an `int32` view.
+pub const MMIO_SIGNED: u8 = 1;
+
+/// Native type codes of `NCOERCE` (ADR 0011).
+pub mod native {
+    #![allow(missing_docs)]
+    pub const INT8: u8 = 1;
+    pub const INT16: u8 = 2;
+    pub const INT32: u8 = 3;
+    pub const INT64: u8 = 4;
+    pub const UINT8: u8 = 5;
+    pub const UINT16: u8 = 6;
+    pub const UINT32: u8 = 7;
+    pub const NUM32: u8 = 8;
+    pub const NUM64: u8 = 9;
+    /// The largest valid code.
+    pub const MAX: u8 = NUM64;
+
+    /// The code of a native type name (`int` is `int64`, `byte` is
+    /// `uint8`, `num` is `num64`). `None` for other names, including the
+    /// natives outside the profile (`uint64`, `uint`, `atomicint`, `str`).
+    pub fn from_name(name: &str) -> Option<u8> {
+        Some(match name {
+            "int8" => INT8,
+            "int16" => INT16,
+            "int32" => INT32,
+            "int64" | "int" => INT64,
+            "uint8" | "byte" => UINT8,
+            "uint16" => UINT16,
+            "uint32" => UINT32,
+            "num32" => NUM32,
+            "num64" | "num" => NUM64,
+            _ => return None,
+        })
+    }
+
+    /// The canonical name of a code.
+    pub fn name(code: u8) -> &'static str {
+        match code {
+            INT8 => "int8",
+            INT16 => "int16",
+            INT32 => "int32",
+            INT64 => "int64",
+            UINT8 => "uint8",
+            UINT16 => "uint16",
+            UINT32 => "uint32",
+            NUM32 => "num32",
+            NUM64 => "num64",
+            _ => "?",
+        }
+    }
+
+    /// True for the num natives.
+    pub fn is_num(code: u8) -> bool {
+        code == NUM32 || code == NUM64
+    }
 }
 
 /// Upvalue-descriptor bit: capture the parent's upvalue (not register).

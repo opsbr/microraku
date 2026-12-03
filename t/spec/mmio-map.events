@@ -1,0 +1,7 @@
+# Event script for mmio-map.raku (hal-fake): registers outside the RP2350
+# blocks, mapped with access rights, and hardware changing one later.
+at 0s     map 0x4000_0000 ro = 7
+at 0s     map 0x4000_0004 rw = 0xDEAD_BEEF
+at 0s     map 0x4000_0008 wo
+at 0s     map 0x4000_000C rw = 0xFFFF_FFFF
+at 1s     mmio 0x4000_0000 = 9

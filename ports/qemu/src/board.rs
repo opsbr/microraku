@@ -54,6 +54,7 @@ use port_common::timeline::{Action, Due, Punctuality, Table};
 
 use crate::alarm;
 use crate::cycles::{self, COUNTS_PER_US, NS_PER_COUNT};
+use crate::mmio::{self, Reg};
 
 /// GPIOs, as on the Pico 2 (RP2350A) and in `hal-fake`.
 pub const PIN_COUNT: PinId = 30;
@@ -105,6 +106,9 @@ struct Board {
     punctuality: Punctuality,
     /// Counts added to every alarm (0 except in the runner's self-test).
     alarm_skew: u64,
+    /// `PADS_BANK0` `GPIOn` and `IO_BANK0` `GPIOn_CTRL` ([`crate::mmio`]).
+    pads: [u32; mmio::BANK0_PINS],
+    ctrl: [u32; mmio::BANK0_PINS],
 }
 
 impl Board {
@@ -123,6 +127,8 @@ impl Board {
         last_sleep: (u64::MAX, 0),
         punctuality: Punctuality::NEW,
         alarm_skew: 0,
+        pads: [mmio::PAD_RESET; mmio::BANK0_PINS],
+        ctrl: [mmio::FUNCSEL_NULL; mmio::BANK0_PINS],
     };
 
     fn now_counts(&self) -> u64 {
@@ -517,9 +523,46 @@ pub fn pin_configure(pin: PinId, mode: PinMode, pull: Pull) -> Result<(), HalErr
                 }
             }
         }
+        // As the board's HAL (and hal-fake): SIO's pin, input enabled,
+        // the pulls asked for.
+        let n = usize::from(pin);
+        b.ctrl[n] = (b.ctrl[n] & !0x1F) | mmio::FUNCSEL_SIO;
+        let pulls = match pull {
+            Pull::Up => mmio::PAD_PUE,
+            Pull::Down => mmio::PAD_PDE,
+            Pull::None => 0,
+        };
+        let keep = !(mmio::PAD_PUE | mmio::PAD_PDE | mmio::PAD_OD | mmio::PAD_ISO);
+        b.pads[n] = (b.pads[n] & keep) | mmio::PAD_IE | pulls;
         EVENTS.purge_in(cs, SourceId::pin(pin));
     });
     Ok(())
+}
+
+/// `Pins::pin_pull`: a floating input follows its pull (as on `hal-fake`),
+/// an edge event if that changes its level while it listens.
+pub fn pin_pull(pin: PinId, pull: Pull) -> Result<(), HalError> {
+    let bit = Board::pin_bit(pin)?;
+    with(|cs, b| {
+        if b.configured & !b.outputs & bit == 0 {
+            return Err(HalError::WrongMode);
+        }
+        let at = b.now_us();
+        match pull {
+            Pull::Up => b.drive_input(cs, pin, true, at),
+            Pull::Down => b.drive_input(cs, pin, false, at),
+            Pull::None => {}
+        }
+        // As on the board: the pad register shows the pulls.
+        let pulls = match pull {
+            Pull::Up => mmio::PAD_PUE,
+            Pull::Down => mmio::PAD_PDE,
+            Pull::None => 0,
+        };
+        let n = usize::from(pin);
+        b.pads[n] = (b.pads[n] & !(mmio::PAD_PUE | mmio::PAD_PDE)) | pulls;
+        Ok(())
+    })
 }
 
 /// `Pins::pin_set`.
@@ -589,6 +632,101 @@ pub fn pin_listen(pin: PinId, edges: Edges) -> Result<(), HalError> {
         EVENTS.track(source);
     }
     Ok(())
+}
+
+// ---- MMIO (the RP2350 blocks of `crate::mmio`, as hal-fake simulates them) ----
+
+/// `Mmio::mmio_read32`.
+pub fn mmio_read32(addr: u32) -> Result<u32, HalError> {
+    if !addr.is_multiple_of(4) {
+        return Err(HalError::Misaligned);
+    }
+    let reg = mmio::decode(addr).ok_or(HalError::BadAddress)?;
+    if !reg.readable() {
+        return Err(HalError::AccessDenied);
+    }
+    with(|_, b| {
+        let pad = (b.outputs & b.latch) | (!b.outputs & b.input);
+        Ok(match reg {
+            Reg::CpuId | Reg::In(1) => 0,
+            Reg::In(_) => pad,
+            Reg::Out(_) => b.latch,
+            Reg::Oe(_) => b.outputs,
+            Reg::IoStatus(n) => {
+                // The SIO signals reach the pad only while SIO is selected.
+                let sio = b.ctrl[n] & 0x1F == mmio::FUNCSEL_SIO;
+                let bit =
+                    |word: u32, on: bool, b: u32| if on && word >> n & 1 != 0 { b } else { 0 };
+                bit(pad, true, mmio::STATUS_INFROMPAD)
+                    | bit(b.latch, sio, mmio::STATUS_OUTTOPAD)
+                    | bit(b.outputs, sio, mmio::STATUS_OETOPAD)
+            }
+            Reg::IoCtrl(n, _) => b.ctrl[n],
+            Reg::Pad(n, _) => b.pads[n],
+            Reg::TimerRaw(high) => {
+                let us = b.now_us();
+                if high {
+                    (us >> 32) as u32
+                } else {
+                    us as u32
+                }
+            }
+            Reg::IoIntr | Reg::PadsVoltage | Reg::Denied => 0,
+        })
+    })
+}
+
+/// `Mmio::mmio_write32`: the pin writes it causes (pins whose driven level
+/// changed, and their new levels) as bit masks, for the HAL's pin log.
+pub fn mmio_write32(addr: u32, value: u32) -> Result<(u32, u32), HalError> {
+    if !addr.is_multiple_of(4) {
+        return Err(HalError::Misaligned);
+    }
+    let reg = mmio::decode(addr).ok_or(HalError::BadAddress)?;
+    if !reg.writable() || reg.value_denied(value) {
+        return Err(HalError::AccessDenied);
+    }
+    let all = (1u32 << PIN_COUNT) - 1;
+    with(|cs, b| {
+        let mut wrote = 0;
+        match reg {
+            Reg::Out(op) => {
+                let old = b.latch;
+                b.latch = op.apply(old, value) & all;
+                // A latch change shows on output pins only.
+                wrote = (old ^ b.latch) & b.outputs;
+            }
+            Reg::Oe(op) => {
+                let old = b.outputs;
+                let new = op.apply(old, value) & all;
+                let on = new & !old;
+                let pad_before = !old & b.input;
+                // Pins becoming outputs show their latch: a write if the
+                // pad level changes (hal-fake logs it the same way).
+                wrote = on & (b.latch ^ pad_before);
+                b.configured |= old ^ new;
+                b.outputs = new;
+                b.rising &= !on;
+                b.falling &= !on;
+            }
+            Reg::IoCtrl(n, op) => b.ctrl[n] = op.apply(b.ctrl[n], value),
+            Reg::Pad(n, op) => {
+                b.pads[n] = op.apply(b.pads[n], value);
+                // An input follows its pull: PUE alone high, PDE alone low.
+                let pin = n as PinId;
+                if b.outputs & (1 << n) == 0 {
+                    let pads = b.pads[n];
+                    match (pads & mmio::PAD_PUE != 0, pads & mmio::PAD_PDE != 0) {
+                        (true, false) => b.drive_input(cs, pin, true, b.now_us()),
+                        (false, true) => b.drive_input(cs, pin, false, b.now_us()),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok((wrote, b.latch))
+    })
 }
 
 /// `Timers::timer_start`.

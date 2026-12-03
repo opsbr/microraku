@@ -89,7 +89,10 @@ fn num_or_int(vm: &mut Vm, v: Value) -> VmResult<Numeric> {
 fn abs(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let v = inv(vm, a);
     match num_or_int(vm, v)? {
-        Numeric::I(i) => vm.int_result(i.abs()),
+        Numeric::I(i) => match i.checked_abs() {
+            Some(x) => vm.int_result(x),
+            None => Err(vm.overflow(vm_core::ops::Overflow::Unary("abs", i))),
+        },
         Numeric::F(f) => vm.new_num(f.abs()),
     }
 }
@@ -146,9 +149,14 @@ fn round(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
         let x = num_or_int(vm, v)?;
         let s = num_or_int(vm, scale)?;
         if let (Numeric::I(i), Numeric::I(sc)) = (x, s) {
-            if sc != 0 {
-                let r = fmath::floor(i as f64 / sc as f64 + 0.5) as i64 * sc;
-                return vm.int_result(r);
+            if sc > 0 {
+                // floor(i / sc + 1/2) * sc, exactly: the floored quotient,
+                // plus one when the remainder is at least half of sc.
+                let q = i.div_euclid(sc) + i64::from(i.rem_euclid(sc) >= sc - sc / 2);
+                return match q.checked_mul(sc) {
+                    Some(r) => vm.int_result(r),
+                    None => Err(vm.overflow(vm_core::ops::Overflow::Text("round"))),
+                };
             }
         }
         let (xf, sf) = (x.f(), s.f());
@@ -277,14 +285,10 @@ fn is_prime(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 fn chr(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let v = inv(vm, a);
     let n = int_arg(vm, v)?;
-    match char::from_u32(n as u32).filter(|_| n >= 0) {
-        Some(c) => {
-            let mut s = String::new();
-            s.push(c);
-            vm.new_string(s)
-        }
-        None => Err(vm.die_str("Codepoint out of range for chr")),
-    }
+    let c = crate::codepoint(vm, n, "chr")?;
+    let mut s = String::new();
+    s.push(c);
+    vm.new_string(s)
 }
 
 fn ord(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
@@ -314,9 +318,7 @@ fn chrs_of(vm: &mut Vm, l: Value) -> VmResult<Value> {
     for i in 0..vm.list_len(l) {
         let x = vm.list_get(l, i);
         let n = int_arg(vm, x)?;
-        if let Some(c) = char::from_u32(n as u32) {
-            s.push(c);
-        }
+        s.push(crate::codepoint(vm, n, "chrs")?);
     }
     vm.new_string(s)
 }
@@ -361,8 +363,9 @@ fn narrow(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     match num_or_int(vm, v)? {
         Numeric::I(i) => vm.int_result(i),
         Numeric::F(f) => {
-            if fmath::trunc(f) == f && f.abs() < (1u64 << 30) as f64 {
-                Ok(Value::int(f as i32))
+            // Integral Nums inside the 64-bit range narrow to an Int.
+            if fmath::trunc(f) == f && f.abs() < 9_223_372_036_854_775_808.0 {
+                vm.int_result(f as i64)
             } else {
                 vm.new_num(f)
             }
@@ -410,7 +413,9 @@ fn parse_base(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
         Some(d) => (true, d),
         None => (false, t),
     };
-    let mut acc: i64 = 0;
+    // Accumulated as a magnitude, so "-8000000000000000" (i64::MIN) fits.
+    let mut acc: u64 = 0;
+    let mut overflow = false;
     for c in digits.chars() {
         if c == '_' {
             continue;
@@ -422,17 +427,52 @@ fn parse_base(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
             numfmt::push_u64(&mut m, radix as u64);
             return Err(vm.die_str(&m));
         };
-        acc = acc.saturating_mul(radix as i64).saturating_add(d as i64);
+        match acc
+            .checked_mul(radix as u64)
+            .and_then(|x| x.checked_add(d as u64))
+        {
+            Some(x) => acc = x,
+            None => overflow = true,
+        }
     }
-    vm.int_result(if neg { -acc } else { acc })
+    let v = if neg {
+        0i64.checked_sub_unsigned(acc)
+    } else {
+        i64::try_from(acc).ok()
+    };
+    match v {
+        Some(v) if !overflow => vm.int_result(v),
+        _ => {
+            let mut m = String::from("parse-base of '");
+            m.push_str(t);
+            m.push('\'');
+            Err(vm.overflow(vm_core::ops::Overflow::Text(&m)))
+        }
+    }
 }
 
 fn polymod(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let v = inv(vm, a);
-    let mut n = crate::int_arg_finite(vm, v)?;
+    let n = crate::int_arg_finite(vm, v)?;
+    // The divisors are slurpy (`*@mods`): lists flatten. The results may be
+    // boxed Ints, so each stays rooted while the next one is allocated
+    // (ADR 0003).
+    let items = crate::rest(vm, a, 1);
+    let mark = vm.heap.save();
+    let r = polymod_rooted(vm, &items, n);
+    vm.heap.restore(mark);
+    r
+}
+
+fn polymod_rooted(vm: &mut Vm, items: &[Value], mut n: i64) -> VmResult<Value> {
+    let l = vm.new_list_from(0, items)?;
+    vm.heap.push(l.0);
+    let mods = vm.new_list_cap(0, 4)?;
+    vm.heap.push(mods.0);
+    vm.flatten_into(mods, l, false)?;
     let mut out = Vec::new();
-    for i in 1..a.len(vm) {
-        let d = a.pos(vm, i);
+    for i in 0..vm.list_len(mods) {
+        let d = vm.list_get(mods, i);
         let d = crate::int_arg_finite(vm, d)?;
         if d == 0 {
             return Err(vm.die_str("polymod by zero"));
@@ -440,10 +480,14 @@ fn polymod(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
         let (Some(r), Some(q)) = (n.checked_rem_euclid(d), n.checked_div_euclid(d)) else {
             return Err(vm.die_str("polymod: Int out of range"));
         };
-        out.push(vm.int_result(r)?);
+        let r = vm.int_result(r)?;
+        vm.heap.push(r.0);
+        out.push(r);
         n = q;
     }
-    out.push(vm.int_result(n)?);
+    let last = vm.int_result(n)?;
+    vm.heap.push(last.0);
+    out.push(last);
     crate::seq_from(vm, &out)
 }
 
@@ -452,6 +496,16 @@ fn msb(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let n = int_arg(vm, v)?;
     if n == 0 {
         return Ok(Value::NIL);
+    }
+    if n < 0 {
+        // Rakudo: the msb of the magnitude of the one's complement, plus
+        // one (the sign bit); -1 is 0.
+        let m = !n;
+        return Ok(Value::int(if m == 0 {
+            0
+        } else {
+            64 - m.leading_zeros() as i32
+        }));
     }
     Ok(Value::int(63 - n.leading_zeros() as i32))
 }

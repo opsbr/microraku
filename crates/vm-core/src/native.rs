@@ -134,9 +134,17 @@ pub(crate) enum ArgSrc {
 /// The arguments of a native call.
 pub struct Args {
     pub(crate) src: ArgSrc,
+    /// The NATIVE object being called (EMPTY where there is none).
+    pub(crate) callee: Value,
 }
 
 impl Args {
+    /// The NATIVE object being called. A bound native (an MMIO register's
+    /// accessor, ADR 0011) carries data words after its id.
+    pub fn callee(&self) -> Value {
+        self.callee
+    }
+
     /// Number of positional arguments (including the invocant of a method).
     pub fn len(&self, vm: &Vm) -> usize {
         match self.src {

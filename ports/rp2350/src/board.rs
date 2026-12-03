@@ -70,6 +70,10 @@ impl Platform for Pico2 {
         Some(heap::usage())
     }
 
+    fn idle_us(&self) -> Option<u64> {
+        Some(timers::idle_us())
+    }
+
     fn pause_clock(&self) -> Option<PauseClock> {
         Some(PauseClock {
             now: clock::raw_us,

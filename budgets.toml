@@ -35,22 +35,189 @@ passing_min = 0            # never decreases
 # `Vm::load_image` reserve their tables with `try_reserve` and return
 # NoMemory/Limit instead of aborting, so a program too big for the board's
 # RAM is refused at install instead of crash-looping the board at boot.
-vm_bytes_max = 293716  # [292888]
+# Raised on 2026-12-03 to 295,660 (M3 hw-events): HEAD 578d4a4 already
+# measured 295,180 here (+1,464 over this budget, built today with the
+# flake's toolchain); M3's `Pins::pin_pull` (the QEMU board's pull model
+# and the `__pin-pull` native) adds +480.
+# Raised on 2026-12-03 by +14,088 B more (ADR 0011: 64-bit Int, native
+# types, repr('MMIO'); the ADR's estimate of 2.5-4 KB was low). From the
+# symbol sizes: the MMIO runtime (register access, bound natives, X::MMIO
+# and its messages, .new of MMIO classes) ~4.4 KB; the QEMU board's
+# simulated RP2350 registers (decode, access rules, HAL glue; port code)
+# ~2 KB; the boxed Int (constructor, accessors, checked arithmetic, i64
+# ranges and their iterator, f64 -> i64, overflow messages, radix
+# printing, the verifier's INT rule) ~5 KB; num32 rounding pulls in
+# soft-float __aeabi_d2f/__aeabi_f2d (448 B); native coercion and the
+# NCOERCE and MMIO opcode handlers ~1.5 KB. Lowering it: shorter messages,
+# or an MMIO build feature for boards that need no register access.
+# Measured 2026-12-03 with both merged (board-mmio): 308,404 = 293,716 +
+# 14,088 + 480 + 120 for this round's QEMU board changes (GPIOn_STATUS
+# OUTTOPAD/OETOPAD, `pin_pull` updating the pad register, refusing
+# GPIOn_CTRL.IRQOVER, as on the Pico).
+# Raised on 2026-12-03 by +1,496 B (m3-fix, the reviews' fixes): string
+# parsing that reports an i64 overflow instead of rounding (radix digits
+# as a u64 magnitude, the quoted-string message), chr/chrs/%c refusing
+# code points past 32 bits with Rakudo's messages, `int_arg` overflowing
+# instead of saturating, MMIO `.clone` checked like `.new` (shared
+# `Vm::mmio_instance`), the checked exclusive ends of i64 ranges, the
+# `.address` and `__mmio-class` guards, and the backtrace dropped after a
+# caught exception (unwind).
+vm_bytes_max = 309900  # [293716]
 vm_compiler_bytes_max = 307200  # provisional: VM + compiler, ~300 KB
 # Per-ELF flash, first recorded 2026-12-03 (M2). rp2350 and tether are the
 # board firmwares (VM + board runtime + tether server + chip HAL); rp2350
 # includes the 60,048-byte prelude blob linked at the prelude partition,
 # which `microraku_qemu_prelude_bytes` measures on its own.
-microraku_qemu_suite_bytes = 66272
-microraku_qemu_prelude_bytes = 60048
-microraku_qemu_tether_bytes = 310616
-microraku_rp2350_bytes = 357000
+# Raised on 2026-12-03 (ADR 0011): the prelude +96 B (the sixth
+# `&__class-attr` argument, Nil for every attribute of its classes); the
+# tether firmware +14,920 B and the Pico 2 firmware +12,980 B for the same
+# VM growth as vm_bytes_max (the Pico's HAL already had its MMIO
+# allow-list; measured from a release build of ports/rp2350 with this
+# tree's VM). The suite ELF holds the program images of whichever
+# tools/run-qemu run built it last: 66,368 B is a small suite (the prelude
+# and a few programs, +96 B for the prelude above); a full default run
+# (every t/qemu program and spec file) builds a 393,584 B suite, so with
+# CARGO_TARGET_DIR set that newer ELF is what `xtask budgets` finds.
+# Compare like with like.
+# Measured 2026-12-03 with both merged (board-mmio): the prelude and the
+# small suite +384 B more for M3's `Pin.pull` (Board.raku); the tether
+# firmware +616 B more (M3's `pin_pull` and this round's QEMU board
+# changes, as for vm_bytes_max).
+# Re-based on 2026-12-03 (m3-fix) to the full default suite, which is what
+# `just budgets` builds (its run-qemu runs every t/qemu program and spec
+# file) and so what it usually finds: 414,480 B. The small-suite value
+# (66,752) passed only when the newest suite ELF came from a partial run
+# (the M3 agents and reviewers saw it fail). This round's new spec tests (int64, natives, mmio,
+# given-when, test-module) are part of it; a partial run-qemu builds a
+# smaller suite, which shows as "improved".
+microraku_qemu_suite_bytes = 414480  # [66272]
+microraku_qemu_prelude_bytes = 60528  # [60048]
+# Raised on 2026-12-03 by +1,696 B (m3-fix): the tether firmware's VM, as
+# vm_bytes_max (+1,496), and its emulated flash (+200): a torn page
+# program now always leaves the torn byte different from the programmed
+# one when it can, and says when a cut left nothing to change (check 10
+# of tools/test-qemu-tether failed about 1 run in 16 when the torn byte
+# happened to be complete; the image holds its source path, which differs
+# per run).
+microraku_qemu_tether_bytes = 327848  # [310616]
+# Raised on 2026-12-03 to 359,856 (M3 hw-events): HEAD 578d4a4 measured
+# 358,384 (+1,384 over the M2 value); M3 adds +1,472: `Pin.pull`
+# (prelude +400 B), the edge task's lost-edge check, the faster XIP setup
+# after flash writes, the WFI time counter and `pin_pull` (.text +1,016).
+# ADR 0011 adds +11,584 B on top (the VM growth above; 371,440 measured
+# by the first tools/run-hw of the merged tree), and this round (board-mmio,
+# 2026-12-03) +76 B: the allow-list's PWM slices and IRQOVER rule, a pin
+# re-selecting SIO at every configure, the output latch read from SIO.
+# Raised on 2026-12-03 by +1,732 B (m3-fix): the VM growth of
+# vm_bytes_max (+1,496) and the edge tasks' shared re-arm budget
+# (rp2350_logic::edgebudget, an embassy-time wait in the edge task), which
+# keeps a listened pin driven at MHz rates from starving the board.
+microraku_rp2350_bytes = 373244  # [357000]
 
 [heap]
 peak_bytes_max = 0         # 0 = not measured yet
 
 [gc]
-max_pause_us = 0           # tier 2, not measured yet
+# Tier 2: the longest collection on a Pico 2 (RP2350 A4, 150 MHz) with
+# 100 KB live in the 384 KiB heap: t/hw/gc.raku, read from the board's
+# `gc-max-pause-us` by tools/run-hw (`xtask budgets --hw-log`). First
+# measured 2026-12-03: 22,726-22,732 µs over four runs (23,660 inside the
+# react of t/hw/latency.raku, now latency-gc.raku); budget = 22,732 + 25%. The same collection
+# is 2.24M instructions on tier 1 (qemu.react-blink-gc-max-pause), so the
+# board runs it at about 1.5 cycles per instruction.
+max_pause_us = 28500       # tier 2
+
+[hw]
+# Tier 2 measurements on a Pico 2 (RP2350 A4, 150 MHz, XIP at 75 MHz),
+# printed by the board-only programs in t/hw as `# metric hw.KEY VALUE`
+# and checked by tools/run-hw (`xtask budgets --hw-log LOG` reads a saved
+# log). Board timings are noisy, so `--ratchet` never writes them: each
+# budget is the worst of four runs on 2026-12-03 plus 25% (a `_min`: the
+# measurement / 1.25), set by hand. Microseconds unless named otherwise.
+#
+# Edge latency (t/hw/latency-idle.raku, t/hw/latency-gc.raku): a timer
+# body flips the pull of a floating GPIO 2 every 10 ms, 200 edges.
+# `latency` is Edge.at to `now` at the start of the whenever body; `lag`
+# is `now` before the `.pull` call to Edge.at. Measured: idle median
+# 1,369-1,393, max 1,633-1,751 (hw-events); 1,566-1,575 and 1,901-1,958 on
+# 2026-12-03 after the reviews' fixes (m3-fix, four runs; the same with
+# the edge budget's wait compiled out, and the VM's instruction counts on
+# the M33 are unchanged, so it is the new build's flash layout).
+edge_idle_latency_median_us = 1750
+edge_idle_latency_max_us = 2200
+edge_idle_lag_max_us = 820
+# `gc`: in its own program (a fresh VM) since 2026-12-03 (m3-fix); a
+# second timer drops a 1.6 KB array every 4.7 ms next to 100 KB of live
+# data, so collections (~23 ms) delay what is queued behind them.
+# Lowered on 2026-12-03 from 14,200 / 35,500 / 2,460 (m3-fix): those
+# measured something else. Run after the idle phase in one program, this
+# phase kept the CPU ~100% busy (8 collections instead of 5): the idle
+# phase's `done` had left its whenever body, with everything it captured,
+# reachable through the VM's backtrace of the caught CX::Done (fixed in
+# unwind); and a 5 ms churn period, which divides the 10 ms stimulus,
+# always put the churn bodies at the same place against the edges.
+# Measured (five runs): median 1,700-1,708, max 24,779-24,806, lag max
+# 845-895. The m3-hw firmware's 4.4-8.0 ms and ADR 0011's 9.9-11.3 ms
+# medians were that saturation, not the event path.
+edge_gc_latency_median_us = 2140
+edge_gc_latency_max_us = 31000
+edge_gc_lag_max_us = 1120
+# The share of latency-gc.raku's run the CPU slept (`# hw-info-metric`,
+# from `--info` before and after; first measured 2026-12-03, m3-fix):
+# 13.8-13.9% with the 4.7 ms churn (16.1-16.4% with 5 ms). A saturated
+# phase, whose median measures a queue, has ~0 and fails here.
+edge_gc_idle_pct_min = 11
+# repr('MMIO') edges (t/hw/mmio-edges.raku, first measured 2026-12-03,
+# five runs). `mmio_lag`: `now` before one register write (the XOR
+# alias of PADS_BANK0 GPIO2, swapping its pulls; an instance, so the
+# dynamic path) to Edge.at; measured median 223-225, max 294-342
+# (Pin.pull's lag above is ~400: a register write is cheaper than the
+# prelude method and its native).
+# `pwm_*`: PWM slice 1 drives GPIO 2 at 100 Hz, so nothing in Raku times
+# the edges and the CPU sleeps between them. `latency` as above, for
+# `.rising` (no Edge object): idle median 787-824, max 1,051-1,360; gc
+# (latency.raku's load, a 5 ms churn) median 719-846, max 24,132-24,697 (one
+# collection). `stamp_jitter`: the spread of Edge.at against the PWM's
+# exact 10 ms schedule, measured idle 19-75, gc 45-140: collections never
+# delay the stamp, the edge task preempts them. Worst + 25% would be 95
+# and 175 µs for these, below what one badly placed USB interrupt and a
+# few flash-cache misses add, so they are 250: still two orders of
+# magnitude below a collection, which is what they guard against.
+edge_mmio_lag_median_us = 285
+edge_mmio_lag_max_us = 430
+edge_pwm_idle_latency_median_us = 1030
+edge_pwm_idle_latency_max_us = 1700
+edge_pwm_idle_stamp_jitter_us = 250
+# Raised on 2026-12-03 from 1,060 (m3-fix): the gc load's churn period is
+# now 4.7 ms; at 5 ms it divided the PWM's 10 ms, so the median was
+# 0.9-1.0 or 2.8-2.9 ms depending on how the two schedules lined up (six
+# runs). Measured with 4.7 ms (eight runs): median 1,350-1,627, max
+# 24,328-26,301.
+edge_pwm_gc_latency_median_us = 1950
+edge_pwm_gc_latency_max_us = 30900
+edge_pwm_gc_stamp_jitter_us = 250
+# An edge storm (t/hw/edge-storm.raku, first measured 2026-12-03, m3-fix):
+# PWM drives a listened GPIO 2 at 1 MHz during a 0.5 s react. Before the
+# edge tasks' shared re-arm budget (rp2350_logic::edgebudget) thread mode
+# never ran again and the watchdog reset the board after 8 s; now the
+# react ends on time: 517-538 ms measured (five runs), and a 10 s storm
+# ended after 10,040 ms with the board's uptime intact.
+edge_storm_elapsed_ms = 680
+# Timers (t/hw/timers.raku): Supply.interval(0.01) for 3 s, lateness of
+# each tick above the earliest (measured 619-689) and the drift of its
+# absolute schedule (1-16; the program itself fails at 1,000); `sleep
+# 0.01` overshoot (median 371-384, max 870-892).
+timer_jitter_max_us = 870
+timer_drift_us = 500
+sleep_overshoot_median_us = 480
+sleep_overshoot_max_us = 1120
+# The longest gap between two iterations of t/hw/gc.raku's loop, a
+# collection seen from Raku (measured 23,922-23,976).
+gc_stall_max_us = 30000
+# Share of t/hw/idle.raku's run (3 s in a react with a 10 Hz timer, plus
+# sending the program and booting its VM) the CPU spent in WFI (measured
+# 93.5-93.7%). A board that polled instead would show about 0.
+idle_pct_min = 75
 
 [qemu]
 # Exact guest instruction counts on the Cortex-M33 (`# icount` lines of
@@ -92,18 +259,81 @@ max_pause_us = 0           # tier 2, not measured yet
 #   (-10%);
 # - join builds its result on the GC heap in two passes (formatting
 #   non-Str elements twice): arith-strings +0.6%, collections +0.6%.
-vm-boot = 5498039  # [5648822]
-arith-strings = 791074  # [796797]
-blink = 528377  # [536592]
-classes = 6977557  # [6948682]
-collections = 1348420  # [1355703]
-exceptions = 566375  # [576417]
-exit-status = 28278  # [28273]
-gc-churn = 245108210  # [244863261]
-hello = 27536  # [27510]
-subs-closures = 45612873  # [45066450]
-test-module = 835158  # [865969]
-uncaught = 43222  # [44764]
+#
+# Re-baselined on 2026-12-03 by M3 hw-events. HEAD 578d4a4 itself
+# measured (today, flake toolchain) vm-boot 5,494,146, arith-strings
+# 795,345, gc-churn 245,231,246 and react-idle-event-latency-max 19,038,
+# several above their budgets. M3 registers one more native (`__pin-pull`)
+# and adds `Pin.pull` to Board.raku: vm-boot +21.5k (+0.4%, the prelude
+# and the builtin table), arith-strings +7.6k and classes +8.4k (+1%,
+# +0.1%: lookups in the larger builtin table), others within +-0.1%.
+# Re-baselined on 2026-12-03 by ADR 0011 (64-bit Int, native types,
+# repr('MMIO')). The small-Int paths are unchanged (ADD/SUB/compare/SUCC
+# fast paths untouched; probes of `$x + 3`, closures and string loops on
+# the M33 moved -0.3% to +0.6%), and some paths got cheaper (Int ranges
+# fill their list without per-element calls: `(^100).list` -15%;
+# test-module -5%). Raised:
+# - vm-boot +1.5% (+83k): one more builtin class (X::MMIO with 4
+#   attributes), 4 MMIO natives and 3 accessor methods, the 9-word class
+#   descriptor, the sixth `&__class-attr` argument in the prelude.
+# - gc-churn +1.6% (+3.9M): not its operations (probes of each of its
+#   loops: -2.2% to +0.8%) but the boot heap's layout, which decides
+#   where its allocations and collections land: registering the MMIO
+#   natives first measured +3.7%, not registering them at all +5.9%; they
+#   are now registered last (builtins::install).
+# - classes +0.6%, subs-closures +0.5%, arith-strings +0.9%, blink +0.9%,
+#   hello/exit-status/uncaught +200..365 instructions: bless looks up one
+#   more descriptor field (natives), the extra boot objects, and code
+#   layout of the larger VM.
+# New (first measured 2026-12-03, ADR 0011): int64 (boxed 32-bit hash,
+# addresses, sums, words, formatting, an overflow), natives (stores into
+# every native width, an attribute, a parameter), mmio-sio (registers of
+# the simulated RP2350 blocks, plus 200 static and 200 dynamic accesses
+# each way). Per access on the M33 (loop overhead subtracted): a static
+# read 448 instructions (MMIOREAD), a dynamic one 995 (bound native); a
+# static write 692, a dynamic one 1,367; a store into a uint8 that wraps
+# 82; a boxed `+` 577 more than a small one.
+# Re-measured 2026-12-03 with ADR 0011 and M3 hw-events merged
+# (board-mmio): vm-boot +22.4k (+0.4%) and arith-strings +7.2k (+0.9%),
+# as hw-events measured for `__pin-pull` and `Pin.pull` (the larger
+# builtin table and prelude); mmio-sio +4.2k (+0.3%): the QEMU board now
+# refuses GPIOn_CTRL.IRQOVER writes as the Pico does (a check per write,
+# about 10 instructions); everything else within +-0.25%.
+# Re-measured 2026-12-03 after the reviews' fixes (m3-fix); improvements
+# ratcheted (mmio-sio -0.4%: an instance's address is read once, through
+# `mmio_instance_address`; vm-boot, gc-churn, collections -0.02..-0.03%).
+# Raised by a few instructions: exceptions +87 and uncaught +75 (unwind
+# now drops the backtrace once a handler catches the exception: it rooted
+# the callables it named, so a `done` in a react kept the whenever body
+# and everything it captured alive until the next exception), int64 +186
+# (string -> Int overflow detection), arith-strings +143 and exit-status
+# +9 (code layout of the larger VM). Not ratchets, for the record: the
+# core review measured ADR 0011's tree against HEAD 578d4a4 at
+# spec-react +4.4% (86,037,833 -> 89,805,770), spec-supply +2.8% and
+# spec-int-arith +3.3%; this round measures spec-react 89,828,413,
+# spec-supply 10,638,874 and spec-int-arith 1,343,568. ADR 0011's typed
+# stores made the core review's typed-variable loop (`$i += 1; $i++; $f =
+# $f + 1e0`, 3,000 times) cost 8,852,120 instead of HEAD's 7,913,457; a
+# typed variable now skips TYPEASSIGN when the stored value is known to be
+# an Int (`++`/`--`, and `+=`/`-=`/`*=` of an Int literal; natives still
+# wrap), and the loop costs 7,039,048. The react and supply cost is not
+# from typed stores (the prelude declares no typed variable) and is not
+# profiled yet (docs/adr/0011, "Open items").
+vm-boot = 5602594  # [5498039]
+arith-strings = 805349  # [791074]
+blink = 533687  # [528377]
+classes = 7019645  # [6977557]
+collections = 1350490  # [1348420]
+exceptions = 563918  # [566375]
+exit-status = 28475  # [28278]
+gc-churn = 248882653  # [245108210]
+hello = 27913  # [27536]
+subs-closures = 45828872  # [45612873]
+test-module = 795175  # [835158]
+uncaught = 43667  # [43222]
+int64 = 3176684
+mmio-sio = 1576261
+natives = 4126814
 
 # The tier-1 event path (ports/qemu/src/board.rs; ADR 0006, "The board's
 # event path"), first measured 2026-12-02 and recorded as ratchets:
@@ -131,10 +361,12 @@ uncaught = 43222  # [44764]
 # depends on the clock phase left by the programs before it (+-64 of 22.6M).
 react-blink-event-poll-max = 1778
 react-idle-event-poll-max = 1778
-react-idle-event-latency-max = 19044  # [18881]
-react-blink-event-latency-max = 24567  # [96819]
-react-blink-gc-max-pause = 2237052  # [2227905]
-gc-churn-gc-max-pause = 3575732  # [3539330]
+# Raised on 2026-12-03 by ADR 0011 (see above): event latencies +84 and
+# +11 instructions, GC pauses +0.4% and +0.07% (more boot objects to mark).
+react-idle-event-latency-max = 19107  # [19044]
+react-blink-event-latency-max = 24582  # [24567]
+react-blink-gc-max-pause = 2246104  # [2237052]
+gc-churn-gc-max-pause = 3577572  # [3575732]
 
 [cycle]
 incremental_test_seconds_max = 10

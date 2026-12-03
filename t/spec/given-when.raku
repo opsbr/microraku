@@ -1,6 +1,6 @@
 # given/when/default with simplified smartmatch.
 use Test;
-plan 11;
+plan 13;
 
 sub classify($v) {
     given $v {
@@ -41,3 +41,9 @@ given 7 {
 }
 my $t = do given 'b' { when 'a' { 1 }; when 'b' { 2 } };
 is $t, 2, 'given as an expression';
+my $pointy;
+given 41 -> $x { $pointy = $x + 1 }
+is $pointy, 42, 'given with a pointy block binds the topic to its parameter';
+my $w = '';
+for 'c' { given 'b' -> $x { when 'c' { $w = "outer $_, param $x" } } }
+is $w, 'outer c, param b', 'a pointy given leaves $_ alone: when matches the outer topic';

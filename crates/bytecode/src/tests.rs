@@ -73,6 +73,154 @@ fn sample() -> Vec<u8> {
     b.finish().unwrap()
 }
 
+/// An image using the format-1.2 additions (ADR 0011): an `INT` data
+/// object, `NCOERCE`, `MMIOREAD` and `MMIOWRITE`.
+fn sample_1_2() -> Vec<u8> {
+    let mut b = ImageBuilder::new();
+    let big = b.add_int(1 << 40);
+    let kbig = b.add_const(big).unwrap();
+    let neg = b.add_int(i64::MIN);
+    let kneg = b.add_const(neg).unwrap();
+    let name = b.add_str("SIO.cpuid");
+    let kname = b.add_const(name).unwrap();
+    let main = CodeDesc {
+        name: None,
+        nregs: 4,
+        flags: code::F_SIMPLE | code::F_MAIN,
+        code: vec![
+            abx(Op::LoadK, 0, kbig),                        // 0
+            abx(Op::LoadK, 1, kneg),                        // 1
+            abc(Op::NCoerce, 0, op::native::UINT8, 0),      // 2
+            ext(kname, 0),                                  // 3
+            abc(Op::MmioRead, 2, 1, op::MMIO_SIGNED as u8), // 4
+            ext(kname, 0x28),                               // 5
+            abc(Op::MmioWrite, 1, 2, 0),                    // 6
+            ext(kname, 0xFFFC),                             // 7
+            abc(Op::Ret, 2, 0, 0),                          // 8
+        ],
+        ..Default::default()
+    };
+    let mref = b.add_code(&main).unwrap();
+    b.set_main(mref);
+    b.finish().unwrap()
+}
+
+#[test]
+fn format_1_2_round_trip() {
+    let bytes = sample_1_2();
+    let img = Image::from_bytes(&bytes).unwrap();
+    assert_eq!(img.int_at(image_ref_offset(img.constant(0))), 1 << 40);
+    assert_eq!(img.int_at(image_ref_offset(img.constant(1))), i64::MIN);
+    let text = disasm::disassemble(&img);
+    assert!(text.contains("LOADK r0 K0 ; 1099511627776"), "{text}");
+    assert!(
+        text.contains("LOADK r1 K1 ; -9223372036854775808"),
+        "{text}"
+    );
+    assert!(text.contains("NCOERCE r0 uint8 ; \"SIO.cpuid\""), "{text}");
+    assert!(
+        text.contains("MMIOREAD r2 r1 int32 ; \"SIO.cpuid\" +40"),
+        "{text}"
+    );
+    assert!(
+        text.contains("MMIOWRITE r1 r2 uint32 ; \"SIO.cpuid\" +65532"),
+        "{text}"
+    );
+    // Small values never become INT objects.
+    let mut b = ImageBuilder::new();
+    assert_eq!(b.add_int(5), image::small_int(5));
+    assert_eq!(b.add_int(-(1 << 30)), image::small_int(-(1 << 30)));
+    assert!(image::is_image_ref(b.add_int(1 << 30)));
+    assert_eq!(b.add_int(1 << 30), b.add_int(1 << 30));
+}
+
+#[test]
+fn rejects_bad_format_1_2_objects_and_operands() {
+    let good = sample_1_2();
+    let main = main_code_off(&good);
+    let insn = |pc: usize| main + code::CODE * 4 + pc * 4;
+    let reject = |b: &mut Vec<u8>, what: &str| {
+        reseal(b);
+        let e = Image::from_bytes(b).err();
+        assert!(e.is_some(), "accepted: {what}");
+        e.unwrap()
+    };
+    // An INT object holding a small value is not canonical.
+    let mut b = good.clone();
+    let int_off = image_ref_offset(word_at(&b, word_at(&b, hdr::CONST_OFF * 4) as usize));
+    set_word(&mut b, int_off + 4, 5);
+    set_word(&mut b, int_off + 8, 0);
+    assert!(matches!(
+        reject(&mut b, "small INT"),
+        VerifyError::Object { .. }
+    ));
+    // -1 is small too.
+    let mut b = good.clone();
+    set_word(&mut b, int_off + 4, u32::MAX);
+    set_word(&mut b, int_off + 8, u32::MAX);
+    assert!(matches!(
+        reject(&mut b, "INT -1"),
+        VerifyError::Object { .. }
+    ));
+    // Wrong size.
+    let mut b = good.clone();
+    set_word(&mut b, int_off, kind::INT as u32 | 4 << 8);
+    reject(&mut b, "INT of 4 words");
+    // NCOERCE native codes 0 and 10.
+    for code in [0u8, op::native::MAX + 1] {
+        let mut b = good.clone();
+        set_word(&mut b, insn(2), abc(Op::NCoerce, 0, code, 0));
+        let e = reject(&mut b, "native code");
+        assert!(
+            matches!(
+                e,
+                VerifyError::Insn {
+                    what: "bad native type code",
+                    ..
+                }
+            ),
+            "{e:?}"
+        );
+    }
+    // NCOERCE with a cache slot or a non-string name.
+    let mut b = good.clone();
+    set_word(&mut b, insn(3), ext(2, 1));
+    reject(&mut b, "NCOERCE Cx");
+    let mut b = good.clone();
+    set_word(&mut b, insn(3), ext(0, 0));
+    reject(&mut b, "NCOERCE name is an Int");
+    // MMIO: flags, alignment, registers.
+    let mut b = good.clone();
+    set_word(&mut b, insn(4), abc(Op::MmioRead, 2, 1, 2));
+    let e = reject(&mut b, "MMIO flags");
+    assert!(
+        matches!(
+            e,
+            VerifyError::Insn {
+                what: "bad MMIO flags",
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    let mut b = good.clone();
+    set_word(&mut b, insn(5), ext(2, 0x2A));
+    let e = reject(&mut b, "MMIO offset");
+    assert!(
+        matches!(
+            e,
+            VerifyError::Insn {
+                what: "misaligned MMIO register offset",
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    let mut b = good.clone();
+    set_word(&mut b, insn(6), abc(Op::MmioWrite, 4, 2, 0));
+    reject(&mut b, "MMIO register out of range");
+}
+
 #[test]
 fn round_trip() {
     let bytes = sample();
@@ -144,7 +292,7 @@ fn rejects_bad_header() {
     assert!(matches!(e, VerifyError::Version { .. }));
     let msg = e.render();
     assert!(msg.contains("version 2.0"), "{msg}");
-    assert!(msg.contains("expects 1.1"), "{msg}");
+    assert!(msg.contains("expects 1.2"), "{msg}");
     // Newer minor version.
     let mut b = good.clone();
     set_word(&mut b, hdr::VERSION * 4, 1 << 16 | 7);
@@ -330,6 +478,13 @@ fn oracle_ok(bytes: &[u8]) -> bool {
     let img = ImageView::unchecked(bytes);
     let mut caches_seen = Vec::new();
     for (off, k) in img.objects() {
+        if k == kind::INT {
+            // Canonical: never a value that fits a small Int.
+            let v = img.int_at(off);
+            if (image::SMALL_INT_MIN..=image::SMALL_INT_MAX).contains(&v) {
+                return false;
+            }
+        }
         if k != kind::CODE {
             continue;
         }
@@ -347,6 +502,14 @@ fn oracle_ok(bytes: &[u8]) -> bool {
                 Format::RR | Format::RRExt => a < n && b < n,
                 Format::Call | Format::CallExt => a + b + 2 * cc < n,
                 Format::RK => a < n && op::bx(w) < img.const_count(),
+                Format::RIName => {
+                    let e = c.insn(pc + 1);
+                    a < n && (1..=op::native::MAX as usize).contains(&b) && op::ext_c(e) == 0
+                }
+                Format::Mmio => {
+                    let e = c.insn(pc + 1);
+                    a < n && b < n && cc <= 1 && op::ext_c(e) % 4 == 0
+                }
                 _ => true,
             };
             // Inline-cache slots: in range and used by one site only.
@@ -376,7 +539,12 @@ fn oracle_ok(bytes: &[u8]) -> bool {
 
 #[test]
 fn fuzz_mutated_images_never_panic_or_pass_invalid() {
-    let good = sample();
+    for good in [sample(), sample_1_2()] {
+        fuzz_one(good);
+    }
+}
+
+fn fuzz_one(good: Vec<u8>) {
     let mut rng = Rng(0x2545_F491);
     let mut accepted = 0;
     for i in 0..20_000 {

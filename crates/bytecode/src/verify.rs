@@ -34,7 +34,8 @@ use alloc::vec::Vec;
 
 use crate::image::{
     code, global, hdr, image_ref_offset, imm, is_image_ref, kind, word_at, CodeView, ImageView,
-    HEADER_BYTES, HEADER_WORDS, KNOWN_FLAGS, MAGIC, VERSION_MAJOR, VERSION_MINOR,
+    HEADER_BYTES, HEADER_WORDS, KNOWN_FLAGS, MAGIC, SMALL_INT_MAX, SMALL_INT_MIN, VERSION_MAJOR,
+    VERSION_MINOR,
 };
 use crate::op::{self, Format, Op, UPVAL_FROM_PARENT};
 
@@ -422,6 +423,19 @@ fn check_object(bytes: &[u8], off: usize, k: u8, size: usize) -> Result<(), Veri
             }
             Ok(())
         }
+        kind::INT => {
+            // Canonical form (ADR 0011): an Int that fits a small Int must
+            // be one, so `===` can compare boxed payloads and small words
+            // separately.
+            if size != 3 {
+                return bad;
+            }
+            let v = (word_at(bytes, off + 8) as u64) << 32 | word_at(bytes, off + 4) as u64;
+            if (SMALL_INT_MIN..=SMALL_INT_MAX).contains(&(v as i64)) {
+                return bad;
+            }
+            Ok(())
+        }
         kind::CODE => {
             if size < code::CODE {
                 return Err(VerifyError::CodeShape { at: off as u32 });
@@ -604,6 +618,35 @@ fn verify_code(
                     Err("register out of range")
                 } else if cx.const_kind(op::ext_k(e)) != Some(kind::STR) || op::ext_c(e) != 0 {
                     Err("bad name extension word")
+                } else {
+                    Ok(())
+                }
+            }
+            Format::RIName => {
+                let e = c.insn(pc + 1);
+                if !reg(a) {
+                    Err("register out of range")
+                } else if b == 0 || b > op::native::MAX as usize {
+                    Err("bad native type code")
+                } else if cx.const_kind(op::ext_k(e)) != Some(kind::STR) || op::ext_c(e) != 0 {
+                    Err("bad name extension word")
+                } else {
+                    Ok(())
+                }
+            }
+            Format::Mmio => {
+                // Structure only: which addresses may be accessed is the
+                // board HAL's decision (allow-list or simulated map), so a
+                // hand-crafted image can reach nothing the HAL refuses.
+                let e = c.insn(pc + 1);
+                if !(reg(a) && reg(b)) {
+                    Err("register out of range")
+                } else if cc & !(op::MMIO_SIGNED as usize) != 0 {
+                    Err("bad MMIO flags")
+                } else if cx.const_kind(op::ext_k(e)) != Some(kind::STR) {
+                    Err("bad name extension word")
+                } else if op::ext_c(e) % 4 != 0 {
+                    Err("misaligned MMIO register offset")
                 } else {
                     Ok(())
                 }

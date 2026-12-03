@@ -2,7 +2,7 @@
 //!
 //! | Low bits | Kind | Payload |
 //! | --- | --- | --- |
-//! | `...1` | small Int | `(word as i32) >> 1`, −2^30 … 2^30−1 |
+//! | `...1` | small Int | `(word as i32) >> 1`, −2^30 … 2^30−1 (larger Ints: boxed `INT` objects, ADR 0011) |
 //! | `..00` | heap reference | `word & !0xF` = byte offset; bit 2 = U (type object), bit 3 = I (itemized) |
 //! | `.010` | image reference | segment id `word >> 29`, byte offset `(word >> 3) & 0x03FF_FFFF` |
 //! | `.110` | immediate | `word >> 3`: 0 Nil, 1 False, 2 True, 3 Empty (empty Slip) |
@@ -19,10 +19,12 @@ use gc::Ref;
 #[repr(transparent)]
 pub struct Value(pub u32);
 
-/// Smallest small Int.
-pub const INT_MIN: i64 = -(1 << 30);
+/// Smallest small Int. Ints outside `SMALL_INT_MIN..=SMALL_INT_MAX` are
+/// boxed 64-bit Ints (heap or image `INT` objects, ADR 0011); read any Int
+/// with [`Vm::int_of`](crate::Vm::int_of).
+pub const SMALL_INT_MIN: i64 = -(1 << 30);
 /// Largest small Int.
-pub const INT_MAX: i64 = (1 << 30) - 1;
+pub const SMALL_INT_MAX: i64 = (1 << 30) - 1;
 
 /// U flag: a heap reference to a class descriptor with U set is the type
 /// object.
@@ -42,16 +44,20 @@ impl Value {
     /// `Empty` (the empty Slip).
     pub const EMPTY_SLIP: Value = Value(3 << 3 | 0b110);
 
-    /// A small Int; `v` must be in range ([`INT_MIN`]..=[`INT_MAX`]).
+    /// A small Int; `v` must be in range ([`SMALL_INT_MIN`]..=[`SMALL_INT_MAX`]),
+    /// which debug builds check (an out-of-range `v` would silently lose its
+    /// top bit). For a value that may not fit, use
+    /// [`Vm::int_result`](crate::Vm::int_result), which boxes.
     #[inline(always)]
     pub const fn int(v: i32) -> Value {
+        debug_assert!(v as i64 >= SMALL_INT_MIN && v as i64 <= SMALL_INT_MAX);
         Value(((v << 1) | 1) as u32)
     }
 
     /// A small Int, or `None` if `v` is out of range.
     #[inline(always)]
     pub const fn try_int(v: i64) -> Option<Value> {
-        if v >= INT_MIN && v <= INT_MAX {
+        if v >= SMALL_INT_MIN && v <= SMALL_INT_MAX {
             Some(Value::int(v as i32))
         } else {
             None
@@ -68,22 +74,26 @@ impl Value {
         }
     }
 
-    /// True for a small Int.
+    /// True for a small Int. Not every Int is small: boxed Ints are heap or
+    /// image references ([`Vm::int_of`](crate::Vm::int_of) reads both).
     #[inline(always)]
-    pub const fn is_int(self) -> bool {
+    pub const fn is_small_int(self) -> bool {
         self.0 & 1 == 1
     }
 
-    /// The small Int payload (only meaningful if [`is_int`](Self::is_int)).
+    /// The small Int payload. Only for values known to be small Ints
+    /// (internal counts, indices and flags; debug builds check): user values
+    /// may be boxed Ints, which [`Vm::int_of`](crate::Vm::int_of) reads.
     #[inline(always)]
     pub const fn as_int(self) -> i32 {
+        debug_assert!(self.is_small_int());
         (self.0 as i32) >> 1
     }
 
     /// The small Int, if this is one.
     #[inline(always)]
-    pub const fn to_int(self) -> Option<i32> {
-        if self.is_int() {
+    pub const fn to_small_int(self) -> Option<i32> {
+        if self.is_small_int() {
             Some(self.as_int())
         } else {
             None

@@ -37,12 +37,17 @@ pub fn push_u64(out: &mut String, mut v: u64) {
     }
 }
 
-/// Appends `v` in `radix` (2..=36), upper-case digits.
+/// Appends `v` in `radix` (2..=36) as sign and magnitude (`-ff`, as Rakudo
+/// prints negative Ints in any base), upper-case digits when `upper`.
 pub fn push_radix(out: &mut String, v: i64, radix: u32, upper: bool) {
     if v < 0 {
         out.push('-');
     }
-    let mut u = v.unsigned_abs();
+    push_radix_u64(out, v.unsigned_abs(), radix, upper);
+}
+
+/// Appends the magnitude `u` in `radix` (2..=36).
+pub fn push_radix_u64(out: &mut String, mut u: u64, radix: u32, upper: bool) {
     let mut buf = [0u8; 64];
     let mut i = buf.len();
     loop {

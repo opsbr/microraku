@@ -1,6 +1,7 @@
-# Int arithmetic on 31-bit small Ints (no bignum in this build).
+# Int arithmetic: small Ints and boxed 64-bit Ints (no bignum in this
+# build; ADR 0011). The boundaries are in t/spec/int64.raku.
 use Test;
-plan 28;
+plan 29;
 
 is 1 + 2 * 3, 7, 'precedence';
 is (1 + 2) * 3, 9, 'parentheses';
@@ -28,5 +29,6 @@ is 5 +^ 3, 6, 'bitwise xor';
 is 1 +< 4, 16, 'shift left';
 is 7.succ, 8, 'succ';
 is 7.pred, 6, 'pred';
-throws-like { my $x = 2 ** 40 }, X::Numeric::Overflow, 'overflow throws instead of wrapping';
+is 2 ** 40, 1099511627776, 'past 31 bits: a boxed Int';
+throws-like { my $x = 2 ** 64 }, X::Numeric::Overflow, 'past 64 bits throws instead of wrapping';
 throws-like { 1 div 0 }, X::Numeric::DivideByZero, 'div by zero';

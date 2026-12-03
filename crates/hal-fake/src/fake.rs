@@ -8,7 +8,7 @@ use hal::{
     SourceId, TimerId, Timers, Uart, UartId, Wake,
 };
 
-use crate::mmio::{sio, MmioMap};
+use crate::mmio::{decode, io_bank0, pads_bank0, MmioMap, Reg};
 use crate::script::{Action, Script, ScriptEntry, ScriptError};
 use crate::trace::{self, TraceEntry, TraceOp};
 
@@ -158,7 +158,13 @@ pub struct FakeHal {
     pin_writes: Vec<PinWrite>,
     timers: Vec<Option<SimTimer>>,
     uarts: Vec<SimUart>,
+    /// `PADS_BANK0` `GPIOn` of the bank-0 pins.
+    pads: Vec<u32>,
+    /// `IO_BANK0` `GPIOn_CTRL` of the bank-0 pins.
+    ctrl: Vec<u32>,
     mmio: MmioMap,
+    /// MMIO answers `Unsupported` while off (compile-time code).
+    mmio_enabled: bool,
     console_out: Vec<u8>,
     console_in: VecDeque<u8>,
     console_listening: bool,
@@ -201,6 +207,7 @@ impl FakeHal {
             output: false,
             edges: Edges::NONE,
         };
+        let bank0 = usize::from(config.pins).min(crate::mmio::BANK0_PINS);
         FakeHal {
             pins: vec![idle; config.pins.into()],
             timers: vec![None; config.timers.into()],
@@ -208,7 +215,10 @@ impl FakeHal {
             config,
             now_us: 0,
             pin_writes: Vec::new(),
+            pads: vec![pads_bank0::RESET; bank0],
+            ctrl: vec![io_bank0::FUNCSEL_NULL; bank0],
             mmio: MmioMap::new(),
+            mmio_enabled: true,
             console_out: Vec::new(),
             console_in: VecDeque::new(),
             console_listening: false,
@@ -304,10 +314,12 @@ impl FakeHal {
             Action::MmioSet { addr, .. } if !addr.is_multiple_of(4) => {
                 Err(format!("mmio address {addr:#x} is not aligned"))
             }
-            Action::MmioSet { addr, .. } if self.config.sio && sio::decode(*addr).is_some() => {
+            Action::MmioSet { addr, .. } | Action::MmioMap { addr, .. }
+                if self.config.sio && decode(*addr, self.pins.len()).is_some() =>
+            {
                 Err(format!(
-                "mmio {addr:#x} is the simulated SIO block; drive pins with `pin` lines instead"
-            ))
+                    "mmio {addr:#x} is in the simulated RP2350 blocks; drive pins with `pin` lines instead"
+                ))
             }
             Action::Custom { index, .. } if *index > SourceId::MAX_INDEX => {
                 Err(format!("custom index {index} too large"))
@@ -410,6 +422,14 @@ impl FakeHal {
             Action::MmioSet { addr, value } => {
                 self.record(TraceOp::MmioSet { addr, value });
                 self.mmio.poke(addr, value);
+            }
+            Action::MmioMap {
+                addr,
+                access,
+                value,
+            } => {
+                self.record(TraceOp::MmioSet { addr, value });
+                self.mmio.define(addr, access, value);
             }
             Action::Custom { index, data } => {
                 self.enqueue(Event::new(
@@ -558,6 +578,14 @@ impl FakeHal {
         self.apply(Action::ConsoleInput(bytes.to_vec()));
     }
 
+    /// Turns MMIO off (every access answers `Unsupported`) or on again.
+    /// The host turns it off while it runs compile-time code (`constant`,
+    /// `BEGIN`), so no simulated register value is baked into a program
+    /// (ADR 0011).
+    pub fn set_mmio_enabled(&mut self, on: bool) {
+        self.mmio_enabled = on;
+    }
+
     /// The simulated register map.
     pub fn mmio(&self) -> &MmioMap {
         &self.mmio
@@ -647,7 +675,8 @@ impl FakeHal {
         start.min(self.pins.len())..(start + width).min(self.pins.len())
     }
 
-    fn sio_read(&self, reg: sio::Reg) -> Result<u32, HalError> {
+    /// A read of a simulated RP2350 register (access already checked).
+    fn rp_read(&self, reg: Reg) -> u32 {
         let bits = |bank: u16, f: fn(&SimPin) -> bool| {
             let range = self.bank_pins(bank);
             let base = range.start;
@@ -656,38 +685,115 @@ impl FakeHal {
             })
         };
         match reg {
-            sio::Reg::CpuId => Ok(0),
-            sio::Reg::In(bank) => Ok(bits(bank, SimPin::pad)),
-            sio::Reg::Out(bank, sio::OutOp::Assign) => Ok(bits(bank, |p| p.output)),
-            sio::Reg::Out(..) => Err(HalError::AccessDenied),
+            Reg::CpuId => 0,
+            Reg::In(bank) => bits(bank, SimPin::pad),
+            Reg::Out(bank, _) => bits(bank, |p| p.output),
+            Reg::Oe(_) => bits(0, |p| p.mode == Some(PinMode::Output)),
+            Reg::IoStatus(n) => {
+                let Some(p) = self.pins.get(n) else { return 0 };
+                // The SIO signals reach the pad only while SIO is selected.
+                let sio = self
+                    .ctrl
+                    .get(n)
+                    .is_some_and(|c| c & 0x1F == io_bank0::FUNCSEL_SIO);
+                let bit = |on: bool, b: u32| if on { b } else { 0 };
+                bit(p.pad(), io_bank0::STATUS_INFROMPAD)
+                    | bit(sio && p.output, io_bank0::STATUS_OUTTOPAD)
+                    | bit(
+                        sio && p.mode == Some(PinMode::Output),
+                        io_bank0::STATUS_OETOPAD,
+                    )
+            }
+            Reg::IoCtrl(n, _) => self.ctrl.get(n).copied().unwrap_or(0),
+            Reg::Pad(n, _) => self.pads.get(n).copied().unwrap_or(0),
+            Reg::IoIntr | Reg::PadsVoltage | Reg::Denied => 0,
+            Reg::TimerRaw(high) => {
+                if high {
+                    (self.now_us >> 32) as u32
+                } else {
+                    self.now_us as u32
+                }
+            }
         }
     }
 
-    fn sio_write(&mut self, reg: sio::Reg, value: u32) -> Result<(), HalError> {
-        let sio::Reg::Out(bank, op) = reg else {
-            return Err(HalError::AccessDenied);
-        };
-        let range = self.bank_pins(bank);
-        let base = range.start;
-        for i in range {
-            let bit = value >> (i - base) & 1 == 1;
-            let old = self.pins[i].output;
-            let new = match op {
-                sio::OutOp::Assign => bit,
-                sio::OutOp::Set => old || bit,
-                sio::OutOp::Clear => old && !bit,
-                sio::OutOp::Xor => old ^ bit,
-            };
-            if new == old {
-                continue;
+    /// A write of a simulated RP2350 register (access already checked).
+    fn rp_write(&mut self, reg: Reg, value: u32) {
+        match reg {
+            Reg::Out(bank, op) => {
+                let range = self.bank_pins(bank);
+                let base = range.start;
+                for i in range {
+                    let bit = value >> (i - base) & 1;
+                    let old = self.pins[i].output;
+                    let new = op.apply(u32::from(old), bit) & 1 == 1;
+                    if new == old {
+                        continue;
+                    }
+                    if self.pins[i].mode == Some(PinMode::Output) {
+                        self.write_output(i, new);
+                    } else {
+                        self.pins[i].output = new;
+                    }
+                }
             }
-            if self.pins[i].mode == Some(PinMode::Output) {
-                self.write_output(i, new);
-            } else {
-                self.pins[i].output = new;
+            Reg::Oe(op) => {
+                for i in self.bank_pins(0) {
+                    let old = self.pins[i].mode == Some(PinMode::Output);
+                    let new = op.apply(u32::from(old), value >> i & 1) & 1 == 1;
+                    if new == old {
+                        continue;
+                    }
+                    if new {
+                        // The pad now shows the output latch.
+                        let latch = self.pins[i].output;
+                        let was = self.pins[i].pad();
+                        self.pins[i].mode = Some(PinMode::Output);
+                        self.pins[i].edges = Edges::NONE;
+                        if latch != was {
+                            self.write_output(i, latch);
+                        }
+                    } else {
+                        self.pins[i].mode = Some(PinMode::Input);
+                    }
+                }
             }
+            Reg::IoCtrl(n, op) => {
+                if let Some(c) = self.ctrl.get_mut(n) {
+                    *c = op.apply(*c, value);
+                }
+            }
+            Reg::Pad(n, op) => {
+                if let Some(p) = self.pads.get_mut(n) {
+                    *p = op.apply(*p, value);
+                    self.apply_pulls(n);
+                }
+            }
+            _ => {}
         }
-        Ok(())
+    }
+
+    /// An input pin follows its pad's pull: `PUE` alone pulls it high,
+    /// `PDE` alone low (a listened pin sees the edge); both or neither keep
+    /// its level.
+    fn apply_pulls(&mut self, n: usize) {
+        let Some(&pad) = self.pads.get(n) else {
+            return;
+        };
+        if self
+            .pins
+            .get(n)
+            .is_none_or(|p| p.mode == Some(PinMode::Output))
+        {
+            return;
+        }
+        let level = match (pad & pads_bank0::PUE != 0, pad & pads_bank0::PDE != 0) {
+            (true, false) => true,
+            (false, true) => false,
+            _ => return,
+        };
+        let pin = PinId::try_from(n).expect("pin count fits in u16");
+        self.drive_input(pin, level);
     }
 }
 
@@ -710,6 +816,20 @@ impl Pins for FakeHal {
                 Pull::Down => p.input = false,
                 Pull::None => {}
             },
+        }
+        // As the board's HAL: the pin is SIO's, with its input enabled and
+        // the pulls asked for.
+        if let Some(c) = self.ctrl.get_mut(idx) {
+            *c = (*c & !0x1F) | io_bank0::FUNCSEL_SIO;
+        }
+        if let Some(pad) = self.pads.get_mut(idx) {
+            let pulls = match pull {
+                Pull::Up => pads_bank0::PUE,
+                Pull::Down => pads_bank0::PDE,
+                Pull::None => 0,
+            };
+            let keep = !(pads_bank0::PUE | pads_bank0::PDE | pads_bank0::OD | pads_bank0::ISO);
+            *pad = (*pad & keep) | pads_bank0::IE | pulls;
         }
         self.record(TraceOp::PinConfigure { pin, mode, pull });
         self.purge(SourceId::pin(pin), |_| false);
@@ -736,6 +856,32 @@ impl Pins for FakeHal {
         let high = !self.pins[idx].output;
         self.write_output(idx, high);
         Ok(high)
+    }
+
+    /// The pull sets the simulated input level (up: high, down: low, none:
+    /// unchanged), as on a floating pin; a change is an edge like a
+    /// scripted one.
+    fn pin_pull(&mut self, pin: PinId, pull: Pull) -> Result<(), HalError> {
+        let idx = self.pin(pin)?;
+        if self.pins[idx].mode != Some(PinMode::Input) {
+            return Err(HalError::WrongMode);
+        }
+        self.record(TraceOp::PinPull { pin, pull });
+        // As on the board: the pad register shows the pulls.
+        if let Some(pad) = self.pads.get_mut(idx) {
+            let pulls = match pull {
+                Pull::Up => pads_bank0::PUE,
+                Pull::Down => pads_bank0::PDE,
+                Pull::None => 0,
+            };
+            *pad = (*pad & !(pads_bank0::PUE | pads_bank0::PDE)) | pulls;
+        }
+        match pull {
+            Pull::Up => self.drive_input(pin, true),
+            Pull::Down => self.drive_input(pin, false),
+            Pull::None => {}
+        }
+        Ok(())
     }
 
     fn pin_listen(&mut self, pin: PinId, edges: Edges) -> Result<(), HalError> {
@@ -827,11 +973,15 @@ impl Uart for FakeHal {
 
 impl Mmio for FakeHal {
     fn mmio_read32(&mut self, addr: u32) -> Result<u32, HalError> {
+        if !self.mmio_enabled {
+            return Err(HalError::Unsupported);
+        }
         if !addr.is_multiple_of(4) {
             return Err(HalError::Misaligned);
         }
-        let value = match sio::decode(addr).filter(|_| self.config.sio) {
-            Some(reg) => self.sio_read(reg)?,
+        let value = match decode(addr, self.pins.len()).filter(|_| self.config.sio) {
+            Some(reg) if reg.readable() => self.rp_read(reg),
+            Some(_) => return Err(HalError::AccessDenied),
             None => self.mmio.read(addr)?,
         };
         self.record(TraceOp::MmioRead { addr, value });
@@ -839,21 +989,26 @@ impl Mmio for FakeHal {
     }
 
     fn mmio_write32(&mut self, addr: u32, value: u32) -> Result<(), HalError> {
+        if !self.mmio_enabled {
+            return Err(HalError::Unsupported);
+        }
         if !addr.is_multiple_of(4) {
             return Err(HalError::Misaligned);
         }
-        let sio_reg = sio::decode(addr).filter(|_| self.config.sio);
-        if sio_reg.is_none() {
-            // Validate before tracing so failed writes leave no record.
-            self.mmio.write(addr, value)?;
-            self.record(TraceOp::MmioWrite { addr, value });
-            return Ok(());
+        match decode(addr, self.pins.len()).filter(|_| self.config.sio) {
+            None => {
+                // Validate before tracing so failed writes leave no record.
+                self.mmio.write(addr, value)?;
+                self.record(TraceOp::MmioWrite { addr, value });
+            }
+            Some(reg) if reg.writable() && !reg.value_denied(value) => {
+                // Recorded first so the pin writes it causes follow it.
+                self.record(TraceOp::MmioWrite { addr, value });
+                self.rp_write(reg, value);
+            }
+            Some(_) => return Err(HalError::AccessDenied),
         }
-        // SIO: record the write first so derived pin writes follow it.
-        if matches!(sio_reg, Some(sio::Reg::Out(..))) {
-            self.record(TraceOp::MmioWrite { addr, value });
-        }
-        self.sio_write(sio_reg.expect("checked above"), value)
+        Ok(())
     }
 }
 

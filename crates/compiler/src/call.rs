@@ -222,6 +222,10 @@ impl Compiler<'_> {
             let lv = self.lvalue(e)?;
             let t = self.alloc(span)?;
             self.emit_abc(Op::GetBox, t, r, 0);
+            // Coerced by the caller's variable (a native wraps, as Rakudo
+            // does by the container: `sub f($a is rw) { $a = 300 }` on an
+            // int8 leaves 44).
+            self.check_store(e, &lv, t, span)?;
             self.emit_abc(Op::ItemAssign, t, t, 0);
             self.lv_store(&lv, t, span)?;
         }
@@ -385,6 +389,20 @@ impl Compiler<'_> {
             let d = self.place(d0, base);
             return self.finish_mutate(m, d, span);
         }
+        if m.kind == CallKind::Plain && m.args.is_empty() && !m.mutate {
+            if let Some(inv) = &m.invocant {
+                if let Some((class, reg)) = self.mmio_static(inv, &name) {
+                    // A register read: one MMIOREAD, no method call.
+                    let d = self.target(d0, span)?;
+                    let mark = self.mark();
+                    let r = self.expr(inv, None)?;
+                    self.at(span);
+                    self.emit_mmio_read(d, r, &class, &reg, span)?;
+                    self.release(mark);
+                    return Ok(d);
+                }
+            }
+        }
         let n = 1 + a.pos.len() + 2 * a.named.len();
         let base = self.alloc_n(n, span)?;
         self.invocant(m, base, span)?;
@@ -447,6 +465,7 @@ impl Compiler<'_> {
             self.emit_abc(Op::Store, c, d, 0);
             return Ok(d);
         }
+        self.check_store(&target, &lv, d, span)?;
         self.lv_store(&lv, d, span)?;
         Ok(d)
     }

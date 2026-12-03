@@ -1,6 +1,6 @@
 # The Test module itself.
 use Test;
-plan 12;
+plan 14;
 
 ok True, 'ok';
 nok False, 'nok';
@@ -18,3 +18,9 @@ subtest 'nested' => {
     pass 'inside';
 }
 lives-ok { 1 }, 'lives-ok';
+# A named sub is compiled before the statements around it run, but after
+# `use Test`'s imports: its body sees them.
+sub check-in-sub($x) { is $x, 42, 'Test functions inside a named sub' }
+check-in-sub(42);
+multi check-multi(Int $x) { ok $x > 0, 'and inside a multi candidate' }
+check-multi(1);

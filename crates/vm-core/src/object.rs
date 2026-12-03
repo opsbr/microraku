@@ -31,6 +31,7 @@
 //! | `TIMER` | `next, target, deadline lo, deadline hi` | scan 2; the scheduler's timer list |
 //! | `EVSUB` | see [`crate::events`] | scan 3; a HAL event subscription (a pin's edges, a HAL timer) |
 //! | `INSTANT` | `lo, hi` | scan 0; `f64` seconds; flag [`TF_DURATION`]: a Duration, else an Instant of the HAL clock |
+//! | `INT` | `lo, hi` | scan 0; an `i64` outside the small-Int range (ADR 0011; never a value that fits a small Int) |
 
 use alloc::vec::Vec;
 use gc::{Header, Ref, SCAN_ALL};
@@ -65,6 +66,7 @@ pub mod kind {
     pub const TIMER: u8 = 22;
     pub const EVSUB: u8 = 23;
     pub const INSTANT: u8 = 24;
+    pub const INT: u8 = 25;
 }
 
 /// INSTANT flag: a `Duration` (else an `Instant`).
@@ -110,10 +112,13 @@ pub mod iter_mode {
     #![allow(missing_docs)]
     /// `source` is a list; `pos` the next index.
     pub const LIST: i32 = 0;
-    /// Integer range: `pos` next value, `end` last value (inclusive).
+    /// Integer range with small bounds below `SMALL_INT_MAX`: `pos` next
+    /// value, `end` last value (inclusive).
     pub const INT_RANGE: i32 = 1;
-    /// Integer range without an upper end.
-    pub const INT_INF: i32 = 2;
+    /// Any other Int range, including ranges without an upper end: the
+    /// position and end are raw `i64` words after the traced ones (see
+    /// `Vm::make_iter`).
+    pub const INT64_RANGE: i32 = 2;
     /// One item (`source`); `pos` 0 or 1.
     pub const ONE: i32 = 3;
     /// Hash pairs: `source` the hash, `pos` the next entry slot.
@@ -316,6 +321,55 @@ impl Vm {
         } else {
             None
         }
+    }
+
+    /// A new boxed Int. Only [`int_result`](Self::int_result) calls this:
+    /// `v` must be outside the small-Int range (canonical form, ADR 0011).
+    pub(crate) fn new_boxed_int(&mut self, v: i64) -> VmResult<Value> {
+        debug_assert!(Value::try_int(v).is_none());
+        let r = self.alloc(Header::new(kind::INT, 0, 0), 8)?;
+        self.heap.set_word(r, 0, v as u64 as u32);
+        self.heap.set_word(r, 1, (v as u64 >> 32) as u32);
+        Ok(Value::from_ref(r))
+    }
+
+    /// The value of any Int: a small Int, a heap `INT` or an image `INT`.
+    /// `None` for everything else (Bool, enums and Int type objects too).
+    #[inline]
+    pub fn int_of(&self, v: Value) -> Option<i64> {
+        if v.is_small_int() {
+            return Some(v.as_int() as i64);
+        }
+        self.boxed_int_of(v)
+    }
+
+    /// The value of a boxed Int (heap or image), or `None`.
+    #[inline]
+    pub fn boxed_int_of(&self, v: Value) -> Option<i64> {
+        if v.is_heap() {
+            let r = v.heap_ref();
+            if v.is_type_object() || self.heap.header(r).kind() != kind::INT {
+                return None;
+            }
+            let lo = self.heap.word(r, 0) as u64;
+            let hi = self.heap.word(r, 1) as u64;
+            Some((hi << 32 | lo) as i64)
+        } else if v.is_image() {
+            let (img, off) = self.image_of(v)?;
+            let view = self.images[img].view;
+            if view.kind_at(off) != bytecode::image::kind::INT {
+                return None;
+            }
+            Some(view.int_at(off))
+        } else {
+            None
+        }
+    }
+
+    /// True for any (defined) Int, small or boxed.
+    #[inline]
+    pub fn is_int(&self, v: Value) -> bool {
+        v.is_small_int() || self.boxed_int_of(v).is_some()
     }
 
     // ---- Instant and Duration ----------------------------------------------

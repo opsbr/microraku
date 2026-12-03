@@ -52,6 +52,9 @@ program_timeout = 60       # seconds per program on the board (real time: sleeps
 profile = "release"
 lock_dir = "/tmp"          # per-board lock: <lock_dir>/microraku-board-<name>.lock
 lock_wait = 600            # seconds to wait when every board is busy
+# The board-only programs t/hw/*.raku (run after the tier-1 set) need GPIO 2
+# and 3 unconnected: they make edges by flipping those pins' pulls, and
+# t/hw/mmio-edges.raku drives GPIO 2 with PWM for a second.
 
 # One table per board. run-hw takes the first board whose lock is free, so
 # several boards serve parallel agents; MICRORAKU_BOARD=<name> pins one.

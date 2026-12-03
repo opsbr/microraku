@@ -8,7 +8,9 @@
 //! * [`Script`] parses event scripts such as `at 500ms pin 15 falling` or
 //!   `at 1.2s uart0 rx 'a'` (format in [`script`]).
 //! * Tests inspect simulated pins ([`FakeHal::pin_history`]), UART and console
-//!   output, the simulated MMIO map ([`MmioMap`], [`sio`]) and a trace log
+//!   output, the simulated MMIO map ([`MmioMap`]) and RP2350 register
+//!   blocks ([`sio`], [`io_bank0`], [`pads_bank0`], [`timer0`], with the
+//!   Pico 2's access rules) and a trace log
 //!   ([`FakeHal::trace_text`], [`FakeHal::trace_jsonl`]).
 //!
 //! See `docs/adr/0005-hal-and-event-queue.md`.
@@ -20,7 +22,7 @@ pub mod trace;
 mod fake;
 
 pub use fake::{ConsoleMode, FakeConfig, FakeHal, PinWrite};
-pub use mmio::{sio, Access, MmioMap};
+pub use mmio::{io_bank0, pads_bank0, sio, timer0, Access, MmioMap};
 pub use script::{Action, Script, ScriptEntry, ScriptError};
 pub use trace::{TraceEntry, TraceOp};
 

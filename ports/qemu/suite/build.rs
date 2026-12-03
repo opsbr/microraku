@@ -98,7 +98,9 @@ fn stimuli(name: &str, text: &str) -> Result<Vec<u8>, String> {
             FakeAction::Custom { index, data } => Action::Custom { index, data },
             FakeAction::UartRx { .. } => return Err(unsupported("uart")),
             FakeAction::ConsoleInput(_) => return Err(unsupported("console")),
-            FakeAction::MmioSet { .. } => return Err(unsupported("mmio")),
+            FakeAction::MmioSet { .. } | FakeAction::MmioMap { .. } => {
+                return Err(unsupported("mmio"))
+            }
         };
         if let Action::PinEdge { pin, .. } | Action::PinLevel { pin, .. } = action {
             if pin >= PIN_COUNT {

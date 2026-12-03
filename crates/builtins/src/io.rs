@@ -76,7 +76,7 @@ fn streamable(vm: &Vm, a: &Args, mode: Mode) -> bool {
 
 /// A defined Str, Int or Num (formatted the same by gist and Str).
 fn plain(vm: &Vm, v: Value) -> bool {
-    v.is_int() || vm.is_str(v) || (vm.num_of(v).is_some() && !v.is_type_object())
+    vm.is_int(v) || vm.is_str(v) || vm.num_of(v).is_some()
 }
 
 /// Writes the arguments (see [`streamable`]) in small chunks.
@@ -97,8 +97,7 @@ fn stream(vm: &mut Vm, h: &mut dyn Hal, a: &Args, newline: bool) {
         match vm.kind_of(d) {
             kind::RANGE => {
                 if let Some((lo, hi)) = vm.int_range_bounds(d) {
-                    let mut n = lo;
-                    while n <= hi {
+                    for n in lo..=hi {
                         if n > lo {
                             buf.push(' ');
                         }
@@ -106,11 +105,10 @@ fn stream(vm: &mut Vm, h: &mut dyn Hal, a: &Args, newline: bool) {
                         if buf.len() >= 256 {
                             flush(h, &mut buf);
                         }
-                        n += 1;
                     }
                 }
             }
-            kind::LIST if !v.is_int() => {
+            kind::LIST if !v.is_small_int() => {
                 for j in 0..vm.list_len(d) {
                     if j > 0 {
                         buf.push(' ');
@@ -248,7 +246,7 @@ fn warn(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 fn exit(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let code = match a.pos(vm, 0) {
         Value::EMPTY => 0,
-        v => crate::int_arg(vm, v)? as i32,
+        v => crate::int_arg(vm, v)?.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
     };
     vm.exit_code = Some(code);
     Err(vm.throw_bt(Bt::X_ControlFlow, "exit"))

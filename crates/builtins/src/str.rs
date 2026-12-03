@@ -328,7 +328,7 @@ fn substr_eq(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let pos = if p.is_empty() {
         0
     } else {
-        int_arg(vm, p)?.max(0) as usize
+        vm_core::ops::clamp_count(int_arg(vm, p)?)
     };
     let (t, needle) = (a.pos(vm, 0), a.pos(vm, 1));
     let r = with_strs(vm, t, needle, |t, needle| {
@@ -347,7 +347,7 @@ fn opt_pos(vm: &mut Vm, p: Value) -> VmResult<Option<usize>> {
     if p.is_empty() {
         Ok(None)
     } else {
-        Ok(Some(int_arg(vm, p)?.max(0) as usize))
+        Ok(Some(vm_core::ops::clamp_count(int_arg(vm, p)?)))
     }
 }
 
@@ -540,7 +540,7 @@ fn split(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let limit = if limit.is_empty() || limit == vm.whatever() {
         usize::MAX
     } else {
-        int_arg(vm, limit)?.max(0) as usize
+        vm_core::ops::clamp_count(int_arg(vm, limit)?)
     };
     let src = a.pos(vm, 0);
     if vm.is_str(src) && vm.is_str(d) && !vm.str_bytes(d).is_empty() {
@@ -727,8 +727,8 @@ fn comb(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
         }
         return strings(vm, &parts);
     }
-    if arg.is_int() {
-        let n = arg.as_int().max(1) as usize;
+    if let Some(n) = vm.int_of(arg) {
+        let n = vm_core::ops::clamp_count(n).max(1);
         let cs: Vec<char> = t.chars().collect();
         let chunks: Vec<String> = cs.chunks(n).map(|c| c.iter().collect()).collect();
         let refs: Vec<&str> = chunks.iter().map(|s| s.as_str()).collect();

@@ -9,8 +9,9 @@
 # the prelude compiled by that host tool into the ELF). Without programs, runs
 # the tier-1 set (`tools/run-qemu --list`: t/qemu/*.raku and the spec files
 # t/qemu/spec-list.txt selects, examples included) minus those that need an
-# event script or extra arguments, which a board run cannot take. `--list`
-# prints the programs and exits. Steps:
+# event script or extra arguments, which a board run cannot take, then the
+# board-only programs t/hw/*.raku. `--list` prints the programs and exits.
+# Steps:
 #   1. builds, prints the size report and checks the RAM-placed interpreter
 #      loop's flash calls against ports/rp2350/ram-func-allow.txt (as
 #      tools/run-qemu does on tier 1);
@@ -25,7 +26,17 @@
 #      `microraku --board PORT FILE` on the board must print the same stdout
 #      and exit with the same status (a difference prints the first differing
 #      line, both statuses and the board's stderr); then the tethered REPL
-#      (one line in, the host REPL's answer out).
+#      (one line in, the host REPL's answer out);
+#   6. t/hw/*.raku run on the board only (they measure real time and real
+#      pads, so there is no host reference): one passes when it exits 0
+#      with a complete, passing TAP plan and every `# metric TABLE.KEY
+#      VALUE` line it prints is within budgets.toml [TABLE] KEY (`*_min`:
+#      at least; anything else: at most; 0 or absent: not checked). A
+#      leading comment `# hw-info-metric: TABLE.KEY FIELD` adds a metric
+#      read from `microraku --board --info` after the run (`idle-pct`: the
+#      share of the run the CPU spent in WFI, from `idle-ms` and
+#      `uptime-ms` before and after). Metric lines are echoed as
+#      `# metric TABLE.KEY VALUE` for `xtask budgets --hw-log`.
 # Exits 0 only for a complete, passing TAP stream (1 = tests failed or timed
 # out, 2 = could not run, e.g. no board found).
 #
@@ -96,7 +107,15 @@ done
 if [[ ${#programs[@]} -eq 0 ]]; then
     mapfile -t programs < <("$root/tools/run-qemu" --list | grep -v '^Bail out!' || true)
     [[ ${#programs[@]} -gt 0 ]] || die "no programs: tools/run-qemu --list printed none"
+    shopt -s nullglob
+    for f in "$root"/t/hw/*.raku; do programs+=("t/hw/${f##*/}"); done
+    shopt -u nullglob
 fi
+
+# board_only REL: a t/hw program (no host reference; see step 6).
+board_only() {
+    [[ $1 == t/hw/* ]]
+}
 
 # needs_args REL: true when the program needs `microraku` arguments a board
 # run cannot pass (a `# microraku-args:` line or a sibling .events file).
@@ -312,14 +331,115 @@ if [[ -s $work/info.err ]]; then
     sed 's/^/# info-stderr: /' "$work/info.err"
 fi
 
+# ---- board-only programs (t/hw) ----------------------------------------------------
+
+# info_field FILE KEY: KEY's value in a `--info` dump ("" if absent).
+info_field() {
+    awk -v k="$2" '$1 == k { print $2; exit }' "$1" 2>/dev/null || true
+}
+
+# budget_of TABLE.KEY: its value in budgets.toml ("" if absent).
+budget_of() {
+    (config="$root/budgets.toml" && toml_get "${1%%.*}" "${1#*.}") 2>/dev/null || true
+}
+
+# check_metric TABLE.KEY VALUE: records the metric for the TAP stream and
+# returns 1, with the reason in `why`, when it is outside its budget.
+check_metric() {
+    local key="$1" value="$2" budget
+    echo "#     metric $key $value" >>"$work/hw.diag"
+    echo "# metric $key $value" >>"$work/hw.metrics"
+    budget="$(budget_of "$key")"
+    [[ -z $budget || $budget == 0 ]] && return 0
+    if [[ $key == *_min ]]; then
+        awk -v v="$value" -v b="$budget" 'BEGIN { exit !(v + 0 >= b + 0) }' && return 0
+        why="$key = $value is below its budget of $budget (budgets.toml)"
+    else
+        awk -v v="$value" -v b="$budget" 'BEGIN { exit !(v + 0 <= b + 0) }' && return 0
+        why="$key = $value is over its budget of $budget (budgets.toml)"
+    fi
+    return 1
+}
+
+# run_board_only N REL: runs a t/hw program on the board and prints its TAP
+# line (step 6 above). Sets `hw_failed` to 1 when it fails.
+run_board_only() {
+    local n="$1" rel="$2" f="$root/$2" status=0 start secs plan passed key field value line
+    local -a info_metrics problems=()
+    hw_failed=0
+    : >"$work/hw.diag"
+    mapfile -t info_metrics < <(head -n 40 "$f" | sed -n 's/^#[[:space:]]*hw-info-metric:[[:space:]]*//p')
+    if [[ ${#info_metrics[@]} -gt 0 ]]; then
+        timeout -k 2 10 "$mr" --board "$port" --info >"$work/info.before" 2>/dev/null || true
+    fi
+    start=$SECONDS
+    (cd "$root" && timeout -k 2 "$program_timeout" "$mr" --board "$port" "$f") \
+        >"$work/board.out" 2>"$work/board.err" </dev/null || status=$?
+    secs=$((SECONDS - start))
+    if [[ $status -eq 124 || $status -eq 137 ]]; then
+        problems+=("timed out after ${program_timeout}s on the board")
+    else
+        [[ $status -eq 0 ]] || problems+=("exit status $status")
+        plan="$(sed -n 's/^1\.\.\([0-9][0-9]*\)$/\1/p' "$work/board.out" | head -n 1)"
+        passed="$(grep -c '^ok ' "$work/board.out" || true)"
+        if [[ -z $plan ]]; then
+            problems+=("no TAP plan")
+        elif [[ $passed -ne $plan ]]; then
+            problems+=("$passed of $plan tests passed")
+        fi
+        grep '^not ok ' "$work/board.out" | sed 's/^/#     board: /' >>"$work/hw.diag" || true
+    fi
+    while read -r key value; do
+        check_metric "$key" "$value" || problems+=("$why")
+    done < <(sed -n 's/^# metric \([a-z0-9_-]*\.[a-z0-9_-]*\) \(-\{0,1\}[0-9][0-9.]*\)$/\1 \2/p' "$work/board.out")
+    if [[ ${#info_metrics[@]} -gt 0 ]]; then
+        timeout -k 2 10 "$mr" --board "$port" --info >"$work/info.after" 2>/dev/null || true
+        for line in "${info_metrics[@]}"; do
+            read -r key field <<<"$line"
+            if [[ $field == idle-pct ]]; then
+                value="$(awk -v i0="$(info_field "$work/info.before" idle-ms)" \
+                    -v u0="$(info_field "$work/info.before" uptime-ms)" \
+                    -v i1="$(info_field "$work/info.after" idle-ms)" \
+                    -v u1="$(info_field "$work/info.after" uptime-ms)" \
+                    'BEGIN { if (i0 == "" || i1 == "" || u1 <= u0) exit; printf "%.1f", 100 * (i1 - i0) / (u1 - u0) }')"
+            else
+                value="$(info_field "$work/info.after" "$field")"
+            fi
+            if [[ -z $value ]]; then
+                problems+=("no '$field' in microraku --board --info for $key")
+            else
+                check_metric "$key" "$value" || problems+=("$why")
+            fi
+        done
+    fi
+    if [[ ${#problems[@]} -eq 0 ]]; then
+        echo "ok $n - $rel"
+    else
+        echo "not ok $n - $rel"
+        printf '#     %s\n' "${problems[@]}"
+        hw_failed=1
+    fi
+    echo "#     ${secs}s on the board"
+    cat "$work/hw.diag"
+    if [[ $hw_failed -eq 1 ]]; then
+        sed 's/^/#     board stderr: /' "$work/board.err" | head -8 || true
+    fi
+}
+
 # ---- programs ------------------------------------------------------------------
 
 n=1
 failed=0
+: >"$work/hw.metrics"
 for rel in "${programs[@]}"; do
     n=$((n + 1))
     if needs_args "$rel"; then
         echo "ok $n - $rel # SKIP needs an event script or arguments"
+        continue
+    fi
+    if board_only "$rel"; then
+        run_board_only "$n" "$rel"
+        failed=$((failed + hw_failed))
         continue
     fi
     f="$root/$rel"
@@ -375,6 +495,10 @@ else
     diff "$work/repl.host" "$work/repl.board" | sed 's/^/#     /' | head -10 || true
     failed=$((failed + 1))
 fi
+
+# The board's measurements, one line each (`xtask budgets --hw-log`).
+cat "$work/hw.metrics"
+echo "# run-hw: ${SECONDS}s"
 
 for m in "${runner_failures[@]}"; do
     echo "# run-hw: $m"

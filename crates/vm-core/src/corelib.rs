@@ -7,7 +7,7 @@
 use alloc::string::String;
 use hal::Hal;
 
-use crate::class::{cw, Bt, CF_COMPOSED, CF_ROLE};
+use crate::class::{cw, Bt, CF_COMPOSED, CF_MMIO, CF_ROLE};
 use crate::fmt::Mode;
 use crate::interp::{
     cont_concat_l, cont_concat_r, cont_recall, cont_step, CONT_CONCAT_L, CONT_CONCAT_R,
@@ -139,6 +139,15 @@ fn class_parent(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
     if vm.class_flags(p) & CF_ROLE != 0 {
         return class_role(vm, _h, args);
     }
+    if vm.class_flags(p) & CF_MMIO != 0 {
+        // MMIO classes are final (ADR 0011); the parent may come from
+        // another image, so this is checked at run time too.
+        let mut m = String::from(vm.class_name(c));
+        m.push_str(" cannot inherit from ");
+        m.push_str(vm.class_name(p));
+        m.push_str(": MMIO classes are final");
+        return Err(vm.die_str(&m));
+    }
     let parents = vm.field(c, cw::PARENTS);
     vm.list_push(parents, p)?;
     Ok(Value::NIL)
@@ -153,7 +162,8 @@ fn class_role(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
     Ok(Value::NIL)
 }
 
-/// `__class-attr(class, name, public, default, type)`
+/// `__class-attr(class, name, public, default, type, native)`: `native` is
+/// the native type code of a native attribute (ADR 0011), else Nil.
 fn class_attr(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
     let c = class_arg(vm, args.pos(vm, 0))?;
     let name = args.pos(vm, 1);
@@ -166,7 +176,13 @@ fn class_attr(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
     if ty.is_empty() || ty == Value::NIL {
         ty = vm.type_object(Bt::Any);
     }
-    let d = vm.new_list_from(0, &[name, public, default, ty])?;
+    let native = args.pos(vm, 5);
+    let native = if native.is_small_int() {
+        native
+    } else {
+        Value::NIL
+    };
+    let d = vm.new_list_from(0, &[name, public, default, ty, native])?;
     let mark = vm.heap.save();
     vm.heap.push(d.0);
     let attrs = vm.field(c, cw::ATTRS);
@@ -225,6 +241,9 @@ fn mu_bless(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
     if vm.class_flags(cls) & CF_COMPOSED == 0 {
         vm.compose(cls)?;
     }
+    if vm.class_flags(cls) & CF_MMIO != 0 {
+        return mmio_new(vm, args, cls);
+    }
     let inst = vm.new_instance(cls)?;
     let mark = vm.heap.save();
     vm.heap.push(inst.0);
@@ -249,14 +268,21 @@ fn bless_named(vm: &mut Vm, args: &Args, inst: Value, cls: Value) -> VmResult<()
                 continue;
             }
             let sigil = ab[0];
-            let public = vm
-                .attr_desc(cls, &ab.to_vec())
+            let desc = vm.attr_desc(cls, &ab.to_vec());
+            let public = desc
                 .map(|d| vm.list_get(d, 1) == Value::TRUE)
                 .unwrap_or(false);
             if !public {
                 continue;
             }
+            let native = desc.map_or(0, |d| desc_native(vm, d));
             let val = match sigil {
+                b'$' if native != 0 => {
+                    let name = vm.list_get(layout, i);
+                    let x = vm.native_store(native, v, name)?;
+                    vm.heap.push(x.0);
+                    x
+                }
                 b'@' => {
                     let a = vm.new_array()?;
                     vm.heap.push(a.0);
@@ -307,9 +333,13 @@ fn continue_build_rooted(vm: &mut Vm, inst: Value, start: usize) -> VmResult<Val
                 Some((CONT_BUILD, state)),
             )));
         }
+        let native = desc.map_or(0, |d| desc_native(vm, d));
         let fill = match ab.first() {
             Some(b'@') => vm.new_array()?,
             Some(b'%') => vm.new_hash(4)?,
+            // Natives have no undefined value: 0 or 0e0 (ADR 0011).
+            _ if bytecode::op::native::is_num(native) => vm.new_num(0.0)?,
+            _ if native != 0 => Value::int(0),
             _ => desc
                 .map(|d| vm.list_get(d, 3))
                 .unwrap_or(vm.type_object(Bt::Any)),
@@ -355,10 +385,45 @@ fn cont_build(vm: &mut Vm, _h: &mut dyn Hal, state: Value, result: Value) -> VmR
             r?;
             h
         }
-        _ => result.itemized(),
+        _ => {
+            let native = attr_native(vm, cls, &vm.str_bytes(an).to_vec());
+            if native != 0 {
+                let mark = vm.heap.save();
+                vm.heap.push(inst.0);
+                let r = vm.native_store(native, result, an);
+                vm.heap.restore(mark);
+                r?
+            } else {
+                result.itemized()
+            }
+        }
     };
     vm.set_field(inst, 1 + i, val);
     continue_build(vm, inst, i + 1)
+}
+
+/// The native type code of attribute `name` of `cls` (0 when not native).
+fn attr_native(vm: &Vm, cls: Value, name: &[u8]) -> u8 {
+    vm.attr_desc(cls, name).map_or(0, |d| desc_native(vm, d))
+}
+
+/// The native type code of an attribute descriptor (0 when not native).
+fn desc_native(vm: &Vm, d: Value) -> u8 {
+    if vm.list_len(d) > 4 && vm.list_get(d, 4).is_small_int() {
+        vm.list_get(d, 4).as_int() as u8
+    } else {
+        0
+    }
+}
+
+/// `.new` of an MMIO class (ADR 0011): `Uart.new(address => A)`, the
+/// address defaulting to the class's `is address`. Registers are never
+/// written here; any other named argument dies, since silently ignoring
+/// `Uart.new(dr => 5)` would look like a write.
+fn mmio_new(vm: &mut Vm, args: &Args, cls: Value) -> VmResult<Value> {
+    let w = vm.field(cls, cw::REPR);
+    let default = w.is_small_int().then(|| ((w.as_int() as u32) << 2) as i64);
+    vm.mmio_instance(args, cls, default, "new")
 }
 
 fn cont_tweak(_vm: &mut Vm, _h: &mut dyn Hal, state: Value, _result: Value) -> VmResult<Value> {
@@ -445,7 +510,11 @@ fn mu_which(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
     let v = args.pos(vm, 0);
     let mut s = String::from(vm.class_name(vm.class_of(v)));
     s.push('|');
-    if v.is_heap() {
+    // Value types (Int, Num, Str) are identified by their value wherever
+    // they live (small, heap or image), as in Rakudo; other heap objects
+    // by their heap offset.
+    let value_type = vm.is_str(v) || vm.int_of(v).is_some() || vm.num_of(v).is_some();
+    if v.is_heap() && !value_type {
         crate::numfmt::push_u64(&mut s, v.heap_ref().offset() as u64);
     } else {
         let p = vm.plain_str(v);

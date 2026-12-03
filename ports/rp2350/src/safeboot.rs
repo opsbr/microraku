@@ -11,7 +11,11 @@
 //!   every second while the board sleeps (`crate::timers::sleep`). A hang
 //!   below Raku (a native that never returns, a lock-up) resets the chip.
 //!   Raku code cannot starve it: the runtime runs programs in bounded
-//!   slices. It pauses while a debugger halts the core.
+//!   slices, and the interrupt-level work a program can cause is bounded
+//!   too (timers are its own schedule; pin edge tasks share a re-arm
+//!   budget, `rp2350_logic::edgebudget`, so a listened pin driven at MHz
+//!   rates cannot keep the CPU in interrupts). It pauses while a debugger
+//!   halts the core.
 //! - **Crashes**: a panic or HardFault records its cause in watchdog
 //!   scratch 0 and resets the chip through the watchdog. With a debugger
 //!   attached it halts on a breakpoint instead, so probe-rs shows where.

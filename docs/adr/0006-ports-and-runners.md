@@ -9,7 +9,12 @@ event-path ratchets); amended 2026-12-03 (tier 1 tether board: the shared
 board runtime over UART0, a persistent emulated flash, the M2 workflow
 against the real host client); amended 2026-12-03 (tier 2 runs the VM: the board
 runtime on Embassy, prelude in the ELF, safe boot, UF2, `run-hw` over the
-tether protocol)
+tether protocol); amended 2026-12-03 (tier 2 event path measured on a Pico 2:
+wire-free edges through `Pin.pull`, the edge task's lost-edge check,
+XIP at 75 MHz, the WFI counter, board-only programs `t/hw` with
+`budgets.toml [hw]` and `[gc]`); amended 2026-12-03 (repr('MMIO') on the
+Pico 2: PWM slices in the allow-list, the `IRQOVER` rule, `Pin` reading
+the chip's latch and re-selecting SIO, `t/hw/mmio*.raku`)
 
 ## Context
 
@@ -557,7 +562,7 @@ Consequences.
   | Region | Address | Size | Holds |
   | --- | --- | --- | --- |
   | `.data` | `0x2000_0000` | 13.3 KiB | the RAM-placed interpreter loop (`vm::run_slice`, 12.0 KiB) and embassy-rp's flash routines |
-  | `.bss` | `0x2000_3530` | 8.1 KiB | USB rings (1 KiB in, 2 KiB out), descriptors, Embassy task arenas (USB 1.1 KiB, 30 edge tasks 1.9 KiB), event ring, timer table |
+  | `.bss` | `0x2000_3530` | 8.8 KiB (M3: 9,028 B) | USB rings (1 KiB in, 2 KiB out), descriptors, Embassy task arenas (USB 1.1 KiB, 30 edge tasks 1.9 KiB, 2.6 KiB since the lost-edge check), event ring, timer table |
   | `.uninit` | `0x2000_55A0` | 472 KiB | Rust heap 88 KiB, GC heap 384 KiB, as the tier-1 tether board |
   | stack | `0x2007_B5A0`-`0x2008_2000` | 26.6 KiB | guarded by `MSPLIM`; its top 8 KiB are SRAM8/9; the tether board measures a 16 KB peak; interrupts and the executor share it |
 
@@ -596,13 +601,18 @@ Consequences.
 - **HAL** (`src/picohal.rs`) over `rp2350-logic` (`ports/rp2350/logic`), a
   dependency-free `no_std` crate in the port's workspace with the
   chip-independent decisions, unit-tested on the host (`cargo test -p
-  rp2350-logic --target <host>`, 27 tests):
+  rp2350-logic --target <host>`, 31 tests since M3):
   - *Pins* (`PinBank` over `PinIo`): `hal-fake`'s semantics (GPIO 0-29; an
     output starts low, latched before its driver is enabled; reads of an
     output give its latch; listening only on inputs; stale events purged;
     `$pin.dropped` tracked). A finished program's listening stops and its
     configuration is forgotten, but levels stay. Levels and directions go
     straight to SIO's atomic `GPIO_OUT/OE_SET/CLR` and the pad's pull bits.
+    Amended 2026-12-03 (board-mmio) so that `repr('MMIO')` and `Pin` agree,
+    as they do on the host and QEMU: an output's latch is read from SIO
+    `GPIO_OUT` (no copy in the bank, which an MMIO write would leave
+    stale), and every `pin_configure` re-selects SIO in `GPIOn_CTRL` and
+    re-enables the pad (`IE` on, `OD` and `ISO` off), not only the first.
   - *Edges*: embassy-rp owns `IO_IRQ_BANK0` (a strong `#[interrupt]`
     symbol; a second handler cannot link) and its handler only wakes an
     embassy-rp input future, so a pin's edges are awaited by an Embassy
@@ -611,9 +621,10 @@ Consequences.
     `IO_BANK0.INTR` latched (embassy-rp leaves them latched), stamps them
     with the HAL clock and pushes the listened ones (`decode_edges`: both
     edges of a short pulse are ordered by the level now). Edges latch in
-    hardware, so only an edge in the few cycles between the task's clear
-    and its re-arm can be lost; the timestamp is the task's, microseconds
-    after the interrupt.
+    hardware; an edge between the task's read of the latch and its re-arm
+    (which clears the latch) is recovered from the level (amended
+    2026-12-03, see "Tier 2: the event path measured"); the timestamp is
+    the task's, a few tens of microseconds after the pad changed.
   - *Timers* (`TimerTable`): 16 HAL timers, absolute periodic schedule,
     firings stamped with their scheduled time, ties in id order, as
     `hal-fake`; one task sleeps on `embassy_time::Timer::at` until the
@@ -629,8 +640,19 @@ Consequences.
     their SET/CLR/XOR (bank 0), `IO_BANK0` GPIO 0-29 status (read) and
     control (with atomic aliases), `INTR0-3` (read), `PADS_BANK0` GPIO 0-29
     pads (with aliases) and `VOLTAGE_SELECT` (read), `TIMER0`
-    `TIMERAWH/L` (read). Not the bank-1 outputs (the QSPI flash pins),
-    spinlocks, interrupt enables, alarms or `VOLTAGE_SELECT` writes.
+    `TIMERAWH/L` (read), and since 2026-12-03 (board-mmio) the 12 `PWM`
+    slices' `CSR/DIV/CTR/CC/TOP` and `EN` (with aliases; the firmware uses
+    no PWM, and a slice is a stimulus that runs while the CPU sleeps, ADR
+    0011 section 7). Not the bank-1 outputs (the QSPI flash pins),
+    spinlocks, interrupt enables, forces and status (`IO_BANK0`'s and
+    PWM's), alarms or `VOLTAGE_SELECT` writes. One rule looks at the value:
+    a `GPIOn_CTRL` write (or XOR/SET alias write) that sets `IRQOVER` is
+    `AccessDenied`, because a forced GPIO interrupt ignores `INTE` and
+    would re-enter forever, starving the main loop until the watchdog
+    resets the board. `hal-fake` and the QEMU board apply the same rule.
+    Each entry's RP2350 datasheet section is in the module's docs;
+    `t/hw/mmio.raku` exercises every kind of entry and refusal on the
+    board.
 - **Host link** (`src/usb.rs`): USB CDC-ACM through embassy-usb, as before
   (VID:PID `1209:0001`, `microraku`/`microraku-pico2`, chip ID serial; so
   `--board auto` and `tools/run-hw` find `/dev/serial/by-id/
@@ -647,6 +669,8 @@ Consequences.
   ROM's saved setup), confined to the program slots and header copies so
   no store bug can overwrite the firmware or the prelude; `mapped` is the
   XIP alias at `0x1000_0000`.
+  After every erase or program the firmware makes XIP fast again
+  (`src/xip.rs`, below).
 - **Safe boot and crashes** (`src/safeboot.rs`, policy in
   `rp2350_logic::safeboot`): the 8 s hardware watchdog is fed from thread
   mode only (every slice, every sleep step); a panic or HardFault (the
@@ -684,6 +708,87 @@ Consequences.
   addresses and family; the firmware's UF2 is byte-identical to an
   independent implementation's (a throwaway Python script). No external
   tool is needed; picotool is not in the flake.
+
+### Tier 2: the event path measured (added 2026-12-03, M3)
+
+Measured on the Pico 2 above with no wiring and no Debug Probe; the
+numbers, how to reproduce them and what is still unverified are in
+docs/board.md, "Measured on a Pico 2".
+
+- **Wire-free edges.** `Pins::pin_pull(pin, pull)` (ADR 0005; `Pin.pull`
+  in Board.raku) changes an input's pull and keeps it listening. A
+  floating pad (GPIO 2 and 3 on a bare Pico 2) follows its pull within
+  microseconds, so pulling it the other way is a real pad edge through
+  the `IO_BANK0` latch, the GPIO interrupt, the edge task, the EventRing,
+  the scheduler and `whenever`. RP2350-E9 (a pulled-down input latching
+  at ~2 V) did not show on the A4: down, up, down read low, high, low
+  every time. `hal-fake` and the QEMU board model a floating pin the same
+  way (the pull sets the level), so `t/spec/board-pull.raku` passes on
+  all three tiers with identical output. We rejected letting outputs
+  listen to their own edges (simpler stimulus, but a HAL rule change
+  and a host model of self-edges) and waiting for `repr('MMIO')` (PWM
+  as the stimulus, ADR 0011): the pull API is small and also useful for
+  buttons.
+- **Lost-edge check.** embassy-rp's input future clears the pin's latch
+  when it arms, so an edge between the edge task's read of the latch and
+  the re-arm left no trace. The task now compares the level right after
+  arming with the level it last reported and reports the difference
+  (`rp2350_logic::pins::edges_since`, which also infers the opposite edge
+  before a latched one that could not have happened from the last
+  level), so a program always ends with the pin's real level.
+- **XIP clock** (`src/xip.rs`, decision in `rp2350_logic::xip`). The boot
+  ROM leaves XIP in `BBh` dual I/O at `clk_sys / 3` (`QMI.M0_RCMD =
+  0xbb`, `M0_TIMING = 0x6000_7203`): its scan found quad mode unusable
+  (the flash's QE bit is clear). The firmware asks the ROM
+  (`flash_select_xip_read_mode`) for the same mode at `clk_sys / 2`, 75 MHz,
+  at boot and after every flash erase or program (embassy-rp restores the
+  ROM's setup). A native call went from 52 to 24-32 µs (by build layout). Quad mode would need
+  a status-register write; not done without a probe to recover a board
+  that no longer boots.
+- **WFI counter.** `timers::sleep` adds the time spent in WFI to a
+  counter, `Platform::idle_us`, which `INFO` reports as `idle-ms`.
+- **Board-only programs** (`t/hw/*.raku`): real time and real pads, so no
+  host reference; `tools/run-hw` runs them after the tier-1 set and
+  passes one that exits 0 with a complete TAP plan and every `# metric
+  TABLE.KEY VALUE` within budgets.toml (`[hw]`, `[gc] max_pause_us`; a
+  leading `# hw-info-metric: KEY FIELD` reads a metric from `--info`
+  after the run). `xtask budgets --hw-log LOG` reads the same lines from a
+  saved log; it never ratchets them (board timings are noisy: each budget
+  is the worst of four runs plus 25%).
+- **What the numbers say.** The ISR path is fast (pad to `Edge.at` in a
+  few tens of µs; the firmware's sleep wakes 25-45 µs after a deadline).
+  What costs is the VM's path from the event to the `whenever` body:
+  1.4 ms median idle (`.edges`; ~1.06 ms for `.rising`), against 19k
+  instructions (0.13 ms at one cycle each) for the same kind of path on
+  tier 1. Everything outside the RAM-placed loop runs from flash through
+  the 16 KiB XIP cache: 94% hits on an event-heavy program, and with
+  ~110 cycles per miss about a third of the time is spent waiting for
+  flash. Inside the loop a program runs at 1.3 cycles per instruction,
+  native and prelude paths at 2-3, the event and sleep paths at up to 8.
+  Ways out, none taken here: more code or the prelude in RAM (the GC heap
+  would have to shrink), quad XIP, or a shorter event path in the prelude
+  and VM.
+- **repr('MMIO') on the board** (2026-12-03). `t/hw/mmio.raku` reads and
+  writes every kind of allow-listed register (SIO, `IO_BANK0`,
+  `PADS_BANK0`, `TIMER0`'s raw count against `now`) and checks each kind
+  of refusal (`BadAddress`, `AccessDenied`, the `IRQOVER` value rule, a
+  misaligned instance) without the board noticing. `t/hw/mmio-edges.raku`
+  is M3's demo: edges made by one pad-register write (lag 225 µs median),
+  then by PWM slice 1 at 100 Hz, a stimulus no Raku code times: the event
+  path alone is ~0.8 ms median from an idle board, and `Edge.at` stays
+  within tens of µs of the PWM's schedule even during a 23 ms collection.
+  `t/spec/mmio.raku` and `t/qemu/mmio-sio.raku` run in the tier-1 set,
+  so host, QEMU and silicon print the same for them.
+- **Edge storms** (2026-12-03, m3-fix). The edge tasks run in the
+  interrupt executor, ahead of thread mode; one that re-arms at once after
+  every edge let a listened pin driven at 1 MHz (PWM routed to it through
+  MMIO) keep the CPU in interrupts until the watchdog reset the board.
+  The tasks now share a re-arm budget (`rp2350_logic::edgebudget`, a
+  generic cell rate: a burst of 64 wake-ups, then one per 50 µs, in
+  microseconds since boot, as the HAL clock restarts with each program);
+  above it edges merge in the pin's latch. `t/hw/edge-storm.raku`
+  checks it. Timer events still share the ring with the storm's edges and
+  are dropped while it is full (docs/board.md, "Edge storms").
 
 ### Runners
 
@@ -827,25 +932,27 @@ only build dependency is `port-common`).
   programs and `vm-boot`; any change to the VM's code paths moves them, so
   they are re-measured (`cargo run -p xtask -- budgets --ratchet`) after
   core changes.
-- Tier 2 can only be built here, not run: no board is attached. `run-hw`
+- Superseded (2026-12-03): tier 2 runs on an attached Pico 2 (`just
+  test-hw`, 80 tests with t/hw, about 80 s including build and flash).
+  Was: tier 2 can only be built here, not run: no board is attached. `run-hw`
   was exercised end to end against the simulated board over TCP (runner
   `none`, `MICRORAKU_HW_PORT`): 61 programs and the REPL pass, a board
   that differs fails with the first differing line, no board exits 2. The
   probe-rs and picotool command lines are unchanged from the skeleton and
   untested (picotool is not in the flake).
-- Needs a board to confirm (docs/board.md, "Test a board", is the
-  checklist): USB enumeration and the by-id name, DTR on open and close,
-  the CDC ring flow control under load; the interrupt executor + WFI sleep
-  (wake-ups, no lost events, idle current); GPIO edges through embassy-rp's
-  handler and the `INTR` latch, and their latency; timer accuracy; flash
-  erase/program from the store while XIP runs (cache flush, timing against
-  the host's 1 s timeout); the watchdog reset selection (`0x01FF_FFF3`), that
-  a hang ended by the watchdog sets `REASON.TIMER` (banner: "restarted
-  after a hang") and that the scratch register survives it, for safe boot;
-  the stack running into SRAM8/9; the HardFault vector on a
-  stack overflow; boot time with the prelude; the UF2 drag-and-drop (the
-  boot ROM must accept the family and the prelude blocks far from the
-  firmware); `picotool load` of the ELF.
+- Confirmed on the Pico 2 on 2026-12-03 (M2, M3): USB enumeration and
+  by-id name, DTR, CDC flow control under 3,000 lines of output during
+  pin events, the interrupt executor and WFI sleep (93.6% of an idle
+  program's run asleep, no lost events), GPIO edges through embassy-rp's
+  handler and the latch, their latency, timer accuracy, flash writes from
+  the store while XIP runs, `picotool load` of the ELF. Still needs a
+  board (and partly a Debug Probe) to confirm: idle current; edges from a
+  real (bouncing) button; the watchdog reset selection (`0x01FF_FFF3`),
+  that a hang ended by the watchdog sets `REASON.TIMER` (banner:
+  "restarted after a hang") and that the scratch register survives it, for
+  safe boot; the stack running into SRAM8/9; the HardFault vector on a
+  stack overflow; the UF2 drag-and-drop (the boot ROM must accept the
+  family and the prelude blocks far from the firmware).
 - The gate covers the port workspaces' host-testable parts and the Pico 2
   build: `just check` type-checks `ports/rp2350` (built without a prelude,
   `MICRORAKU_PRELUDE=none`), and `just unit` runs `cargo test` in

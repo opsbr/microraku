@@ -22,6 +22,7 @@ pub mod diff;
 pub mod difftest;
 pub mod elf;
 pub mod fudge;
+pub mod hwlog;
 pub mod idlist;
 pub mod json;
 pub mod roast;

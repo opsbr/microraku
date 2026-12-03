@@ -11,7 +11,7 @@
 //! | `flash.vm_bytes_max` | the `# flash-bytes` line of `tools/run-qemu` (the firmware it built and ran) when the qemu group runs; else the newest ELF `microraku-qemu` (tier 1, VM core only), `vm` or `*-vm` under `ports/*/target/<triple>/{size,release}/` or `$CARGO_TARGET_DIR/<triple>/{size,release}/` |
 //! | `flash.vm_compiler_bytes_max` | same, `vm-compiler` or `*-vm-compiler` |
 //! | `heap.peak_bytes_max` | max `"peak_bytes"` of `microraku --stats` over `t/bench/*.raku` |
-//! | `gc.max_pause_us` | tier 2 only: not measured here |
+//! | `gc.max_pause_us`, `hw.*` | tier 2: the `# metric` lines of a `tools/run-hw` log passed as `--hw-log` (`crate::hwlog`) |
 //! | `qemu.<bench>` | `# icount <bench> <n>` lines printed by `tools/run-qemu` |
 //! | `cycle.incremental_test_seconds_max` | rebuild of `port-host` after dropping the compiled `vm-core` (dedicated target dir) + the spec suite |
 
@@ -229,13 +229,16 @@ pub fn exit_code(rows: &[Row]) -> i32 {
 }
 
 /// Ratchets `budgets.toml`: writes measured values for improved metrics and
-/// for metrics without a budget. `cycle.*` timings are noisy and never
-/// written automatically.
+/// for metrics without a budget. `cycle.*` timings and the board's
+/// (`crate::hwlog::ratchets`) are noisy and never written automatically.
 pub fn ratchet(text: &str, rows: &[Row]) -> String {
     let mut text = text.to_string();
     for r in rows {
         let Some(v) = r.measured else { continue };
-        if r.key.starts_with("cycle.") || !matches!(r.status, Status::Improved | Status::NoBudget) {
+        if r.key.starts_with("cycle.")
+            || !crate::hwlog::ratchets(&r.key)
+            || !matches!(r.status, Status::Improved | Status::NoBudget)
+        {
             continue;
         }
         let Some((table, key)) = r.key.split_once('.') else {

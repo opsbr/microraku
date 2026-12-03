@@ -375,14 +375,16 @@ impl Vm {
                 continue;
             }
             // Attribute layout of builtin exceptions.
-            let attr = if bt == Bt::X_AdHoc {
-                Some("$payload")
+            let attrs: &[&str] = if bt == Bt::X_AdHoc {
+                &["$payload"]
+            } else if bt == Bt::X_MMIO {
+                &["$message", "$register", "$address", "$access"]
             } else if bt.has_message_attr() {
-                Some("$message")
+                &["$message"]
             } else {
-                None
+                &[]
             };
-            if let Some(a) = attr {
+            for a in attrs {
                 let name = self.new_str(a)?;
                 self.heap.push(name.0);
                 let d = self.new_list_from(

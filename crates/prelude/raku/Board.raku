@@ -7,6 +7,7 @@
 #   my $button = Pin.new(15, :in, :pull-up);
 #   $led.toggle;
 #   say "pressed" if !$button.read;
+#   $button.pull('down');        # change the pull, keep listening
 #
 # and in react blocks, `whenever $button.falling` (examples/button.raku).
 #
@@ -56,6 +57,17 @@ class Pin is export {
     method rising() { self.__edges(1) }
     method falling() { self.__edges(2) }
     method edges() { self.__edges(3) }
+
+    # Changes an input's pull resistor, `'up'`, `'down'` or `'none'`;
+    # unlike a new `Pin.new`, the pin keeps listening. A pin with nothing
+    # attached follows its pull, so this is an edge source that needs no
+    # wiring (the board tests in t/hw use it).
+    method pull($which) {
+        my $code = $which eq 'up' ?? 1 !! $which eq 'down' ?? 2 !! $which eq 'none' ?? 0
+            !! die "a pull is 'up', 'down' or 'none', not '$which'";
+        __pin-pull($!number, $code);
+        self
+    }
 
     # Edge events of this pin lost to a full event queue.
     method dropped() { __pin-dropped($!number) }

@@ -88,8 +88,8 @@ impl Vm {
         // borrow by handling the common cases here.
         if let Some((b, _)) = self.str_parts(v) {
             out.push_str(core::str::from_utf8(b).unwrap_or(""));
-        } else if v.is_int() {
-            numfmt::push_i64(&mut out, v.as_int() as i64);
+        } else if let Some(i) = self.int_of(v) {
+            numfmt::push_i64(&mut out, i);
         } else if let Some(f) = self.num_of(v) {
             numfmt::push_num(&mut out, f);
         } else if let Some((secs, duration)) = self.instant_of(v) {
@@ -152,8 +152,8 @@ impl Vm {
             }
             return Ok(());
         }
-        if v.is_int() {
-            numfmt::push_i64(out, v.as_int() as i64);
+        if let Some(i) = self.int_of(v) {
+            numfmt::push_i64(out, i);
             return Ok(());
         }
         if let Some(f) = self.num_of(v) {
@@ -273,13 +273,11 @@ impl Vm {
                 if mode == Mode::Str {
                     if let Some((lo, hi)) = self.int_range_bounds(v) {
                         // Int ranges are streamed: no temporaries, no roots.
-                        let mut i = lo;
-                        while i <= hi {
+                        for i in lo..=hi {
                             if i > lo {
                                 out.push(' ');
                             }
                             crate::numfmt::push_i64(out, i);
-                            i += 1;
                         }
                         return Ok(());
                     }
@@ -541,10 +539,12 @@ impl Vm {
     fn fmt_range(&mut self, r: Value, out: &mut String, depth: u32) -> Result<(), FmtErr> {
         let (min, max) = (self.field(r, 0), self.field(r, 1));
         let flags = self.field(r, 2).as_int();
-        if min == Value::int(0) && flags == RF_EXMAX && max.is_int() {
-            out.push('^');
-            numfmt::push_i64(out, max.as_int() as i64);
-            return Ok(());
+        if min == Value::int(0) && flags == RF_EXMAX {
+            if let Some(m) = self.int_of(max) {
+                out.push('^');
+                numfmt::push_i64(out, m);
+                return Ok(());
+            }
         }
         self.fmt_endpoint(min, out, depth)?;
         if flags & RF_EXMIN != 0 {

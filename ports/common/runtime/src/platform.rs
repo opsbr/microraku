@@ -127,6 +127,13 @@ pub trait Platform: Sized {
         None
     }
 
+    /// Microseconds the CPU has spent asleep (WFI) since boot, if the port
+    /// counts them: `INFO`'s `idle-ms`, so a host can tell an idle board
+    /// from one that spins (`tools/run-hw`, t/hw/idle.raku).
+    fn idle_us(&self) -> Option<u64> {
+        None
+    }
+
     /// The clock the VM times collection pauses with.
     fn pause_clock(&self) -> Option<PauseClock> {
         None

@@ -7,7 +7,7 @@
 //! | `Pins` | GPIO 0..29 (`rp2350_logic::pins::PinBank` over `crate::pins::RegIo`); the LED is GPIO 25 |
 //! | `Timers` | 16 HAL timers (`crate::timers`), firing through the TIMER0 alarm |
 //! | `Events` | the ring the timer and edge tasks fill (`crate::events`); sleep in WFI (`crate::timers::sleep`) |
-//! | `Mmio` | 32-bit access to an allow-list of SIO, `IO_BANK0`, `PADS_BANK0` and `TIMER0` registers (`rp2350_logic::mmio`) |
+//! | `Mmio` | 32-bit access to an allow-list of SIO, `IO_BANK0`, `PADS_BANK0`, `TIMER0` and `PWM` registers (`rp2350_logic::mmio`) |
 //! | `Console` | unused: the board runtime routes program output itself (`board_runtime::RtHal`) |
 //! | `Uart` | unsupported (the trait defaults) |
 
@@ -72,6 +72,10 @@ impl Pins for PicoHal {
                 .listen(&mut self.io, &mut InCs(cs), pin, edges)
         })
     }
+
+    fn pin_pull(&mut self, pin: PinId, pull: Pull) -> Result<(), HalError> {
+        critical_section::with(|cs| BANK.borrow_ref(cs).pull(&mut self.io, pin, pull))
+    }
 }
 
 impl Timers for PicoHal {
@@ -100,9 +104,10 @@ impl Mmio for PicoHal {
     }
 
     fn mmio_write32(&mut self, addr: u32, value: u32) -> Result<(), HalError> {
-        mmio::check(addr, Access::Write)?;
-        // SAFETY: as above, for registers whose writes cannot break the
-        // firmware (GPIO levels, directions, functions and pads of bank 0).
+        mmio::check_write(addr, value)?;
+        // SAFETY: as above, for registers and values whose writes cannot
+        // break the firmware (GPIO levels, directions, functions and pads of
+        // bank 0, never an interrupt override; the unused PWM slices).
         unsafe { (addr as *mut u32).write_volatile(value) };
         Ok(())
     }

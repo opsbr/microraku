@@ -40,6 +40,7 @@ pub mod fmath;
 pub mod fmt;
 pub mod hash;
 pub mod interp;
+pub mod mmio;
 mod musl;
 pub mod native;
 pub mod numfmt;

@@ -211,6 +211,10 @@ impl Pins for QemuHal<'_> {
     fn pin_listen(&mut self, pin: PinId, edges: Edges) -> Result<(), HalError> {
         board::pin_listen(pin, edges)
     }
+
+    fn pin_pull(&mut self, pin: PinId, pull: Pull) -> Result<(), HalError> {
+        board::pin_pull(pin, pull)
+    }
 }
 
 impl Timers for QemuHal<'_> {
@@ -228,7 +232,25 @@ impl Timers for QemuHal<'_> {
 }
 
 impl Uart for QemuHal<'_> {}
-impl Mmio for QemuHal<'_> {}
+
+/// The simulated RP2350 registers ([`board::mmio_read32`]); pin writes
+/// they cause go to the pin log like `pin_set`'s.
+impl Mmio for QemuHal<'_> {
+    fn mmio_read32(&mut self, addr: u32) -> Result<u32, HalError> {
+        board::mmio_read32(addr)
+    }
+
+    fn mmio_write32(&mut self, addr: u32, value: u32) -> Result<(), HalError> {
+        let (mut wrote, levels) = board::mmio_write32(addr, value)?;
+        // Pins in increasing order, as hal-fake logs them.
+        while wrote != 0 {
+            let pin = wrote.trailing_zeros() as PinId;
+            self.wrote(pin, levels >> pin & 1 != 0);
+            wrote &= wrote - 1;
+        }
+        Ok(())
+    }
+}
 
 impl Console for QemuHal<'_> {
     fn console_write(&mut self, bytes: &[u8]) {

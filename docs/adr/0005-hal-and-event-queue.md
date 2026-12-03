@@ -23,7 +23,7 @@ traits; the VM stores `&mut dyn Hal`:
 | Trait | Methods | Default |
 | --- | --- | --- |
 | `Clock` | `now_us(&self) -> u64` | required |
-| `Pins` | `pin_configure(pin, PinMode, Pull)`, `pin_set`, `pin_read`, `pin_toggle`, `pin_listen(pin, Edges)` | `Err(Unsupported)` |
+| `Pins` | `pin_configure(pin, PinMode, Pull)`, `pin_set`, `pin_read`, `pin_toggle`, `pin_listen(pin, Edges)`, `pin_pull(pin, Pull)` | `Err(Unsupported)` |
 | `Timers` | `timer_slots()`, `timer_start(id, delay_us, period_us)`, `timer_cancel(id) -> bool` | `Err(Unsupported)` / 0 slots |
 | `Uart` | `uart_configure(uart, baud)`, `uart_write -> usize`, `uart_read -> usize`, `uart_listen(uart, bool)` | `Err(Unsupported)` |
 | `Mmio` | `mmio_read32(addr)`, `mmio_write32(addr, value)` | `Err(Unsupported)` |
@@ -75,6 +75,7 @@ old event from a new one (important because the VM reuses timer ids when a
 | `timer_start(id, ..)`, `timer_cancel(id)` | that timer |
 | `pin_configure(pin, ..)` | that pin |
 | `pin_listen(pin, edges)` | that pin, for edges not in `edges` |
+| `pin_pull(pin, pull)` | nothing: it changes a listening input's pull and keeps its events (added 2026-12-03, M3: a floating pin pulled the other way is the board tests' wire-free edge source) |
 | `uart_listen(uart, false)` | that UART (the bytes are discarded) |
 | `console_listen(false)` | the console (input stays readable) |
 

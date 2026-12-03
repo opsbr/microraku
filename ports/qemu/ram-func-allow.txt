@@ -78,15 +78,20 @@ vm_core::ops::<impl vm_core::vm::Vm>::numify
 vm_core::ops::<impl vm_core::vm::Vm>::to_numeric
 vm_core::ops::<impl vm_core::vm::Vm>::defined
 vm_core::ops::<impl vm_core::vm::Vm>::step
-vm_core::ops::<impl vm_core::vm::Vm>::range_bounds
+vm_core::ops::<impl vm_core::vm::Vm>::range_bounds_inf
 vm_core::ops::<impl vm_core::vm::Vm>::repeat
-vm_core::ops::<impl vm_core::vm::Vm>::overflow
 vm_core::interp::concat_op
-# f64 on the M33's single-precision FPU: compiler-builtins soft-float.
-__aeabi_d2lz
-__aeabi_dcmpge
-__aeabi_dcmpgt
-__aeabi_dcmpun
+# Boxed 64-bit Ints (ADR 0011, 2026-12-03): beyond the small range only.
+# `+^` of a Num (BITNOT) truncates through f64_to_i64; ranges with boxed or
+# no upper bound iterate through the out-of-line INT64_RANGE mode.
+vm_core::object::<impl vm_core::vm::Vm>::new_boxed_int
+vm_core::ops::<impl vm_core::vm::Vm>::f64_to_i64
+vm_core::interp::<impl vm_core::vm::Vm>::new_int64_iter
+vm_core::interp::<impl vm_core::vm::Vm>::int64_iter_next
+# Native-type stores past the inline small-Int check (wraps, Nums, errors)
+# and MMIO register accesses (one HAL call each), ADR 0011, 2026-12-03.
+vm_core::interp::ncoerce
+vm_core::interp::mmio_op
 
 # ---- Exceptions and failures --------------------------------------------------
 vm_core::exc::<impl vm_core::vm::Vm>::die_value

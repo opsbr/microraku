@@ -124,7 +124,7 @@ fn arithmetic_and_overflow() {
     });
     let mut vm = new_vm(false);
     assert_eq!(run(&mut vm, img).ok(), Some(Value::int(42)));
-    // (2^29) * 4 overflows the 31-bit Int and throws.
+    // (2^29) * 4 leaves the small range: a boxed Int (ADR 0011).
     let img = image(|b| {
         let k = b
             .add_const(bytecode::image::small_int(1 << 29))
@@ -135,6 +135,24 @@ fn arithmetic_and_overflow() {
             vec![
                 abx(Op::LoadK, 0, k),
                 asbx(Op::LoadI, 1, 4),
+                abc(Op::Mul, 2, 0, 1),
+                abc(Op::Ret, 2, 0, 0),
+            ],
+        )
+    });
+    let mut vm = new_vm(false);
+    let v = run(&mut vm, img).ok().unwrap();
+    assert!(!v.is_small_int());
+    assert_eq!(vm.int_of(v), Some(1 << 31));
+    // (2^62) * 2 leaves i64 and throws.
+    let img = image(|b| {
+        let w = b.add_int(1 << 62);
+        let k = b.add_const(w).ok().unwrap();
+        main_desc(
+            3,
+            vec![
+                abx(Op::LoadK, 0, k),
+                asbx(Op::LoadI, 1, 2),
                 abc(Op::Mul, 2, 0, 1),
                 abc(Op::Ret, 2, 0, 0),
             ],
@@ -391,6 +409,29 @@ fn string_parsing_follows_raku() {
     assert!(matches!(parse_numeric(""), ParsedNum::Int(0)));
     assert!(matches!(parse_numeric("abc"), ParsedNum::Bad(0)));
     assert!(matches!(parse_numeric("12x"), ParsedNum::Bad(2)));
+    // The i64 edges, decimal and radix (ADR 0011): -2**63 parses in both;
+    // one past it is an overflow, never a rounded or saturated value.
+    assert!(matches!(
+        parse_numeric("-9223372036854775808"),
+        ParsedNum::Int(i64::MIN)
+    ));
+    assert!(matches!(
+        parse_numeric("-0x8000_0000_0000_0000"),
+        ParsedNum::Int(i64::MIN)
+    ));
+    assert!(matches!(
+        parse_numeric("0x7FFFFFFFFFFFFFFF"),
+        ParsedNum::Int(i64::MAX)
+    ));
+    assert!(matches!(parse_numeric("-9223372036854775809"), ParsedNum::IntOverflow(f) if f < 0.0));
+    assert!(matches!(parse_numeric("-0x8000000000000001"), ParsedNum::IntOverflow(f) if f < 0.0));
+    assert!(matches!(parse_numeric("0x8000000000000000"), ParsedNum::IntOverflow(f) if f > 0.0));
+    assert!(
+        matches!(parse_numeric("0x1_0000_0000_0000_0000_0"), ParsedNum::IntOverflow(f) if f > 1e20)
+    );
+    assert!(
+        matches!(parse_numeric("12345678901234567890"), ParsedNum::IntOverflow(f) if f > 1.2e19)
+    );
     assert_eq!(crate::ops::str_succ("az"), "ba");
     assert_eq!(crate::ops::str_succ("zz"), "aaa");
     assert_eq!(crate::ops::str_succ("a9"), "b0");
@@ -805,4 +846,229 @@ fn gc_pauses_are_kept_in_microseconds_and_in_clock_ticks() {
     vm.pause_clock = Some(crate::PauseClock::micros(now));
     vm.collect_garbage();
     assert_eq!(vm.stats().max_pause_us, 1_234);
+}
+
+/// The 64-bit Int operators against an `i128` reference at the boundaries
+/// of the small range, 32 bits and `i64` (ADR 0011): every result that fits
+/// `i64` is exact and canonical (small when it fits), everything else
+/// throws `X::Numeric::Overflow` (never a panic or a silent wrap).
+#[test]
+fn int64_arith_matches_i128_reference() {
+    use crate::ops::Arith;
+    const EDGES: &[i64] = &[
+        0,
+        1,
+        -1,
+        2,
+        -2,
+        3,
+        -7,
+        (1 << 30) - 1,
+        1 << 30,
+        -(1 << 30),
+        -(1 << 30) - 1,
+        (1 << 31) - 1,
+        1 << 31,
+        -(1 << 31),
+        1 << 32,
+        -(1 << 32),
+        0xFFFF_FFFF,
+        1 << 62,
+        -(1 << 62),
+        i64::MAX - 1,
+        i64::MAX,
+        i64::MIN + 1,
+        i64::MIN,
+    ];
+    fn floor_div(a: i128, b: i128) -> i128 {
+        let q = a / b;
+        if a % b != 0 && ((a < 0) != (b < 0)) {
+            q - 1
+        } else {
+            q
+        }
+    }
+    let ops: &[(Arith, fn(i128, i128) -> Option<i128>)] = &[
+        (Arith::Add, |a, b| Some(a + b)),
+        (Arith::Sub, |a, b| Some(a - b)),
+        (Arith::Mul, |a, b| Some(a * b)),
+        (Arith::IntDiv, |a, b| (b != 0).then(|| floor_div(a, b))),
+        (Arith::Mod, |a, b| (b != 0).then(|| a - floor_div(a, b) * b)),
+        (Arith::BitAnd, |a, b| Some(a & b)),
+        (Arith::BitOr, |a, b| Some(a | b)),
+        (Arith::BitXor, |a, b| Some(a ^ b)),
+    ];
+    let mut vm = new_vm(false);
+    for &(op, reference) in ops {
+        for &a in EDGES {
+            for &b in EDGES {
+                let mark = vm.heap.save();
+                let x = vm.int_result(a).ok().unwrap();
+                vm.heap.push(x.0);
+                let y = vm.int_result(b).ok().unwrap();
+                vm.heap.push(y.0);
+                let r = vm.arith(op, x, y);
+                vm.heap.restore(mark);
+                match reference(a as i128, b as i128) {
+                    None => {
+                        let e = r.err().map(|c| match c {
+                            crate::Ctl::Throw(e) => e,
+                            _ => Value::NIL,
+                        });
+                        let e = e.unwrap();
+                        assert_eq!(vm.class_name(vm.class_of(e)), "X::Numeric::DivideByZero");
+                    }
+                    Some(want) => match i64::try_from(want) {
+                        Ok(want) => {
+                            let v = r.ok().unwrap_or(Value::NIL);
+                            assert_eq!(vm.int_of(v), Some(want), "{a} op {b}");
+                            // Canonical: small exactly when it fits.
+                            assert_eq!(v.is_small_int(), Value::try_int(want).is_some());
+                        }
+                        Err(_) => {
+                            let Err(crate::Ctl::Throw(e)) = r else {
+                                panic!("{a} op {b} did not throw");
+                            };
+                            assert_eq!(vm.class_name(vm.class_of(e)), "X::Numeric::Overflow");
+                        }
+                    },
+                }
+            }
+        }
+    }
+    // Shifts and powers against the same reference.
+    for &a in EDGES {
+        for s in [0i64, 1, 2, 30, 31, 32, 62, 63, 64, 100] {
+            let x = vm.int_result(a).ok().unwrap();
+            let mark = vm.heap.save();
+            vm.heap.push(x.0);
+            let shl = vm.arith(Arith::Shl, x, Value::int(s as i32));
+            let want = if s > 64 { None } else { Some((a as i128) << s) };
+            match want.and_then(|w| i64::try_from(w).ok()) {
+                Some(w) => assert_eq!(shl.ok().and_then(|v| vm.int_of(v)), Some(w), "{a} +< {s}"),
+                None if a == 0 => assert_eq!(shl.ok().and_then(|v| vm.int_of(v)), Some(0)),
+                None => assert!(shl.is_err(), "{a} +< {s}"),
+            }
+            let shr = vm.arith(Arith::Shr, x, Value::int(s as i32));
+            let w = (a as i128) >> s.min(127);
+            assert_eq!(
+                shr.ok().and_then(|v| vm.int_of(v)),
+                Some(w as i64),
+                "{a} +> {s}"
+            );
+            let pow = vm.arith(Arith::Pow, x, Value::int(s as i32));
+            let mut want: Option<i128> = Some(1);
+            for _ in 0..s {
+                want = want
+                    .and_then(|w| w.checked_mul(a as i128))
+                    .filter(|w| i64::try_from(*w).is_ok());
+            }
+            match want.and_then(|w| i64::try_from(w).ok()) {
+                Some(w) => assert_eq!(pow.ok().and_then(|v| vm.int_of(v)), Some(w), "{a} ** {s}"),
+                None => assert!(pow.is_err(), "{a} ** {s}"),
+            }
+            vm.heap.restore(mark);
+        }
+        // Negation and succ/pred.
+        let x = vm.int_result(a).ok().unwrap();
+        let mark = vm.heap.save();
+        vm.heap.push(x.0);
+        let n = vm.negate(x);
+        match a.checked_neg() {
+            Some(w) => assert_eq!(n.ok().and_then(|v| vm.int_of(v)), Some(w)),
+            None => assert!(n.is_err()),
+        }
+        let s = vm.succ(x);
+        match a.checked_add(1) {
+            Some(w) => assert_eq!(s.ok().and_then(|v| vm.int_of(v)), Some(w)),
+            None => assert!(s.is_err()),
+        }
+        vm.heap.restore(mark);
+    }
+}
+
+/// `NCOERCE` wraps in place and refuses what a native cannot hold;
+/// `MMIOREAD` refuses invocants that are not MMIO objects and reports the
+/// HAL's answer (the test HAL has no MMIO) as an `X::MMIO` (ADR 0011).
+#[test]
+fn ncoerce_and_mmio_opcodes() {
+    use bytecode::op::{ext, native, MMIO_SIGNED};
+    let coerce = |v: i16, code: u8| {
+        image(|b| {
+            let n = b.add_str("$x");
+            let kn = b.add_const(n).ok().unwrap();
+            main_desc(
+                1,
+                vec![
+                    asbx(Op::LoadI, 0, v),
+                    abc(Op::NCoerce, 0, code, 0),
+                    ext(kn, 0),
+                    abc(Op::Ret, 0, 0, 0),
+                ],
+            )
+        })
+    };
+    let mut vm = new_vm(false);
+    assert_eq!(
+        run(&mut vm, coerce(300, native::UINT8)).ok(),
+        Some(Value::int(44))
+    );
+    assert_eq!(
+        run(&mut vm, coerce(-1, native::UINT16)).ok(),
+        Some(Value::int(65535))
+    );
+    assert_eq!(
+        run(&mut vm, coerce(200, native::INT8)).ok(),
+        Some(Value::int(-56))
+    );
+    let v = run(&mut vm, coerce(-1, native::UINT32)).ok().unwrap();
+    assert_eq!(vm.int_of(v), Some(0xFFFF_FFFF), "boxed");
+    // An Int into a num native.
+    let e = run(&mut vm, coerce(1, native::NUM32)).err().unwrap();
+    assert_eq!(vm.class_name(vm.class_of(e)), "X::TypeCheck::Assignment");
+    assert!(vm
+        .builtin_message(e)
+        .contains("to $x; expected num32 but got Int"));
+    // Nil into an integer native: Rakudo's message.
+    let img = image(|b| {
+        let n = b.add_str("$x");
+        let kn = b.add_const(n).ok().unwrap();
+        main_desc(
+            1,
+            vec![
+                abc(Op::LoadNil, 0, 0, 0),
+                abc(Op::NCoerce, 0, native::UINT8, 0),
+                ext(kn, 0),
+                abc(Op::Ret, 0, 0, 0),
+            ],
+        )
+    });
+    let e = run(&mut vm, img).err().unwrap();
+    assert_eq!(
+        vm.builtin_message(e),
+        "Cannot unbox a type object (Nil) to an unsigned int."
+    );
+
+    // MMIOREAD on an Int: not an MMIO object.
+    let read = |load: u32| {
+        image(|b| {
+            let n = b.add_str("SIO.cpuid");
+            let kn = b.add_const(n).ok().unwrap();
+            main_desc(
+                2,
+                vec![
+                    load,
+                    abc(Op::MmioRead, 1, 0, MMIO_SIGNED),
+                    ext(kn, 4),
+                    abc(Op::Ret, 1, 0, 0),
+                ],
+            )
+        })
+    };
+    let e = run(&mut vm, read(asbx(Op::LoadI, 0, 7))).err().unwrap();
+    assert_eq!(vm.class_name(vm.class_of(e)), "X::MMIO");
+    assert_eq!(
+        vm.builtin_message(e),
+        "Cannot read SIO.cpuid: the invocant is an Int, not an MMIO class or instance"
+    );
 }

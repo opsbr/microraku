@@ -257,7 +257,7 @@ when the file is renumbered. A description containing ` #` cannot be listed
 ## Budgets: `xtask budgets`
 
 ```
-cargo run -p xtask -- budgets [--skip GROUP]... [--qemu-log FILE] [--ratchet]
+cargo run -p xtask -- budgets [--skip GROUP]... [--qemu-log FILE] [--hw-log FILE] [--ratchet]
 just budgets
 ```
 
@@ -279,7 +279,19 @@ timing. Groups for `--skip`: `cycle roast heap flash qemu`.
 | `flash.vm_compiler_bytes_max` | same for `vm-compiler` / `*-vm-compiler` (none until the compiler runs on the board) |
 | `flash.<name>_bytes` | other firmware ELFs, reported without a budget |
 | `qemu.<bench>` | `# icount <bench> <n>` TAP comments printed by `tools/run-qemu` (or read from `--qemu-log`): exact instruction counts of the `t/qemu` programs and `vm-boot`, and of the tier-1 event path, `<program>-event-poll-max` (alarm interrupt to the scheduler's drain), `<program>-event-latency-max` (alarm interrupt to the first pin write of a `whenever` body) and `<program>-gc-max-pause` (ADR 0006, "The board's event path") |
-| `gc.max_pause_us` | tier 2 only; not measured here |
+| `gc.max_pause_us`, `hw.*` | tier 2: the `# metric TABLE.KEY VALUE` lines of a saved `tools/run-hw` log, passed as `--hw-log FILE` (`crates/xtask/src/hwlog.rs`); never ratcheted, board timings are noisy |
+
+Tier 2 (`just test-hw`, `tools/run-hw`) ends with the board-only programs
+in `t/hw/*.raku` (GPIO 2 and 3 must be unconnected). They have no host
+reference: each passes when it exits 0 with a complete, passing TAP plan
+and every metric it prints is within `budgets.toml` `[hw]`/`[gc]` (a
+`_min` key is a lower bound); a leading `# hw-info-metric: TABLE.KEY
+FIELD` comment adds a metric from `microraku --board --info` after the
+run (`idle-pct`: the share of the run the CPU slept). Measure one effect
+per program, in a fresh VM: a phase that runs after another in the same
+program inherits its heap and timing (see docs/board.md, "Measured on a
+Pico 2"), and a load whose period divides the stimulus's always lands at
+the same place against it (`t/hw/mmio-edges.raku`).
 
 `budgets.toml` is parsed by a small TOML subset parser (tables, `key = value`
 with integers, floats, booleans and strings, comments).

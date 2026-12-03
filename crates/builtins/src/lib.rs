@@ -43,6 +43,11 @@ pub fn install(vm: &mut Vm) {
     conc::install(vm);
     react::install(vm);
     time::install(vm);
+    // Last: the MMIO natives (ADR 0011) are needed only by programs that
+    // declare repr('MMIO') classes. Registering them before the others
+    // shifts the boot heap's layout and cost every allocation-heavy loop
+    // about 1% on the M33 (measured 2026-12-03).
+    vm_core::mmio::install(vm);
 }
 
 // ---- helpers shared by the native modules ---------------------------------------
@@ -57,9 +62,13 @@ pub(crate) fn text(vm: &mut Vm, v: Value) -> VmResult<String> {
     Ok(String::from(vm.str_of(s)))
 }
 
-/// An Int argument (coerced).
+/// An Int argument (coerced). A Num is truncated as `.Int` does it: one
+/// outside the 64-bit range throws `X::Numeric::Overflow` (never a
+/// saturated value). `Inf`/`-Inf` alone saturate to `i64::MAX`/`MIN`, for
+/// counts and positions (`.head(Inf)`, `substr($s, 0, Inf)`); natives
+/// for which an infinite value is an error use [`int_arg_finite`].
 pub(crate) fn int_arg(vm: &mut Vm, v: Value) -> VmResult<i64> {
-    if v.is_int() {
+    if v.is_small_int() {
         return Ok(v.as_int() as i64);
     }
     match vm.to_numeric(v)? {
@@ -71,7 +80,29 @@ pub(crate) fn int_arg(vm: &mut Vm, v: Value) -> VmResult<i64> {
             if f.is_infinite() {
                 return Ok(if f > 0.0 { i64::MAX } else { i64::MIN });
             }
-            Ok(vm_core::fmath::trunc(f) as i64)
+            vm.f64_to_i64(f)
+        }
+    }
+}
+
+/// The `char` of an Int code point, or Rakudo's out-of-bounds error naming
+/// `what` (`chr`, `chrs`). Never truncates: `2**32 + 65` is out of bounds,
+/// not `A`. Surrogates (which Rust `char` cannot hold) are refused too.
+pub(crate) fn codepoint(vm: &mut Vm, n: i64, what: &str) -> VmResult<char> {
+    match u32::try_from(n).ok().and_then(char::from_u32) {
+        Some(c) => Ok(c),
+        None => {
+            let mut m = String::from("Codepoint ");
+            vm_core::numfmt::push_i64(&mut m, n);
+            m.push_str(" (0x");
+            if n < 0 {
+                m.push('-');
+            }
+            vm_core::numfmt::push_radix_u64(&mut m, n.unsigned_abs(), 16, true);
+            m.push_str(") is out of bounds in '");
+            m.push_str(what);
+            m.push('\'');
+            Err(vm.die_str(&m))
         }
     }
 }
@@ -79,7 +110,7 @@ pub(crate) fn int_arg(vm: &mut Vm, v: Value) -> VmResult<i64> {
 /// An Int argument that must be finite (`Inf`/`NaN` throw like Rakudo's
 /// "Cannot coerce Inf to an Int"), for natives that do arithmetic on it.
 pub(crate) fn int_arg_finite(vm: &mut Vm, v: Value) -> VmResult<i64> {
-    if v.is_int() {
+    if v.is_small_int() {
         return Ok(v.as_int() as i64);
     }
     if let vm_core::ops::Numeric::F(f) = vm.to_numeric(v)? {

@@ -31,6 +31,12 @@ pub enum TraceOp {
         pin: PinId,
         edges: Edges,
     },
+    /// `pin_pull`: an input's pull changed (its level follows; see
+    /// [`PinInput`](TraceOp::PinInput)).
+    PinPull {
+        pin: PinId,
+        pull: Pull,
+    },
     /// The VM (or an SIO register write) drove an output pin.
     PinSet {
         pin: PinId,
@@ -123,6 +129,7 @@ impl TraceOp {
         match self {
             TraceOp::PinConfigure { .. } => "pin.configure",
             TraceOp::PinListen { .. } => "pin.listen",
+            TraceOp::PinPull { .. } => "pin.pull",
             TraceOp::PinSet { .. } => "pin.set",
             TraceOp::PinInput { .. } => "pin.input",
             TraceOp::TimerStart { .. } => "timer.start",
@@ -156,6 +163,9 @@ impl TraceOp {
                 ("mode", s(mode_name(*mode))),
                 ("pull", s(pull_name(*pull))),
             ],
+            TraceOp::PinPull { pin, pull } => {
+                vec![("pin", Int((*pin).into())), ("pull", s(pull_name(*pull)))]
+            }
             TraceOp::PinListen { pin, edges } => {
                 vec![
                     ("pin", Int((*pin).into())),

@@ -536,6 +536,17 @@ struct HostEval<'h> {
 
 impl Evaluator for HostEval<'_> {
     fn eval(&mut self, image: Vec<u8>) -> Result<ConstVal, String> {
+        // Compile-time code never reaches MMIO: a register value read here
+        // would be baked into the program (ADR 0011).
+        self.host.hal.set_mmio_enabled(false);
+        let r = self.eval_inner(image);
+        self.host.hal.set_mmio_enabled(true);
+        r
+    }
+}
+
+impl HostEval<'_> {
+    fn eval_inner(&mut self, image: Vec<u8>) -> Result<ConstVal, String> {
         let h = &mut *self.host;
         let bytes: &'static [u8] = Box::leak(image.into_boxed_slice());
         let idx = h.vm.load_image(bytes).map_err(|e| e.render())?;
@@ -565,8 +576,8 @@ fn to_const(vm: &Vm, v: Value, depth: u32) -> Result<ConstVal, String> {
     if depth > 16 {
         return Err(String::from("constant nested too deeply"));
     }
-    if v.is_int() {
-        return Ok(ConstVal::Int(v.as_int() as i64));
+    if let Some(i) = vm.int_of(v) {
+        return Ok(ConstVal::Int(i));
     }
     if let Some(f) = vm.num_of(v) {
         return Ok(ConstVal::Num(f));

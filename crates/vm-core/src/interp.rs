@@ -48,7 +48,7 @@ use crate::coro;
 use crate::native::{ArgSrc, Args, CallReq, Ctl};
 use crate::object::{iter_mode, kind, LF_ARRAY};
 use crate::ops::Arith;
-use crate::value::Value;
+use crate::value::{Value, SMALL_INT_MAX, SMALL_INT_MIN};
 use crate::vm::{Vm, VmResult};
 
 /// Frame word: callable.
@@ -262,6 +262,7 @@ opconsts! {
     INDEX = Index, SETINDEX = SetIndex, KEY = Key, SETKEY = SetKey, VIV = Viv, STORE = Store,
     ITER = Iter, NEXT = Next, GETATTR = GetAttr, SETATTR = SetAttr,
     ITEMASSIGN = ItemAssign, TYPEASSIGN = TypeAssign, RWPARAM = RwParam,
+    NCOERCE = NCoerce, MMIOREAD = MmioRead, MMIOWRITE = MmioWrite,
 }
 
 #[inline(always)]
@@ -385,7 +386,7 @@ fn run_impl(vm: &mut Vm, hal: &mut dyn Hal, budget: u32) -> Status {
             }
             ADD => {
                 let (x, y) = (r!(op::b(w)), r!(op::c(w)));
-                if x.is_int() && y.is_int() {
+                if x.is_small_int() && y.is_small_int() {
                     match Value::try_int(x.as_int() as i64 + y.as_int() as i64) {
                         Some(v) => {
                             set!(a, v);
@@ -399,7 +400,7 @@ fn run_impl(vm: &mut Vm, hal: &mut dyn Hal, budget: u32) -> Status {
             }
             SUB => {
                 let (x, y) = (r!(op::b(w)), r!(op::c(w)));
-                if x.is_int() && y.is_int() {
+                if x.is_small_int() && y.is_small_int() {
                     match Value::try_int(x.as_int() as i64 - y.as_int() as i64) {
                         Some(v) => {
                             set!(a, v);
@@ -414,7 +415,7 @@ fn run_impl(vm: &mut Vm, hal: &mut dyn Hal, budget: u32) -> Status {
             ADDI => {
                 let x = r!(op::b(w));
                 let c = op::sc(w);
-                if x.is_int() {
+                if x.is_small_int() {
                     match Value::try_int(x.as_int() as i64 + c as i64) {
                         Some(v) => {
                             set!(a, v);
@@ -429,7 +430,7 @@ fn run_impl(vm: &mut Vm, hal: &mut dyn Hal, budget: u32) -> Status {
             EQI | NEI | LTI | LEI | GTI | GEI => {
                 let x = r!(op::b(w));
                 let y = Value::int(op::sc(w));
-                let o = if x.is_int() {
+                let o = if x.is_small_int() {
                     Ok(Some(x.as_int().cmp(&y.as_int())))
                 } else {
                     vm.num_cmp(x, y)
@@ -492,7 +493,7 @@ fn run_impl(vm: &mut Vm, hal: &mut dyn Hal, budget: u32) -> Status {
             }
             NUMEQ | NUMNE | NUMLT | NUMLE | NUMGT | NUMGE => {
                 let (x, y) = (r!(op::b(w)), r!(op::c(w)));
-                let o = if x.is_int() && y.is_int() {
+                let o = if x.is_small_int() && y.is_small_int() {
                     Ok(Some(x.as_int().cmp(&y.as_int())))
                 } else {
                     vm.num_cmp(x, y)
@@ -576,7 +577,7 @@ fn run_impl(vm: &mut Vm, hal: &mut dyn Hal, budget: u32) -> Status {
             }
             NEG => {
                 let x = r!(op::b(w));
-                if x.is_int() && x.as_int() != i32::MIN >> 1 {
+                if x.is_small_int() && x.as_int() != i32::MIN >> 1 {
                     set!(a, Value::int(-x.as_int()));
                     Ok(())
                 } else {
@@ -606,20 +607,24 @@ fn run_impl(vm: &mut Vm, hal: &mut dyn Hal, budget: u32) -> Status {
             }
             BITNOT => {
                 let x = r!(op::b(w));
-                match vm.to_numeric(x) {
-                    Ok(n) => {
-                        let i = match n {
-                            crate::ops::Numeric::I(i) => i,
-                            crate::ops::Numeric::F(f) => f as i64,
-                        };
-                        vm.int_result(!i).map(|v| set!(a, v))
+                if x.is_small_int() {
+                    // !i of a small Int is a small Int.
+                    set!(a, Value::int(!x.as_int()));
+                    Ok(())
+                } else {
+                    match vm.to_numeric(x) {
+                        Ok(crate::ops::Numeric::I(i)) => vm.int_result(!i).map(|v| set!(a, v)),
+                        Ok(crate::ops::Numeric::F(f)) => match vm.f64_to_i64(f) {
+                            Ok(i) => vm.int_result(!i).map(|v| set!(a, v)),
+                            Err(e) => Err(e),
+                        },
+                        Err(e) => Err(e),
                     }
-                    Err(e) => Err(e),
                 }
             }
             SUCC => {
                 let x = r!(op::b(w));
-                if x.is_int() && (x.as_int() as i64) < crate::value::INT_MAX {
+                if x.is_small_int() && (x.as_int() as i64) < crate::value::SMALL_INT_MAX {
                     set!(a, Value::int(x.as_int() + 1));
                     Ok(())
                 } else {
@@ -628,7 +633,7 @@ fn run_impl(vm: &mut Vm, hal: &mut dyn Hal, budget: u32) -> Status {
             }
             PRED => {
                 let x = r!(op::b(w));
-                if x.is_int() && (x.as_int() as i64) > crate::value::INT_MIN {
+                if x.is_small_int() && (x.as_int() as i64) > crate::value::SMALL_INT_MIN {
                     set!(a, Value::int(x.as_int() - 1));
                     Ok(())
                 } else {
@@ -664,6 +669,37 @@ fn run_impl(vm: &mut Vm, hal: &mut dyn Hal, budget: u32) -> Status {
                 let e = ex.code.insn(ex.pc);
                 ex.pc += 1;
                 rw_param_check(vm, &ex, a, e)
+            }
+            NCOERCE => {
+                let e = ex.code.insn(ex.pc);
+                ex.pc += 1;
+                let x = r!(a);
+                // Fast path: a small Int whose wrapped value is small too
+                // (every 8- and 16-bit result).
+                let code = op::b(w) as u8;
+                let fast = if x.is_small_int() && !bytecode::op::native::is_num(code) {
+                    let i = x.as_int() as i64;
+                    let wi = crate::mmio::wrap_int(code, i);
+                    if wi == i {
+                        Some(x)
+                    } else {
+                        Value::try_int(wi)
+                    }
+                } else {
+                    None
+                };
+                match fast {
+                    Some(v) => {
+                        set!(a, v);
+                        Ok(())
+                    }
+                    None => ncoerce(vm, &ex, w, e),
+                }
+            }
+            MMIOREAD | MMIOWRITE => {
+                let e = ex.code.insn(ex.pc);
+                ex.pc += 1;
+                mmio_op(vm, hal, &ex, w, e)
             }
             DECONT => {
                 let x = r!(op::b(w));
@@ -831,7 +867,7 @@ fn run_impl(vm: &mut Vm, hal: &mut dyn Hal, budget: u32) -> Status {
             }
             INDEX => {
                 let (t, i) = (r!(op::b(w)), r!(op::c(w)));
-                if vm.kind_of(t) == kind::LIST && i.is_int() && i.as_int() >= 0 {
+                if vm.kind_of(t) == kind::LIST && i.is_small_int() && i.as_int() >= 0 {
                     let n = i.as_int() as usize;
                     if n < vm.list_len(t) {
                         let v = vm.list_get(t, n);
@@ -1185,7 +1221,10 @@ fn arity_error(vm: &mut Vm, few: bool, expected: usize, got: usize) -> Ctl {
 }
 
 fn src_len(vm: &Vm, src: ArgSrc) -> (usize, usize) {
-    let a = Args { src };
+    let a = Args {
+        src,
+        callee: Value::EMPTY,
+    };
     (a.len(vm), a.named_len(vm))
 }
 
@@ -1200,7 +1239,10 @@ fn enter_frame(vm: &mut Vm, callee: Value, src: ArgSrc, ret: usize) -> VmResult<
     let (npos, nnamed) = src_len(vm, src);
     if simple {
         if nnamed > 0 && code.flags() & cflags::F_METHOD == 0 {
-            let args = Args { src };
+            let args = Args {
+                src,
+                callee: Value::EMPTY,
+            };
             let (k, _) = args.named_at(vm, 0);
             let mut m = String::from("Unexpected named argument '");
             m.push_str(vm.str_of(k));
@@ -1220,7 +1262,10 @@ fn enter_frame(vm: &mut Vm, callee: Value, src: ArgSrc, ret: usize) -> VmResult<
     vm.heap.set_word(fr, F_CALLER, vm.frame.0);
     vm.heap.set_word(fr, F_META, make_meta(0, ret));
     if simple {
-        let args = Args { src };
+        let args = Args {
+            src,
+            callee: Value::EMPTY,
+        };
         for i in 0..npos {
             let v = args.pos(vm, i);
             vm.heap.set_word(fr, F_REGS + i, v.0);
@@ -1241,7 +1286,10 @@ fn build_args(vm: &mut Vm, src: ArgSrc) -> VmResult<Value> {
     let (list, named) = match src {
         ArgSrc::Flat { list, named } => (list, named),
         _ => {
-            let args = Args { src };
+            let args = Args {
+                src,
+                callee: Value::EMPTY,
+            };
             let n = args.len(vm);
             let list = vm.new_list_cap(0, n)?;
             for i in 0..n {
@@ -1311,7 +1359,7 @@ fn call_value(
                     return suspend_native(vm, hal, callee, src, ret, c);
                 }
             }
-            match f(vm, hal, &Args { src }) {
+            match f(vm, hal, &Args { src, callee }) {
                 Ok(v) => match deliver(vm, hal, v, ret) {
                     Ok(Flow::Go) if vm.yield_req => {
                         vm.yield_req = false;
@@ -1499,6 +1547,13 @@ fn do_return(vm: &mut Vm, hal: &mut dyn Hal, v: Value) -> Result<Flow, Ctl> {
 /// An exception that leaves a generator's chain continues in its resumer's
 /// chain (the consumer sees it); one that leaves a task's chain breaks the
 /// task's Promise; one that leaves the root context is uncaught.
+///
+/// `vm.trace` (the frames passed, for the uncaught-error backtrace) is
+/// kept only for an uncaught exception: it roots the callables it names,
+/// and a closure there keeps everything it captured alive. A `done` in a
+/// `react` (CX::Done, caught) left the whenever body's closure in it, so
+/// its captured data stayed live until the next exception, fragmenting
+/// the board's heap ("Out of memory" for a later 100 KB array).
 fn unwind(vm: &mut Vm, probe: Option<(Ref, usize)>, exc: Value) -> Option<Status> {
     vm.trace.clear();
     let mut probe = match probe {
@@ -1513,7 +1568,10 @@ fn unwind(vm: &mut Vm, probe: Option<(Ref, usize)>, exc: Value) -> Option<Status
                     vm.last_error = exc;
                     return Some(Status::Error(exc));
                 }
-                Finished::Idle => return None,
+                Finished::Idle => {
+                    vm.trace.clear();
+                    return None;
+                }
                 Finished::Resumer => {
                     probe = None;
                     continue;
@@ -1544,6 +1602,7 @@ fn unwind(vm: &mut Vm, probe: Option<(Ref, usize)>, exc: Value) -> Option<Status
                         vm.heap
                             .set_word(fr, F_META, make_meta(e.handler as usize, ret));
                         vm.heap.set_flags(fr, flags & !FF_RETRY);
+                        vm.trace.clear();
                         return None;
                     }
                 }
@@ -1676,7 +1735,10 @@ fn drop_chain(vm: &mut Vm, mut f: Value) {
 /// The first pending lazy list among the positional arguments.
 #[inline(never)]
 fn lazy_arg(vm: &Vm, src: ArgSrc) -> Option<Value> {
-    let args = Args { src };
+    let args = Args {
+        src,
+        callee: Value::EMPTY,
+    };
     (0..args.len(vm))
         .map(|i| args.pos(vm, i).decont())
         .find(|&v| vm.lazy_pending(v))
@@ -1698,7 +1760,10 @@ fn arg_lists(vm: &mut Vm, src: ArgSrc) -> VmResult<(Value, Value)> {
     if let ArgSrc::Flat { list, named } = src {
         return Ok((list, named));
     }
-    let args = Args { src };
+    let args = Args {
+        src,
+        callee: Value::EMPTY,
+    };
     let n = args.len(vm);
     let list = vm.new_list_cap(0, n)?;
     for i in 0..n {
@@ -1963,7 +2028,7 @@ fn suspend(vm: &mut Vm, hal: &mut dyn Hal, ctl: Ctl) -> Result<Flow, Ctl> {
             "The iterator of this Seq is already in use/consumed by another Seq (you might solve this by adding .cache on usages of the Seq, or by assigning the Seq into an array)",
         ));
     }
-    let w = want.min(crate::value::INT_MAX as u32) as i32;
+    let w = want.min(crate::value::SMALL_INT_MAX as u32) as i32;
     let step = vm.coro_kind(g) == coro::ckind::STEP;
     match vm.coro_state(g) {
         coro::state::SUSPENDED if step => {
@@ -2205,6 +2270,37 @@ fn type_assign(vm: &mut Vm, ex: &Exec, w: u32, e: u32) -> VmResult<()> {
     Err(vm.throw_bt(Bt::X_TypeCheck_Assignment, &m))
 }
 
+/// `NCOERCE`: the native store coercion of `R[A]`, in place.
+#[inline(never)]
+fn ncoerce(vm: &mut Vm, ex: &Exec, w: u32, e: u32) -> VmResult<()> {
+    let a = op::a(w);
+    let v = Value(vm.heap.word(ex.fr, F_REGS + a));
+    let name = vm.image_const(ex.img, op::ext_k(e));
+    let x = vm.native_store(op::b(w) as u8, v, name)?;
+    vm.heap.set_word(ex.fr, F_REGS + a, x.0);
+    Ok(())
+}
+
+/// `MMIOREAD`/`MMIOWRITE`: one register access (ADR 0011).
+#[inline(never)]
+fn mmio_op(vm: &mut Vm, hal: &mut dyn Hal, ex: &Exec, w: u32, e: u32) -> VmResult<()> {
+    let (a, b) = (op::a(w), op::b(w));
+    let signed = op::c(w) as u8 & bytecode::op::MMIO_SIGNED != 0;
+    let reg = vm.image_const(ex.img, op::ext_k(e));
+    let off = op::ext_c(e) as u32;
+    if op::op_byte(w) == MMIOREAD {
+        let inv = Value(vm.heap.word(ex.fr, F_REGS + b));
+        let v = vm.mmio_access(hal, inv, off, reg, signed, None)?;
+        vm.heap.set_word(ex.fr, F_REGS + a, v.0);
+    } else {
+        let inv = Value(vm.heap.word(ex.fr, F_REGS + a));
+        let v = Value(vm.heap.word(ex.fr, F_REGS + b));
+        let x = crate::mmio::mmio_write_value(vm, hal, inv, off, reg, signed, v)?;
+        vm.heap.set_word(ex.fr, F_REGS + b, x.0);
+    }
+    Ok(())
+}
+
 #[inline(never)]
 fn arg_op(vm: &mut Vm, ex: &Exec, w: u32) -> VmResult<()> {
     let args = Value(vm.heap.word(ex.fr, F_REGS));
@@ -2330,7 +2426,7 @@ fn attr_op(vm: &mut Vm, ex: &Exec, w: u32, e: u32) -> VmResult<()> {
     // this instance (defence in depth against crafted images).
     let hit = c.class == cls.0
         && c.gen == vm.generation
-        && Value(c.target).is_int()
+        && Value(c.target).is_small_int()
         && Value(c.target).as_int() >= 0
         && 1 + (Value(c.target).as_int() as usize) < vm.heap.payload_words(obj.heap_ref());
     let slot = if hit {
@@ -2377,7 +2473,7 @@ fn attr_op(vm: &mut Vm, ex: &Exec, w: u32, e: u32) -> VmResult<()> {
 
 /// `.Str` that may request a user `Str` method (final position only).
 pub(crate) fn to_str_or_call(vm: &mut Vm, x: Value) -> VmResult<Value> {
-    if x.is_int() || vm.kind_of(x) == kind::RANGE {
+    if x.is_small_int() || vm.kind_of(x) == kind::RANGE || vm.boxed_int_of(x).is_some() {
         return vm.str_value(x);
     }
     let s = vm.format(x, crate::fmt::Mode::Str)?;
@@ -2408,7 +2504,7 @@ fn concat_op(vm: &mut Vm, x: Value, y: Value) -> VmResult<Value> {
 }
 
 fn str_operand(vm: &mut Vm, x: Value) -> VmResult<Value> {
-    if vm.is_str(x) || x.is_int() {
+    if vm.is_str(x) || vm.is_int(x) {
         return vm.str_value(x);
     }
     to_str_or_call(vm, x)
@@ -2460,7 +2556,7 @@ fn smartmatch(vm: &mut Vm, x: Value, y: Value) -> VmResult<Value> {
         }
         return vm.str_eq(x, y).map(Value::bool);
     }
-    if y.is_int() || vm.num_of(y).is_some() {
+    if vm.is_int(y) || vm.num_of(y).is_some() {
         if !vm.defined(x) {
             return Ok(Value::FALSE);
         }
@@ -2828,7 +2924,7 @@ impl Vm {
     fn lazy_source(&self, v: Value) -> bool {
         match self.kind_of(v) {
             kind::LIST => self.lazy_pending(v) && self.is_lazy_list(v),
-            kind::RANGE => matches!(self.range_bounds(v), Some((_, i64::MAX))),
+            kind::RANGE => matches!(self.range_bounds_inf(v), Some((_, _, true))),
             _ => false,
         }
     }
@@ -2869,7 +2965,9 @@ impl Vm {
             m.push_str(", should be in 0..^Inf");
             return Err(self.throw_bt(Bt::X_OutOfRange, &m));
         }
-        let n = n as usize;
+        let n64 = n;
+        // The same on every target: 2**32 must not wrap to 0 on the board.
+        let n = crate::ops::clamp_count(n);
         let any = self.type_object(Bt::Any);
         match self.kind_of(t) {
             kind::LIST => {
@@ -2882,9 +2980,19 @@ impl Vm {
                 }
             }
             kind::RANGE => {
-                if let Some((lo, hi)) = self.range_bounds(t) {
-                    let x = lo.saturating_add(n as i64);
-                    return if x <= hi { self.int_result(x) } else { Ok(any) };
+                if let Some((lo, hi, inf)) = self.range_bounds_inf(t) {
+                    return match lo.checked_add(n64) {
+                        Some(x) if x <= hi => self.int_result(x),
+                        // No upper end: the element exists, but it does
+                        // not fit a 64-bit Int (`(2**62..*)[2**62]`, or
+                        // any element of `MAX^..*`).
+                        _ if inf => Err(self.overflow(if hi < lo {
+                            crate::ops::Overflow::Unary("succ", lo)
+                        } else {
+                            crate::ops::Overflow::Op("+", lo, n64)
+                        })),
+                        _ => Ok(any),
+                    };
                 }
                 let items = self.range_list(t)?;
                 Ok(if n < self.list_len(items) {
@@ -2915,8 +3023,8 @@ impl Vm {
     fn positional_keys(&mut self, t: Value, i: Value, idx: Value) -> VmResult<()> {
         let i = i.decont();
         if self.kind_of(i) == kind::RANGE {
-            if let Some((lo, hi)) = self.range_bounds(i) {
-                if hi == i64::MAX {
+            if let Some((lo, _, inf)) = self.range_bounds_inf(i) {
+                if inf {
                     self.need_all(t)?;
                     let end = match self.kind_of(t) {
                         kind::LIST => self.list_len(t) as i64 - 1,
@@ -2980,7 +3088,7 @@ impl Vm {
         if self.lazy_pending(t) {
             // Reify up to the largest index at once (not one retry each).
             let max = (0..self.list_len(idx))
-                .filter_map(|j| self.list_get(idx, j).to_int())
+                .filter_map(|j| self.list_get(idx, j).to_small_int())
                 .max()
                 .unwrap_or(-1);
             if max >= 0 {
@@ -3036,7 +3144,7 @@ impl Vm {
         if n < 0 {
             return Err(self.throw_bt(Bt::X_OutOfRange, "Index out of range. Is negative"));
         }
-        let n = n as usize;
+        let n = crate::ops::clamp_count(n);
         self.need_elems(t, n + 1)?;
         if n >= self.list_len(t) {
             let mark = self.heap.save();
@@ -3135,18 +3243,15 @@ impl Vm {
                 kind::LIST => (iter_mode::LIST, v, 0, 0),
                 kind::SLIP => (iter_mode::LIST, self.field(v, 0), 0, 0),
                 kind::HASH => (iter_mode::HASH, v, 0, 0),
-                kind::RANGE => match self.range_bounds(v) {
-                    Some((lo, hi)) if hi == i64::MAX => (
-                        iter_mode::INT_INF,
-                        Value::EMPTY,
-                        lo.clamp(-(1 << 30), (1 << 30) - 1) as i32,
-                        0,
-                    ),
-                    Some((lo, hi)) => {
-                        let lo = lo.clamp(-(1 << 30), (1 << 30) - 1) as i32;
-                        let hi = hi.clamp(-(1 << 30) - 1, (1 << 30) - 1) as i32;
-                        (iter_mode::INT_RANGE, Value::EMPTY, lo, hi)
+                kind::RANGE => match self.range_bounds_inf(v) {
+                    Some((lo, hi, false))
+                        if (SMALL_INT_MIN..SMALL_INT_MAX).contains(&lo)
+                            && (SMALL_INT_MIN..SMALL_INT_MAX).contains(&hi) =>
+                    {
+                        // Small bounds: the fast mode.
+                        (iter_mode::INT_RANGE, Value::EMPTY, lo as i32, hi as i32)
                     }
+                    Some((lo, hi, inf)) => return self.new_int64_iter(lo, hi, inf),
                     None => {
                         let l = self.new_list_cap(0, 4)?;
                         let mark = self.heap.save();
@@ -3176,6 +3281,72 @@ impl Vm {
         self.set_field(it, 2, Value::int(end));
         self.set_field(it, 3, Value::int(mode));
         Ok(it)
+    }
+
+    /// An `INT64_RANGE` iterator over `lo..=hi` (without an upper end when
+    /// `inf`). Layout: `[EMPTY, state, 0, mode, pos lo, pos hi, end lo, end
+    /// hi]` with scan 4, so the raw `i64` words are never traced; `state`
+    /// is 0 (finite), 1 (no upper end), 2 (done) or 3 (no upper end, past
+    /// `i64::MAX`: the next call throws).
+    fn new_int64_iter(&mut self, lo: i64, hi: i64, inf: bool) -> VmResult<Value> {
+        let r = self.alloc(gc::Header::new(kind::ITER, 0, 4), 8 * 4)?;
+        let it = Value::from_ref(r);
+        let state = if inf && hi < lo {
+            // `MAX^..*`: the first value is already past i64::MAX.
+            3
+        } else if inf {
+            1
+        } else if hi < lo {
+            2
+        } else {
+            0
+        };
+        self.set_field(it, 0, Value::EMPTY);
+        self.set_field(it, 1, Value::int(state));
+        self.set_field(it, 2, Value::int(0));
+        self.set_field(it, 3, Value::int(iter_mode::INT64_RANGE));
+        self.heap.set_word(r, 4, lo as u64 as u32);
+        self.heap.set_word(r, 5, (lo as u64 >> 32) as u32);
+        self.heap.set_word(r, 6, hi as u64 as u32);
+        self.heap.set_word(r, 7, (hi as u64 >> 32) as u32);
+        Ok(it)
+    }
+
+    #[inline(never)]
+    fn int64_iter_next(&mut self, it: Value, state: i32) -> VmResult<Value> {
+        if state == 2 {
+            return Ok(Value::EMPTY);
+        }
+        if state == 3 {
+            // `…..*` went past i64::MAX.
+            let r = it.heap_ref();
+            let pos = ((self.heap.word(r, 5) as u64) << 32 | self.heap.word(r, 4) as u64) as i64;
+            return Err(self.overflow(crate::ops::Overflow::Unary("succ", pos)));
+        }
+        let r = it.heap_ref();
+        let word = |vm: &Vm, i: usize| {
+            ((vm.heap.word(r, i + 1) as u64) << 32 | vm.heap.word(r, i) as u64) as i64
+        };
+        let pos = word(self, 4);
+        let end = word(self, 6);
+        // The value first: it may allocate (a boxed Int), and nothing has
+        // changed yet if that throws.
+        let v = self.int_result(pos)?;
+        let next = if state == 0 && pos == end {
+            None
+        } else {
+            pos.checked_add(1)
+        };
+        match next {
+            Some(n) => {
+                self.heap.set_word(r, 4, n as u64 as u32);
+                self.heap.set_word(r, 5, (n as u64 >> 32) as u32);
+            }
+            // No upper end: the value after i64::MAX overflows (next call).
+            None if state == 1 => self.set_field(it, 1, Value::int(3)),
+            None => self.set_field(it, 1, Value::int(2)),
+        }
+        Ok(v)
     }
 
     /// An iterator over `v` like [`make_iter`](Self::make_iter) (`for`),
@@ -3232,22 +3403,15 @@ impl Vm {
                 }
             }
             iter_mode::INT_RANGE => {
+                // Both bounds are below SMALL_INT_MAX: `pos + 1` stays small.
                 if pos <= end {
-                    if pos as i64 >= crate::value::INT_MAX {
-                        self.set_field(it, 2, Value::int(pos - 1));
-                    } else {
-                        self.set_field(it, 1, Value::int(pos + 1));
-                    }
+                    self.set_field(it, 1, Value::int(pos + 1));
                     Ok(Value::int(pos))
                 } else {
                     Ok(Value::EMPTY)
                 }
             }
-            iter_mode::INT_INF => {
-                let next = self.int_result(pos as i64 + 1)?;
-                self.set_field(it, 1, next);
-                Ok(Value::int(pos))
-            }
+            iter_mode::INT64_RANGE => self.int64_iter_next(it, pos),
             iter_mode::HASH => {
                 let mut p = pos as usize;
                 while p < self.hash_used(src) {

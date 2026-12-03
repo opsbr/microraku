@@ -119,6 +119,16 @@ pub trait Pins {
         Err(HalError::Unsupported)
     }
 
+    /// Changes the pull resistor of an input pin without reconfiguring it:
+    /// unlike [`pin_configure`](Self::pin_configure), listening and queued
+    /// events stay. An edge the new pull causes (a floating input pulled
+    /// the other way) is an ordinary edge event. [`HalError::WrongMode`] if
+    /// `pin` is not a configured input.
+    fn pin_pull(&mut self, pin: PinId, pull: Pull) -> Result<(), HalError> {
+        let _ = (pin, pull);
+        Err(HalError::Unsupported)
+    }
+
     /// Chooses which edges of an input pin push events with source
     /// [`SourceId::pin(pin)`](crate::SourceId::pin). [`Edges::NONE`] stops.
     ///

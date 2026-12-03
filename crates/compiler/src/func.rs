@@ -5,7 +5,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use bytecode::image::{code as cflags, global, imm, small_int};
+use bytecode::image::{code as cflags, global, imm};
 use bytecode::op::{self, Op, UPVAL_FROM_PARENT};
 use bytecode::{CodeDesc, ExcEntry, ImageBuilder};
 use parser::ast::{CompUnit, Span};
@@ -164,6 +164,9 @@ pub struct Compiler<'a> {
     pub(crate) next_body_mode: u8,
     /// Positions of `is rw` parameters of the subs declared in this unit.
     pub(crate) rw_subs: BTreeMap<String, Vec<usize>>,
+    /// `repr('MMIO')` classes declared in this unit, by name: accesses to
+    /// their registers compile to `MMIOREAD`/`MMIOWRITE`.
+    pub(crate) mmio_classes: BTreeMap<String, crate::mmio::MmioClass>,
     pub(crate) span: Span,
 }
 
@@ -172,6 +175,11 @@ pub(crate) struct ClassCtx {
     pub(crate) reg: Option<Reg>,
     /// Attribute names declared so far (with sigil, no twigil).
     pub(crate) attrs: Vec<String>,
+    /// Native attributes declared so far: name (with sigil) and native
+    /// code, for `$!x` stores (ADR 0011).
+    pub(crate) natives: Vec<(String, u8)>,
+    /// The register map of a `repr('MMIO')` class.
+    pub(crate) mmio: Option<crate::mmio::MmioClass>,
 }
 
 impl<'a> Compiler<'a> {
@@ -198,6 +206,7 @@ impl<'a> Compiler<'a> {
             next_code_flags: 0,
             next_body_mode: 0,
             rw_subs: BTreeMap::new(),
+            mmio_classes: BTreeMap::new(),
             span: Span::default(),
         }
     }
@@ -648,18 +657,15 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
 
+    /// Loads an Int: `LOADI` for 16-bit values, else a constant (a small
+    /// Int, or an image `INT` object outside the small range, ADR 0011).
     pub(crate) fn load_int(&mut self, dest: Reg, v: i64, span: Span) -> CResult<()> {
         if (i16::MIN as i64..=i16::MAX as i64).contains(&v) {
             self.emit(op::asbx(Op::LoadI, dest, v as i16));
             return Ok(());
         }
-        if !(-(1i64 << 30)..(1i64 << 30)).contains(&v) {
-            return Err(CompileError::at(
-                span,
-                "Integer literal out of range (31-bit Int; this build has no bignum support)",
-            ));
-        }
-        let k = self.kconst(small_int(v as i32), span)?;
+        let w = self.b.add_int(v);
+        let k = self.kconst(w, span)?;
         self.emit_abx(Op::LoadK, dest, k);
         Ok(())
     }

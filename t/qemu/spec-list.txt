@@ -14,7 +14,15 @@
 # or MMIO stimuli in its event script, more memory than the board has, or
 # more time than tier 1 should take.
 #
-# All 48 spec files and both examples run on QEMU (2026-12-02;
+# All spec files but two and both examples run on QEMU (2026-12-03;
 # t/spec/limits.raku is the slowest, ~0.3e9 instructions).
 t/spec/*.raku
 examples/*.raku
+# Its event script maps MMIO registers (`map`), a stimulus the QEMU board
+# has no counterpart for; t/spec/mmio.raku covers the RP2350 registers the
+# board simulates (ADR 0011).
+!t/spec/mmio-map.raku
+# It limits the host's GC heap to the Pico 2's (`--heap-limit`, which has
+# no board counterpart): the host run is the regression test; t/hw covers
+# the board.
+!t/spec/react-release.raku

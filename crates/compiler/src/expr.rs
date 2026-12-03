@@ -126,12 +126,12 @@ impl Compiler<'_> {
         match &e.kind {
             ExprKind::Int(lit) => {
                 let d = self.target(dest, span)?;
-                match lit.to_u64() {
-                    Some(v) if v <= i64::MAX as u64 => self.load_int(d, v as i64, span)?,
-                    _ => {
+                match crate::fold::int_lit(lit) {
+                    Some(v) => self.load_int(d, v, span)?,
+                    None => {
                         return Err(CompileError::at(
                             span,
-                            "Integer literal out of range (31-bit Int; this build has no bignum support)",
+                            "Integer literal out of range (64-bit Int; this build has no bignum support)",
                         ))
                     }
                 }
@@ -525,6 +525,10 @@ impl Compiler<'_> {
             Twigil::Attr => {
                 let d = self.target(dest, span)?;
                 let s = self.self_reg(span)?;
+                if let Some((class, reg)) = self.mmio_attr(v) {
+                    self.emit_mmio_read(d, s, &class, &reg, span)?;
+                    return Ok(d);
+                }
                 let mut name = String::new();
                 name.push(sigil_char(v.sigil));
                 name.push_str(&v.name);
@@ -632,6 +636,9 @@ impl Compiler<'_> {
                     if self.resolve(&amp).is_some() {
                         return self.call_named(n, &[], Some(d), span);
                     }
+                    if crate::native::is_native_name(n) {
+                        return Err(crate::native::native_as_value(n, span));
+                    }
                     let mut m = String::from("Undeclared name:\n    ");
                     m.push_str(n);
                     return Err(CompileError::at(span, m));
@@ -647,11 +654,12 @@ impl Compiler<'_> {
                 return self.load_loc(Loc::Reg(r), dest, span);
             }
         }
-        // Native types are their Raku counterparts here.
+        // Native types are not type objects (ADR 0011): declarations
+        // handle them before they get here.
+        if crate::native::is_native_name(name) {
+            return Err(crate::native::native_as_value(name, span));
+        }
         let mapped = match name {
-            "int" | "int8" | "int16" | "int32" | "int64" | "uint" | "uint8" | "uint16"
-            | "uint32" | "uint64" => "Int",
-            "num" | "num32" | "num64" => "Num",
             "str" => "Str",
             other => other,
         };
@@ -732,6 +740,9 @@ impl Compiler<'_> {
         self.lv_load(&lv, old, span)?;
         let new = self.alloc(span)?;
         self.emit_abc(o, new, old, 0);
+        // The successor of what a variable typed Int/Numeric/Real/Cool
+        // holds is one too: no TYPEASSIGN (natives still wrap).
+        self.check_store_of(target, &lv, new, true, span)?;
         self.lv_store(&lv, new, span)?;
         self.emit_abc(Op::Move, d, if post { old } else { new }, 0);
         if post {
@@ -1320,9 +1331,18 @@ impl Compiler<'_> {
                         }
                     }
                 }
+                if let ExprKind::Var(var) = &target.kind {
+                    let n = crate::scan::lex_name(var);
+                    if let Some(code) = self
+                        .declared_type(&n)
+                        .and_then(|t| bytecode::op::native::from_name(&t))
+                    {
+                        self.check_native_literal(code, value, &n, span)?;
+                    }
+                }
                 self.expr_to(value, v)?;
+                self.check_store(target, &lv, v, span)?;
                 if lv.itemizes() {
-                    self.check_typed_assign(target, v, span)?;
                     // Itemize; Nil resets the container to its default.
                     self.emit_abc(Op::ItemAssign, v, v, 0);
                 }
@@ -1342,6 +1362,7 @@ impl Compiler<'_> {
                     let skip = self.jump(j, cur);
                     let v = self.alloc(span)?;
                     self.expr_to(value, v)?;
+                    self.check_store(target, &lv, v, span)?;
                     self.lv_store(&lv, v, span)?;
                     self.emit_abc(Op::Move, cur, v, 0);
                     self.patch_here(skip)?;
@@ -1372,27 +1393,16 @@ impl Compiler<'_> {
                         return Ok(d);
                     }
                 }
-                if lv.itemizes() {
-                    self.check_typed_assign(target, nv, span)?;
-                }
+                // `$i += 1`: Int-literal arithmetic keeps a typed
+                // numeric variable's type (or throws on overflow).
+                let int_step = matches!(value.kind, ExprKind::Int(_))
+                    && matches!(o, InfixOp::Op(BinOp::Add | BinOp::Sub | BinOp::Mul));
+                self.check_store_of(target, &lv, nv, int_step, span)?;
                 self.lv_store(&lv, nv, span)?;
                 self.emit_abc(Op::Move, d, nv, 0);
             }
         }
         Ok(d)
-    }
-
-    /// For an assignment to a `$` variable declared with a type
-    /// (`my Int $x`): emits the TYPEASSIGN check of the value in `v`.
-    fn check_typed_assign(&mut self, target: &Expr, v: Reg, span: Span) -> CResult<()> {
-        let ExprKind::Var(var) = &target.kind else {
-            return Ok(());
-        };
-        let name = lex_name(var);
-        if let Some(ty) = self.declared_type(&name) {
-            self.emit_type_assign(v, &ty, &name, span)?;
-        }
-        Ok(())
     }
 
     /// Emits `TYPEASSIGN v, type` (the value in `v` assigned to variable
@@ -1404,6 +1414,9 @@ impl Compiler<'_> {
         name: &str,
         span: Span,
     ) -> CResult<()> {
+        if let Some(code) = crate::native::native_code(ty, span)? {
+            return self.emit_ncoerce(v, code, name, span);
+        }
         let mark = self.mark();
         let t = self.alloc(span)?;
         self.type_name(ty, Some(t), span)?;
@@ -1444,6 +1457,7 @@ impl Compiler<'_> {
                 break;
             }
             self.emit_abc(Op::Index, x, tmp, k);
+            self.check_store(t, &lv, x, span)?;
             self.lv_store(&lv, x, span)?;
         }
         self.emit_abc(Op::Move, d, tmp, 0);
@@ -1472,6 +1486,9 @@ impl Compiler<'_> {
             ExprKind::Var(v) => match v.twigil {
                 Twigil::Attr => {
                     let s = self.self_reg(span)?;
+                    if let Some(m) = self.mmio_attr(v) {
+                        return Ok(LValue::Mmio(s, alloc::boxed::Box::new(m)));
+                    }
                     let mut name = String::new();
                     name.push(sigil_char(v.sigil));
                     name.push_str(&v.name);
@@ -1517,7 +1534,20 @@ impl Compiler<'_> {
             ExprKind::Contextualize { expr, .. } => self.lvalue(expr),
             ExprKind::MethodCall(m) if m.args.is_empty() && m.invocant.is_some() => {
                 if let MethodName::Named(n) = &m.name {
-                    let inv = self.expr_tmp(m.invocant.as_ref().expect("invocant"))?;
+                    let inv_e = m.invocant.as_ref().expect("invocant");
+                    if m.kind == CallKind::Plain && !m.hyper {
+                        if let Some((class, reg)) = self.mmio_static(inv_e, n) {
+                            if !reg.rw {
+                                let mut msg = String::from("Cannot modify ");
+                                msg.push_str(&class.display(&reg));
+                                msg.push_str(": the register is not declared 'is rw'");
+                                return Err(CompileError::at(span, msg));
+                            }
+                            let inv = self.expr_tmp(inv_e)?;
+                            return Ok(LValue::Mmio(inv, alloc::boxed::Box::new((class, reg))));
+                        }
+                    }
+                    let inv = self.expr_tmp(inv_e)?;
                     let mut setter = String::from(&**n);
                     setter.push('=');
                     return Ok(LValue::Setter(inv, setter));
@@ -1590,6 +1620,10 @@ impl Compiler<'_> {
                 self.emit_abc(Op::Move, dest, *inv, 0);
                 self.method_simple(dest, &getter, span)?;
             }
+            LValue::Mmio(inv, m) => {
+                let (class, reg) = &**m;
+                self.emit_mmio_read(dest, *inv, class, reg, span)?;
+            }
         }
         Ok(())
     }
@@ -1617,7 +1651,16 @@ impl Compiler<'_> {
                 self.emit_abc(Op::Move, base + 1, src, 0);
                 let s = setter.clone();
                 self.emit_ext(op::abc(Op::CallMethod, base, 1, 0), &s, span)?;
+                // The assignment's value is what the setter stored (a
+                // native attribute's setter wraps). `src` is a temporary.
+                self.emit_abc(Op::Move, src, base, 0);
                 Ok(())
+            }
+            LValue::Mmio(inv, m) => {
+                // `src` is always a temporary here: it becomes the value
+                // written (the assignment's value; no read-back).
+                let (class, reg) = &**m;
+                self.emit_mmio_write(*inv, src, class, reg, span)
             }
         }
     }
@@ -1643,6 +1686,12 @@ pub(crate) enum LValue {
     Attr(Reg, String),
     /// `$obj.name = v` through a `name=` setter method.
     Setter(Reg, String),
+    /// A register of an MMIO class known at compile time (`$!x` in its
+    /// methods, `SIO.x`, `self.x`): the invocant and the register.
+    Mmio(
+        Reg,
+        alloc::boxed::Box<(crate::mmio::MmioClass, crate::mmio::MmioReg)>,
+    ),
 }
 
 impl LValue {

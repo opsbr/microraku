@@ -14,6 +14,7 @@
 //! | [`pins`], [`timers`], [`events`], [`clock`] | GPIO registers and edge tasks, HAL timers, the event ring, time |
 //! | [`usb`] | the host link: USB CDC-ACM |
 //! | [`flash`] | the program partition (embassy-rp's flash driver, XIP) |
+//! | [`xip`] | flash reads at 75 MHz instead of the boot ROM's 50 MHz |
 //! | [`vm`] | the RAM-placed interpreter loop |
 //! | [`heap`] | GC heap (384 KiB) and Rust heap (88 KiB) |
 //! | [`safeboot`] | stack guard, watchdog, panic/fault handlers, safe boot |
@@ -49,6 +50,7 @@ mod safeboot;
 mod timers;
 mod usb;
 mod vm;
+mod xip;
 
 use board_runtime::{Config, Parts, Runtime};
 use cortex_m_rt::entry;
@@ -83,6 +85,7 @@ fn main() -> ! {
     safeboot::init_stack_limit();
     heap::init();
     let p = embassy_rp::init(Default::default());
+    xip::speed_up();
     let decision = safeboot::boot();
     #[cfg(feature = "defmt")]
     defmt::info!("microraku-rp2350 booted; autorun: {}", decision.autorun);

@@ -37,7 +37,11 @@
 #  10. power cuts injected by the firmware at chosen flash operations of
 #      an INSTALL of a second program (first erase, first and middle page,
 #      last slot page, header erase, header program torn), each followed by
-#      a reboot: the old program is still installed and runs;
+#      a reboot: the old program is still installed and runs (unless the
+#      firmware reports the cut left nothing to change, `..., complete`:
+#      a header whose last byte already held its value is committed, and
+#      either program may run; the work directory's path is in the image,
+#      so that happens in about 1 run in 256);
 #  11. SIGKILL of QEMU after the N-th page program of an install, with the
 #      Pico 2 flash chip's typical timings emulated: the old program, or
 #      the new one only if the kill came after the commit point;
@@ -554,7 +558,18 @@ group_install() {
             r=1
         fi
         grep -q "^# power cut in flash op ${cut%%:*}:" "$log" || { note "cut=$cut: no power cut in the log"; r=1; }
-        check_old "cut=$cut" || r=1
+        if grep -q "^# power cut in flash op ${cut%%:*}:.*, complete$" "$log"; then
+            # The cut left nothing of the operation to change (the header's
+            # last byte already held its value): if that was the commit,
+            # the new program is installed, legitimately. One must run.
+            boot
+            on_board --info
+            [[ $(info_value installed) =~ ^(blink|second)\.raku$ ]] ||
+                { note "cut=$cut (complete): installed $(info_value installed)"; r=1; }
+            qemu_kill
+        else
+            check_old "cut=$cut" || r=1
+        fi
         return $r
     }
     r=0

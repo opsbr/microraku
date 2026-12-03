@@ -174,7 +174,12 @@ impl Compiler<'_> {
             StmtKind::Repeat(w) => self.while_stmt(w, true, labels, dest),
             StmtKind::Loop(l) => self.loop_stmt(l, labels, dest),
             StmtKind::For(eb) => self.for_stmt(&eb.expr, &eb.body, labels, dest),
-            StmtKind::Given(eb) => self.given(&eb.expr, |c, d| c.block_inline(&eb.body, d), dest),
+            StmtKind::Given(eb) => self.given(
+                &eb.expr,
+                Some(&eb.body),
+                |c, d| c.block_inline(&eb.body, d),
+                dest,
+            ),
             StmtKind::When(eb) => self.when(Some(&eb.expr), &eb.body, dest),
             StmtKind::Default(b) => self.when(None, b, dest),
             StmtKind::Whenever(eb) => self.whenever(eb, s.span, dest),
@@ -264,7 +269,7 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    fn use_stmt(&mut self, u: &UseStmt, span: Span, dest: Option<Reg>) -> CResult<()> {
+    pub(crate) fn use_stmt(&mut self, u: &UseStmt, span: Span, dest: Option<Reg>) -> CResult<()> {
         if let Some(d) = dest {
             self.load_nil(d);
         }
@@ -415,10 +420,7 @@ impl Compiler<'_> {
         self.emit_abc(Op::Move, t, v, 0);
         if has_param {
             let sig = body.sig.as_ref().expect("sig");
-            if let Some(var) = &sig.params[0].var {
-                let name = scan::lex_name(var);
-                self.declare_local_value(&name, t, var.span)?;
-            }
+            self.bind_loop_param(&sig.params[0], t)?;
         } else {
             self.declare("$_", Loc::Reg(t));
         }
@@ -705,26 +707,64 @@ impl Compiler<'_> {
                 let k = self.alloc(sp.span)?;
                 self.load_int(k, i as i64, sp.span)?;
                 self.emit_abc(Op::Index, t, r, k);
-                if let Some(v) = &sp.var {
-                    let n = scan::lex_name(v);
-                    self.declare_local_value(&n, t, v.span)?;
-                }
+                self.bind_loop_param(sp, t)?;
             }
             return Ok(());
         }
-        if let Some(v) = &p.var {
-            let n = scan::lex_name(v);
-            match v.sigil {
-                Sigil::Array => self.emit_type_check(r, "Positional", &n, v.span)?,
-                Sigil::Hash => self.emit_type_check(r, "Associative", &n, v.span)?,
-                _ => {}
+        let n = p.var.as_ref().map(scan::lex_name).unwrap_or_default();
+        let sigil = p.var.as_ref().map(|v| v.sigil).unwrap_or(Sigil::Scalar);
+        let span = p.var.as_ref().map(|v| v.span).unwrap_or(p.span);
+        match sigil {
+            Sigil::Array => self.emit_type_check(r, "Positional", &n, span)?,
+            Sigil::Hash => self.emit_type_check(r, "Associative", &n, span)?,
+            _ => {}
+        }
+        // The declared type, as for a routine parameter (decl.rs
+        // `param_checks`): a native parameter is a store into a native
+        // container, so it wraps (`for 254..257 -> uint8 $i` sees 254 255
+        // 0 1); any other type is checked. `r` holds only this binding's
+        // value, so NCOERCE may replace it in place.
+        let ty = p.ty.as_ref().filter(|t| !t.capture);
+        if let Some(t) = ty {
+            match crate::native::native_code(&t.name, p.span)? {
+                Some(_) if sigil != Sigil::Scalar => {
+                    return Err(crate::native::native_container_error(&t.name, &n, p.span));
+                }
+                Some(code) => self.emit_ncoerce(r, code, &n, p.span)?,
+                None if sigil == Sigil::Scalar && &*t.name != "Any" && &*t.name != "Mu" => {
+                    self.emit_type_check(r, &t.name, &n, p.span)?
+                }
+                None => {}
             }
-            self.declare_local_value(&n, r, v.span)?;
-            if v.sigil == Sigil::Scalar && n != "$_" && !crate::decl::param_writable(p) {
-                self.set_readonly(&n);
+        }
+        if p.var.is_some() {
+            self.declare_local_value(&n, r, span)?;
+            if sigil == Sigil::Scalar && n != "$_" {
+                if !crate::decl::param_writable(p) {
+                    self.set_readonly(&n);
+                } else if let Some(t) = ty.filter(|t| &*t.name != "Any" && &*t.name != "Mu") {
+                    // Later stores into an `is copy` parameter are checked
+                    // (TYPEASSIGN, or NCOERCE for a native).
+                    self.set_declared_type(&n, &t.name);
+                }
             }
         }
         Ok(())
+    }
+
+    /// `given TOPIC -> $x { }`: the pointy block's parameter is bound to
+    /// the topic (with its type, as `bind_loop_param`), and `$_` is not
+    /// set (Rakudo calls the block with the topic as its argument), so a
+    /// `when` inside matches the outer `$_`. `false` without a parameter.
+    fn given_param(&mut self, body: Option<&Block>, t: Reg) -> CResult<bool> {
+        let Some(p) = body
+            .and_then(|b| b.sig.as_ref())
+            .and_then(|s| s.params.first())
+        else {
+            return Ok(false);
+        };
+        self.bind_loop_param(p, t)?;
+        Ok(true)
     }
 
     /// Index-based loop over an Array variable with write-back.
@@ -796,13 +836,16 @@ impl Compiler<'_> {
     pub(crate) fn given(
         &mut self,
         topic: &Expr,
+        pointy: Option<&Block>,
         body: impl FnOnce(&mut Self, Option<Reg>) -> CResult<()>,
         dest: Option<Reg>,
     ) -> CResult<()> {
         self.push_scope();
         let t = self.alloc(topic.span)?;
         self.expr_to(topic, t)?;
-        self.declare("$_", Loc::Reg(t));
+        if !self.given_param(pointy, t)? {
+            self.declare("$_", Loc::Reg(t));
+        }
         self.f().topics.push(TopicCtx {
             exits: Vec::new(),
             dest,
@@ -989,7 +1032,7 @@ impl Compiler<'_> {
             }
             Modifier::Given => {
                 let stmt = &m.stmt;
-                self.given(&m.expr, |c, d| c.stmt(stmt, d), dest)
+                self.given(&m.expr, None, |c, d| c.stmt(stmt, d), dest)
             }
             Modifier::When => {
                 let body = Block {

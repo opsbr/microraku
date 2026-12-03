@@ -1055,6 +1055,13 @@ impl<P: Platform> Runtime<P> {
             "uptime-ms",
             InfoValue::Num(up.min(u64::from(u32::MAX)) as u32),
         ));
+        if let Some(idle) = self.plat.idle_us() {
+            let ms = idle / 1000;
+            v.push((
+                "idle-ms",
+                InfoValue::Num(ms.min(u64::from(u32::MAX)) as u32),
+            ));
+        }
         v
     }
 
@@ -1190,6 +1197,16 @@ impl<P: Platform> Runtime<P> {
                     push_num(&mut m, self.config.max_ram_image as u64);
                     self.con.error(seq, &m);
                     return;
+                }
+                if target == proto::target::PROGRAM && !self.fresh {
+                    // A program starts in a new VM anyway (`exec`); drop the
+                    // finished one now, so that its images and tables do not
+                    // count against this image's buffer in the Rust heap.
+                    // Otherwise whether a program fits would depend on the
+                    // one run before it (found 2026-12-03: an 8.6 KB image
+                    // refused after a 7.8 KB one, with 28 KB of the 88 KiB
+                    // heap free).
+                    self.close_session();
                 }
                 if target == proto::target::REPL {
                     let used = self.session.as_ref().map_or(0, |s| s.ram_images().1);

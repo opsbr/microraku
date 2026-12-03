@@ -95,6 +95,9 @@ impl<P: Platform> Pins for RtHal<'_, P> {
     fn pin_listen(&mut self, pin: PinId, edges: Edges) -> Result<(), HalError> {
         self.hal.pin_listen(pin, edges)
     }
+    fn pin_pull(&mut self, pin: PinId, pull: Pull) -> Result<(), HalError> {
+        self.hal.pin_pull(pin, pull)
+    }
 }
 
 impl<P: Platform> Timers for RtHal<'_, P> {

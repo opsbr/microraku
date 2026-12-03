@@ -47,6 +47,8 @@ mod stackmeter;
 
 mod flash;
 mod heap;
+#[path = "../mmio.rs"]
+mod mmio;
 mod platform;
 mod semi;
 mod uart;

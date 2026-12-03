@@ -14,9 +14,6 @@ gc-stress = []
 # Num is f32 (boards without a double-precision FPU). Not implemented yet:
 # images carry the flag so a mismatch fails cleanly at load time.
 num32 = []
-# Promote Int overflow to bignum instead of throwing X::Numeric::Overflow.
-# Not implemented yet: `Vm::int_result` is the hook.
-bignum = []
 
 [dependencies]
 bytecode = { workspace = true }

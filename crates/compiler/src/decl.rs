@@ -122,6 +122,24 @@ pub(crate) fn param_writable(p: &Param) -> bool {
     })
 }
 
+/// The type a declaration gives the `$` variable `name`, when stores into
+/// it are checked (`my Int $x`, `my (int8 $a, $b)`, `my int8 ($a, $b)`);
+/// the same rule as `var_decl` and `list_decl`.
+fn decl_scalar_type<'a>(d: &'a VarDecl, name: &str) -> Option<&'a str> {
+    if !name.starts_with('$') {
+        return None;
+    }
+    let ty = match &d.target {
+        DeclTarget::Var(_) => d.ty.as_ref(),
+        DeclTarget::List(sig) => sig
+            .params
+            .iter()
+            .find(|p| p.var.as_ref().is_some_and(|v| lex_name(v) == name))
+            .and_then(|p| p.ty.as_ref().or(d.ty.as_ref())),
+    }?;
+    (!ty.capture && &*ty.name != "Any" && &*ty.name != "Mu").then_some(&*ty.name)
+}
+
 fn decl_names(d: &VarDecl) -> Vec<(String, u32, Span)> {
     match &d.target {
         DeclTarget::Var(v) => alloc::vec![(lex_name(v), v.span.start, v.span)],
@@ -254,6 +272,16 @@ impl Compiler<'_> {
         for (name, cands) in &multis {
             multi_locs.push(self.declare_multi_name(name, cands)?);
         }
+        // Imports first: a hoisted body may call what `use Test` brings
+        // (`sub check { ok ... }`); `use` only adds compile-time aliases,
+        // so doing it again in statement order changes nothing.
+        if !hoisted.is_empty() || !multis.is_empty() {
+            for s in stmts {
+                if let StmtKind::Use(u) = &s.kind {
+                    self.use_stmt(u, s.span, None)?;
+                }
+            }
+        }
         for (g, r) in hoisted {
             self.hoist_sub(g, r)?;
         }
@@ -316,6 +344,12 @@ impl Compiler<'_> {
                     }
                 }
                 Scope::Has => {}
+            }
+            // The declared type is known from here on, before any hoisted
+            // sub body is compiled: `my uint8 $a; sub h { $a += 300 }`
+            // must wrap in `h` too (var_decl records it again).
+            if let Some(ty) = decl_scalar_type(vd, &name) {
+                self.set_declared_type(&name, ty);
             }
         }
         Ok(())
@@ -528,7 +562,14 @@ impl Compiler<'_> {
             }
             _ => match ty {
                 Some(t) => {
-                    self.type_name(&t.name, Some(dest), span)?;
+                    if let Some(code) = crate::native::native_code(&t.name, span)? {
+                        // Natives have no undefined value (ADR 0011).
+                        self.load_native_default(code, dest, span)?;
+                    } else if &*t.name == "str" {
+                        self.load_str(dest, "", span)?;
+                    } else {
+                        self.type_name(&t.name, Some(dest), span)?;
+                    }
                 }
                 None => self.load_any(dest, span)?,
             },
@@ -551,6 +592,7 @@ impl Compiler<'_> {
         };
         let name = lex_name(v);
         let sigil = sigil_char(v.sigil);
+        self.check_native_decl(d, &name, sigil, span)?;
         let loc = self.decl_loc(&name, v.span.start, span)?;
         if let Some(t) = &d.ty {
             if sigil == '$' && !t.capture && &*t.name != "Any" && &*t.name != "Mu" {
@@ -590,6 +632,11 @@ impl Compiler<'_> {
                     self.emit_abc(Op::Store, v, t, 0);
                 }
                 '$' => {
+                    if let (Some(t), DeclTarget::Var(var)) = (&d.ty, &d.target) {
+                        if let Some(code) = bytecode::op::native::from_name(&t.name) {
+                            self.check_native_literal(code, x, &lex_name(var), span)?;
+                        }
+                    }
                     self.expr_to(x, v)?;
                     if let (Some(t), DeclTarget::Var(var)) = (&d.ty, &d.target) {
                         if !t.capture && &*t.name != "Any" && &*t.name != "Mu" {
@@ -700,6 +747,21 @@ impl Compiler<'_> {
             let Some(var) = &p.var else { continue };
             let name = lex_name(var);
             let loc = self.decl_loc(&name, var.span.start, span)?;
+            // `my (int8 $a, $b)` or `my int8 ($a, $b)`.
+            let ty = p.ty.as_ref().or(d.ty.as_ref());
+            let typed = ty.filter(|t| {
+                var.sigil == Sigil::Scalar && !t.capture && &*t.name != "Any" && &*t.name != "Mu"
+            });
+            if let Some(t) = typed {
+                crate::native::reject_native_args(t)?;
+                if crate::native::native_code(&t.name, span)?.is_some() && d.scope == Scope::Our {
+                    return Err(CompileError::at(
+                        span,
+                        "Native variables cannot be 'our' (use my)",
+                    ));
+                }
+                self.set_declared_type(&name, &t.name);
+            }
             let x = self.alloc(span)?;
             let k = self.alloc(span)?;
             self.load_int(k, i as i64, span)?;
@@ -714,6 +776,13 @@ impl Compiler<'_> {
                 }
                 _ => {
                     self.emit_abc(Op::Index, x, tmp, k);
+                    if let Some(t) = typed {
+                        if d.init.is_some() {
+                            self.emit_type_assign(x, &t.name, &name, span)?;
+                        } else {
+                            self.default_value('$', Some(t), x, span)?;
+                        }
+                    }
                 }
             }
             if let Loc::Boxed(r) = loc {
@@ -846,10 +915,7 @@ impl Compiler<'_> {
 
     fn const_literal(&self, e: &Expr) -> Option<ConstVal> {
         match &e.kind {
-            ExprKind::Int(l) => l
-                .to_u64()
-                .filter(|&v| v < (1 << 30))
-                .map(|v| ConstVal::Int(v as i64)),
+            ExprKind::Int(l) => crate::fold::int_lit(l).map(ConstVal::Int),
             ExprKind::Num(t) | ExprKind::Dec(t) => Some(ConstVal::Num(num_value(t))),
             ExprKind::Str(s) => Some(ConstVal::Str(String::from(&**s))),
             _ => None,
@@ -858,13 +924,12 @@ impl Compiler<'_> {
 
     /// The constant-table word of a scalar constant.
     pub(crate) fn const_word(&mut self, c: &ConstVal) -> Option<u32> {
-        use bytecode::image::{imm, small_int};
+        use bytecode::image::imm;
         Some(match c {
             ConstVal::Nil => imm::NIL,
             ConstVal::Bool(true) => imm::TRUE,
             ConstVal::Bool(false) => imm::FALSE,
-            ConstVal::Int(i) if (-(1i64 << 30)..(1i64 << 30)).contains(i) => small_int(*i as i32),
-            ConstVal::Int(_) => return None,
+            ConstVal::Int(i) => self.b.add_int(*i),
             ConstVal::Num(f) => self.b.add_num(*f),
             ConstVal::Str(s) => self.b.add_str(s),
             ConstVal::List(_) | ConstVal::Runtime => return None,
@@ -923,6 +988,7 @@ impl Compiler<'_> {
 
     /// Compiles a routine declaration's code object.
     pub(crate) fn compile_routine(&mut self, r: &RoutineDecl) -> CResult<u32> {
+        crate::native::reject_native_multi(r)?;
         let kind = match r.kind {
             RoutineKind::Sub => FuncKind::Routine,
             _ => FuncKind::Method,
@@ -1308,6 +1374,15 @@ impl Compiler<'_> {
                 if p.sigil == '$' && !p.writable && n != "$_" && n.starts_with('$') {
                     self.set_readonly(n);
                 }
+                // Later stores into an `is copy` parameter are checked
+                // (TYPEASSIGN, or NCOERCE for a native).
+                if p.writable && !p.rw && p.sigil == '$' {
+                    if let Some(t) = p.ty.filter(|t| !t.capture) {
+                        if &*t.name != "Any" && &*t.name != "Mu" {
+                            self.set_declared_type(n, &t.name);
+                        }
+                    }
+                }
             }
             if is_method && r == regs[0] && p.name.as_deref() != Some("self") {
                 self.declare("self", Loc::Reg(r));
@@ -1334,8 +1409,22 @@ impl Compiler<'_> {
             _ => implied.map(String::from),
         };
         let name_for_check = p.name.clone().unwrap_or_default();
+        if let Some(t) = p.ty {
+            crate::native::reject_native_args(t)?;
+        }
         if let Some(tn) = ty_name {
-            if tn != "Any" && tn != "Mu" {
+            if let Some(code) = crate::native::native_code(&tn, p.span)? {
+                if p.sigil != '$' {
+                    // `sub f(uint8 @a)`: a native array parameter.
+                    let mut shown = String::new();
+                    shown.push(p.sigil);
+                    shown.push_str(name_for_check.trim_start_matches(['@', '%', '$']));
+                    return Err(crate::native::native_container_error(&tn, &shown, p.span));
+                }
+                // A native parameter: the argument is stored into it (it
+                // wraps; `sub f(uint8 $x)` called with 300 sees 44).
+                self.emit_ncoerce(r, code, &name_for_check, p.span)?;
+            } else if tn != "Any" && tn != "Mu" {
                 self.emit_type_check(r, &tn, &name_for_check, p.span)?;
             }
         }
@@ -1509,6 +1598,10 @@ impl Compiler<'_> {
             .map(|n| String::from(&*n.name))
             .unwrap_or_else(|| String::from("<anon>"));
         let augment = p.name.is_some() && self.is_augment(&name);
+        let layout = self.mmio_layout(p, &name)?;
+        if layout.is_some() && augment {
+            return Err(CompileError::at(span, "MMIO classes cannot be augmented"));
+        }
         let cls = self.alloc(span)?;
         if augment {
             self.load_global(cls, &name, span)?;
@@ -1552,7 +1645,9 @@ impl Compiler<'_> {
                     TraitVerb::Does => "&__class-role",
                     _ => continue,
                 };
-                if t.verb == TraitVerb::Is && matches!(&*ty.name, "export" | "rw" | "repr") {
+                if t.verb == TraitVerb::Is
+                    && matches!(&*ty.name, "export" | "rw" | "repr" | "address")
+                {
                     continue;
                 }
                 let base = self.alloc_n(3, span)?;
@@ -1562,9 +1657,20 @@ impl Compiler<'_> {
                 self.emit_abc(Op::Call, base, 2, 0);
             }
         }
+        let mmio = match &layout {
+            Some((class, address)) => {
+                self.emit_mmio_class(cls, class, *address, span)?;
+                // Known from here on: `SIO.x` compiles to MMIOREAD.
+                self.mmio_classes.insert(name.clone(), class.clone());
+                Some(class.clone())
+            }
+            None => None,
+        };
         self.class_stack.push(ClassCtx {
             reg: Some(cls),
             attrs: Vec::new(),
+            natives: Vec::new(),
+            mmio,
         });
         self.push_scope();
         let r = self.class_body(&p.body.stmts);
@@ -1601,6 +1707,12 @@ impl Compiler<'_> {
         let DeclTarget::Var(v) = &d.target else {
             return Err(CompileError::at(span, "'has' needs a single attribute"));
         };
+        if self.class_stack.last().is_some_and(|c| c.mmio.is_some()) {
+            // A register of a `repr('MMIO')` class (registered up front).
+            let _ = (cls, v);
+            self.load_nil(dst);
+            return Ok(dst);
+        }
         let mut aname = String::new();
         aname.push(sigil_char(v.sigil));
         aname.push_str(&v.name);
@@ -1608,10 +1720,50 @@ impl Compiler<'_> {
         let rw = d.traits.iter().any(|t| {
             t.verb == TraitVerb::Is && t.ty.as_ref().map(|x| &*x.name == "rw").unwrap_or(false)
         });
+        // As written, for messages: `@.buf`, `$!x`.
+        let mut shown = String::new();
+        shown.push(sigil_char(v.sigil));
+        shown.push(if public { '.' } else { '!' });
+        shown.push_str(&v.name);
+        if let Some(t) = d.traits.iter().find(|t| {
+            t.verb == TraitVerb::Is && t.ty.as_ref().is_some_and(|x| &*x.name == "offset")
+        }) {
+            return Err(CompileError::at(
+                t.span,
+                "'is offset' needs 'is repr('MMIO')' on the class",
+            ));
+        }
+        crate::native::reject_native_of(&d.traits, "has", &shown)?;
+        if let Some(t) = &d.ty {
+            crate::native::reject_native_args(t)?;
+        }
+        let native = match &d.ty {
+            Some(t) => crate::native::native_code(&t.name, span)?,
+            None => None,
+        };
+        if let Some(code) = native {
+            if v.sigil != Sigil::Scalar {
+                let ty = d.ty.as_ref().map(|t| &*t.name).unwrap_or("");
+                return Err(crate::native::native_container_error_in(
+                    "has", ty, &shown, span,
+                ));
+            }
+            if d.traits.iter().any(|t| {
+                t.verb == TraitVerb::Is && t.ty.as_ref().is_some_and(|x| &*x.name == "default")
+            }) {
+                return Err(CompileError::at(
+                    span,
+                    "Can't use trait 'is default' on a native.",
+                ));
+            }
+            if let Some(c) = self.class_stack.last_mut() {
+                c.natives.push((aname.clone(), code));
+            }
+        }
         if let Some(c) = self.class_stack.last_mut() {
             c.attrs.push(aname.clone());
         }
-        let base = self.alloc_n(6, span)?;
+        let base = self.alloc_n(7, span)?;
         self.load_global(base, "&__class-attr", span)?;
         self.emit_abc(Op::Move, base + 1, cls, 0);
         self.load_str(base + 2, &aname, span)?;
@@ -1631,37 +1783,59 @@ impl Compiler<'_> {
             }
             _ => self.load_nil(base + 4),
         }
-        match &d.ty {
-            Some(t) => {
+        match (&d.ty, native) {
+            // The type of a native attribute is its Raku counterpart.
+            (Some(_), Some(code)) => {
+                let t = if bytecode::op::native::is_num(code) {
+                    "Num"
+                } else {
+                    "Int"
+                };
+                self.load_global(base + 5, t, span)?;
+            }
+            (Some(t), None) => {
                 self.type_name(&t.name, Some(base + 5), span)?;
             }
-            None => self.load_nil(base + 5),
+            (None, _) => self.load_nil(base + 5),
         }
-        self.emit_abc(Op::Call, base, 5, 0);
+        match native {
+            Some(code) => self.load_int(base + 6, code as i64, span)?,
+            None => self.load_nil(base + 6),
+        }
+        self.emit_abc(Op::Call, base, 6, 0);
         if public {
-            self.accessor(cls, &aname, &v.name, false, span)?;
+            self.accessor(cls, &aname, &v.name, None, span)?;
             if rw {
-                self.accessor(cls, &aname, &v.name, true, span)?;
+                self.accessor(cls, &aname, &v.name, Some(native), span)?;
             }
         }
         self.load_nil(dst);
         Ok(dst)
     }
 
-    /// Synthesises `method name { $!attr }` (or the `name=` setter).
+    /// Synthesises `method name { $!attr }`, or with `setter` the `name=`
+    /// setter (`Some(native code)` for a native attribute, whose stores
+    /// wrap).
     fn accessor(
         &mut self,
         cls: Reg,
         aname: &str,
         name: &str,
-        setter: bool,
+        setter: Option<Option<u8>>,
         span: Span,
     ) -> CResult<()> {
+        let native = setter.flatten();
+        let setter = setter.is_some();
         let mut f = Func::new(FuncKind::Method, Some(String::from(name)));
         f.free = if setter { 2 } else { 1 };
         f.max = 3;
         self.funcs.push(f);
         if setter {
+            if let Some(code) = native {
+                let mut shown = String::from("$!");
+                shown.push_str(name);
+                self.emit_ncoerce(1, code, &shown, span)?;
+            }
             let w = op::abc(Op::SetAttr, 0, 1, 0);
             self.emit_ext(w, aname, span)?;
             self.emit_abc(Op::Ret, 1, 0, 0);

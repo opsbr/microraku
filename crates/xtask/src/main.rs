@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use xtask::cli::Args;
 use xtask::idlist::IdList;
-use xtask::{budgets, difftest, fudge, roast, spec, toml, uf2, util};
+use xtask::{budgets, difftest, fudge, hwlog, roast, spec, toml, uf2, util};
 
 const USAGE: &str = "usage: cargo run -p xtask -- <command> [options]
 
@@ -21,8 +21,9 @@ commands:
       fudge roast files (default: the whitelist) into target/roast-fudged
   difftest [--check-refs] [--no-cache] [--ref NAME=PATH]... [--bin PATH] [FILES...]
       compare t/diff/*.raku output with rakudo/mutsu
-  budgets [--skip GROUP]... [--qemu-log FILE] [--ratchet] [--bin PATH]
-      measure ratchet metrics (groups: cycle roast heap flash qemu) vs budgets.toml
+  budgets [--skip GROUP]... [--qemu-log FILE] [--hw-log FILE] [--ratchet] [--bin PATH]
+      measure ratchet metrics (groups: cycle roast heap flash qemu) vs budgets.toml;
+      --hw-log reads the board's [hw] and [gc] measurements from a tools/run-hw log
   uf2 ELF [--out OUT.uf2] [--family NAME|ID] | uf2 --info FILE.uf2
       convert a firmware ELF (all loadable segments, e.g. the Pico 2 firmware
       with its prelude) to UF2 for BOOTSEL drag-and-drop (default family
@@ -361,7 +362,7 @@ fn cmd_budgets(root: &Path, rest: &[String]) -> Result<i32, String> {
     let args = Args::parse(
         rest,
         &["ratchet"],
-        &["skip", "qemu-log", "bin", "timeout", "jobs"],
+        &["skip", "qemu-log", "hw-log", "bin", "timeout", "jobs"],
     )?;
     let skip = args.values("skip");
     for s in &skip {
@@ -428,10 +429,8 @@ fn cmd_budgets(root: &Path, rest: &[String]) -> Result<i32, String> {
         // of target directories.
         budgets::supersede(&mut m, q);
     }
-    m.push(budgets::Measurement::missing(
-        "gc.max_pause_us",
-        "tier 2 (hardware) only",
-    ));
+    // Tier 2 ([hw], [gc]): from a saved `tools/run-hw` log, if given.
+    m.extend(hwlog::measure(args.value("hw-log").map(Path::new)));
     let rows = budgets::compare(&doc, &m);
     print!("{}", budgets::render(&rows));
     if args.flag("ratchet") {

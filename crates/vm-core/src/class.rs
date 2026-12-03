@@ -13,6 +13,7 @@
 //! | 5 | instance layout: attribute names in slot order (List) |
 //! | 6 | roles done (List) |
 //! | 7 | info: builtin type id (or −1) plus `CF_*` flags × 256 |
+//! | 8 | repr data: for a `repr('MMIO')` class, its address ÷ 4 (a small Int, never boxed) or EMPTY without `is address`; EMPTY otherwise |
 //!
 //! An attribute descriptor is a List `[name, public, default, type]`: the
 //! name with its sigil and without twigil (`$x`, `@items`), whether it has
@@ -38,6 +39,9 @@ use crate::vm::{Vm, VmResult};
 pub const CF_ROLE: i32 = 1;
 /// Class flag: composed (MRO and layout computed).
 pub const CF_COMPOSED: i32 = 2;
+/// Class flag: a `repr('MMIO')` class (ADR 0011): final, its registers are
+/// accessors bound to MMIO offsets, [`cw::REPR`] holds its address.
+pub const CF_MMIO: i32 = 4;
 
 macro_rules! builtin_types {
     ($( $name:ident = $text:literal, [$($parent:ident),*], [$($role:ident),*]; )*) => {
@@ -134,6 +138,7 @@ builtin_types! {
     X_Seq_Consumed = "X::Seq::Consumed", [Exception], [];
     X_Promise_Vowed = "X::Promise::Vowed", [Exception], [];
     X_Promise_CauseOnlyValidOnBroken = "X::Promise::CauseOnlyValidOnBroken", [Exception], [];
+    X_MMIO = "X::MMIO", [Exception], [];
     Instant = "Instant", [Cool], [Real, Numeric];
     Duration = "Duration", [Cool], [Real, Numeric];
 }
@@ -171,7 +176,8 @@ pub mod cw {
     pub const LAYOUT: usize = 5;
     pub const ROLES: usize = 6;
     pub const INFO: usize = 7;
-    pub const WORDS: usize = 8;
+    pub const REPR: usize = 8;
+    pub const WORDS: usize = 9;
 }
 
 impl Vm {
@@ -189,7 +195,7 @@ impl Vm {
 
     /// The class of any value (a descriptor, without the U flag).
     pub fn class_of(&self, v: Value) -> Value {
-        let bt = if v.is_int() {
+        let bt = if v.is_small_int() {
             Bt::Int
         } else if v.is_heap() {
             if v.is_type_object() {
@@ -198,6 +204,7 @@ impl Vm {
             match self.heap.header(v.heap_ref()).kind() {
                 kind::STR => Bt::Str,
                 kind::NUM => Bt::Num,
+                kind::INT => Bt::Int,
                 kind::LIST => {
                     let f = self.heap.header(v.heap_ref()).flags();
                     if f & LF_ARRAY != 0 {
@@ -233,6 +240,7 @@ impl Vm {
             match self.image_kind(v) {
                 bytecode::image::kind::STR => Bt::Str,
                 bytecode::image::kind::NUM => Bt::Num,
+                bytecode::image::kind::INT => Bt::Int,
                 bytecode::image::kind::CODE => return self.code_class(v),
                 _ => Bt::Mu,
             }
@@ -297,6 +305,7 @@ impl Vm {
         self.heap.push(c.0);
         self.set_field(c, cw::NAME, name);
         self.set_field(c, cw::INFO, Value::int((bt & 0xFF) | flags << 8));
+        self.set_field(c, cw::REPR, Value::EMPTY);
         for w in [cw::PARENTS, cw::ATTRS, cw::MRO, cw::LAYOUT, cw::ROLES] {
             let l = self.new_list_cap(LF_ARRAY, 2)?;
             self.set_field(c, w, l);

@@ -128,6 +128,12 @@ impl QemuFlash {
     /// the debug line, as close to a real power cut as the emulator gets
     /// (the emulated flash keeps whatever was stored).
     fn power_cut(&self, what: &str, offset: u32, keep: u32) -> ! {
+        self.power_cut_noting(what, offset, keep, false)
+    }
+
+    /// [`power_cut`](Self::power_cut); `complete` adds ", complete" to the
+    /// line when the torn operation left nothing to change.
+    fn power_cut_noting(&self, what: &str, offset: u32, keep: u32, complete: bool) -> ! {
         Line::new()
             .str("# power cut in flash op ")
             .dec(u64::from(self.ops - 1))
@@ -137,7 +143,11 @@ impl QemuFlash {
             .hex(offset)
             .str(" after ")
             .dec(u64::from(keep))
-            .str(" bytes")
+            .str(if complete {
+                " bytes, complete"
+            } else {
+                " bytes"
+            })
             .send();
         debug::exit(debug::EXIT_FAILURE);
         loop {
@@ -236,12 +246,32 @@ impl Flash for QemuFlash {
         }
         if let Some(keep) = torn {
             if let Some(&d) = data.get(done as usize) {
-                // Half programmed: only the low nibble's bits cleared.
+                // Half programmed: only one nibble's bits cleared, the low
+                // one unless that already gives the programmed value (a
+                // torn byte must differ from a complete one whenever it
+                // can).
                 let p = self.byte(offset + done);
                 // SAFETY: inside the checked range (`done < len`).
-                unsafe { p.write_volatile(p.read_volatile() & (d | 0xF0)) };
+                unsafe {
+                    let old = p.read_volatile();
+                    let low = old & (d | 0xF0);
+                    p.write_volatile(if low == old & d {
+                        old & (d | 0x0F)
+                    } else {
+                        low
+                    });
+                }
             }
-            self.power_cut("program", offset, keep);
+            // A cut can still leave nothing to change: the bytes not
+            // written already held their values (the last byte of a header
+            // CRC that happens to be 0xFF). Then the operation is complete,
+            // and the test must accept its effect.
+            let complete = data.iter().enumerate().skip(done as usize).all(|(i, &d)| {
+                // SAFETY: inside the checked range.
+                let b = unsafe { self.byte(offset + i as u32).read_volatile() };
+                b & d == b
+            });
+            self.power_cut_noting("program", offset, keep, complete);
         }
         Ok(())
     }
