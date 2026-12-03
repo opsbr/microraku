@@ -86,6 +86,7 @@ The VM is register-based (in the style of Lua and mruby). Bytecode is read-only 
 
 - Mark-and-sweep over fixed 16-byte blocks with a bitmap (MicroPython style). No reference counting: Raku's DESTROY has no timing guarantee anyway.
 - Rooting: Rust code that holds a value across any allocation registers it on a scoped root stack (like mruby's GC arena), popped on scope exit. Interpreter registers and frames are roots automatically.
+- The root stack has a fixed capacity: 256 roots on a board, 4,096 on the host (ADR 0014). Code whose rooting depth grows with the data uses `Vm::root`, which throws "Out of GC roots" on a full stack instead of panicking; a reserve of 16 roots stays for building that exception.
 - CI runs a debug mode that collects on every allocation, to flush out missing roots.
 - Heap exhaustion: run a full collection, then throw an out-of-memory exception allocated from a small reserved block. The REPL survives it.
 - Collection is stop-the-world. The maximum pause is measured on the board and tracked as a budget.
@@ -144,6 +145,7 @@ class SIO is repr('MMIO') is address(0xD000_0000) {
 - As many builtins as possible (`.sum`, `.join`, and every builtin that calls a closure) live in a prelude written in Raku.
 - The host build loads the prelude at startup, so editing it needs no Rust rebuild. For the board, the build step compiles it on the host and bakes it into the program partition.
 - A builtin moves to Rust only when measurement shows a need, and it still reaches user code only through call requests.
+- Boot data that never changes stays in flash on a board (ADR 0014): natives are registered as `static` tables (`vm_core::Native`), the builtins' global names are a generated table in the firmware (`builtins::NAMES`), and the prelude blob carries the prelude's names. The VM keeps only later definitions in RAM, and a table never changes what a name means: an entry counts only once the VM defined that name at that slot.
 
 ## Implementation language and repository layout
 

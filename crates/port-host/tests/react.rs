@@ -28,6 +28,7 @@ fn world(config: FakeConfig, stress: bool) -> World {
         heap_bytes: 256 * 1024,
         gc_stress: false,
         root_capacity: 4096,
+        builtin_names: Some(builtins::NAMES),
     });
     builtins::install(&mut vm);
     let mut env = Env::new();

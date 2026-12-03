@@ -145,6 +145,8 @@ pub struct Heap {
     max_pause_us: u32,
     pub(crate) roots: Vec<u32>,
     pub(crate) root_cap: usize,
+    /// Where [`Heap::try_push`] stops: `root_cap - ROOT_RESERVE`.
+    pub(crate) root_soft: usize,
     pub(crate) mark_stack: [u32; MARK_STACK_LEN],
     pub(crate) msp: usize,
     /// Every object marked while the mark stack was full lies in blocks
@@ -258,6 +260,7 @@ impl Heap {
             max_pause_us: 0,
             roots: Vec::with_capacity(DEFAULT_ROOT_CAPACITY),
             root_cap: DEFAULT_ROOT_CAPACITY,
+            root_soft: DEFAULT_ROOT_CAPACITY - crate::roots::ROOT_RESERVE,
             mark_stack: [0; MARK_STACK_LEN],
             msp: 0,
             ovf_lo: usize::MAX,

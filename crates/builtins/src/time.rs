@@ -8,18 +8,22 @@
 //! (`Instant:1.5`, `Duration.new(1.5)`).
 
 use hal::Hal;
-use vm_core::{Args, Bt, Value, Vm, VmResult};
+use vm_core::{Args, Bt, Native, Value, Vm, VmResult};
 
-use crate::{methods, num_arg};
+use crate::num_arg;
 
 pub(crate) fn install(vm: &mut Vm) {
-    vm.register_sub("now", now);
-    vm.register_sub("time", time);
-    methods(vm, &[Bt::Instant], "from-posix", from_posix);
-    methods(vm, &[Bt::Instant], "to-posix", to_posix);
-    methods(vm, &[Bt::Instant, Bt::Duration], "Instant", instant);
-    methods(vm, &[Bt::Duration], "new", duration_new);
-    methods(vm, &[Bt::Duration], "tai", tai);
+    static SUBS: &[Native] = &[Native::new("now", now), Native::new("time", time)];
+    vm.register_subs(SUBS);
+    static INSTANT: &[Native] = &[
+        Native::new("from-posix", from_posix),
+        Native::new("to-posix", to_posix),
+    ];
+    vm.register_methods(Bt::Instant, INSTANT);
+    static INSTANT_DURATION: &[Native] = &[Native::new("Instant", instant)];
+    vm.install_natives(INSTANT_DURATION, false, &[Bt::Instant, Bt::Duration]);
+    static DURATION: &[Native] = &[Native::new("new", duration_new), Native::new("tai", tai)];
+    vm.register_methods(Bt::Duration, DURATION);
 }
 
 /// `now`: the HAL clock as an Instant.
@@ -55,7 +59,7 @@ fn to_posix(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let s = secs_arg(vm, a, 0)?;
     let n = vm.new_num(s)?;
     let mark = vm.heap.save();
-    vm.heap.push(n.0);
+    vm.root(n.0)?;
     let r = vm.new_list_from(0, &[n, Value::FALSE]);
     vm.heap.restore(mark);
     r

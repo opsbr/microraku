@@ -49,6 +49,7 @@ fn new_vm(stress: bool) -> Vm {
         heap_bytes: 256 * 1024,
         gc_stress: stress,
         root_capacity: 1024,
+        builtin_names: None,
     })
 }
 
@@ -239,6 +240,7 @@ fn deep_recursion_uses_heap_frames() {
                 heap_bytes: 512 * 1024,
                 gc_stress: false,
                 root_capacity: 1024,
+                builtin_names: None,
             });
             run(&mut vm, recursion_image(10_000)).ok()
         })

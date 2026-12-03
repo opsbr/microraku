@@ -6,15 +6,20 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use hal::Hal;
 use vm_core::numfmt;
-use vm_core::{Args, Bt, Value, Vm, VmResult};
+use vm_core::{Args, Bt, Native, Value, Vm, VmResult};
 
-use crate::{as_list, methods, text};
+use crate::{as_list, text};
 
 pub(crate) fn install(vm: &mut Vm) {
-    vm.register_sub("sprintf", sprintf_sub);
-    vm.register_sub("printf", printf_sub);
-    methods(vm, &[Bt::Cool], "sprintf", sprintf_method);
-    methods(vm, &[Bt::Any], "fmt", fmt_method);
+    static SUBS: &[Native] = &[
+        Native::new("sprintf", sprintf_sub),
+        Native::new("printf", printf_sub),
+    ];
+    vm.register_subs(SUBS);
+    static COOL: &[Native] = &[Native::new("sprintf", sprintf_method)];
+    vm.register_methods(Bt::Cool, COOL);
+    static ANY: &[Native] = &[Native::new("fmt", fmt_method)];
+    vm.register_methods(Bt::Any, ANY);
 }
 
 /// Formats `fmt` with `args`.
@@ -296,9 +301,9 @@ fn flat_args(vm: &mut Vm, a: &Args, from: usize) -> VmResult<(Value, Vec<Value>)
     let items = crate::rest(vm, a, from);
     let tmp = vm.new_list_from(0, &items)?;
     let mark = vm.heap.save();
-    vm.heap.push(tmp.0);
+    vm.root(tmp.0)?;
     let r = vm.new_list_cap(0, items.len()).and_then(|l| {
-        vm.heap.push(l.0);
+        vm.root(l.0)?;
         vm.flatten_into(l, tmp, false)?;
         Ok((l, vm.list_items(l)))
     });
@@ -311,7 +316,7 @@ fn sprintf_sub(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let f = text(vm, f)?;
     let (keep, args) = flat_args(vm, a, 1)?;
     let mark = vm.heap.save();
-    vm.heap.push(keep.0);
+    vm.root(keep.0)?;
     let s = format(vm, &f, &args);
     vm.heap.restore(mark);
     vm.new_string(s?)
@@ -357,7 +362,7 @@ fn fmt_method(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
         };
         let l = as_list(vm, d)?;
         let mark = vm.heap.save();
-        vm.heap.push(l.0);
+        vm.root(l.0)?;
         let mut out = String::new();
         let mut r = Ok(());
         for i in 0..vm.list_len(l) {

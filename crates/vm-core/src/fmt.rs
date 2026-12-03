@@ -306,7 +306,7 @@ impl Vm {
                     // Other ranges: one rooted list of the elements.
                     let items = self.range_list(v)?;
                     let mark = self.heap.save();
-                    self.heap.push(items.0);
+                    self.root(items.0)?;
                     let mut r = Ok(());
                     for i in 0..self.list_len(items) {
                         if i > 0 {

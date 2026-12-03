@@ -138,7 +138,7 @@ pub use heap::{
     AllocError, CollectStats, Heap, HeapStats, ObjectInfo, Objects, VerifyError,
     DEFAULT_ROOT_CAPACITY, MARK_STACK_LEN,
 };
-pub use roots::{RootMark, RootScope, RootSlot, RootStackFull};
+pub use roots::{RootMark, RootScope, RootSlot, RootStackFull, ROOT_RESERVE};
 pub use value::{
     blocks_for, is_heap_ref, ref_of, Header, Ref, BLOCK_BYTES, HEADER_BYTES, MAX_BLOCKS, SCAN_ALL,
     WORDS_IN_HEAD_BLOCK, WORD_BYTES,

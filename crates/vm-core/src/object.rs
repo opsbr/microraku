@@ -449,7 +449,7 @@ impl Vm {
         let cap = cap.max(1);
         let buf = self.alloc_obj(kind::BUF, 0, cap)?;
         let mark = self.heap.save();
-        self.heap.push(buf.to_word());
+        self.root(buf.to_word())?;
         let r = self.alloc_obj(kind::LIST, flags, 3);
         self.heap.restore(mark);
         let r = r?;
@@ -574,8 +574,8 @@ impl Vm {
         let len = self.list_len(l);
         if len + 1 > self.list_cap(l) {
             let mark = self.heap.save();
-            self.heap.push(l.0);
-            self.heap.push(v.0);
+            self.root(l.0)?;
+            self.root(v.0)?;
             let r = self.list_reserve(l, len + 1);
             self.heap.restore(mark);
             r?;
@@ -591,8 +591,8 @@ impl Vm {
         let len = self.list_len(l);
         if n > len {
             let mark = self.heap.save();
-            self.heap.push(l.0);
-            self.heap.push(fill.0);
+            self.root(l.0)?;
+            self.root(fill.0)?;
             let r = self.list_reserve(l, n);
             self.heap.restore(mark);
             r?;
@@ -620,8 +620,8 @@ impl Vm {
     /// A new Pair.
     pub fn new_pair(&mut self, k: Value, v: Value) -> VmResult<Value> {
         let mark = self.heap.save();
-        self.heap.push(k.0);
-        self.heap.push(v.0);
+        self.root(k.0)?;
+        self.root(v.0)?;
         let r = self.alloc_obj(kind::PAIR, 0, 2);
         self.heap.restore(mark);
         let r = Value::from_ref(r?);
@@ -633,8 +633,8 @@ impl Vm {
     /// A new Range.
     pub fn new_range(&mut self, min: Value, max: Value, flags: i32) -> VmResult<Value> {
         let mark = self.heap.save();
-        self.heap.push(min.0);
-        self.heap.push(max.0);
+        self.root(min.0)?;
+        self.root(max.0)?;
         let r = self.alloc_obj(kind::RANGE, 0, 3);
         self.heap.restore(mark);
         let r = Value::from_ref(r?);
@@ -647,7 +647,7 @@ impl Vm {
     /// A new Scalar box holding `v`.
     pub fn new_box(&mut self, v: Value) -> VmResult<Value> {
         let mark = self.heap.save();
-        self.heap.push(v.0);
+        self.root(v.0)?;
         let r = self.alloc_obj(kind::BOX, 0, 1);
         self.heap.restore(mark);
         let r = Value::from_ref(r?);
@@ -658,7 +658,7 @@ impl Vm {
     /// A new Slip of the list `l`.
     pub fn new_slip(&mut self, l: Value) -> VmResult<Value> {
         let mark = self.heap.save();
-        self.heap.push(l.0);
+        self.root(l.0)?;
         let r = self.alloc_obj(kind::SLIP, 0, 1);
         self.heap.restore(mark);
         let r = Value::from_ref(r?);
@@ -669,7 +669,7 @@ impl Vm {
     /// A new (unhandled) Failure wrapping the exception `e`.
     pub fn new_failure(&mut self, e: Value) -> VmResult<Value> {
         let mark = self.heap.save();
-        self.heap.push(e.0);
+        self.root(e.0)?;
         let r = self.alloc_obj(kind::FAILURE, 0, 2);
         self.heap.restore(mark);
         let r = Value::from_ref(r?);

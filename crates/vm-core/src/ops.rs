@@ -36,12 +36,22 @@ pub enum Numeric {
 
 impl Numeric {
     /// As `f64`.
+    #[inline]
     pub fn f(self) -> f64 {
         match self {
-            Numeric::I(i) => i as f64,
             Numeric::F(f) => f,
+            Numeric::I(i) => int_to_f64(i),
         }
     }
+}
+
+/// `i as f64`, out of line: inlined, LLVM evaluates the conversion
+/// speculatively and selects the result, so every Num operation paid an
+/// `__aeabi_l2d` per operand on the boards, also for two Nums (8% of a Num
+/// `+` on the M33; ADR 0014, D4). A call is not speculated.
+#[inline(never)]
+fn int_to_f64(i: i64) -> f64 {
+    i as f64
 }
 
 /// Binary arithmetic operators handled by [`Vm::arith`].
@@ -517,7 +527,7 @@ impl Vm {
                 ParsedNum::Bad(at) => {
                     let e = self.str_numeric_exc(&s, at)?;
                     let mark = self.heap.save();
-                    self.heap.push(e.0);
+                    self.root(e.0)?;
                     let f = self.new_failure(e);
                     self.heap.restore(mark);
                     f
@@ -566,7 +576,7 @@ impl Vm {
                 ParsedNum::Bad(at) => {
                     let e = self.str_numeric_exc(&s, at)?;
                     let mark = self.heap.save();
-                    self.heap.push(e.0);
+                    self.root(e.0)?;
                     let f = self.new_failure(e);
                     self.heap.restore(mark);
                     f
@@ -584,7 +594,7 @@ impl Vm {
             Err(Ctl::Throw(e)) if self.soft_fail => {
                 self.soft_fail = false;
                 let mark = self.heap.save();
-                self.heap.push(e.0);
+                self.root(e.0)?;
                 let f = self.new_failure(e);
                 self.heap.restore(mark);
                 f
@@ -904,7 +914,7 @@ impl Vm {
     pub fn str_cmp(&mut self, a: Value, b: Value) -> VmResult<Ordering> {
         let sa = self.str_value(a)?;
         let mark = self.heap.save();
-        self.heap.push(sa.0);
+        self.root(sa.0)?;
         let sb = self.str_value(b);
         self.heap.restore(mark);
         let sb = sb?;
@@ -1226,8 +1236,8 @@ impl Vm {
     pub fn range_list(&mut self, r: Value) -> VmResult<Value> {
         let l = self.new_list_cap(0, 4)?;
         let mark = self.heap.save();
-        self.heap.push(l.0);
-        self.heap.push(r.0);
+        self.root(l.0)?;
+        self.root(r.0)?;
         let res = self.range_push_into(l, r);
         self.heap.restore(mark);
         res.map(|_| l)
@@ -1403,11 +1413,11 @@ impl Vm {
     pub fn concat(&mut self, a: Value, b: Value) -> VmResult<Value> {
         let sa = self.str_value(a)?;
         let mark = self.heap.save();
-        self.heap.push(sa.0);
+        self.root(sa.0)?;
         let sb = self.str_value(b);
         let r = match sb {
             Ok(sb) => {
-                self.heap.push(sb.0);
+                self.root(sb.0)?;
                 let (ba, ca) = self
                     .str_parts(sa)
                     .map(|(b, c)| (b.len(), c))
@@ -1468,7 +1478,7 @@ impl Vm {
         }
         // Built in place on the GC heap: a too-large result is a clean OOM.
         let mark = self.heap.save();
-        self.heap.push(s.0);
+        self.root(s.0)?;
         let r = self
             .new_str_zeroed(len as usize, chars as usize)
             .inspect(|&d| {

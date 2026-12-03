@@ -5,7 +5,7 @@ use alloc::string::String;
 use core::cmp::Ordering;
 use hal::Hal;
 use vm_core::ops::Arith;
-use vm_core::{Args, CallReq, Ctl, Value, Vm, VmResult};
+use vm_core::{Args, CallReq, Ctl, Native, Value, Vm, VmResult};
 
 macro_rules! arith_ops {
     ($($fname:ident => $sym:literal, $op:expr;)*) => {
@@ -15,9 +15,7 @@ macro_rules! arith_ops {
                 vm.arith($op, x, y)
             }
         )*
-        fn install_arith(vm: &mut Vm) {
-            $( vm.register_sub(concat!("infix:<", $sym, ">"), $fname); )*
-        }
+        static ARITH: &[Native] = &[ $( Native::new(concat!("infix:<", $sym, ">"), $fname), )* ];
     };
 }
 
@@ -52,9 +50,7 @@ macro_rules! cmp_ops {
                 Ok(Value::bool($test))
             }
         )*
-        fn install_cmp(vm: &mut Vm) {
-            $( vm.register_sub(concat!("infix:<", $sym, ">"), $fname); )*
-        }
+        static CMP: &[Native] = &[ $( Native::new(concat!("infix:<", $sym, ">"), $fname), )* ];
     };
 }
 
@@ -74,47 +70,50 @@ cmp_ops! {
 }
 
 pub(crate) fn install(vm: &mut Vm) {
-    install_arith(vm);
-    install_cmp(vm);
-    vm.register_sub("infix:<~>", op_concat);
-    vm.register_sub("infix:<x>", op_repeat);
-    vm.register_sub("infix:<xx>", op_xx);
-    vm.register_sub("infix:<cmp>", op_cmp);
-    vm.register_sub("infix:<<=>>", op_numcmp);
-    vm.register_sub("infix:<leg>", op_leg);
-    vm.register_sub("infix:<eqv>", op_eqv);
-    vm.register_sub("infix:<===>", op_ident);
-    vm.register_sub("infix:<=:=>", op_ident);
-    vm.register_sub("infix:<~~>", op_smartmatch);
-    vm.register_sub("infix:<before>", op_before);
-    vm.register_sub("infix:<after>", op_after);
-    vm.register_sub("infix:<min>", op_min);
-    vm.register_sub("infix:<max>", op_max);
-    vm.register_sub("infix:<%%>", op_divisible);
-    vm.register_sub("infix:<&&>", op_and);
-    vm.register_sub("infix:<and>", op_and);
-    vm.register_sub("infix:<||>", op_or);
-    vm.register_sub("infix:<or>", op_or);
-    vm.register_sub("infix:<//>", op_dor);
-    vm.register_sub("infix:<^^>", op_xor);
-    vm.register_sub("infix:<xor>", op_xor);
-    vm.register_sub("__xor", op_xor);
-    vm.register_sub("infix:<=>>", op_pair);
-    vm.register_sub("infix:<,>", op_comma);
-    vm.register_sub("infix:<..>", op_range);
-    vm.register_sub("infix:<=~=>", op_approx);
-    vm.register_sub("prefix:<->", op_neg);
-    vm.register_sub("prefix:<+>", op_num);
-    vm.register_sub("prefix:<~>", op_str);
-    vm.register_sub("prefix:<!>", op_not);
-    vm.register_sub("prefix:<?>", op_bool);
-    vm.register_sub("prefix:<so>", op_bool);
-    vm.register_sub("prefix:<not>", op_not);
-    vm.register_sub("so", op_bool);
-    vm.register_sub("not", op_not);
-    vm.register_sub("defined", op_defined);
-    vm.register_sub("__call-method", call_method);
-    vm.register_sub("__call-method-maybe", call_method_maybe);
+    vm.register_subs(ARITH);
+    vm.register_subs(CMP);
+    static SUBS: &[Native] = &[
+        Native::new("infix:<~>", op_concat),
+        Native::new("infix:<x>", op_repeat),
+        Native::new("infix:<xx>", op_xx),
+        Native::new("infix:<cmp>", op_cmp),
+        Native::new("infix:<<=>>", op_numcmp),
+        Native::new("infix:<leg>", op_leg),
+        Native::new("infix:<eqv>", op_eqv),
+        Native::new("infix:<===>", op_ident),
+        Native::new("infix:<=:=>", op_ident),
+        Native::new("infix:<~~>", op_smartmatch),
+        Native::new("infix:<before>", op_before),
+        Native::new("infix:<after>", op_after),
+        Native::new("infix:<min>", op_min),
+        Native::new("infix:<max>", op_max),
+        Native::new("infix:<%%>", op_divisible),
+        Native::new("infix:<&&>", op_and),
+        Native::new("infix:<and>", op_and),
+        Native::new("infix:<||>", op_or),
+        Native::new("infix:<or>", op_or),
+        Native::new("infix:<//>", op_dor),
+        Native::new("infix:<^^>", op_xor),
+        Native::new("infix:<xor>", op_xor),
+        Native::new("__xor", op_xor),
+        Native::new("infix:<=>>", op_pair),
+        Native::new("infix:<,>", op_comma),
+        Native::new("infix:<..>", op_range),
+        Native::new("infix:<=~=>", op_approx),
+        Native::new("prefix:<->", op_neg),
+        Native::new("prefix:<+>", op_num),
+        Native::new("prefix:<~>", op_str),
+        Native::new("prefix:<!>", op_not),
+        Native::new("prefix:<?>", op_bool),
+        Native::new("prefix:<so>", op_bool),
+        Native::new("prefix:<not>", op_not),
+        Native::new("so", op_bool),
+        Native::new("not", op_not),
+        Native::new("defined", op_defined),
+        Native::new("__call-method", call_method),
+        Native::new("__call-method-maybe", call_method_maybe),
+    ];
+    vm.register_subs(SUBS);
 }
 
 fn two(vm: &Vm, a: &Args) -> (Value, Value) {

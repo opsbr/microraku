@@ -13,7 +13,7 @@ use crate::interp::{
     cont_concat_l, cont_concat_r, cont_recall, cont_step, CONT_CONCAT_L, CONT_CONCAT_R,
     CONT_RECALL, CONT_STEP,
 };
-use crate::native::{Args, CallReq, Ctl};
+use crate::native::{Args, CallReq, Ctl, Native};
 use crate::object::{kind, LF_ARRAY};
 use crate::value::Value;
 use crate::vm::{Vm, VmResult};
@@ -35,51 +35,67 @@ pub(crate) fn install(vm: &mut Vm) {
     assert_eq!(vm.register_cont(cont_step), CONT_STEP);
 
     // Iteration and sink context of lazy lists (ADR 0008).
-    vm.register_sub_lazy("__iter", iter_native);
-    vm.register_sub_lazy("__next", next_native);
-    vm.register_sub_lazy("__sink", sink_native);
+    static ITER: &[Native] = &[
+        Native::lazy("__iter", iter_native),
+        Native::lazy("__next", next_native),
+        Native::lazy("__sink", sink_native),
+    ];
+    vm.register_subs(ITER);
     vm.wk.iter_native = vm.global("&__iter").unwrap_or(Value::EMPTY);
     vm.wk.sink_native = vm.global("&__sink").unwrap_or(Value::EMPTY);
 
-    vm.register_sub("__class-new", class_new);
-    vm.register_sub("__class-parent", class_parent);
-    vm.register_sub("__class-role", class_role);
-    vm.register_sub("__class-attr", class_attr);
-    vm.register_sub("__class-method", class_method);
-    vm.register_sub("__class-compose", class_compose);
+    static CLASS: &[Native] = &[
+        Native::new("__class-new", class_new),
+        Native::new("__class-parent", class_parent),
+        Native::new("__class-role", class_role),
+        Native::new("__class-attr", class_attr),
+        Native::new("__class-method", class_method),
+        Native::new("__class-compose", class_compose),
+    ];
+    vm.register_subs(CLASS);
 
-    vm.register_method(Bt::Mu, "new", mu_new);
-    vm.register_method(Bt::Mu, "bless", mu_bless);
-    // These read at most the first element of a lazy list (formatting asks
-    // for what it prints through `Ctl::Reify`), so they take lazy lists
-    // as they are.
-    vm.register_method_lazy(Bt::Mu, "gist", mu_gist);
-    vm.register_method_lazy(Bt::Mu, "Str", mu_str);
-    vm.register_method_lazy(Bt::Mu, "raku", mu_raku);
-    vm.register_method_lazy(Bt::Mu, "perl", mu_raku);
-    vm.register_method_lazy(Bt::Mu, "WHAT", mu_what);
-    vm.register_method_lazy(Bt::Mu, "^name", mu_name);
-    vm.register_method_lazy(Bt::Mu, "defined", mu_defined);
-    vm.register_method_lazy(Bt::Mu, "Bool", mu_bool);
-    vm.register_method_lazy(Bt::Mu, "so", mu_bool);
-    vm.register_method_lazy(Bt::Mu, "not", mu_not);
-    vm.register_method_lazy(Bt::Mu, "isa", mu_isa);
-    vm.register_method_lazy(Bt::Mu, "item", mu_item);
-    vm.register_method_lazy(Bt::Mu, "self", mu_self);
-    vm.register_method_lazy(Bt::Mu, "WHICH", mu_which);
-    vm.register_method(Bt::Mu, "sink", mu_sink);
-    vm.register_method(Bt::Mu, "can", mu_can);
-    vm.register_method(Bt::Mu, "^methods", mu_methods);
-    vm.register_method(Bt::Mu, "^parents", mu_parents);
-    vm.register_method(Bt::Mu, "^attributes", mu_attributes);
+    static MU: &[Native] = &[
+        Native::new("new", mu_new),
+        Native::new("bless", mu_bless),
+        // These read at most the first element of a lazy list (formatting asks
+        // for what it prints through `Ctl::Reify`), so they take lazy lists
+        // as they are.
+        Native::lazy("gist", mu_gist),
+        Native::lazy("Str", mu_str),
+        Native::lazy("raku", mu_raku),
+        Native::lazy("perl", mu_raku),
+        Native::lazy("WHAT", mu_what),
+        Native::lazy("^name", mu_name),
+        Native::lazy("defined", mu_defined),
+        Native::lazy("Bool", mu_bool),
+        Native::lazy("so", mu_bool),
+        Native::lazy("not", mu_not),
+        Native::lazy("isa", mu_isa),
+        Native::lazy("item", mu_item),
+        Native::lazy("self", mu_self),
+        Native::lazy("WHICH", mu_which),
+        Native::new("sink", mu_sink),
+        Native::new("can", mu_can),
+        Native::new("^methods", mu_methods),
+        Native::new("^parents", mu_parents),
+        Native::new("^attributes", mu_attributes),
+    ];
+    vm.register_methods(Bt::Mu, MU);
 
-    vm.register_method(Bt::Exception, "message", exc_message);
-    vm.register_method(Bt::Exception, "throw", exc_throw);
-    vm.register_method(Bt::Exception, "rethrow", exc_throw);
-    vm.register_method(Bt::Exception, "Str", exc_message);
-    vm.register_method(Bt::X_AdHoc, "payload", adhoc_payload);
-    vm.register_method(Bt::Failure, "exception", failure_exception);
-    vm.register_method(Bt::Failure, "handled", failure_handled);
+    static EXCEPTION: &[Native] = &[
+        Native::new("message", exc_message),
+        Native::new("throw", exc_throw),
+        Native::new("rethrow", exc_throw),
+        Native::new("Str", exc_message),
+    ];
+    vm.register_methods(Bt::Exception, EXCEPTION);
+    static X_ADHOC: &[Native] = &[Native::new("payload", adhoc_payload)];
+    vm.register_methods(Bt::X_AdHoc, X_ADHOC);
+    static FAILURE: &[Native] = &[
+        Native::new("exception", failure_exception),
+        Native::new("handled", failure_handled),
+    ];
+    vm.register_methods(Bt::Failure, FAILURE);
 }
 
 /// `&__iter($x)`: an iterator over what `for $x` iterates; a lazy Seq
@@ -184,7 +200,7 @@ fn class_attr(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
     };
     let d = vm.new_list_from(0, &[name, public, default, ty, native])?;
     let mark = vm.heap.save();
-    vm.heap.push(d.0);
+    vm.root(d.0)?;
     let attrs = vm.field(c, cw::ATTRS);
     let r = vm.list_push(attrs, d);
     vm.heap.restore(mark);
@@ -246,7 +262,7 @@ fn mu_bless(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
     }
     let inst = vm.new_instance(cls)?;
     let mark = vm.heap.save();
-    vm.heap.push(inst.0);
+    vm.root(inst.0)?;
     let r = bless_named(vm, args, inst, cls);
     vm.heap.restore(mark);
     r?;
@@ -280,18 +296,18 @@ fn bless_named(vm: &mut Vm, args: &Args, inst: Value, cls: Value) -> VmResult<()
                 b'$' if native != 0 => {
                     let name = vm.list_get(layout, i);
                     let x = vm.native_store(native, v, name)?;
-                    vm.heap.push(x.0);
+                    vm.root(x.0)?;
                     x
                 }
                 b'@' => {
                     let a = vm.new_array()?;
-                    vm.heap.push(a.0);
+                    vm.root(a.0)?;
                     vm.store(a, v)?;
                     a
                 }
                 b'%' => {
                     let h = vm.new_hash(4)?;
-                    vm.heap.push(h.0);
+                    vm.root(h.0)?;
                     vm.store(h, v)?;
                     h
                 }
@@ -307,7 +323,7 @@ fn bless_named(vm: &mut Vm, args: &Args, inst: Value, cls: Value) -> VmResult<()
 /// closures through call requests, then runs a user `TWEAK`.
 fn continue_build(vm: &mut Vm, inst: Value, start: usize) -> VmResult<Value> {
     let mark = vm.heap.save();
-    vm.heap.push(inst.0);
+    vm.root(inst.0)?;
     let r = continue_build_rooted(vm, inst, start);
     vm.heap.restore(mark);
     r
@@ -370,7 +386,7 @@ fn cont_build(vm: &mut Vm, _h: &mut dyn Hal, state: Value, result: Value) -> VmR
         b'@' => {
             let a = vm.new_array()?;
             let mark = vm.heap.save();
-            vm.heap.push(a.0);
+            vm.root(a.0)?;
             let r = vm.store(a, result);
             vm.heap.restore(mark);
             r?;
@@ -379,7 +395,7 @@ fn cont_build(vm: &mut Vm, _h: &mut dyn Hal, state: Value, result: Value) -> VmR
         b'%' => {
             let h = vm.new_hash(4)?;
             let mark = vm.heap.save();
-            vm.heap.push(h.0);
+            vm.root(h.0)?;
             let r = vm.store(h, result);
             vm.heap.restore(mark);
             r?;
@@ -389,7 +405,7 @@ fn cont_build(vm: &mut Vm, _h: &mut dyn Hal, state: Value, result: Value) -> VmR
             let native = attr_native(vm, cls, &vm.str_bytes(an).to_vec());
             if native != 0 {
                 let mark = vm.heap.save();
-                vm.heap.push(inst.0);
+                vm.root(inst.0)?;
                 let r = vm.native_store(native, result, an);
                 vm.heap.restore(mark);
                 r?

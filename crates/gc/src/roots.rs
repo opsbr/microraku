@@ -27,6 +27,14 @@ use crate::heap::Heap;
 #[must_use = "pass the mark to Heap::restore to pop the roots pushed after it"]
 pub struct RootMark(u32);
 
+impl RootMark {
+    /// The root-stack depth the mark records.
+    #[inline]
+    pub fn depth(self) -> usize {
+        self.0 as usize
+    }
+}
+
 /// The position of a pushed root, for reading or replacing it later.
 ///
 /// A slot is invalid once a [`Heap::restore`] has popped it. Using it then
@@ -36,9 +44,18 @@ pub struct RootMark(u32);
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct RootSlot(u32);
 
-/// The root stack is at capacity (see [`Heap::set_root_capacity`]).
+/// The root stack is full for [`Heap::try_push`]: only the
+/// [`ROOT_RESERVE`] slots are left (see [`Heap::set_root_capacity`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct RootStackFull;
+
+/// Root slots [`Heap::try_push`] leaves free: the code that reports a full
+/// root stack (an interpreter building its exception) and code on its way
+/// back to the nearest [`Heap::restore`] may still [`Heap::push`] that
+/// many. Code whose depth grows with the data (recursion) must use
+/// `try_push`, so a deeply nested structure ends in an error instead of a
+/// panic (ADR 0014, D3).
+pub const ROOT_RESERVE: usize = 16;
 
 impl Heap {
     /// The current root-stack depth, to [`restore`](Self::restore) later.
@@ -63,23 +80,30 @@ impl Heap {
     /// Roots `word` (any value word; non-references are kept but ignored by
     /// the collector) until the enclosing [`restore`](Self::restore).
     ///
+    /// It may use the [`ROOT_RESERVE`], so only code whose root depth is
+    /// bounded (no recursion over data) should call it.
+    ///
     /// # Panics
     ///
-    /// If the root stack is full. Use [`try_push`](Self::try_push) where
-    /// overflow should be recoverable.
+    /// If the root stack is at capacity. Use [`try_push`](Self::try_push)
+    /// where overflow must be recoverable.
     #[inline]
     pub fn push(&mut self, word: u32) -> RootSlot {
-        match self.try_push(word) {
-            Ok(slot) => slot,
-            Err(RootStackFull) => panic!("gc: root stack overflow"),
+        let len = self.roots.len();
+        if len >= self.root_cap {
+            root_overflow();
         }
+        self.roots.push(word);
+        RootSlot(len as u32)
     }
 
-    /// Like [`push`](Self::push) but reports a full stack as an error.
+    /// Like [`push`](Self::push), but reports a full stack as an error,
+    /// and already when only the [`ROOT_RESERVE`] is left, so that the
+    /// caller can still build its report.
     #[inline]
     pub fn try_push(&mut self, word: u32) -> Result<RootSlot, RootStackFull> {
         let len = self.roots.len();
-        if len >= self.root_cap {
+        if len >= self.root_soft {
             return Err(RootStackFull);
         }
         self.roots.push(word);
@@ -119,7 +143,8 @@ impl Heap {
     }
 
     /// Sets the root-stack capacity, reallocating its storage once so that
-    /// pushes never allocate.
+    /// pushes never allocate. [`try_push`](Self::try_push) stops at
+    /// `cap - ROOT_RESERVE`.
     ///
     /// # Panics
     ///
@@ -133,6 +158,21 @@ impl Heap {
         v.extend_from_slice(&self.roots);
         self.roots = v;
         self.root_cap = cap;
+        self.root_soft = cap.saturating_sub(ROOT_RESERVE);
+    }
+
+    /// Lets [`try_push`](Self::try_push) use the [`ROOT_RESERVE`] too
+    /// (`open`), or not; returns whether it was open. The code that reports
+    /// a full stack opens it while it builds its report, so the helpers it
+    /// calls need no special case.
+    pub fn open_root_reserve(&mut self, open: bool) -> bool {
+        let was = self.root_soft == self.root_cap;
+        self.root_soft = if open {
+            self.root_cap
+        } else {
+            self.root_cap.saturating_sub(ROOT_RESERVE)
+        };
+        was
     }
 
     /// Opens a root scope: an RAII guard that dereferences to the heap and
@@ -147,6 +187,12 @@ impl Heap {
         let mark = self.roots.len();
         RootScope { heap: self, mark }
     }
+}
+
+#[cold]
+#[inline(never)]
+fn root_overflow() -> ! {
+    panic!("gc: root stack overflow")
 }
 
 /// RAII root scope; see [`Heap::scope`].

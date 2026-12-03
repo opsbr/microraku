@@ -4,56 +4,49 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 use hal::Hal;
-use vm_core::{Args, Bt, Value, Vm, VmResult};
+use vm_core::{Args, Bt, Native, Value, Vm, VmResult};
 
-use crate::{int_arg, methods, prelude_call, text};
-
-type F = vm_core::NativeFn;
+use crate::{int_arg, prelude_call, text};
 
 pub(crate) fn install(vm: &mut Vm) {
-    let both: &[(&'static str, F)] = &[
-        ("chars", chars),
-        ("uc", uc),
-        ("lc", lc),
-        ("tc", tc),
-        ("fc", lc),
-        ("tclc", tclc),
-        ("flip", flip),
-        ("substr", substr),
-        ("index", index),
-        ("rindex", rindex),
-        ("contains", contains),
-        ("starts-with", starts_with),
-        ("ends-with", ends_with),
-        ("trim", trim),
-        ("trim-leading", trim_leading),
-        ("trim-trailing", trim_trailing),
-        ("chomp", chomp),
-        ("chop", chop),
-        ("words", words),
-        ("lines", lines),
-        ("wordcase", wordcase),
-        ("indices", indices),
+    static BOTH: &[Native] = &[
+        Native::new("chars", chars),
+        Native::new("uc", uc),
+        Native::new("lc", lc),
+        Native::new("tc", tc),
+        Native::new("fc", lc),
+        Native::new("tclc", tclc),
+        Native::new("flip", flip),
+        Native::new("substr", substr),
+        Native::new("index", index),
+        Native::new("rindex", rindex),
+        Native::new("contains", contains),
+        Native::new("starts-with", starts_with),
+        Native::new("ends-with", ends_with),
+        Native::new("trim", trim),
+        Native::new("trim-leading", trim_leading),
+        Native::new("trim-trailing", trim_trailing),
+        Native::new("chomp", chomp),
+        Native::new("chop", chop),
+        Native::new("words", words),
+        Native::new("lines", lines),
+        Native::new("wordcase", wordcase),
+        Native::new("indices", indices),
     ];
-    for &(n, f) in both {
-        vm.register_sub(n, f);
-        methods(vm, &[Bt::Cool], n, f);
-    }
-    let meths: &[(&'static str, F)] = &[
-        ("codes", chars),
-        ("split", split),
-        ("comb", comb),
-        ("subst", subst),
-        ("trans", trans),
-        ("lcfirst", lcfirst),
-        ("ucfirst", tc),
-        ("Stringy", stringy),
-        ("substr-eq", substr_eq),
-        ("leading-whitespace", leading_ws),
+    vm.install_natives(BOTH, true, &[Bt::Cool]);
+    static METHS: &[Native] = &[
+        Native::new("codes", chars),
+        Native::new("split", split),
+        Native::new("comb", comb),
+        Native::new("subst", subst),
+        Native::new("trans", trans),
+        Native::new("lcfirst", lcfirst),
+        Native::new("ucfirst", tc),
+        Native::new("Stringy", stringy),
+        Native::new("substr-eq", substr_eq),
+        Native::new("leading-whitespace", leading_ws),
     ];
-    for &(n, f) in meths {
-        methods(vm, &[Bt::Cool], n, f);
-    }
+    vm.register_methods(Bt::Cool, METHS);
 }
 
 fn s(vm: &mut Vm, a: &Args) -> VmResult<String> {
@@ -195,7 +188,7 @@ fn wordcase(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 /// stack; the caller restores a mark taken before.
 fn rooted_str(vm: &mut Vm, v: Value) -> VmResult<Value> {
     let s = vm.str_value(v)?;
-    vm.heap.push(s.0);
+    vm.root(s.0)?;
     Ok(s)
 }
 
@@ -411,7 +404,7 @@ fn indices_of(vm: &mut Vm, t: Value, needle: Value) -> VmResult<Value> {
         }
     }
     let out = vm.new_list_cap(vm_core::object::LF_SEQ, count)?;
-    vm.heap.push(out.0);
+    vm.root(out.0)?;
     // The strings are read as bytes, not `str_of`, which would validate the
     // whole haystack again for every match.
     let mut b = 0;
@@ -510,7 +503,7 @@ fn chop(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 fn strings(vm: &mut Vm, parts: &[&str]) -> VmResult<Value> {
     let l = vm.new_list_cap(vm_core::object::LF_SEQ, parts.len())?;
     let mark = vm.heap.save();
-    vm.heap.push(l.0);
+    vm.root(l.0)?;
     let mut r = Ok(());
     for p in parts {
         match vm.new_str(p) {
@@ -639,7 +632,7 @@ fn parts_by(
 ) -> VmResult<Value> {
     let l = vm.new_list_cap(vm_core::object::LF_SEQ, 4)?;
     let mark = vm.heap.save();
-    vm.heap.push(l.0);
+    vm.root(l.0)?;
     let mut pos = 0;
     let r = loop {
         let Some((start, end)) = next(vm.str_bytes(src), pos) else {
@@ -670,7 +663,7 @@ fn split_str(
 ) -> VmResult<Value> {
     let l = vm.new_list_cap(vm_core::object::LF_SEQ, 4)?;
     let mark = vm.heap.save();
-    vm.heap.push(l.0);
+    vm.root(l.0)?;
     let n = vm.str_bytes(src).len();
     let dlen = vm.str_bytes(delim).len();
     let mut start = 0;

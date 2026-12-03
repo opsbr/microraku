@@ -35,7 +35,7 @@ impl Vm {
         let cap = cap.max(4);
         let entries = self.alloc_obj(kind::BUF, 0, 2 * cap)?;
         let mark = self.heap.save();
-        self.heap.push(entries.to_word());
+        self.root(entries.to_word())?;
         let r = self.alloc(Header::new(kind::HASH, 0, 2), 5 * 4);
         self.heap.restore(mark);
         let h = Value::from_ref(r?);
@@ -125,9 +125,9 @@ impl Vm {
         let cap = self.field(h, 4).as_int() as usize;
         if used == cap {
             let mark = self.heap.save();
-            self.heap.push(h.0);
-            self.heap.push(key.0);
-            self.heap.push(value.0);
+            self.root(h.0)?;
+            self.root(key.0)?;
+            self.root(value.0)?;
             let r = self.hash_resize(h);
             self.heap.restore(mark);
             r?;
@@ -144,7 +144,7 @@ impl Vm {
             self.index_insert(h, used);
         } else if used + 1 > LINEAR_MAX {
             let mark = self.heap.save();
-            self.heap.push(h.0);
+            self.root(h.0)?;
             let r = self.hash_reindex(h);
             self.heap.restore(mark);
             r?;

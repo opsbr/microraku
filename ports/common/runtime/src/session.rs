@@ -9,9 +9,12 @@ use parser::ParseContext;
 
 use vm_core::{LoadError, PauseClock, Vm, VmConfig};
 
-/// Root-stack capacity, as on the host (`port-host`) and tier 1, so a
-/// program that fits there fits here.
-pub const ROOT_CAPACITY: usize = 4096;
+/// Root-stack capacity (ADR 0014, D3): 1 KiB of Rust heap instead of the
+/// host's 4,096 roots (16 KiB). The most ever in use was 7, over 70
+/// programs and 622 REPL inputs; the recursions over data root nothing per
+/// level, and a full stack throws instead of panicking (`Vm::root`;
+/// `t/spec/deep-data.raku`, `crates/port-host/tests/roots.rs`).
+pub const ROOT_CAPACITY: usize = 256;
 
 /// Standard error the VM holds for the runtime between two slices
 /// ([`Vm::stderr_max`]); more is cut with a note.
@@ -119,6 +122,7 @@ impl Session {
                 heap_bytes: region.len(),
                 gc_stress: false,
                 root_capacity: ROOT_CAPACITY,
+                builtin_names: Some(builtins::NAMES),
             },
         );
         let mut vm = match vm {
@@ -140,7 +144,6 @@ impl Session {
             image_bytes: 0,
             repl: ReplState::default(),
         })
-
     }
 
     /// Closes the session and gives the region back.

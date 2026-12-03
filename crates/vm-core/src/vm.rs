@@ -5,11 +5,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use bytecode::image::{global, is_image_ref};
-use bytecode::{CodeView, Image, ImageView, VerifyError};
-use gc::{Header, Heap, Ref};
+use bytecode::{CodeView, Image, ImageView, NameTable, VerifyError};
+use gc::{Header, Heap, Ref, RootMark};
 
 use crate::class::{Bt, BT_COUNT, CF_ROLE};
-use crate::native::{ContFn, Ctl, NativeEntry, NativeFn};
+use crate::native::{ContFn, Ctl, Native, NATIVE_INDEX_BITS};
 use crate::object::{kind, LF_ARRAY};
 use crate::value::Value;
 
@@ -30,9 +30,19 @@ pub struct VmConfig {
     pub heap_bytes: usize,
     /// Collect before every allocation (gc-stress mode).
     pub gc_stress: bool,
-    /// Root-stack capacity.
+    /// Root-stack capacity (at least [`MIN_ROOT_CAPACITY`]). A full root
+    /// stack throws ([`Vm::root`]); boards have 256 roots, the host 4,096.
     pub root_capacity: usize,
+    /// The builtins' global names as a table read in place
+    /// (`builtins::NAMES`; ADR 0014, D3): without it every name of the
+    /// builtin classes and natives is copied into the Rust heap (12.8 KB
+    /// on a board).
+    pub builtin_names: Option<NameTable<'static>>,
 }
+
+/// The smallest root stack a VM takes: bootstrapping and reporting a full
+/// stack need room.
+pub const MIN_ROOT_CAPACITY: usize = 4 * gc::ROOT_RESERVE;
 
 impl Default for VmConfig {
     fn default() -> Self {
@@ -40,6 +50,7 @@ impl Default for VmConfig {
             heap_bytes: 400 * 1024,
             gc_stress: cfg!(feature = "gc-stress"),
             root_capacity: 1024,
+            builtin_names: None,
         }
     }
 }
@@ -138,9 +149,11 @@ pub struct Vm {
     pub heap: Heap,
     pub(crate) images: Vec<LoadedImage>,
     pub(crate) globals: Vec<Value>,
-    pub(crate) global_names: BTreeMap<String, u32>,
+    /// Exported global name → slot (tables in flash, the rest in RAM).
+    pub(crate) names: crate::names::Names,
     pub(crate) classes: [Value; BT_COUNT],
-    pub(crate) natives: Vec<NativeEntry>,
+    /// The native tables ([`Vm::install_natives`]).
+    pub(crate) natives: Vec<&'static [Native]>,
     pub(crate) conts: Vec<ContFn>,
     /// Current frame of the running coroutine (EMPTY when idle or when
     /// every coroutine is parked).
@@ -216,6 +229,10 @@ pub struct Vm {
     /// Set when a string failed to numify, so the interpreter can turn the
     /// error of a numeric operator into a Failure (`interp::soften`).
     pub(crate) soft_fail: bool,
+    /// The root-stack depth when the current [`Vm::run`] slice started: a
+    /// throw drops the roots above it that the code it left behind still
+    /// held ([`Vm::root`]).
+    pub(crate) root_base: RootMark,
 }
 
 /// The heap given to [`Vm::try_new`] is too small to create the builtin
@@ -290,13 +307,14 @@ impl Vm {
     /// Like [`with_heap`](Self::with_heap), but a heap too small to bootstrap
     /// the VM is an error (a board port can report a mis-sized region).
     pub fn try_with_heap(mut heap: Heap, config: VmConfig) -> Result<Vm, BootError> {
-        heap.set_root_capacity(config.root_capacity);
+        heap.set_root_capacity(config.root_capacity.max(MIN_ROOT_CAPACITY));
         heap.set_stress(config.gc_stress);
+        let root_base = heap.save();
         let mut vm = Vm {
             heap,
             images: Vec::new(),
             globals: Vec::new(),
-            global_names: BTreeMap::new(),
+            names: crate::names::Names::new(),
             classes: [Value::EMPTY; BT_COUNT],
             natives: Vec::new(),
             conts: Vec::new(),
@@ -338,8 +356,12 @@ impl Vm {
             end_phasers: Vec::new(),
             yield_req: false,
             soft_fail: false,
+            root_base,
             rng: 0x9E37_79B9_7F4A_7C15,
         };
+        if let Some(t) = config.builtin_names {
+            vm.names.add_table(t);
+        }
         // Start-up allocations never fail on a sane heap size; stress mode
         // is off while bootstrapping so that nothing half-built is swept.
         let stress = vm.heap.stress();
@@ -473,6 +495,38 @@ impl Vm {
         Ctl::Throw(self.oom_exc)
     }
 
+    /// Roots the value word `w` until the enclosing
+    /// [`Heap::restore`](gc::Heap::restore), like `heap.push`, but a full
+    /// root stack throws instead of panicking (ADR 0014, D3: a board has
+    /// 256 roots). Code whose root depth grows with the data (formatting,
+    /// `eqv`, `cmp`, flattening: everything a native or an operator can
+    /// reach) uses this; the interpreter drops the roots a throw left
+    /// behind when it unwinds.
+    #[inline(never)]
+    pub fn root(&mut self, w: u32) -> VmResult<()> {
+        match self.heap.try_push(w) {
+            Ok(_) => Ok(()),
+            Err(_) => Err(self.roots_full()),
+        }
+    }
+
+    /// The exception for a full root stack, built in the root stack's
+    /// reserve ([`gc::ROOT_RESERVE`]).
+    #[cold]
+    #[inline(never)]
+    pub fn roots_full(&mut self) -> Ctl {
+        if self.heap.open_root_reserve(true) {
+            // Already reporting, and the reserve ran out too.
+            return Ctl::Throw(self.oom_exc);
+        }
+        let mut m = String::from("Out of GC roots (");
+        crate::numfmt::push_u64(&mut m, self.heap.root_capacity() as u64);
+        m.push_str("): data nested too deeply");
+        let c = self.die_str(&m);
+        self.heap.open_root_reserve(false);
+        c
+    }
+
     /// Runs a full collection with the VM's roots.
     pub fn collect_garbage(&mut self) {
         let t0 = self.pause_clock.map(|c| (c.now)());
@@ -597,70 +651,73 @@ impl Vm {
 
     // ---- natives ------------------------------------------------------------
 
-    /// Registers a native and returns its callable value (rooted by the
-    /// caller storing it in a global or method table).
-    pub fn new_native(&mut self, name: &'static str, f: NativeFn) -> VmResult<Value> {
-        self.new_native_with(name, f, false)
+    /// Registers each native of `defs` as the global `&name` when `sub`, and
+    /// as method `name` of each class in `classes`, one native after the
+    /// other. The table stays where it is (flash on a board, ADR 0014 D3);
+    /// each registration creates one NATIVE object.
+    pub fn install_natives(&mut self, defs: &'static [Native], sub: bool, classes: &[Bt]) {
+        assert!(
+            defs.len() <= 1 << NATIVE_INDEX_BITS,
+            "microraku: native table too long"
+        );
+        let table = match self.natives.iter().position(|t| core::ptr::eq(*t, defs)) {
+            Some(t) => t,
+            None => {
+                self.natives.push(defs);
+                self.natives.len() - 1
+            }
+        };
+        for (i, d) in defs.iter().enumerate() {
+            let id = (table << NATIVE_INDEX_BITS | i) as i32;
+            if sub {
+                if let Ok(v) = self.native_value(id) {
+                    let mut g = String::from("&");
+                    g.push_str(d.name);
+                    self.define_global(&g, v);
+                }
+            }
+            for &bt in classes {
+                let Ok(v) = self.native_value(id) else {
+                    continue;
+                };
+                let mark = self.heap.save();
+                self.heap.push(v.0);
+                if let Ok(n) = self.new_str(d.name) {
+                    self.heap.push(n.0);
+                    let c = self.classes[bt as usize];
+                    let _ = self.add_method(c, n, v);
+                }
+                self.heap.restore(mark);
+            }
+        }
     }
 
-    /// Like [`new_native`](Self::new_native); `lazy_ok` natives receive
-    /// pending lazy lists as they are instead of reified (they must call
-    /// [`Vm::need_elems`] before reading one).
-    pub fn new_native_with(
-        &mut self,
-        name: &'static str,
-        f: NativeFn,
-        lazy_ok: bool,
-    ) -> VmResult<Value> {
-        let id = self.natives.len();
-        self.natives.push(NativeEntry { name, f, lazy_ok });
+    /// Registers the natives of `defs` as the globals `&name`.
+    pub fn register_subs(&mut self, defs: &'static [Native]) {
+        self.install_natives(defs, true, &[])
+    }
+
+    /// Registers the natives of `defs` as methods of builtin class `bt`.
+    pub fn register_methods(&mut self, bt: Bt, defs: &'static [Native]) {
+        self.install_natives(defs, false, &[bt])
+    }
+
+    /// A new NATIVE object for native `id`.
+    fn native_value(&mut self, id: i32) -> VmResult<Value> {
         let r = Value::from_ref(self.alloc_obj(kind::NATIVE, 0, 1)?);
-        self.set_field(r, 0, Value::int(id as i32));
+        self.set_field(r, 0, Value::int(id));
         Ok(r)
     }
 
-    /// Registers a native sub as the global `&name`.
-    pub fn register_sub(&mut self, name: &'static str, f: NativeFn) {
-        self.register_sub_with(name, f, false)
-    }
-
-    /// Registers a native sub that accepts pending lazy lists (see
-    /// [`new_native_with`](Self::new_native_with)).
-    pub fn register_sub_lazy(&mut self, name: &'static str, f: NativeFn) {
-        self.register_sub_with(name, f, true)
-    }
-
-    fn register_sub_with(&mut self, name: &'static str, f: NativeFn, lazy_ok: bool) {
-        if let Ok(v) = self.new_native_with(name, f, lazy_ok) {
-            let mut g = String::from("&");
-            g.push_str(name);
-            self.define_global(&g, v);
-        }
-    }
-
-    /// Registers a native method `name` on builtin class `bt`.
-    pub fn register_method(&mut self, bt: Bt, name: &'static str, f: NativeFn) {
-        self.register_method_with(bt, name, f, false)
-    }
-
-    /// Registers a native method that accepts pending lazy lists (see
-    /// [`new_native_with`](Self::new_native_with)).
-    pub fn register_method_lazy(&mut self, bt: Bt, name: &'static str, f: NativeFn) {
-        self.register_method_with(bt, name, f, true)
-    }
-
-    fn register_method_with(&mut self, bt: Bt, name: &'static str, f: NativeFn, lazy_ok: bool) {
-        let Ok(v) = self.new_native_with(name, f, lazy_ok) else {
-            return;
-        };
-        let mark = self.heap.save();
-        self.heap.push(v.0);
-        if let Ok(n) = self.new_str(name) {
-            self.heap.push(n.0);
-            let c = self.classes[bt as usize];
-            let _ = self.add_method(c, n, v);
-        }
-        self.heap.restore(mark);
+    /// The native with id `id` (the first word of a NATIVE object).
+    ///
+    /// # Panics
+    ///
+    /// For an id no registration handed out (NATIVE objects are made only
+    /// by the VM).
+    #[inline(always)]
+    pub(crate) fn native(&self, id: usize) -> &'static Native {
+        &self.natives[id >> NATIVE_INDEX_BITS][id & ((1 << NATIVE_INDEX_BITS) - 1)]
     }
 
     /// Registers a continuation function; returns its id for
@@ -673,7 +730,11 @@ impl Vm {
     /// The name of a native callable.
     pub fn native_name(&self, v: Value) -> &'static str {
         let id = self.field(v, 0).as_int() as usize;
-        self.natives.get(id).map(|n| n.name).unwrap_or("?")
+        self.natives
+            .get(id >> NATIVE_INDEX_BITS)
+            .and_then(|t| t.get(id & ((1 << NATIVE_INDEX_BITS) - 1)))
+            .map(|n| n.name)
+            .unwrap_or("?")
     }
 
     // ---- globals ------------------------------------------------------------
@@ -682,25 +743,24 @@ impl Vm {
     pub fn define_global(&mut self, name: &str, v: Value) -> u32 {
         let slot = self.globals.len() as u32;
         self.globals.push(v);
-        self.global_names.insert(String::from(name), slot);
+        self.names.define(name, slot);
         slot
     }
 
     /// The value of an exported global, if defined.
     pub fn global(&self, name: &str) -> Option<Value> {
-        self.global_names
-            .get(name)
-            .map(|&s| self.globals[s as usize])
+        self.names.get(name).map(|s| self.globals[s as usize])
     }
 
-    /// Names of every exported global (for the compiler's environment).
+    /// Names of every exported global, sorted (for the compiler's
+    /// environment and the build id).
     pub fn global_names(&self) -> impl Iterator<Item = &str> {
-        self.global_names.keys().map(|k| k.as_str())
+        self.names.iter_from("")
     }
 
     /// True if an exported global `name` is defined.
     pub fn has_global(&self, name: &str) -> bool {
-        self.global_names.contains_key(name)
+        self.names.get(name).is_some()
     }
 
     /// The slot of the exported global `name`. Slots are numbered in
@@ -708,7 +768,49 @@ impl Vm {
     /// or above [`global_count`](Self::global_count) after the prelude)
     /// from the builtins' and the prelude's.
     pub fn global_slot(&self, name: &str) -> Option<usize> {
-        self.global_names.get(name).map(|&s| s as usize)
+        self.names.get(name).map(|s| s as usize)
+    }
+
+    /// Adds a table of global names read in place (the prelude blob's,
+    /// ADR 0014 D3): names this VM defines (or has defined) at the slot the
+    /// table records take no RAM. A table never changes what a name means:
+    /// any other definition is kept in RAM as before. False when the VM
+    /// holds as many tables as it can (the names stay in RAM).
+    pub fn add_name_table(&mut self, table: NameTable<'static>) -> bool {
+        self.names.add_table(table)
+    }
+
+    /// The number of exported global names kept in RAM (those no table
+    /// covers: REPL lines, programs, or a table that does not match).
+    pub fn ram_global_names(&self) -> usize {
+        self.names.ram_len()
+    }
+
+    /// The names `images` would export, with their slots, if loaded into
+    /// this VM in this order ([`load_image`](Self::load_image) gives every
+    /// defined global the next slot, in each image's table order), where
+    /// that differs from what the VM has now: the prelude's name table for
+    /// a board's prelude blob, computed on the host.
+    pub fn exports_after(&self, images: &[&[u8]]) -> Result<Vec<(String, u32)>, LoadError> {
+        let mut slot = self.globals.len() as u32;
+        let mut out: BTreeMap<&str, u32> = BTreeMap::new();
+        for bytes in images {
+            let view = Image::from_bytes(bytes).map_err(LoadError::Verify)?;
+            for i in 0..view.global_count() {
+                let g = view.global(i);
+                if g.flags & global::DEFINE != 0 {
+                    if g.flags & global::EXPORT != 0 {
+                        out.insert(g.name, slot);
+                    }
+                    slot += 1;
+                }
+            }
+        }
+        Ok(out
+            .into_iter()
+            .filter(|&(n, s)| self.names.get(n) != Some(s))
+            .map(|(n, s)| (String::from(n), s))
+            .collect())
     }
 
     /// The number of global slots (defined so far).
@@ -724,12 +826,8 @@ impl Vm {
         &'a self,
         prefix: &'a str,
     ) -> impl Iterator<Item = &'a str> + 'a {
-        self.global_names
-            .range::<str, _>((
-                core::ops::Bound::Included(prefix),
-                core::ops::Bound::Unbounded,
-            ))
-            .map(|(k, _)| k.as_str())
+        self.names
+            .iter_from(prefix)
             .take_while(move |k| k.starts_with(prefix))
     }
 
@@ -795,8 +893,8 @@ impl Vm {
         for (i, slot) in link.iter_mut().enumerate() {
             let g = view.global(i);
             if g.flags & global::DEFINE == 0 {
-                match self.global_names.get(g.name) {
-                    Some(&s) => *slot = s,
+                match self.names.get(g.name) {
+                    Some(s) => *slot = s,
                     None => {
                         // Roll back the slots this image defined.
                         self.globals.truncate(globals_before);
@@ -806,7 +904,7 @@ impl Vm {
             }
         }
         for (name, slot) in exports {
-            self.global_names.insert(String::from(name), slot);
+            self.names.define(name, slot);
         }
         let rebase = ((seg as u32) << 29).wrapping_add((base as u32) << 3);
         self.images.push(LoadedImage {

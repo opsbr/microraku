@@ -228,3 +228,45 @@ fn prelude_blob_matches_what_the_board_expects() {
     let _ = std::fs::remove_file(out);
     let _ = std::fs::remove_file(bundle);
 }
+
+/// The blob's name table (ADR 0014 D3) covers every name the prelude
+/// defines, at the slots the board's VM gives them: after the prelude a
+/// board's VM holds no global name in RAM, and its names are those of a VM
+/// that copied them all.
+#[test]
+fn prelude_name_table_covers_the_prelude() {
+    use vm_core::{NameTable, Vm, VmConfig};
+    let blob = tether::FrontEnd::new().unwrap().prelude_blob();
+    let blob: &'static [u8] = Box::leak(blob.into_boxed_slice());
+    let p = port_common::prelude::PreludeBlob::parse(blob).unwrap();
+    let table = NameTable::from_bytes(p.names().expect("a name table")).unwrap();
+    assert!(table.len() > 50, "{}", table.len());
+    let boot = |tables: bool| {
+        let mut vm = Vm::new(VmConfig {
+            builtin_names: tables.then_some(builtins::NAMES),
+            ..VmConfig::default()
+        });
+        builtins::install(&mut vm);
+        if tables {
+            assert!(vm.add_name_table(table));
+        }
+        for img in p.images() {
+            vm.load_image(img.unwrap())
+                .ok()
+                .expect("prelude image loads");
+        }
+        vm
+    };
+    let (flash, ram) = (boot(true), boot(false));
+    assert_eq!(flash.ram_global_names(), 0);
+    let names: Vec<(&str, Option<usize>)> = flash
+        .global_names()
+        .map(|n| (n, flash.global_slot(n)))
+        .collect();
+    let want: Vec<(&str, Option<usize>)> = ram
+        .global_names()
+        .map(|n| (n, ram.global_slot(n)))
+        .collect();
+    assert_eq!(names, want);
+    assert!(ram.ram_global_names() > 300);
+}

@@ -17,7 +17,7 @@ use port_common::proto::{
     Writer, MAX_PAYLOAD, PROTOCOL_VERSION,
 };
 use port_common::store::{ProgramStore, StoreError};
-use vm_core::{Status, Value, Vm};
+use vm_core::{NameTable, Status, Value, Vm};
 
 use crate::console::{Console, Input, JobState, Mode};
 use crate::platform::{Platform, Transport as _};
@@ -122,6 +122,8 @@ enum Prelude {
     Ok {
         images: Vec<&'static [u8]>,
         crc: u32,
+        /// The prelude's global-name table, read in place (ADR 0014 D3).
+        names: Option<NameTable<'static>>,
     },
     Missing,
     Bad(String),
@@ -416,11 +418,11 @@ impl<P: Platform> Runtime<P> {
             Some(Ok(blob)) => self.check_blob(&blob),
         };
         match checked {
-            Ok((images, crc)) => {
-                let r = self.run_prelude(&mut s, &images);
+            Ok((images, crc, names)) => {
+                let r = self.run_prelude(&mut s, &images, names);
                 match r {
                     Ok(()) => {
-                        self.prelude = Prelude::Ok { images, crc };
+                        self.prelude = Prelude::Ok { images, crc, names };
                         self.session = Some(s);
                         self.fresh = true;
                     }
@@ -437,7 +439,11 @@ impl<P: Platform> Runtime<P> {
         }
     }
 
-    fn check_blob(&self, blob: &PreludeBlob<'static>) -> Result<(Vec<&'static [u8]>, u32), String> {
+    #[allow(clippy::type_complexity)]
+    fn check_blob(
+        &self,
+        blob: &PreludeBlob<'static>,
+    ) -> Result<(Vec<&'static [u8]>, u32, Option<NameTable<'static>>), String> {
         let major = (blob.image_version >> 16) as u16;
         let minor = blob.image_version as u16;
         if major != VERSION_MAJOR || minor > VERSION_MINOR {
@@ -456,12 +462,27 @@ impl<P: Platform> Runtime<P> {
         for img in blob.images() {
             images.push(img.map_err(|e| String::from(e.as_str()))?);
         }
-        Ok((images, blob.crc))
+        let names = match blob.names() {
+            None => None,
+            Some(b) => Some(
+                NameTable::from_bytes(b)
+                    .ok_or_else(|| String::from("the prelude's name table is corrupt"))?,
+            ),
+        };
+        Ok((images, blob.crc, names))
     }
 
     /// Loads (verifies) the prelude images in place and runs their main
     /// code.
-    fn run_prelude(&mut self, s: &mut Session, images: &[&'static [u8]]) -> Result<(), String> {
+    fn run_prelude(
+        &mut self,
+        s: &mut Session,
+        images: &[&'static [u8]],
+        names: Option<NameTable<'static>>,
+    ) -> Result<(), String> {
+        if let Some(t) = names {
+            s.vm().add_name_table(t);
+        }
         for (n, img) in images.iter().enumerate() {
             let fail = |what: &str| {
                 let mut m = String::from("prelude image ");
@@ -582,13 +603,13 @@ impl<P: Platform> Runtime<P> {
             return Ok(());
         }
         self.close_session();
-        let images = match &self.prelude {
-            Prelude::Ok { images, .. } => images.clone(),
+        let (images, names) = match &self.prelude {
+            Prelude::Ok { images, names, .. } => (images.clone(), *names),
             _ => return Err(self.prelude_message()),
         };
         let mut s =
             Session::open(&mut self.region, self.plat.pause_clock()).map_err(String::from)?;
-        match self.run_prelude(&mut s, &images) {
+        match self.run_prelude(&mut s, &images, names) {
             Ok(()) => {
                 self.session = Some(s);
                 self.fresh = true;
@@ -1163,7 +1184,7 @@ impl<P: Platform> Runtime<P> {
         v.push(("protocol", InfoValue::Num(u32::from(PROTOCOL_VERSION))));
         v.push(("build-id", InfoValue::Num(self.build_id)));
         match &self.prelude {
-            Prelude::Ok { images, crc } => {
+            Prelude::Ok { images, crc, .. } => {
                 v.push(("prelude", InfoValue::Text(String::from("ok"))));
                 v.push(("prelude-images", InfoValue::Num(images.len() as u32)));
                 v.push(("prelude-crc", InfoValue::Num(*crc)));

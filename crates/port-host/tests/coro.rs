@@ -28,6 +28,7 @@ fn world_with(heap_bytes: usize, stress: bool) -> World {
         heap_bytes,
         gc_stress: false,
         root_capacity: 4096,
+        builtin_names: Some(builtins::NAMES),
     });
     builtins::install(&mut vm);
     let mut env = Env::new();

@@ -224,11 +224,41 @@ impl Args {
     }
 }
 
-pub(crate) struct NativeEntry {
-    pub(crate) name: &'static str,
-    pub(crate) f: NativeFn,
+/// A native as static data. Natives are registered as `static` tables
+/// ([`Vm::register_subs`], [`Vm::register_methods`]) that the VM reads in
+/// place: in flash on a board, not a table in its Rust heap (ADR 0014, D3).
+pub struct Native {
+    /// Its name (the sub is `&name`, the method `name`).
+    pub name: &'static str,
+    /// The function.
+    pub f: NativeFn,
     /// Accepts lazy lists as they are. Other natives get every pending lazy
     /// positional argument reified first (an `.is-lazy` one throws
     /// `X::Cannot::Lazy`).
-    pub(crate) lazy_ok: bool,
+    pub lazy_ok: bool,
 }
+
+impl Native {
+    /// A native that gets pending lazy arguments reified.
+    pub const fn new(name: &'static str, f: NativeFn) -> Native {
+        Native {
+            name,
+            f,
+            lazy_ok: false,
+        }
+    }
+
+    /// A native that receives pending lazy lists as they are (it must call
+    /// [`Vm::need_elems`] before reading one).
+    pub const fn lazy(name: &'static str, f: NativeFn) -> Native {
+        Native {
+            name,
+            f,
+            lazy_ok: true,
+        }
+    }
+}
+
+/// A native's id (the word in its NATIVE object) is its table's number
+/// shifted by this, plus its index in the table.
+pub(crate) const NATIVE_INDEX_BITS: u32 = 10;

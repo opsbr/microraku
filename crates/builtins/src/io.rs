@@ -5,32 +5,39 @@ use alloc::string::String;
 use hal::Hal;
 use vm_core::fmt::Mode;
 use vm_core::object::kind;
-use vm_core::{Args, Bt, Ctl, Value, Vm, VmResult};
+use vm_core::{Args, Bt, Ctl, Native, Value, Vm, VmResult};
 
-use crate::{methods, prelude_call, text};
+use crate::{prelude_call, text};
 
 pub(crate) fn install(vm: &mut Vm) {
     // Output formats lazy lists itself (`.gist` reifies 100 elements,
     // `.is-lazy` lists print as `(...)`).
-    vm.register_sub_lazy("say", say);
-    vm.register_sub_lazy("print", print);
-    vm.register_sub_lazy("put", put);
-    vm.register_sub_lazy("note", note);
-    vm.register_sub_lazy("dd", dd);
-    vm.register_sub("die", die);
-    vm.register_sub("warn", warn);
-    vm.register_sub("exit", exit);
-    vm.register_sub("__end-phaser", end_phaser);
-    vm.register_sub("__fail", fail);
-    vm.register_sub("__bind-failure", bind_failure);
-    vm.register_sub("rand", rand);
-    vm.register_sub("srand", srand);
-    vm.register_method_lazy(Bt::Mu, "say", say);
-    vm.register_method_lazy(Bt::Mu, "print", print);
-    vm.register_method_lazy(Bt::Mu, "put", put);
-    vm.register_method_lazy(Bt::Mu, "note", note);
-    vm.register_method_lazy(Bt::Mu, "dd", dd);
-    methods(vm, &[Bt::Exception], "fail", exc_fail);
+    static SUBS: &[Native] = &[
+        Native::lazy("say", say),
+        Native::lazy("print", print),
+        Native::lazy("put", put),
+        Native::lazy("note", note),
+        Native::lazy("dd", dd),
+        Native::new("die", die),
+        Native::new("warn", warn),
+        Native::new("exit", exit),
+        Native::new("__end-phaser", end_phaser),
+        Native::new("__fail", fail),
+        Native::new("__bind-failure", bind_failure),
+        Native::new("rand", rand),
+        Native::new("srand", srand),
+    ];
+    vm.register_subs(SUBS);
+    static MU: &[Native] = &[
+        Native::lazy("say", say),
+        Native::lazy("print", print),
+        Native::lazy("put", put),
+        Native::lazy("note", note),
+        Native::lazy("dd", dd),
+    ];
+    vm.register_methods(Bt::Mu, MU);
+    static EXCEPTION: &[Native] = &[Native::new("fail", exc_fail)];
+    vm.register_methods(Bt::Exception, EXCEPTION);
 }
 
 /// Formats every argument; on user code, hands the whole call to the
@@ -309,7 +316,7 @@ fn fail(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
         }
     };
     let mark = vm.heap.save();
-    vm.heap.push(e.0);
+    vm.root(e.0)?;
     let f = vm.new_failure(e);
     vm.heap.restore(mark);
     f

@@ -7,25 +7,28 @@
 
 use hal::{Edges, Hal, PinMode, Pull, SourceId};
 use vm_core::events::{EV_FALLING, EV_RISING};
-use vm_core::{Args, Bt, Value, Vm, VmResult};
+use vm_core::{Args, Bt, Native, Value, Vm, VmResult};
 
 use crate::{int_arg, num_arg};
 
 pub(crate) fn install(vm: &mut Vm) {
-    vm.register_sub("__spawn", spawn);
-    vm.register_sub("__event-timer", event_timer);
-    vm.register_sub("__event-pin", event_pin);
-    vm.register_sub("__event-next", event_next);
-    vm.register_sub("__event-close", event_close);
-    vm.register_sub("__now-us", now_us);
-    vm.register_sub("__emit-outside", emit_outside);
-    vm.register_sub("__done-outside", done_outside);
-    vm.register_sub("__pin-configure", pin_configure);
-    vm.register_sub("__pin-set", pin_set);
-    vm.register_sub("__pin-read", pin_read);
-    vm.register_sub("__pin-toggle", pin_toggle);
-    vm.register_sub("__pin-dropped", pin_dropped);
-    vm.register_sub("__pin-pull", pin_pull);
+    static SUBS: &[Native] = &[
+        Native::new("__spawn", spawn),
+        Native::new("__event-timer", event_timer),
+        Native::new("__event-pin", event_pin),
+        Native::new("__event-next", event_next),
+        Native::new("__event-close", event_close),
+        Native::new("__now-us", now_us),
+        Native::new("__emit-outside", emit_outside),
+        Native::new("__done-outside", done_outside),
+        Native::new("__pin-configure", pin_configure),
+        Native::new("__pin-set", pin_set),
+        Native::new("__pin-read", pin_read),
+        Native::new("__pin-toggle", pin_toggle),
+        Native::new("__pin-dropped", pin_dropped),
+        Native::new("__pin-pull", pin_pull),
+    ];
+    vm.register_subs(SUBS);
 }
 
 /// `&__spawn(&body, $arg?)`: a detached task (no Promise; an exception
@@ -110,7 +113,7 @@ fn event_next(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
         _ => Value::NIL,
     };
     let mark = vm.heap.save();
-    vm.heap.push(t.0);
+    vm.root(t.0)?;
     let r = vm.new_list_from(0, &[t, edge]);
     vm.heap.restore(mark);
     r

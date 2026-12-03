@@ -267,6 +267,7 @@ opconsts! {
 
 #[inline(always)]
 fn run_impl(vm: &mut Vm, hal: &mut dyn Hal, budget: u32) -> Status {
+    vm.root_base = vm.heap.save();
     let mut ex = match reenter(vm, hal, None) {
         Ok(e) => e,
         Err(st) => return st,
@@ -1111,7 +1112,7 @@ fn soften(vm: &mut Vm, ex: &Exec, w: u32, res: VmResult<()>) -> VmResult<()> {
         return Err(Ctl::Throw(exc));
     }
     let mark = vm.heap.save();
-    vm.heap.push(exc.0);
+    vm.root(exc.0)?;
     let f = vm.new_failure(exc);
     vm.heap.restore(mark);
     let f = f?;
@@ -1272,7 +1273,7 @@ fn enter_frame(vm: &mut Vm, callee: Value, src: ArgSrc, ret: usize) -> VmResult<
         }
     } else {
         let mark = vm.heap.save();
-        vm.heap.push(fr.to_word());
+        vm.root(fr.to_word())?;
         let obj = build_args(vm, src);
         vm.heap.restore(mark);
         vm.heap.set_word(fr, F_REGS, obj?.0);
@@ -1299,14 +1300,14 @@ fn build_args(vm: &mut Vm, src: ArgSrc) -> VmResult<Value> {
             vm.set_field(list, 1, Value::int(n as i32));
             let nn = args.named_len(vm);
             let mark = vm.heap.save();
-            vm.heap.push(list.0);
+            vm.root(list.0)?;
             let named = if nn == 0 {
                 Value::EMPTY
             } else {
                 let h = vm.new_hash(nn);
                 match h {
                     Ok(h) => {
-                        vm.heap.push(h.0);
+                        vm.root(h.0)?;
                         for i in 0..nn {
                             let (k, v) = args.named_at(vm, i);
                             if let Err(e) = vm.hash_set(h, k, v) {
@@ -1327,8 +1328,8 @@ fn build_args(vm: &mut Vm, src: ArgSrc) -> VmResult<Value> {
         }
     };
     let mark = vm.heap.save();
-    vm.heap.push(list.0);
-    vm.heap.push(named.0);
+    vm.root(list.0)?;
+    vm.root(named.0)?;
     let r = vm.alloc_obj(kind::ARGS, 0, 3);
     vm.heap.restore(mark);
     let r = Value::from_ref(r?);
@@ -1349,11 +1350,12 @@ fn call_value(
     match vm.kind_of(callee) {
         kind::NATIVE => {
             let id = vm.field(callee, 0).as_int() as usize;
-            let f = vm.natives[id].f;
-            if vm.lazy_seen && !vm.natives[id].lazy_ok {
+            let nat = vm.native(id);
+            let f = nat.f;
+            if vm.lazy_seen && !nat.lazy_ok {
                 if let Some(l) = lazy_arg(vm, src) {
                     if vm.is_lazy_list(l) {
-                        return Err(cannot_lazy(vm, vm.natives[id].name));
+                        return Err(cannot_lazy(vm, nat.name));
                     }
                     let c = Ctl::Reify(l, crate::object::REIFY_ALL);
                     return suspend_native(vm, hal, callee, src, ret, c);
@@ -1555,6 +1557,12 @@ fn do_return(vm: &mut Vm, hal: &mut dyn Hal, v: Value) -> Result<Flow, Ctl> {
 /// its captured data stayed live until the next exception, fragmenting
 /// the board's heap ("Out of memory" for a later 100 KB array).
 fn unwind(vm: &mut Vm, probe: Option<(Ref, usize)>, exc: Value) -> Option<Status> {
+    // Every operation that threw has returned: roots above the slice's
+    // base are ones a `?` skipped the restore of (`Vm::root`).
+    let base = vm.root_base;
+    if vm.heap.root_depth() > base.depth() {
+        vm.heap.restore(base);
+    }
     vm.trace.clear();
     let mut probe = match probe {
         Some((fr, pc)) if !vm.frame.is_empty() && vm.frame.heap_ref() == fr => Some(pc),
@@ -1776,10 +1784,10 @@ fn arg_lists(vm: &mut Vm, src: ArgSrc) -> VmResult<(Value, Value)> {
         return Ok((list, Value::EMPTY));
     }
     let mark = vm.heap.save();
-    vm.heap.push(list.0);
+    vm.root(list.0)?;
     let r = (|| {
         let h = vm.new_hash(nn)?;
-        vm.heap.push(h.0);
+        vm.root(h.0)?;
         for i in 0..nn {
             let (k, v) = args.named_at(vm, i);
             vm.hash_set(h, k, v)?;
@@ -1803,13 +1811,13 @@ fn suspend_native(
 ) -> Result<Flow, Ctl> {
     let (list, named) = arg_lists(vm, src)?;
     let mark = vm.heap.save();
-    vm.heap.push(callee.0);
-    vm.heap.push(list.0);
-    vm.heap.push(named.0);
+    vm.root(callee.0)?;
+    vm.root(list.0)?;
+    vm.root(named.0)?;
     let r = vm
         .new_list_from(0, &[callee, list, named])
         .and_then(|state| {
-            vm.heap.push(state.0);
+            vm.root(state.0)?;
             let cf = vm.alloc_obj(kind::FRAME, FF_CONT, F_REGS + 2)?;
             vm.heap
                 .set_word(cf, F_CALLABLE, Value::int(CONT_RECALL as i32).0);
@@ -2490,7 +2498,7 @@ fn concat_op(vm: &mut Vm, x: Value, y: Value) -> VmResult<Value> {
         Err(e) => return Err(e),
     };
     let mark = vm.heap.save();
-    vm.heap.push(sx.0);
+    vm.root(sx.0)?;
     let sy = str_operand(vm, y);
     vm.heap.restore(mark);
     match sy {
@@ -2590,7 +2598,7 @@ fn smartmatch(vm: &mut Vm, x: Value, y: Value) -> VmResult<Value> {
 fn build_list(vm: &mut Vm, fr: Ref, b: usize, c: usize, flags: u8) -> VmResult<Value> {
     let l = vm.new_list_cap(flags, c)?;
     let mark = vm.heap.save();
-    vm.heap.push(l.0);
+    vm.root(l.0)?;
     let mut r = Ok(());
     for i in 0..c {
         let v = Value(vm.heap.word(fr, F_REGS + b + i));
@@ -2607,7 +2615,7 @@ fn build_hash(vm: &mut Vm, fr: Ref, b: usize, c: usize) -> VmResult<Value> {
     // Collect the initializer items (one list argument is iterated).
     let items = vm.new_list_cap(0, c)?;
     let mark = vm.heap.save();
-    vm.heap.push(items.0);
+    vm.root(items.0)?;
     let mut r = Ok(());
     if c == 1 {
         let v = Value(vm.heap.word(fr, F_REGS + b));
@@ -2624,7 +2632,7 @@ fn build_hash(vm: &mut Vm, fr: Ref, b: usize, c: usize) -> VmResult<Value> {
     let h = r.and_then(|_| vm.new_hash(c.max(4)));
     let res = match h {
         Ok(h) => {
-            vm.heap.push(h.0);
+            vm.root(h.0)?;
             vm.hash_store_items(h, items).map(|_| h)
         }
         Err(e) => Err(e),
@@ -2662,7 +2670,7 @@ fn make_slip(vm: &mut Vm, x: Value) -> VmResult<Value> {
         kind::RANGE | kind::HASH => {
             let l = vm.new_list_cap(0, 4)?;
             let mark = vm.heap.save();
-            vm.heap.push(l.0);
+            vm.root(l.0)?;
             let r = vm.assign_items(l, d);
             vm.heap.restore(mark);
             r?;
@@ -2693,7 +2701,7 @@ fn vivify(vm: &mut Vm, t: Value, i: Value, ext: u8) -> VmResult<Value> {
         vm.new_array()?
     };
     let mark = vm.heap.save();
-    vm.heap.push(fresh.0);
+    vm.root(fresh.0)?;
     let r = if ext & VIV_ASSOC != 0 {
         vm.set_key(t, i, fresh)
     } else {
@@ -2766,8 +2774,8 @@ impl Vm {
     /// slips and hashes recursively; itemized values stay whole.
     pub fn flatten_into(&mut self, l: Value, v: Value, itemize: bool) -> VmResult<()> {
         let mark = self.heap.save();
-        self.heap.push(l.0);
-        self.heap.push(v.0);
+        self.root(l.0)?;
+        self.root(v.0)?;
         let r = self.flatten_inner(l, v, itemize, 0);
         self.heap.restore(mark);
         r
@@ -2817,7 +2825,7 @@ impl Vm {
     fn flatten_via_tmp(&mut self, l: Value, v: Value, itemize: bool) -> VmResult<()> {
         let tmp = self.new_list_cap(0, 4)?;
         let mark = self.heap.save();
-        self.heap.push(tmp.0);
+        self.root(tmp.0)?;
         let mut r = self.assign_items(tmp, v);
         if r.is_ok() {
             for i in 0..self.list_len(tmp) {
@@ -2843,7 +2851,7 @@ impl Vm {
                 kind::PAIR => {
                     let k = self.str_value(self.field(x, 0))?;
                     let mark = self.heap.save();
-                    self.heap.push(k.0);
+                    self.root(k.0)?;
                     let v = self.field(x, 1);
                     let r = self.hash_set(h, k, v.itemized());
                     self.heap.restore(mark);
@@ -2867,7 +2875,7 @@ impl Vm {
                     }
                     let k = self.str_value(x)?;
                     let mark = self.heap.save();
-                    self.heap.push(k.0);
+                    self.root(k.0)?;
                     let v = self.list_get(items, i + 1);
                     let r = self.hash_set(h, k, v.itemized());
                     self.heap.restore(mark);
@@ -2883,7 +2891,7 @@ impl Vm {
     pub fn store(&mut self, target: Value, v: Value) -> VmResult<()> {
         let items = self.new_list_cap(0, 4)?;
         let mark = self.heap.save();
-        self.heap.push(items.0);
+        self.root(items.0)?;
         let r = self.store_inner(target, v, items);
         self.heap.restore(mark);
         r
@@ -2950,7 +2958,7 @@ impl Vm {
             // Slice.
             let idx = self.new_list_cap(0, 4)?;
             let mark = self.heap.save();
-            self.heap.push(idx.0);
+            self.root(idx.0)?;
             let r = self.slice_inner(t, i, idx);
             self.heap.restore(mark);
             return r;
@@ -3042,10 +3050,10 @@ impl Vm {
     pub fn assign_slice(&mut self, t: Value, keys: Value, v: Value, assoc: bool) -> VmResult<()> {
         let ks = self.new_list_cap(0, 4)?;
         let mark = self.heap.save();
-        self.heap.push(ks.0);
-        self.heap.push(t.0);
-        self.heap.push(keys.0);
-        self.heap.push(v.0);
+        self.root(ks.0)?;
+        self.root(t.0)?;
+        self.root(keys.0)?;
+        self.root(v.0)?;
         let r = self.assign_slice_inner(t, keys, v, assoc, ks);
         self.heap.restore(mark);
         r
@@ -3065,7 +3073,7 @@ impl Vm {
             self.positional_keys(t, keys, ks)?;
         }
         let vs = self.new_list_cap(0, self.list_len(ks))?;
-        self.heap.push(vs.0);
+        self.root(vs.0)?;
         self.assign_items(vs, v)?;
         for j in 0..self.list_len(ks) {
             let k = self.list_get(ks, j);
@@ -3096,7 +3104,7 @@ impl Vm {
             }
         }
         let out = self.new_list_cap(0, self.list_len(idx))?;
-        self.heap.push(out.0);
+        self.root(out.0)?;
         let n = self.list_len(idx);
         // Lazy ranges past the end stop at the end (`@a[2..*]`).
         for j in 0..n {
@@ -3148,8 +3156,8 @@ impl Vm {
         self.need_elems(t, n + 1)?;
         if n >= self.list_len(t) {
             let mark = self.heap.save();
-            self.heap.push(t.0);
-            self.heap.push(v.0);
+            self.root(t.0)?;
+            self.root(v.0)?;
             let r = self.list_set_len(t, n + 1, Value::EMPTY);
             self.heap.restore(mark);
             r?;
@@ -3165,7 +3173,7 @@ impl Vm {
         if !k.is_itemized() && self.kind_of(k) == kind::LIST {
             let out = self.new_list_cap(0, self.list_len(k))?;
             let mark = self.heap.save();
-            self.heap.push(out.0);
+            self.root(out.0)?;
             let mut r = Ok(());
             for j in 0..self.list_len(k) {
                 let x = self.list_get(k, j);
@@ -3224,7 +3232,7 @@ impl Vm {
         }
         let ks = self.str_value(k)?;
         let mark = self.heap.save();
-        self.heap.push(ks.0);
+        self.root(ks.0)?;
         let r = self.hash_set(t, ks, v.itemized());
         self.heap.restore(mark);
         r.map(|_| ())
@@ -3255,7 +3263,7 @@ impl Vm {
                     None => {
                         let l = self.new_list_cap(0, 4)?;
                         let mark = self.heap.save();
-                        self.heap.push(l.0);
+                        self.root(l.0)?;
                         let r = self.assign_items(l, v);
                         self.heap.restore(mark);
                         r?;
@@ -3272,7 +3280,7 @@ impl Vm {
             }
         };
         let mark = self.heap.save();
-        self.heap.push(src.0);
+        self.root(src.0)?;
         let r = self.alloc_obj(kind::ITER, 0, 4);
         self.heap.restore(mark);
         let it = Value::from_ref(r?);

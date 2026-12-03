@@ -863,15 +863,27 @@ fn set_root_updates_an_accumulator() {
 fn root_stack_capacity() {
     let mut h = heap(1024);
     assert_eq!(h.root_capacity(), DEFAULT_ROOT_CAPACITY);
-    h.set_root_capacity(3);
+    h.set_root_capacity(ROOT_RESERVE + 3);
     let m = h.save();
     for i in 0..3 {
         h.try_push(i).unwrap();
     }
+    // try_push leaves the reserve; push may use it, up to the capacity.
     assert_eq!(h.try_push(9), Err(RootStackFull));
     assert_eq!(h.root_depth(), 3);
-    h.set_root_capacity(5);
+    for i in 0..ROOT_RESERVE as u32 {
+        h.push(i);
+    }
+    assert_eq!(h.root_depth(), h.root_capacity());
+    assert_eq!(h.try_push(9), Err(RootStackFull));
+    h.restore(m);
+    h.set_root_capacity(ROOT_RESERVE + 5);
     assert!(h.try_push(9).is_ok());
+    h.restore(m);
+    // A capacity below the reserve: try_push always fails.
+    h.set_root_capacity(ROOT_RESERVE - 1);
+    assert_eq!(h.try_push(9), Err(RootStackFull));
+    h.push(1);
     h.restore(m);
 }
 
