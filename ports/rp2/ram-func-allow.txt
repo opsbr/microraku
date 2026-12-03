@@ -52,8 +52,8 @@ vm_core::interp::reenter
 # ---- Allocation and GC --------------------------------------------------------
 vm_core::vm::Vm::alloc
 gc::heap::Heap::free
-gc::roots::<impl gc::heap::Heap>::push
-alloc::raw_vec::RawVec<T,A>::grow_one
+# Rooting where the root stack may be full (ADR 0014 D3): throws then.
+vm_core::vm::Vm::root
 vm_core::object::<impl vm_core::vm::Vm>::new_list_cap
 vm_core::object::<impl vm_core::vm::Vm>::new_list_from
 vm_core::object::<impl vm_core::vm::Vm>::new_pair

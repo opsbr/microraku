@@ -45,10 +45,8 @@ vm_core::interp::reenter
 # ---- Allocation and GC --------------------------------------------------------
 vm_core::vm::Vm::alloc
 gc::heap::Heap::free
-gc::roots::<impl gc::heap::Heap>::push
 # Rooting where the root stack may be full (ADR 0014 D3): throws then.
 vm_core::vm::Vm::root
-alloc::raw_vec::RawVec<T,A>::grow_one
 vm_core::object::<impl vm_core::vm::Vm>::new_list_cap
 vm_core::object::<impl vm_core::vm::Vm>::new_list_from
 vm_core::object::<impl vm_core::vm::Vm>::new_pair
@@ -108,6 +106,5 @@ core::result::Result<T,E>::map
 
 # ---- Panics (unreachable for verified images; they end in `Bail out!`) -------
 core::panicking::panic_bounds_check
-core::panicking::panic_fmt
 core::slice::index::slice_end_index_len_fail
 core::slice::index::slice_index_order_fail

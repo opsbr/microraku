@@ -70,7 +70,18 @@ passing_min = 0            # never decreases
 # strings to standard error piece by piece and the VM's standard-error
 # buffer is bounded and grows fallibly (`Vm::stderr_max`; one `note` of a
 # 100 KB string reset the board), shared code of every firmware.
-vm_bytes_max = 310564  # [293716]
+# Raised on 2026-12-03 by +11,432 B to 321,996 (M6 step 4, ADR 0014 D3 and
+# D4, merged onto steps 1-2; `just budgets`): boot data moved out of the
+# Rust heap into flash, about 35.6 KB of RAM on every board. The natives
+# are `static` tables (`vm_core::Native`, ~40 tables in .rodata instead of
+# an 8 KiB Vec built at boot), the builtins' global names a generated
+# sorted table (`builtins::NAMES`, 268 names) with the VM's `names`
+# lookup over tables plus a RAM overlay; and `Vm::root` (out of line) with
+# the error exits of its ~170 call sites, which throw "Out of GC roots"
+# on a 256-root board instead of panicking. `Numeric::f()`'s Int branch
+# is out of line too (no more `__aeabi_l2d` in arith/num_cmp). Lowering
+# it: fewer `?` exits (rooting by scope where the depth is bounded).
+vm_bytes_max = 321996  # [293716]
 # VM + builtins + board runtime + parser + compiler: the QEMU tether
 # firmware (`microraku-qemu-tether`), which carries the on-board compiler
 # since M4 (ADR 0012). Measured by `xtask budgets` from tools/test-qemu-tether's
@@ -131,7 +142,11 @@ vm_bytes_max = 310564  # [293716]
 # whose longer paths inflate it); `Config` gained the per-board stack
 # margin and EVAL_STACK. (Reading them instead of the old constants
 # costs nothing: 607,640 with the constants put back, layout noise.)
-vm_compiler_bytes_max = 607632  # [307200 provisional]
+# Raised on 2026-12-03 by +13,304 B to 620,936 (M6 step 4, ADR 0014 D3 and
+# D4): the boot-RAM cuts of vm_bytes_max (+11,432) plus the board
+# runtime registering the prelude blob's name table before every prelude
+# load and checking it (PreludeBlob format 2).
+vm_compiler_bytes_max = 620936  # [307200 provisional]
 # Per-ELF flash, first recorded 2026-12-03 (M2). pico2 (was rp2350) and
 # tether are the board firmwares (VM + board runtime + tether server + chip
 # HAL); pico2 includes the 60,048-byte prelude blob linked at the prelude partition,
@@ -166,12 +181,19 @@ vm_compiler_bytes_max = 607632  # [307200 provisional]
 # Shapes::Basics exports its enum's values as `Colour::Red`... entries
 # too, and t/spec/modules/exports.raku has two more tests (the VM in
 # this ELF is unchanged: vm_bytes_max).
-microraku_qemu_suite_bytes = 442992  # [66272]
+# Raised on 2026-12-03 by +4,064 B to 447,056 (M6 step 4, ADR 0014 D3):
+# the suite holds the new t/spec/deep-data.raku (300 levels of Arrays,
+# Hashes and Pairs, run against the boards' 256-root stack).
+microraku_qemu_suite_bytes = 447056  # [66272]
 # Raised on 2026-12-03 by +688 B (M5 phase 1, ADR 0013): the prelude's
 # Test and Board export their symbols as `&Test::EXPORT::DEFAULT::ok`,
 # `Board::EXPORT::DEFAULT::Pin` (+ `?mod Test`, `?mod Board`), and their
 # private names are `!Test!...` (the ADR estimated about 0.5 KB).
-microraku_qemu_prelude_bytes = 61216  # [60048]
+# Raised on 2026-12-03 by +2,224 B to 63,440 (M6 step 4, ADR 0014 D3): the
+# prelude blob is format 2 and carries the sorted table of the prelude's
+# global names (computed on the host), which the board reads in place
+# instead of building ~91 names into a RAM map at every boot.
+microraku_qemu_prelude_bytes = 63440  # [60048]
 # Raised on 2026-12-03 by +1,696 B (m3-fix): the tether firmware's VM, as
 # vm_bytes_max (+1,496), and its emulated flash (+200): a torn page
 # program now always leaves the torn byte different from the programmed
@@ -190,7 +212,9 @@ microraku_qemu_prelude_bytes = 61216  # [60048]
 # Raised on 2026-12-03 by +3,824 B to 607,552 with vm_compiler_bytes_max (m5-fix).
 # Raised on 2026-12-03 by +80 B to 607,632 with vm_compiler_bytes_max (M6
 # steps 1-2).
-microraku_qemu_tether_bytes = 607632  # [310616]
+# Raised on 2026-12-03 by +13,304 B to 620,936 with vm_compiler_bytes_max
+# (M6 step 4: the boot-RAM cuts).
+microraku_qemu_tether_bytes = 620936  # [310616]
 # Raised on 2026-12-03 to 359,856 (M3 hw-events): HEAD 578d4a4 measured
 # 358,384 (+1,384 over the M2 value); M3 adds +1,472: `Pin.pull`
 # (prelude +400 B), the edge task's lost-edge check, the faster XIP setup
@@ -232,7 +256,14 @@ microraku_qemu_tether_bytes = 607632  # [310616]
 # (MmioMap; -34 B against the old check). A first build was +252 B: the
 # whole BoardDef constant landed in .rodata from a field read in a
 # function; the firmware now reads it through `const` items.
-microraku_pico2_bytes = 640352  # [357000]
+# Raised on 2026-12-03 by +14,756 B to 655,108 (M6 step 4, ADR 0014 D3 and
+# D4; release build by tools/run-hw of the merged tree): .rodata +8,532
+# (the natives' static tables and builtins::NAMES), .text +4,312
+# (`Vm::root`'s error exits, the name tables' lookup, the blob's name
+# table check), the prelude blob +2,224 (its name table), .data -312
+# (the RAM-placed loop got smaller). It buys ~35.5 KB of Rust heap at
+# boot: `--info` rust-heap-used after boot 47,704 -> 12,235 on the Pico 2.
+microraku_pico2_bytes = 655108  # [357000]
 
 [heap]
 peak_bytes_max = 0         # 0 = not measured yet
@@ -393,6 +424,11 @@ idle_pct_min = 75
 # `repl_rust_heap_peak_bytes`: the whole Rust heap's peak since boot, the
 # VM's ~48 KB included: at most 131,072 - 49,152 = 81,920, where the
 # board says the session is full (the transcripts must never get near).
+# Re-based on 2026-12-03 (M6 step 4, ADR 0014 D3): the boot-RAM cuts
+# took the booted VM from ~48 KB to ~12 KB of Rust heap (`--info`
+# rust-heap-used after boot 47,704 -> 12,235), so the transcripts now
+# peak at 34,644 (first run on the merged tree); the ceiling is that
+# + 25%, like the other REPL figures, instead of the session-full limit.
 # `repl_stack_peak_bytes`: the deepest stack of any compile; at most the
 # Pico 2's 50,736-byte stack less 8 KiB, the headroom tools/test-qemu-
 # tether check 17 asks of QEMU (whose figure is [qemu] repl-stack-peak).
@@ -400,7 +436,7 @@ repl_line_us_median = 7260
 repl_line_us_max = 72100
 repl_compile_us_max = 17850
 repl_heap_peak_bytes = 15630
-repl_rust_heap_peak_bytes = 81920
+repl_rust_heap_peak_bytes = 43300
 repl_stack_peak_bytes = 42544
 
 [qemu]
@@ -520,22 +556,41 @@ repl_stack_peak_bytes = 42544
 # its 27 imports are `&Test::EXPORT::DEFAULT::...`). hello and uncaught
 # got slightly cheaper and keep their budgets. `modules` is new: a program
 # linked with two modules from t/qemu/lib.
-vm-boot = 5612613  # [5498039]
-arith-strings = 807737  # [791074]
-blink = 536570  # [528377]
-classes = 7026712  # [6977557]
-collections = 1356632  # [1348420]
-exceptions = 563994  # [566375]
-exit-status = 28590  # [28278]
-gc-churn = 235029315  # [245108210]
-hello = 27918  # [27536]
-subs-closures = 45830104  # [45612873]
-test-module = 808362  # [835158]
-uncaught = 43669  # [43222]
-int64 = 3177962
-mmio-sio = 1583055
-natives = 4126979
-modules = 215407
+# Re-baselined on 2026-12-03 by M6 step 4 (ADR 0014 D3 and D4: the
+# boot-RAM cuts and the Numeric::f() fix), measured on main after merging
+# it onto steps 1-2. vm-boot -0.82% (-46,090): natives registered from
+# static tables, the builtin names from builtins::NAMES; the suite
+# firmware loads its prelude from suite images, not the blob, so its ~91
+# prelude names still go into the RAM map (giving it the blob's table is
+# a follow-up). Cheaper and ratcheted: classes -58,259, subs-closures
+# -99,202, natives -4,683, exit-status -509, uncaught -196 (Num `+ * /`
+# are 88-91 instructions cheaper each without the speculative l2d).
+# Raised: gc-churn +0.86% (+2,012,817), collections +1.0%, modules +3.5%
+# (+7,580), mmio-sio +1.2%, int64 +0.26%, test-module +1.0%, exceptions
+# +1.0%, blink +0.86%, arith-strings +0.15%, hello +234: every run-time
+# root goes through `Vm::root` (a checked push that can throw, then a
+# `?` exit), the interpreter records the root stack's base per run slice,
+# and global-name lookups search the builtin table, then the RAM map
+# (modules and test-module look up many qualified names). Inlining
+# `Vm::root`'s fast path was measured and rejected: gc-churn -251k only,
+# mmio-sio +2.3k, +484 B of flash. The event latencies +42 and the GC
+# pauses +15/+30 instructions follow from the same code.
+vm-boot = 5566523  # [5498039]
+arith-strings = 808989  # [791074]
+blink = 541189  # [528377]
+classes = 6968453  # [6977557]
+collections = 1370200  # [1348420]
+exceptions = 569725  # [566375]
+exit-status = 28081  # [28278]
+gc-churn = 237042132  # [245108210]
+hello = 28152  # [27536]
+subs-closures = 45730902  # [45612873]
+test-module = 816722  # [835158]
+uncaught = 43473  # [43222]
+int64 = 3186379
+mmio-sio = 1601545
+natives = 4122296
+modules = 222987
 
 # The tier-1 event path (ports/qemu/src/board.rs; ADR 0006, "The board's
 # event path"), first measured 2026-12-02 and recorded as ratchets:
@@ -566,10 +621,10 @@ react-blink-event-poll-max = 1778
 react-idle-event-poll-max = 1778
 # Raised on 2026-12-03 by ADR 0011 (see above): event latencies +84 and
 # +11 instructions, GC pauses +0.4% and +0.07% (more boot objects to mark).
-react-idle-event-latency-max = 19107  # [19044]
-react-blink-event-latency-max = 24527  # [24567]
-react-blink-gc-max-pause = 1996056  # [2237052]
-gc-churn-gc-max-pause = 3216994  # [3575732]
+react-idle-event-latency-max = 19149  # [19044]
+react-blink-event-latency-max = 24569  # [24567]
+react-blink-gc-max-pause = 1996071  # [2237052]
+gc-churn-gc-max-pause = 3217024  # [3575732]
 
 # The standalone REPL (ADR 0012), first measured 2026-12-03 by the `repl`
 # group of tools/test-qemu-tether on the QEMU tether board under
@@ -616,8 +671,16 @@ gc-churn-gc-max-pause = 3216994  # [3575732]
 #   lives in the firmware's `main` frame, below every compile (measured:
 #   35,705 with the compile code still using the old constants, so the
 #   reads are not the cost). Deterministic: two runs measured 35,705.
-repl-compile = 20170000
-repl-stack-peak = 35705
+# Raised on 2026-12-03 by +2.1% to 20,591,000 (measured 20,568,850 and
+#   20,569,750, plus 0.1% for noise; M6 step 4, ADR 0014 D3): compile-time
+#   name lookups search the builtin table, the prelude blob's table and
+#   then the RAM map instead of one map, and the VM's rooting is checked.
+# repl-stack-peak raised by +56 to 35,761 on 2026-12-03 (M6 step 4): frames
+#   on the deepest compile grew with the step's VM and runtime changes
+#   (the step-4 worktree measured the same +56 on its own; the frame that
+#   grew is not pinned down). Deterministic.
+repl-compile = 20591000
+repl-stack-peak = 35761
 
 [cycle]
 incremental_test_seconds_max = 10

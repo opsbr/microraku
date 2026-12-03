@@ -39,7 +39,7 @@ definition in `ports/rp2/logic/src/boards.rs` (ADR 0014 D6), printed by
 | Board | Chip | Flash | RAM split (full profile) | REPL `max_depth` | Standalone REPL |
 | --- | --- | --- | --- | --- | --- |
 | `pico2`: Raspberry Pi Pico 2 | RP2350A (Cortex-M33, 150 MHz) | 4 MiB | GC heap 320 KiB, Rust heap 128 KiB, the stack the rest (~49.6 KiB) | 32 | yes |
-| `pico`: Raspberry Pi Pico (not built yet: M6 step 5) | RP2040 (Cortex-M0+, 125 MHz) | 2 MiB | thread stack 32 KiB, handler stack 4 KiB + 1 KiB guard, Rust heap 96 KiB, the GC heap the rest (ESTIMATE) | 20 | yes, if a Pico 1 meets ADR 0014's acceptance |
+| `pico`: Raspberry Pi Pico (not built yet: M6 step 5) | RP2040 (Cortex-M0+, 125 MHz) | 2 MiB | thread stack 32 KiB, handler stack 4 KiB + 1 KiB guard, Rust heap 64 KiB, the GC heap the rest (ESTIMATE) | 20 | yes, if a Pico 1 meets ADR 0014's acceptance |
 
 Either can be built without the compiler (`--no-default-features`, the
 tethered profile): programs and REPL lines then come from `microraku

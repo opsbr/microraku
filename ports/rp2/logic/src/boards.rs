@@ -25,10 +25,12 @@ use port_common::layout::{self, FlashPlan};
 use crate::chip::Chip;
 
 /// Rust heap in use once a VM has booted, the figure every definition's
-/// contract is checked against: 47,129 B measured on the QEMU tether
-/// firmware, whose split mirrors the Pico 2's (ADR 0014 "Measurements").
-/// The boot-RAM cuts of M6 step 4 re-base it (~10.7 KB, ESTIMATE).
-pub const RUST_HEAP_IDLE: u32 = 47_129;
+/// contract is checked against: 11,885 B measured on the QEMU tether
+/// firmware (`--info` `rust-heap-used` right after boot, with the
+/// prelude), whose split mirrors the Pico 2's. It was 47,129 B before the
+/// boot-RAM cuts of M6 step 4 (ADR 0014 D3: 256 roots, the natives and
+/// global names as tables in flash).
+pub const RUST_HEAP_IDLE: u32 = 11_885;
 
 /// Rust heap a program may use for native temporaries: what the host
 /// enforces (`MICRORAKU_RUST_HEAP_LIMIT`, the justfile's `spec`,
@@ -303,10 +305,10 @@ pub const PICO2: BoardDef = BoardDef {
 const _: () = PICO2.validate();
 
 /// The Raspberry Pi Pico (RP2040), ADR 0014 D3 and D6. The RAM split is
-/// the one before the boot-RAM cuts (M6 step 4 shrinks the Rust heap to
-/// 64 KiB in both profiles and gives the GC heap the difference); every
-/// figure is an ESTIMATE until a Pico 1 reports its static RAM. Not built
-/// yet: the RP2040 chip support is M6 step 5.
+/// the one after the boot-RAM cuts (M6 step 4): a 64 KiB Rust heap in both
+/// profiles, the GC heap the rest; every figure is an ESTIMATE until a
+/// Pico 1 reports its static RAM. Not built yet: the RP2040 chip support
+/// is M6 step 5.
 pub const PICO: BoardDef = BoardDef {
     name: "pico",
     feature: "board-pico",
@@ -321,7 +323,7 @@ pub const PICO: BoardDef = BoardDef {
                 handler: 4 * 1024,
                 guard: 1024,
             },
-            rust_heap: 96 * 1024,
+            rust_heap: 64 * 1024,
             gc_heap: GcHeap::Rest,
         },
         tethered: RamSplit {
@@ -330,7 +332,7 @@ pub const PICO: BoardDef = BoardDef {
                 handler: 4 * 1024,
                 guard: 1024,
             },
-            rust_heap: 96 * 1024,
+            rust_heap: 64 * 1024,
             gc_heap: GcHeap::Rest,
         },
     },
@@ -650,10 +652,11 @@ mod tests {
                 assert!(left >= RUST_HEAP_LIMIT, "{} {}: {left}", b.name, p.name());
             }
         }
-        // Pico 2: 131,072 - 47,129 - 32,768 = 51,175 B for natives.
-        assert_eq!(128 * 1024 - RUST_HEAP_IDLE - 32 * 1024, 51_175);
-        // Pico: 98,304 - 47,129 - 16,384 = 34,791 B; REPL 51,175 >= 40,960.
-        assert_eq!(96 * 1024 - RUST_HEAP_IDLE - 16 * 1024, 34_791);
+        // Pico 2: 131,072 - 11,885 - 32,768 = 86,419 B for natives.
+        assert_eq!(128 * 1024 - RUST_HEAP_IDLE - 32 * 1024, 86_419);
+        // Pico: 65,536 - 11,885 - 16,384 = 37,267 B; REPL 53,651 >= 40,960.
+        assert_eq!(64 * 1024 - RUST_HEAP_IDLE - 16 * 1024, 37_267);
+        assert_eq!(64 * 1024 - RUST_HEAP_IDLE, 53_651);
     }
 
     #[test]

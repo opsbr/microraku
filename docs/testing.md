@@ -406,7 +406,9 @@ The tools are written against this `microraku` CLI (crate `port-host`):
 - `MICRORAKU_PRELUDE_DIR=dir` reads the prelude sources from disk instead of
   the embedded copies (no Rust rebuild when editing the prelude).
 - `--compile-prelude --blob -o OUT.mrpl` writes the prelude blob a board's
-  flash holds, and `--board PORT [FILE.raku | -e CODE | --install FILE |
+  flash holds (format 2: the prelude images, then the sorted table of the
+  global names the prelude defines, which the board reads in place from
+  flash; ADR 0014 D3), and `--board PORT [FILE.raku | -e CODE | --install FILE |
   --uninstall | --info | --reset]` compiles on the host and runs on a board
   (REPL without a program; exit status = the program's, 2 when the board
   cannot be used); see `docs/board.md`.
@@ -433,7 +435,7 @@ on the host with the real VM; no board is needed
 
 | Where | Command | What |
 | --- | --- | --- |
-| `ports/common` (`port-common`, `board-runtime`) | `cargo test` in `ports/common` | COBS, CRC-32, frames (every single-bit flip rejected), `HELLO`/`POLL`/`INFO` payloads, flash plans, the NOR flash simulator, the prelude blob, the console state machine (plain lines, frame capture, reply cache, NAKs, idle return to plain text, `POLL` packing) and the **power-loss tests** of the program store |
+| `ports/common` (`port-common`, `board-runtime`) | `cargo test` in `ports/common` | COBS, CRC-32, frames (every single-bit flip rejected), `HELLO`/`POLL`/`INFO` payloads, flash plans, the NOR flash simulator, the prelude blob (format 2, with its name table), the console state machine (plain lines, frame capture, reply cache, NAKs, idle return to plain text, `POLL` packing) and the **power-loss tests** of the program store |
 | `crates/tether` | `cargo test -p tether` | end to end: the host client drives the runtime on a simulated board (`board-runtime` feature `sim`: `hal-fake`, simulated flash, in-process loopback) |
 | `crates/port-host` | `cargo test -p port-host --test board` | the `microraku --board` CLI against a simulated board on a TCP or Unix socket |
 
