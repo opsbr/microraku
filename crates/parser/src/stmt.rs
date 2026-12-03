@@ -33,10 +33,11 @@ impl<'s> Parser<'s> {
             if self.eat(";") {
                 continue;
             }
+            self.check_abort()?;
             let stmt = self.parse_statement()?;
             let end = self.pos;
             let ended_block = end == self.brace_end;
-            stmts.push(stmt);
+            self.push(&mut stmts, stmt)?;
             self.skip_ws();
             if self.eat(";") {
                 continue;
@@ -300,13 +301,15 @@ impl<'s> Parser<'s> {
                 self.pos += kw.len();
                 let cond = self.parse_cond()?;
                 let body = self.parse_body()?;
-                clauses.push(CondClause {
+                let clause = CondClause {
                     kind,
                     cond,
                     body,
                     span: self.span(cs),
-                });
+                };
+                self.push(&mut clauses, clause)?;
                 continue;
+
             }
             if self.at_kw("else") {
                 if negative {

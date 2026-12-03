@@ -42,6 +42,7 @@ fn world(config: FakeConfig, stress: bool) -> World {
         let opts = CompileOptions {
             source_name: s.name.into(),
             kind: UnitKind::Library,
+            ..Default::default()
         };
         let img = compiler::compile_str(s.text, &env, &opts, None)
             .ok()
@@ -81,6 +82,7 @@ impl World {
         let opts = CompileOptions {
             source_name: "test".into(),
             kind: UnitKind::Program,
+            ..Default::default()
         };
         let img = compiler::compile_str(src, &self.env, &opts, None)
             .ok()

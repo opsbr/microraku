@@ -47,8 +47,19 @@ pub use regex::{parse_regex, RxFlags};
 use ast::{Name, Regex, Trait};
 use cursor::{PResult, Parser, UserOp};
 
+/// A hook the parser and the compiler poll while they work (see
+/// [`ParseOptions::abort`]): `Some(reason)` stops them. A plain function
+/// pointer, so it costs nothing to carry and is target-neutral; it reads
+/// whatever state the embedder keeps (a board's allocation guard and stack
+/// floor).
+pub type AbortHook = fn() -> Option<&'static str>;
+
+/// The message of an [`ErrorKind::Aborted`] error when a list whose length
+/// follows the input could not grow.
+pub const OUT_OF_MEMORY: &str = "Out of memory while parsing";
+
 /// Limits for parsing.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 #[cfg_attr(any(test, feature = "dump"), derive(Debug))]
 pub struct ParseOptions {
     /// Maximum nesting depth. Input nested deeper fails with "Nesting too
@@ -61,17 +72,33 @@ pub struct ParseOptions {
     /// per level. The returned AST is never nested deeper than this, so
     /// recursive passes over it are bounded by the same number.
     pub max_depth: u32,
+    /// Polled at every nesting step and statement; when it returns
+    /// `Some(reason)` the parse stops with an [`ErrorKind::Aborted`] error
+    /// carrying the reason. A board uses it to turn "the Rust heap is
+    /// nearly full" or "the stack is nearly used up" into an error instead
+    /// of a crash (ADR 0012). `None` (the default): never polled.
+    pub abort: Option<AbortHook>,
 }
 
 impl ParseOptions {
-    /// The default nesting limit.
+    /// The default nesting limit (the host's).
     pub const DEFAULT_MAX_DEPTH: u32 = 48;
+
+    /// The defaults with another nesting limit.
+    pub fn with_max_depth(max_depth: u32) -> Self {
+        ParseOptions {
+            max_depth,
+            ..Self::default()
+        }
+    }
 }
+
 
 impl Default for ParseOptions {
     fn default() -> Self {
         ParseOptions {
             max_depth: Self::DEFAULT_MAX_DEPTH,
+            abort: None,
         }
     }
 }
@@ -132,7 +159,7 @@ impl ParseContext {
             "",
             core::mem::take(&mut self.terms),
             core::mem::take(&mut self.user_ops),
-            self.options.max_depth,
+            self.options,
         );
         let ok = p.register_operator(name, traits);
         self.terms = p.terms;
@@ -155,7 +182,9 @@ impl ParseContext {
         })
     }
 
-    /// Parse one REPL input (possibly several accumulated lines).
+    /// Parse one REPL input (possibly several accumulated lines). Only
+    /// [`ErrorKind::Incomplete`] asks for more input: "Nesting too deep"
+    /// and an aborted parse are errors however the input ends.
     pub fn parse_repl(&mut self, src: &str) -> ReplParse {
         match self.parse(src) {
             Ok(u) => ReplParse::Complete(u),
@@ -163,6 +192,7 @@ impl ParseContext {
             Err(e) => ReplParse::Error(e),
         }
     }
+
 
     /// Parse a standalone regex pattern (see [`parse_regex`]); code blocks
     /// inside it see this context's terms and operators.
@@ -178,7 +208,7 @@ impl ParseContext {
             src,
             core::mem::take(&mut self.terms),
             core::mem::take(&mut self.user_ops),
-            self.options.max_depth,
+            self.options,
         );
         let r = f(&mut p);
         self.terms = p.terms;

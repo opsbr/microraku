@@ -8,9 +8,11 @@ version = "0.1.0"
 dependencies = [
  "builtins",
  "bytecode",
+ "compiler",
  "gc",
  "hal",
  "hal-fake",
+ "parser",
  "port-common",
  "vm-core",
 ]

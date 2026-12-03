@@ -33,9 +33,19 @@ impl PicoHal {
         PicoHal { io }
     }
 
-    /// After a program: stops pin listening and forgets pin configuration
-    /// (levels stay). The runtime has cancelled every timer already.
+    /// After a job: stops pin listening (configurations and levels stay,
+    /// for the REPL that goes on in the job's VM). The runtime has
+    /// cancelled every timer already.
     pub fn quiesce(&mut self) {
+        critical_section::with(|cs| {
+            BANK.borrow_ref_mut(cs).stop_listening(&mut self.io, &mut InCs(cs))
+        });
+    }
+
+    /// Before a program starts in a fresh VM: also forgets every pin's
+    /// configuration (levels stay), so it starts from a fresh HAL as on
+    /// the host.
+    pub fn reset_pins(&mut self) {
         critical_section::with(|cs| BANK.borrow_ref_mut(cs).reset(&mut self.io, &mut InCs(cs)));
     }
 }

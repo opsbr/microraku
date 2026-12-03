@@ -1,0 +1,31 @@
+# Control keys on the board's console: Ctrl-C at both prompts drops the
+# input, Ctrl-C of a busy loop and of a react stops it (the session and
+# its lexicals stay), Ctrl-D runs the END phasers and starts a new session.
+# targets: board
+> my $x = 5
+5
+> ^C
+> sub f {
+*     say "never"
+* ^C
+> f()
+===SORRY!=== Error while compiling <repl-2>
+Undeclared routine:
+    f used at line 1
+at <repl-2>:1
+> loop { }
+^C
+Interrupted
+> $x
+5
+> react { whenever Supply.interval(1) { } }
+^C
+Interrupted
+> END { say "end phaser" }
+> ^D
+end phaser
+[new session]
+> $x
+===SORRY!=== Error while compiling <repl-1>
+Variable '$x' is not declared
+at <repl-1>:1

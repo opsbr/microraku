@@ -145,6 +145,8 @@ impl Compiler<'_> {
 
     pub(crate) fn stmt(&mut self, s: &Stmt, dest: Option<Reg>) -> CResult<()> {
         self.at(s.span);
+        self.check(s.span)?;
+
         if !s.labels.is_empty() {
             return self.labeled(s, dest);
         }
@@ -286,28 +288,34 @@ impl Compiler<'_> {
         if u.kind == UseKind::No {
             return Ok(());
         }
-        // Import the module's exports (globals named `<sigil>Module::name`).
+        self.import_module(m, span)
+    }
+
+    /// Imports a module's exports (globals named `<sigil>Module::name`) as
+    /// lexical aliases: `use Test` makes `&ok` mean `&Test::ok`.
+    pub(crate) fn import_module(&mut self, m: &str, span: Span) -> CResult<()> {
         let mut found = false;
         let mut aliases = Vec::new();
         for sigil in ["&", "$", "@", "%", ""] {
             let mut prefix = String::from(sigil);
             prefix.push_str(m);
             prefix.push_str("::");
-            for g in self.env.with_prefix(&prefix) {
+            self.env.each_with_prefix(&prefix, &mut |g: &str| {
                 let rest = &g[prefix.len()..];
                 if rest.contains("::") {
-                    continue;
+                    return;
                 }
                 let mut alias = String::from(sigil);
                 alias.push_str(rest);
                 aliases.push((alias, String::from(g)));
                 found = true;
-            }
+            });
         }
         for (a, g) in aliases {
             self.aliases.insert(a, g);
         }
         if !found {
+
             let mut msg = String::from("Could not find ");
             msg.push_str(m);
             msg.push_str(

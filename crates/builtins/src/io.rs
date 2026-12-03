@@ -138,6 +138,34 @@ fn stream(vm: &mut Vm, h: &mut dyn Hal, a: &Args, newline: bool) {
     flush(h, &mut buf);
 }
 
+/// Writes strings and numbers to standard error piece by piece (`note`),
+/// for the same reason as [`stream`]: a large string is never copied whole
+/// into the Rust heap (the VM's standard-error buffer may be bounded:
+/// [`Vm::stderr_max`]).
+fn stream_err(vm: &mut Vm, a: &Args, mode: Mode, newline: bool) {
+    let mut piece = [0u8; 256];
+    for i in 0..a.len(vm) {
+        let v = a.pos(vm, i);
+        let Some(len) = vm.str_parts(v).map(|(b, _)| b.len()) else {
+            if let Ok(s) = vm.format(v, mode) {
+                vm.write_err(s.as_bytes());
+            }
+            continue;
+        };
+        let mut off = 0;
+        while off < len {
+            let n = (len - off).min(piece.len());
+            let Some((b, _)) = vm.str_parts(v) else { break };
+            piece[..n].copy_from_slice(&b[off..off + n]);
+            vm.write_err(&piece[..n]);
+            off += n;
+        }
+    }
+    if newline {
+        vm.write_err(b"\n");
+    }
+}
+
 fn output(
     vm: &mut Vm,
     h: &mut dyn Hal,
@@ -146,8 +174,12 @@ fn output(
     newline: bool,
     err: bool,
 ) -> VmResult<Value> {
-    if !err && streamable(vm, a, mode) {
-        stream(vm, h, a, newline);
+    if streamable(vm, a, mode) {
+        if err {
+            stream_err(vm, a, mode, newline);
+        } else {
+            stream(vm, h, a, newline);
+        }
         return Ok(Value::TRUE);
     }
     let mut out = String::new();

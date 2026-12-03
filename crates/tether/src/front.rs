@@ -31,6 +31,10 @@ pub struct FrontEnd {
     prelude: Vec<Vec<u8>>,
     build_id: u32,
     repl_lines: u32,
+    /// Modules `use`d by earlier REPL lines (every later line starts with
+    /// them), and those of the line the board is loading.
+    uses: Vec<String>,
+    pending_uses: Vec<String>,
 }
 
 /// What a REPL input became.
@@ -94,6 +98,7 @@ impl FrontEnd {
             let opts = CompileOptions {
                 source_name: name.clone(),
                 kind: UnitKind::Library,
+                ..Default::default()
             };
             let img =
                 compiler::compile_str(&text, &env, &opts, None).map_err(|e| sorry(&name, &e))?;
@@ -108,6 +113,8 @@ impl FrontEnd {
             prelude,
             build_id,
             repl_lines: 0,
+            uses: Vec::new(),
+            pending_uses: Vec::new(),
         })
     }
 
@@ -144,6 +151,7 @@ impl FrontEnd {
         let opts = CompileOptions {
             source_name: String::from(name),
             kind: UnitKind::Program,
+            ..Default::default()
         };
         compiler::compile_str(src, &self.prelude_env, &opts, None).map_err(|e| sorry(name, &e))
     }
@@ -153,6 +161,8 @@ impl FrontEnd {
         self.env = self.prelude_env.clone();
         self.ctx = ParseContext::new();
         self.repl_lines = 0;
+        self.uses.clear();
+        self.pending_uses.clear();
     }
 
     /// Parses and compiles a REPL input (all lines typed so far for this
@@ -171,7 +181,10 @@ impl FrontEnd {
         let opts = CompileOptions {
             source_name: name.clone(),
             kind: UnitKind::Repl,
+            imports: self.uses.clone(),
+            ..Default::default()
         };
+        self.pending_uses = compiler::used_modules(&unit);
         let env = self.env.clone();
         // A compiler bug must not end the session.
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -186,8 +199,15 @@ impl FrontEnd {
         }
     }
 
-    /// The board loaded a REPL image: later lines see its definitions.
+    /// The board loaded a REPL image: later lines see its definitions and
+    /// the modules it `use`d.
     pub fn repl_loaded(&mut self, image: &[u8]) {
         self.env.add_repl_exports(image);
+        for m in core::mem::take(&mut self.pending_uses) {
+            if !self.uses.contains(&m) {
+                self.uses.push(m);
+            }
+        }
     }
+
 }

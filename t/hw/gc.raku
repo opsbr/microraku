@@ -1,5 +1,5 @@
 # Tier 2: the longest garbage-collection pause on the board with 100 KB
-# of live data (a 25,000-slot array) in the 384 KiB GC heap, while a loop
+# of live data (a 25,000-slot array) in the 320 KiB GC heap (384 KiB before M4), while a loop
 # drops 1.6 KB arrays (about ten collections). The pause is the VM's own
 # measurement (`gc-max-pause-us` of `microraku --board --info`, timed on
 # the 1 MHz system timer); the line below tells tools/run-hw to read it

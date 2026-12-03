@@ -1,0 +1,25 @@
+# Parse and compile errors, uncaught exceptions with their backtrace,
+# try and CATCH: none of them ends the session.
+# targets: host board tethered
+> say (1
+* say 1 +* 2
+===SORRY!=== 2:1: Expected ')' but found 'say 1 +* 2'
+> say $nope
+===SORRY!=== Error while compiling <repl-1>
+Variable '$nope' is not declared
+at <repl-1>:1
+> die "oops"
+oops
+  in block <unit> at <repl-2> line 1
+> sub g { die "in g" }
+&g
+> g()
+in g
+  in sub g at <repl-3> line 1
+  in block <unit> at <repl-4> line 1
+> try { die "caught" }; say "after try: $!"
+after try: caught
+> { die "x"; CATCH { default { say "handled: ", .message } } }
+handled: x
+> say "still here"
+still here

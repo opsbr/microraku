@@ -185,14 +185,15 @@ fn plain_console_then_framed() {
         "{banner}"
     );
     assert!(banner.contains("no program installed"), "{banner}");
-    assert!(banner.contains("--board PORT"), "{banner}");
+    assert!(banner.contains(":help for commands"), "{banner}");
     h.write(b"help\r");
-    let help = read_until(&h, "Ctrl-C", Duration::from_secs(5));
+    let help = read_until(&h, "docs/board.md", Duration::from_secs(5));
     assert!(help.contains("help\r\n"), "echo: {help}");
     assert!(help.contains("--install"), "{help}");
+    // The standalone REPL: the board compiles.
     h.write(b"say 42\r");
-    let msg = read_until(&h, "type `help`", Duration::from_secs(5));
-    assert!(msg.contains("compiler is not on the board yet"), "{msg}");
+    let msg = read_until(&h, "42\r\n> ", Duration::from_secs(5));
+    assert!(msg.contains("say 42\r\n42\r\n> "), "{msg}");
     h.write(b"info\r");
     let info = read_until(&h, "uptime-ms", Duration::from_secs(5));
     assert!(info.contains("prelude: ok"), "{info}");
@@ -239,6 +240,20 @@ fn the_banner_waits_for_the_host_to_set_up_its_tty() {
     assert!(
         !after.contains("microraku"),
         "banner after a host tool: {after:?}"
+    );
+    // Nor does a terminal that types within the delay (a script driving
+    // the console: the banner came in the middle of its session on a
+    // Pico 2, after its first prompts).
+    h.set_connected(false);
+    std::thread::sleep(Duration::from_millis(50));
+    h.set_connected(true);
+    h.write(b"\x03say 6 * 7\r");
+    let typed = read_until(&h, "42\r\n> ", Duration::from_secs(5));
+    assert!(typed.ends_with("say 6 * 7\r\n42\r\n> "), "{typed:?}");
+    let after = read_until(&h, "microraku", Duration::from_millis(400));
+    assert!(
+        !after.contains("microraku"),
+        "banner in a typed session: {after:?}"
     );
     sim.power_off();
 }
@@ -1001,6 +1016,137 @@ fn ctrl_c_at_the_repl_prompt_ends_the_session_cleanly() {
     b.bye().unwrap();
     h.write(b"help\r");
     let help = read_until(&h, "Ctrl-C", Duration::from_secs(5));
-    assert!(help.contains("Commands here"), "{help}");
+    assert!(help.contains("Commands (at the"), "{help}");
+    sim.power_off();
+
+}
+
+/// `INFO` must fit in one reply (`MAX_PAYLOAD`): its last keys, the
+/// standalone REPL's measurements, are there.
+#[test]
+fn info_reply_holds_every_key() {
+    let f = front();
+    let (sim, h) = spawn(fresh_flash(&f), Config::default());
+    let mut b = connect(&f, &h);
+    // With an installed program (its name, size, CRC and slot are keys).
+    let img = f.compile_program("p.raku", "say 1").unwrap();
+    b.install(&img, "a-program-with-a-long-name.raku").unwrap();
+    let info = b.info().unwrap();
+    let keys: Vec<&str> = info.iter().map(|(k, _)| k.as_str()).collect();
+    assert!(keys.contains(&"installed-slot"), "{keys:?}");
+    // The boards add rust-heap-used/-peak/-bytes and idle-ms (about 70
+    // bytes): they must fit too.
+    let bytes: usize = info
+        .iter()
+        .map(|(k, v)| {
+            2 + k.len()
+                + match v {
+                    proto::InfoValue::Num(_) => 5,
+                    proto::InfoValue::Text(t) => 3 + t.len(),
+                }
+        })
+        .sum();
+    assert!(bytes + 80 < proto::MAX_PAYLOAD, "INFO is {bytes} bytes");
+
+
+    for k in ["uptime-ms", "repl-compile-us-max", "repl-compile-ns", "repl-heap-peak", "repl-stack-peak"] {
+        assert!(keys.contains(&k), "{k} missing from {keys:?}");
+    }
+    b.bye().unwrap();
+    sim.power_off();
+}
+
+/// A host tool that takes over in the middle of a standalone REPL input
+/// (ADR 0012): the half-typed input is dropped, the tool's job runs, and
+/// after BYE the console prompts for a new input.
+#[test]
+fn a_host_tool_takes_over_a_half_typed_repl_input() {
+    let f = front();
+    let (sim, h) = spawn(fresh_flash(&f), Config::default());
+    read_until(&h, "> ", Duration::from_secs(10));
+    h.write(b"my $kept = 5\r");
+    read_until(&h, "5\r\n> ", Duration::from_secs(10));
+    h.write(b"sub f {\r");
+    let cont = read_until(&h, "* ", Duration::from_secs(10));
+    assert!(cont.ends_with("* "), "{cont:?}");
+    let mut board = connect(&f, &h);
+    let (end, out) = exec(&mut board, &f, "say 'framed';");
+    assert_eq!((end.exit, out.out_text().as_str()), (0, "framed\n"));
+    board.bye().unwrap();
+    // (The client may have read the prompt behind BYE's reply: an empty
+    // line prompts again, `> ` and not `* `.)
+    h.write(b"\r");
+    let p = read_until(&h, "\r\n> ", Duration::from_secs(5));
+    assert!(p.ends_with("\r\n> "), "{p:?}");
+    // The program ran in a fresh VM: a new session.
+
+    h.write(b"say 1 + 1\r");
+    let out = read_until(&h, "2\r\n> ", Duration::from_secs(10));
+    assert!(out.contains("say 1 + 1\r\n2\r\n> "), "{out:?}");
+    sim.power_off();
+}
+
+/// A host tool attaches while compile-time code of a standalone REPL input
+/// runs (`BEGIN { loop { } }`): its HELLO is answered at once, and its
+/// first request interrupts the compile-time code (as it stops a running
+/// REPL line), so the program runs. Before, the reply sat unsent and every
+/// request was BUSY until the tool gave up.
+#[test]
+fn a_host_tool_takes_over_from_compile_time_code() {
+    let f = front();
+    let (sim, h) = spawn(fresh_flash(&f), Config::default());
+    read_until(&h, "> ", Duration::from_secs(10));
+    h.write(b"BEGIN { loop { } }\r");
+    read_until(&h, "BEGIN { loop { } }\r\n", Duration::from_secs(5));
+    std::thread::sleep(Duration::from_millis(50));
+    let t0 = Instant::now();
+    let mut board = connect(&f, &h);
+    assert!(t0.elapsed() < Duration::from_secs(2), "connect took {:?}", t0.elapsed());
+    let (end, out) = exec(&mut board, &f, "say 'framed';");
+    assert_eq!((end.exit, out.out_text().as_str()), (0, "framed\n"));
+    board.bye().unwrap();
+    h.write(b"say 6 * 7\r");
+    let out = read_until(&h, "42\r\n> ", Duration::from_secs(10));
+    assert!(out.contains("say 6 * 7\r\n42\r\n> "), "{out:?}");
+    sim.power_off();
+}
+
+/// Pastes that hit a limit of the board's REPL: the rest of the paste is
+/// discarded (and counted), never run line by line at top level (the body
+/// of a half-pasted sub ran there, on a board that could drive pins), and
+/// the prompt comes back once the paste is over.
+#[test]
+fn a_paste_over_a_limit_runs_none_of_its_rest() {
+    let f = front();
+    let (sim, h) = spawn(fresh_flash(&f), Config::default());
+    read_until(&h, "> ", Duration::from_secs(10));
+    // A line over 256 bytes inside a sub.
+    let long = format!("  say '{}';", "x".repeat(300));
+    let paste = format!("sub g {{\r  say 'start';\r{long}\r  say 'end';\r}}\rg()\r");
+    h.write(paste.as_bytes());
+    let out = read_until(&h, " per line]\r\n> ", Duration::from_secs(10));
+    assert!(out.contains("line too long"), "{out:?}");
+    assert!(out.contains("bytes of pasted input discarded"), "{out:?}");
+    h.write(b"say 'after'\r");
+    let after = read_until(&h, "after\r\n> ", Duration::from_secs(10));
+    let all = out + &after;
+    assert!(after.contains("say 'after'\r\nafter\r\n> "), "{all:?}");
+    for never in ["\r\nend\r\n", "\r\nstart\r\n", "Expected a term", "Undeclared"] {
+        assert!(!all.contains(never), "{never:?} in {all:?}");
+    }
+    // An input over 2 KiB: a block of 200 statements.
+    let mut paste = String::from("{\r");
+    for n in 0..200 {
+        paste.push_str(&format!("my $q{n} = {n};\r"));
+    }
+    paste.push_str("}\r");
+    h.write(paste.as_bytes());
+    let out = read_until(&h, " per line]\r\n> ", Duration::from_secs(10));
+    assert!(out.contains("input too long"), "{out:?}");
+    h.write(b"say 'again'\r");
+    let after = read_until(&h, "again\r\n> ", Duration::from_secs(10));
+    let all = out + &after;
+    assert!(after.contains("say 'again'\r\nagain\r\n> "), "{all:?}");
+    assert!(!all.contains("\r\n199\r\n") && !all.contains("Expected a term"), "{all:?}");
     sim.power_off();
 }

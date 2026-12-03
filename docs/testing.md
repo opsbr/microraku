@@ -452,3 +452,31 @@ loaded, not only once it runs (`crates/port-host/tests/cli.rs`,
 `loading_a_big_program_counts_and_fails_cleanly`). `tools/test-qemu-tether`
 installs a 190 KB program (it runs in place) and one whose inline caches
 would not fit (refused at install).
+
+## The standalone REPL (M4)
+
+ADR 0012 puts the compiler on the board; every REPL must print the same
+session for the same input. The shared transcripts are `t/repl/*.txt`
+(format: `crates/tether/src/transcript.rs`): a `#` header with what the
+file shows and `# targets:` (`host`, `board`, `tethered`), then the session
+exactly as a terminal shows it, input after its `> `/`* ` prompt; `> ^C`,
+`> ^D` and a bare `^C` are control keys (board only). `# installed: NAME`
+(or `none`) ties a board transcript to the board's installed program
+(`:run`): a board with another one skips it (`# SKIP`), and the simulator,
+which has none, runs only those for `none`. The simulator's clock is
+virtual (a `sleep` ends at once), so a transcript must not depend on real
+time; what does is checked by `tools/run-hw` (check 3 below).
+
+| Tier | Where | What |
+| --- | --- | --- |
+| 0 | `crates/port-host/tests/repl.rs` | every transcript on the host REPL (`microraku --repl-echo < input`, both streams in one file), on the board runtime's plain console in the simulator (typed line by line, and pasted in one write when it fits the board's 2 KiB type-ahead), and on the tethered REPL (`session::repl_with`, echo on); `MICRORAKU_REPL_SHOW=1` prints what each printed, to write a new transcript |
+| 0 | `crates/tether/tests/board_oom.rs` | its own binary whose global allocator is the board's `GuardedHeap` around the system allocator: nine 2 KiB flood generators (statements, method calls, list elements, closures, arrays, interpolation, regex atoms, subs, modifiers) at 160 down to 10 KiB of free heap: never an abort, the out-of-memory message, nothing left on the heap after a repeated failure, the session goes on; the stack guard (nesting with no depth limit until the simulator's stack floor); and 20 `:new` cycles with a `use` and a class leave the heap as it was (a closed session leaked its REPL state until the Pico 2 showed it) |
+| 0 | unit tests | the line editor (`port_common::line`: history, escapes, UTF-8 erase, Ctrl keys, overflow), the console (type-ahead and its replay, Ctrl-C while held, long lines, plain output waiting instead of dropping, an overflowing paste never joining lines, discarding the rest of a paste until the link is quiet, a new terminal starting with clean input, a takeover mid-line), commands and bare words, `parser` (`Nesting too deep` never incomplete, the abort hook), `compiler` (`Globals`, `imports`, the abort hook), e2e (`INFO` fits one reply; a host tool taking over a half-typed input, and from compile-time code (`BEGIN { loop { } }`); pastes over the line and input limits run none of their rest); `port-host/tests/repl.rs` refuses an empty transcript |
+| 1 | `tools/test-qemu-tether`, group `repl` (checks 16-19) | the board transcripts over the QEMU board's UART (`microraku --board PORT --repl-transcripts`), typed and pasted; the nesting transcript at `max_depth` 32 with the stack peak; a session filled to its limit, a 1 KiB class near it, a 2 KiB flood three times (the heap must not grow after the second); a 200 KB `constant` refused, a 100 KB `note` cut and a 100 KB `say` streamed, none a reset; Ctrl-C of the installed program and the REPL in its VM; framed mode afterwards. The board runs with `-icount shift=0` (`tether_qemu_extra`; until the M4 review it never reached QEMU and the figure was host nanoseconds), so `:info`'s `repl-compile-ns` is an instruction count: `# icount repl-compile` (typed runs of the transcripts without control keys) and `# icount repl-stack-peak` feed `budgets.toml [qemu]`. `MICRORAKU_QEMU_TETHER_GROUPS=repl` runs only this group (about 5 s) |
+| 2 | `tools/run-hw` checks 2-4, before the programs (so every tethered run after them also shows framed mode working after REPL use; about 7 s) | 2: every board transcript over the Pico 2's USB CDC console (`microraku --board PORT --repl-transcripts t/repl/*.txt`), typed and pasted; `run-blink.txt` when `examples/blink.raku` is installed (`:run`, Ctrl-C in its react, the REPL in its VM with a working `$led`), `run-none.txt` on a board without a program (check 4 runs it with blink uninstalled for the moment). Its timings and the board's `:info` become `[hw]` metrics: `repl_line_us_median`/`_max` (Enter to the next prompt, USB included, typed Raku lines of passing transcripts), `repl_compile_us_max`, `repl_stack_peak_bytes`, `repl_heap_peak_bytes`, `repl_rust_heap_peak_bytes`. 3: what needs a real board, on the console driven from bash (`stty raw`): Ctrl-C of `sleep 30`, a 300-byte line refused, typed and inside a pasted sub (the paste's rest is discarded, none of it runs), a 2 KiB flood three times (out of memory while compiling, the Rust heap the same after the third as after the second, the session goes on). 4: `microraku --board -e` and `--install` after REPL use (`blink.raku` re-installed when it is the installed program, installed and uninstalled on a board without one; another program is left alone), with `t/repl/run-none.txt` run in between while nothing is installed |
+
+`repl-compile` is not exactly reproducible and grows with the host's
+load (118.6M-126.0M alone, 129.5M-136.8M with four boards at once, 166.6M
+inside the parallel `just test-qemu`, 2026-12-03): some real time leaks
+into the measured window, cause not found yet. `xtask budgets` runs the
+group alone; the budget has a wide margin (see budgets.toml).

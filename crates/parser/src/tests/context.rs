@@ -104,7 +104,7 @@ fn regexes_and_options_through_the_context() {
     ctx.declare_term("limit");
     let r = ctx.parse_regex("\\d+ <?{ $/ < limit }>", Default::default());
     assert!(r.is_ok());
-    let mut shallow = ParseContext::with_options(crate::ParseOptions { max_depth: 4 });
+    let mut shallow = ParseContext::with_options(crate::ParseOptions::with_max_depth(4));
     assert!(shallow.parse("((((((1))))))").is_err());
     shallow.options.max_depth = 64;
     assert!(shallow.parse("((((((1))))))").is_ok());

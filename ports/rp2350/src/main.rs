@@ -16,7 +16,7 @@
 //! | [`flash`] | the program partition (embassy-rp's flash driver, XIP) |
 //! | [`xip`] | flash reads at 75 MHz instead of the boot ROM's 50 MHz |
 //! | [`vm`] | the RAM-placed interpreter loop |
-//! | [`heap`] | GC heap (384 KiB) and Rust heap (88 KiB) |
+//! | [`heap`] | GC heap (320 KiB) and Rust heap (128 KiB) |
 //! | [`safeboot`] | stack guard, watchdog, panic/fault handlers, safe boot |
 //! | [`prelude`] | the prelude blob in its flash region |
 //!

@@ -1,0 +1,19 @@
+# `:run` starts the installed program in a fresh VM (here
+# examples/blink.raku, which docs/board.md installs); Ctrl-C stops it and
+# the REPL goes on in its VM: the program's lexicals and `use Board` are
+# there, and its pin still works (on a Pico 2 a stopped job used to leave
+# every pin unconfigured).
+# targets: board
+# installed: blink.raku
+> :run
+^C
+Interrupted
+[program ended: exit status 130]
+> $led
+Pin(25, :out)
+> $led.high; $led.read
+True
+> $led.low; $led.read
+False
+> Pin.new(25, :out).read
+False

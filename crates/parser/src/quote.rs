@@ -295,9 +295,10 @@ impl<'s> Parser<'s> {
                 // interpolation frames are large: charged as three levels
                 if let Some(e) = self.guarded_n(3, |p| p.try_interp_var())? {
                     if !lit.is_empty() {
-                        parts.push(StrPart::Lit(core::mem::take(&mut lit).into()));
+                        let l = StrPart::Lit(core::mem::take(&mut lit).into());
+                        self.push(&mut parts, l)?;
                     }
-                    parts.push(StrPart::Expr(e));
+                    self.push(&mut parts, StrPart::Expr(e))?;
                     continue;
                 }
             }
@@ -307,7 +308,8 @@ impl<'s> Parser<'s> {
                 // an interpolated block costs about two levels of stack
                 let b = self.guarded(|p| p.parse_block())?;
                 if !lit.is_empty() {
-                    parts.push(StrPart::Lit(core::mem::take(&mut lit).into()));
+                    let l = StrPart::Lit(core::mem::take(&mut lit).into());
+                    self.push(&mut parts, l)?;
                 }
                 let e = mk(
                     ExprKind::StmtPrefix {
@@ -316,16 +318,17 @@ impl<'s> Parser<'s> {
                     },
                     self.span(bs),
                 );
-                parts.push(StrPart::Expr(e));
+                self.push(&mut parts, StrPart::Expr(e))?;
                 continue;
             }
             lit.push(c);
             self.pos += c.len_utf8();
         }
         if !lit.is_empty() {
-            parts.push(StrPart::Lit(lit.into()));
+            self.push(&mut parts, StrPart::Lit(lit.into()))?;
         }
         Ok(parts)
+
     }
 
     /// A backslash sequence at the cursor; appends the result to `out`.

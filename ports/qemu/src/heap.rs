@@ -5,9 +5,9 @@
 //!
 //! | Region | Size | Holds |
 //! | --- | --- | --- |
-//! | GC heap | [`GC_HEAP_SIZE`] (384 KiB) | every Raku value: strings, arrays, frames, closures (`gc::Heap`, ADR 0003) |
+//! | GC heap | [`GC_HEAP_SIZE`] (320 KiB) | every Raku value: strings, arrays, frames, closures (`gc::Heap`, ADR 0003) |
 //! | Rust heap | [`RUST_HEAP_SIZE`] (80 KiB) | the VM's side tables (globals, natives, image links, inline caches, the root stack: ~38 KB after boot) and the temporaries of natives |
-//! | stack | the rest of the 512 KiB (~36 KiB) | Rust call stack (the interpreter itself does not recurse per Raku call) |
+//! | stack | the rest of the 512 KiB (~100 KiB) | Rust call stack (the interpreter itself does not recurse per Raku call) |
 //!
 //! **Rust-heap headroom.** What a booted VM leaves free of the Rust heap is
 //! what natives can use for temporaries (`Vec`/`String`) while a program
@@ -23,7 +23,14 @@
 //! that are meant to fill it) to the Rust heap, whose boot usage of ~38 KB
 //! (16 KiB of it the 4096-entry root stack) had left only ~26 KB.
 //!
+//! Since M4 (ADR 0012, 2026-12-03) the GC heap is 320 KiB on every M33
+//! firmware (was 384 KiB): the board firmwares gave 64 KiB to the Rust heap
+//! and the stack for the on-board compiler, and tier 1 keeps the same GC
+//! heap so a program that fits here fits the board. This firmware has no
+//! compiler; its stack gets the 64 KiB.
+//!
 //! Both heaps live in `.uninit` (not zeroed at reset), directly below the
+
 //! stack; [`crate::fault`] sets the stack limit at the top of `.uninit`, so
 //! a stack overflow faults instead of corrupting a heap.
 //!
@@ -41,7 +48,7 @@ use embedded_alloc::LlffHeap;
 /// GC heap size in bytes: (about) the RP2350 budget, so tier-1 runs hit
 /// out-of-memory where the board would. `gc::Heap::from_static` keeps
 /// about 1/65 of it for the allocation bitmap.
-pub const GC_HEAP_SIZE: usize = 384 * 1024;
+pub const GC_HEAP_SIZE: usize = 320 * 1024;
 
 /// Rust heap size in bytes: the VM's side tables plus room for the
 /// temporaries of natives (see the module docs, "Rust-heap headroom"). The

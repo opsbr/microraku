@@ -70,6 +70,18 @@ impl Platform for Pico2 {
         Some(heap::usage())
     }
 
+    /// `SP − MSPLIM`: the standalone REPL's stack guard (ADR 0012).
+    fn stack_free(&self) -> Option<usize> {
+        let sp = cortex_m::register::msp::read() as usize;
+        let limit = cortex_m::register::msplim::read() as usize;
+        Some(sp.saturating_sub(limit))
+    }
+
+    fn stack_size(&self) -> Option<usize> {
+        Some(safeboot::stack_size())
+    }
+
+
     fn idle_us(&self) -> Option<u64> {
         Some(timers::idle_us())
     }
@@ -81,8 +93,9 @@ impl Platform for Pico2 {
         })
     }
 
-    fn program_start(&mut self, _hal: &mut PicoHal) {
+    fn program_start(&mut self, hal: &mut PicoHal) {
         clock::rebase();
+        hal.reset_pins();
     }
 
     fn quiesce(&mut self, hal: &mut PicoHal) {

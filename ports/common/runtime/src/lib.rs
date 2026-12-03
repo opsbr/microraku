@@ -16,9 +16,15 @@
 //!   [`Platform::wait`] when every task waits for a timer or an event
 //!   (waking on transport input too, so Ctrl-C always works).
 //! * **Console** ([`console`]): plain text when no host tool is attached
-//!   (a banner, program output, a minimal line console that explains how
-//!   to connect), framed tether protocol once a host tool sends a frame
-//!   (`port_common::proto`, `docs/adr/0010-tethered-protocol-and-install.md`).
+//!   (a banner, program output and the standalone REPL: the parser and
+//!   compiler run on the board, ADR 0012), framed tether protocol once a
+//!   host tool sends a frame (`port_common::proto`,
+//!   `docs/adr/0010-tethered-protocol-and-install.md`).
+//! * **REPL** (`runtime::repl`): line editing, commands, multi-line input,
+//!   compile in the session VM's environment with `BEGIN`/`constant`
+//!   evaluated on the board, out of memory and stack as errors
+//!   ([`heap`], [`compile_abort`]).
+
 //! * **Jobs**: a program in a fresh VM (`EXEC`), a REPL line in the
 //!   session's VM (its globals persist), the installed program from flash
 //!   (XIP). Uncaught exceptions are printed with a backtrace, `END`
@@ -41,6 +47,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod console;
+pub mod heap;
 mod platform;
 mod rthal;
 mod runtime;
@@ -50,5 +57,6 @@ pub mod sim;
 
 pub use platform::{BoardInfo, Platform, RustHeap, Transport};
 pub use rthal::RtHal;
-pub use runtime::{Config, Parts, Runtime, Step, EXIT_INTERRUPTED, IMAGE_VERSION};
-pub use session::{GcRegion, Session, ROOT_CAPACITY};
+pub use heap::GuardedHeap;
+pub use runtime::{compile_abort, Config, Parts, Runtime, Step, EXIT_INTERRUPTED, IMAGE_VERSION};
+pub use session::{GcRegion, ReplState, Session, ROOT_CAPACITY};

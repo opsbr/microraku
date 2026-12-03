@@ -71,7 +71,7 @@ fn parse_on_small_stack(n: usize, stack: usize, max_depth: u32) -> Vec<String> {
             let mut errors = Vec::new();
             for (pre, unit, post) in DEEP {
                 let src = deep_src(pre, unit, post, n);
-                let mut ctx = ParseContext::with_options(ParseOptions { max_depth });
+                let mut ctx = ParseContext::with_options(ParseOptions::with_max_depth(max_depth));
                 match ctx.parse(&src) {
                     Ok(_) => errors.push(std::format!("{src:.40}: parsed")),
                     Err(e) => errors.push(std::format!("{src:.40}: {}", e.render())),
@@ -129,7 +129,7 @@ fn reviewer_overflow_cases() {
 #[test]
 fn limit_is_configurable() {
     let src = deep_src("", "(", "1", 10) + &")".repeat(10);
-    let parse_with = |d: u32| ParseContext::with_options(ParseOptions { max_depth: d }).parse(&src);
+    let parse_with = |d: u32| ParseContext::with_options(ParseOptions::with_max_depth(d)).parse(&src);
     assert!(parse_with(48).is_ok());
     let e = parse_with(8).err().unwrap();
     assert!(e.render().contains("Nesting too deep"));
@@ -181,5 +181,86 @@ fn node_sizes_stay_small() {
     ];
     for (name, got, max) in sizes {
         assert!(got <= max, "size_of::<{name}>() = {got}, expected <= {max}");
+    }
+}
+
+/// "Nesting too deep" is an error, never "incomplete", even when the link
+/// that goes too deep is the last thing in the input (found 2026-12-03: a
+/// REPL read the next line into such an input and lost it).
+#[test]
+fn nesting_too_deep_at_the_end_is_not_incomplete() {
+    let max = ParseOptions::DEFAULT_MAX_DEPTH as usize;
+    for (pre, unit, post) in DEEP {
+        for n in [max - 1, max, max + 1, max + 5] {
+            let src = deep_src(pre, unit, post, n);
+            if let crate::ReplParse::Incomplete(e) = crate::parse_repl(&src) {
+                assert!(
+                    !e.message.contains("Nesting too deep"),
+                    "{src:.60}: Nesting too deep reported as incomplete"
+                );
+            }
+        }
+    }
+    // The reported case: `$x` and 47 `.abs` at the default limit of 48.
+    let src = deep_src("$x", ".abs", "", 47);
+    match crate::parse_repl(&src) {
+        crate::ReplParse::Error(e) => assert!(e.message.contains("Nesting too deep"), "{}", e.render()),
+        crate::ReplParse::Incomplete(e) => panic!("incomplete: {}", e.render()),
+        crate::ReplParse::Complete(_) => {}
+    }
+    match crate::parse_repl(&deep_src("$x", ".abs", "", 48)) {
+        crate::ReplParse::Error(e) => assert!(e.message.contains("Nesting too deep")),
+        _ => panic!("expected Nesting too deep"),
+    }
+}
+
+std::thread_local! {
+    static POLLS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+    static TRIP_AT: core::cell::Cell<u32> = const { core::cell::Cell::new(u32::MAX) };
+}
+
+fn counting_hook() -> Option<&'static str> {
+    let n = POLLS.with(|p| {
+        p.set(p.get() + 1);
+        p.get()
+    });
+    if n >= TRIP_AT.with(|t| t.get()) {
+        Some("stopped by the test")
+    } else {
+        None
+    }
+}
+
+/// The abort hook is polled while parsing (every nesting step and
+/// statement) and stops the parse with an `Aborted` error at once; the
+/// context is left as it was.
+#[test]
+fn abort_hook_stops_the_parse() {
+    let src = "sub f($x) { $x + 1 }\nmy $y = f(f(2));\nsay [$y, $y * 2];\n".repeat(20);
+    let opts = ParseOptions {
+        abort: Some(counting_hook),
+        ..ParseOptions::default()
+    };
+    POLLS.with(|p| p.set(0));
+    TRIP_AT.with(|t| t.set(u32::MAX));
+    let mut ctx = ParseContext::with_options(opts);
+    assert!(ctx.parse(&src).is_ok());
+    let polls = POLLS.with(|p| p.get());
+    assert!(polls >= 60, "polled only {polls} times");
+    for trip in [1, 2, polls / 2, polls] {
+        POLLS.with(|p| p.set(0));
+        TRIP_AT.with(|t| t.set(trip));
+        let mut ctx = ParseContext::with_options(opts);
+        match ctx.parse_repl(&src) {
+            crate::ReplParse::Error(e) => {
+                assert_eq!(e.kind, crate::ErrorKind::Aborted);
+                assert_eq!(e.message, "stopped by the test");
+            }
+            _ => panic!("trip at {trip}: not aborted"),
+        }
+        assert_eq!(POLLS.with(|p| p.get()), trip, "kept parsing after the hook fired");
+        // A later parse in the same context works once the hook is quiet.
+        TRIP_AT.with(|t| t.set(u32::MAX));
+        assert!(ctx.parse("sub g { 1 }").is_ok());
     }
 }

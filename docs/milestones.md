@@ -61,3 +61,39 @@ was not included in the exported draft; this list is the working version.)
   edge storm keeps the event ring full, timer ticks are dropped too
   (docs/board.md, "Edge storms"); react/supply paths cost 3-4% more
   instructions than before ADR 0011 (not profiled).
+- **M4:** implemented on 2026-12-03 (ADR 0012), on the host simulator,
+  the QEMU board and a Pico 2. The whole parser and compiler are on the
+  board (tether firmware 577,504 B, Pico 2 firmware 610,972 B with its
+  prelude; `vm_compiler_bytes_max` 577,504 against a 768 KiB design
+  ceiling); the M33 firmwares have a 320 KiB GC heap, a 128 KiB Rust heap
+  and a ~48 KiB stack; the board compiles with `max_depth` 32; out of
+  memory and out of stack while compiling are errors; the plain serial
+  console is the REPL (`:help`, history, Ctrl-C/D, type-ahead) and prints
+  the host REPL's transcripts (`t/repl`); regex literals behave as on the
+  host (same compiler, no board dialect). Exit criteria met: the
+  compiler is on the board within its flash budget, and regex literals
+  are decided.
+  **Verified on the Pico 2** (RP2350 A4, `just test-hw` 85/85 on the
+  final firmware, 2026-12-03; ADR 0012 "Verified on a Pico 2" and
+  "Second review"): every board transcript over the USB console, typed
+  and pasted (26 runs; `run-none.txt` with blink uninstalled for the
+  moment), Ctrl-C of `sleep 30`, a 300-byte line typed and inside a
+  pasted sub (the paste's rest discarded, none of it run), three 2 KiB
+  floods (out of memory while compiling; Rust heap 48,784 -> 49,005 ->
+  49,005 bytes), constants of 1,000-19,000 bytes (compiled or refused,
+  no reset), `microraku --board -e` and `--install` after REPL use;
+  by hand: the reviewers' reconnect scripts (11 close/reopen cycles with
+  a half-typed line, no stale input), their 5.5 KB paste (the first line
+  ran, 5,466 bytes discarded, the next typed line ran), `microraku
+  --board -e` while `BEGIN { loop { } }` ran (exit 0, the console usable
+  after), a 100 KB `note` (cut at 4 KiB with a notice) and `say`.
+  Measured there: a typed line answers in 5.7-5.8 ms (median, Enter to
+  prompt over USB), the slowest transcript compile 14-15.4 ms, a compile's
+  Rust heap at most 12,501 B, the deepest compile 34,605 of 50,736 B of
+  stack, GC pause 20.65 ms. Costs of the RAM split, recorded and
+  re-based: latency-gc's idle share 12.8% -> 10.1-12.6%, PWM edge latency
+  under GC median 1.6 -> 1.8-2.4 ms and worst 24-26 -> 30-31.5 ms. Not
+  verified on hardware: Up/Down history in a transcript (driven by hand
+  in the review only). Known gap: `die` with a message larger than the
+  free Rust heap still resets a board (checked on QEMU).
+

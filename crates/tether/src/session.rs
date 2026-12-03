@@ -2,6 +2,7 @@
 
 use std::io::{BufRead, IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use port_common::proto::outcome;
 
@@ -14,8 +15,12 @@ use crate::transport::{self, HostTransport};
 /// What `microraku --board PORT ...` does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    /// The tethered REPL.
-    Repl,
+    /// The tethered REPL; `echo` (`--repl-echo`) prints the prompts and
+    /// echoes piped input, as the host REPL does.
+    Repl {
+        /// `--repl-echo`.
+        echo: bool,
+    },
     /// Compile a program and run it on the board.
     Run {
         /// Its name (file name or `-e`).
@@ -36,6 +41,12 @@ pub enum Action {
     Info,
     /// Reboot the board.
     Reset,
+    /// Run REPL transcripts (`t/repl/*.txt`) on the board's plain console
+    /// (the standalone REPL) and report TAP: a test tool for tiers 1 and 2.
+    Transcripts {
+        /// The transcript files (those not targeting `board` are skipped).
+        files: Vec<String>,
+    },
 }
 
 /// Opens `port` and performs the handshake, printing its warnings.
@@ -63,6 +74,9 @@ fn program_name(path: &str) -> &str {
 /// Runs an action; returns the process exit status: the program's own for
 /// a run, 1 for a compile error, 2 when the board cannot be used.
 pub fn main(port: &str, action: Action, config: LinkConfig) -> u8 {
+    if let Action::Transcripts { files } = &action {
+        return transcripts(port, files);
+    }
     let mut front = match FrontEnd::new() {
         Ok(f) => f,
         Err(m) => {
@@ -136,16 +150,17 @@ pub fn main(port: &str, action: Action, config: LinkConfig) -> u8 {
             Ok(()) => 0,
             Err(e) => fail(&e),
         },
-        (Action::Repl, _) => {
+        (Action::Repl { echo }, _) => {
             let stdin = std::io::stdin();
             let interactive = stdin.is_terminal();
             let mut input = stdin.lock();
-            match repl(
+            match repl_with(
                 &mut board,
                 &mut front,
                 &mut input,
                 &mut StdOutput,
                 interactive,
+                *echo,
             ) {
                 Ok(code) => code,
                 Err(e) => fail(&e),
@@ -159,7 +174,130 @@ pub fn main(port: &str, action: Action, config: LinkConfig) -> u8 {
     code
 }
 
+/// `--repl-transcripts`: every board transcript, typed line by line and,
+/// for those without control keys, pasted in one write; TAP on stdout.
+fn transcripts(port: &str, files: &[String]) -> u8 {
+    // `--typed` first: no pasted runs (the board receives nothing while it
+    // compiles, so its compile-time counters are deterministic).
+    let typed_only = files.first().is_some_and(|f| f == "--typed");
+    let files = if typed_only { &files[1..] } else { files };
+    use crate::transcript::{
+        board_info, installed_program, new_session, run_board_timed, LineTime, Transcript,
+    };
+    let step = Duration::from_secs(20);
+    let mut t = match transport::open(port) {
+        Ok(t) => t,
+        Err(m) => {
+            eprintln!("microraku: {m}");
+            return 2;
+        }
+    };
+    let mut cases = Vec::new();
+    for f in files {
+        match std::fs::read_to_string(f) {
+            Ok(text) => {
+                let tr = Transcript::parse(f, &text);
+                if tr.applies_to("board") {
+                    cases.push(tr);
+                }
+            }
+            Err(e) => {
+                eprintln!("microraku: cannot read {f}: {e}");
+                return 2;
+            }
+        }
+    }
+    // The board's installed program, when a transcript depends on it.
+    let mut installed = None;
+    if cases.iter().any(|c| c.installed.is_some()) {
+        match new_session(&mut t, step).and_then(|()| board_info(&mut t, step)) {
+            Ok(info) => installed = installed_program(&info),
+            Err(m) => {
+                eprintln!("microraku: {port}: no `:info` from the plain console: {m}");
+                return 2;
+            }
+        }
+    }
+    let mut runs = Vec::new();
+    for tr in &cases {
+        runs.push((tr, false));
+        if !typed_only && crate::transcript::pastable(tr) {
+            runs.push((tr, true));
+        }
+    }
+    println!("1..{}", runs.len());
+    let mut failed = 0;
+    let mut times: Vec<LineTime> = Vec::new();
+    for (i, (tr, paste)) in runs.iter().enumerate() {
+        let how = if *paste { "pasted" } else { "typed" };
+        if !tr.fits_installed(installed.as_deref()) {
+            println!(
+                "ok {} - {} ({how}) # SKIP needs installed: {}; the board has {}",
+                i + 1,
+                tr.name,
+                tr.installed.as_deref().unwrap_or("none"),
+                installed.as_deref().unwrap_or("none")
+            );
+            continue;
+        }
+        match run_board_timed(&mut t, tr, *paste, step) {
+            Ok((got, lt)) if got == tr.expected => {
+                times.extend(lt);
+                println!("ok {} - {} ({how})", i + 1, tr.name);
+            }
+            Ok((got, _)) => {
+                failed += 1;
+                println!("not ok {} - {} ({how})", i + 1, tr.name);
+                for l in crate::transcript::diff(&tr.expected, &got).lines() {
+                    println!("#   {l}");
+                }
+            }
+            Err(m) => {
+                failed += 1;
+                println!("not ok {} - {} ({how}): {m}", i + 1, tr.name);
+            }
+        }
+    }
+    report_line_times(&mut times);
+    // The board's own REPL statistics (since its boot), for budgets.
+    match new_session(&mut t, step).and_then(|()| board_info(&mut t, step)) {
+        Ok(info) => {
+            for (k, v) in &info {
+                if k.starts_with("repl-") || k.starts_with("rust-heap-") {
+                    println!("# repl-info {k} {v}");
+                }
+            }
+        }
+        Err(m) => println!("# repl-info: no `:info` after the transcripts: {m}"),
+    }
+    u8::from(failed > 0)
+}
+
+/// Prints the typed lines' latencies (passing transcripts only): count,
+/// median and the slowest line, as `# repl-line-*` comments.
+/// Colon commands are left out: they compile nothing (`:new` boots a
+/// VM, about 100 ms on a Pico 2).
+fn report_line_times(times: &mut Vec<crate::transcript::LineTime>) {
+    times.retain(|l| !l.line.starts_with(':'));
+    if times.is_empty() {
+        return;
+    }
+    times.sort_by_key(|l| l.took);
+    let us = |d: Duration| d.as_micros();
+    let median = times[times.len() / 2].took;
+    let max = &times[times.len() - 1];
+    println!("# repl-lines-timed {}", times.len());
+    println!("# repl-line-us-median {}", us(median));
+    println!("# repl-line-us-max {}", us(max.took));
+    let mut line: String = max.line.chars().take(60).collect();
+    if line.len() < max.line.len() {
+        line.push_str("...");
+    }
+    println!("# repl-line-slowest {}: {line}", max.transcript);
+}
+
 fn fail(e: &Error) -> u8 {
+
     eprintln!("microraku: {e}");
     2
 }
@@ -242,6 +380,56 @@ pub fn repl<T: HostTransport>(
     out: &mut dyn Output,
     interactive: bool,
 ) -> Result<u8, Error> {
+    repl_with(board, front, input, out, interactive, false)
+}
+
+/// Standard output that remembers whether its last byte ended a line
+/// (`--repl-echo`: prompts and error reports start on a fresh line).
+struct LineTracker<'o> {
+    inner: &'o mut dyn Output,
+    at_line_start: bool,
+}
+
+impl LineTracker<'_> {
+    fn end_line(&mut self) {
+        if !self.at_line_start {
+            self.inner.stdout(b"\n");
+            self.at_line_start = true;
+        }
+    }
+}
+
+impl Output for LineTracker<'_> {
+    fn stdout(&mut self, bytes: &[u8]) {
+        if let Some(&b) = bytes.last() {
+            self.at_line_start = b == b'\n';
+        }
+        self.inner.stdout(bytes);
+    }
+    fn stderr(&mut self, bytes: &[u8]) {
+        self.inner.stderr(bytes);
+    }
+}
+
+/// [`repl`] with `--repl-echo` (`echo`): prompts are printed even when
+/// standard input is not a terminal, piped input is echoed after them, and
+/// prompts and compile errors start on a fresh line, as `microraku
+/// --repl-echo` prints a session.
+pub fn repl_with<T: HostTransport>(
+    board: &mut Board<T>,
+    front: &mut FrontEnd,
+    input: &mut dyn BufRead,
+    out: &mut dyn Output,
+    interactive: bool,
+    echo: bool,
+) -> Result<u8, Error> {
+    let mut tracker = LineTracker {
+        inner: out,
+        at_line_start: true,
+    };
+    let out = &mut tracker;
+    let prompts = interactive || echo;
+    let echo = echo && !interactive;
     board.repl_reset()?;
     front.repl_reset();
     if interactive {
@@ -255,8 +443,12 @@ pub fn repl<T: HostTransport>(
     let _g = sigint::Guard::install();
     let mut buf = String::new();
     loop {
-        if interactive {
-            print!("{}", if buf.is_empty() { "> " } else { "* " });
+        let prompt = if buf.is_empty() { "> " } else { "* " };
+        if prompts && !echo {
+            if !interactive {
+                out.end_line();
+            }
+            print!("{prompt}");
             let _ = std::io::stdout().flush();
         }
         let line = match read_line(input, sigint::flag()) {
@@ -270,6 +462,13 @@ pub fn repl<T: HostTransport>(
             }
         };
         let line = line.trim_end_matches(['\n', '\r']);
+        if echo {
+            out.end_line();
+            out.stdout(format!("{prompt}{line}\n").as_bytes());
+        }
+        if prompts {
+            out.at_line_start = true;
+        }
         if !buf.is_empty() {
             buf.push('\n');
         }
@@ -279,6 +478,9 @@ pub fn repl<T: HostTransport>(
             ReplStep::Empty => buf.clear(),
             ReplStep::Error(m) => {
                 buf.clear();
+                if echo {
+                    out.end_line();
+                }
                 out.stderr(m.as_bytes());
                 out.stderr(b"\n");
             }
@@ -305,6 +507,9 @@ pub fn repl<T: HostTransport>(
     }
     if interactive {
         println!();
+    } else if echo {
+        out.end_line();
     }
     Ok(0)
 }
+

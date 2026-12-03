@@ -22,6 +22,10 @@ gc = { path = "../../../crates/gc" }
 hal = { path = "../../../crates/hal" }
 vm-core = { path = "../../../crates/vm-core" }
 builtins = { path = "../../../crates/builtins" }
+# The standalone REPL compiles on the board (ADR 0012).
+parser = { path = "../../../crates/parser" }
+compiler = { path = "../../../crates/compiler" }
+
 hal-fake = { path = "../../../crates/hal-fake", optional = true }
 
 [lints.rust]

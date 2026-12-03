@@ -62,8 +62,42 @@ passing_min = 0            # never decreases
 # `Vm::mmio_instance`), the checked exclusive ends of i64 ranges, the
 # `.address` and `__mmio-class` guards, and the backtrace dropped after a
 # caught exception (unwind).
-vm_bytes_max = 309900  # [293716]
-vm_compiler_bytes_max = 307200  # provisional: VM + compiler, ~300 KB
+# Raised on 2026-12-03 by +24 B (M4, ADR 0012): the suite firmware's
+# 320 KiB GC heap (a different constant folded into its code) and the
+# fallible ImageBuilder/verifier paths shared with the board firmwares;
+# measured 309,924 with `just budgets`.
+# Raised on 2026-12-03 by +640 B (m4-fix, the M4 review): `note` writes
+# strings to standard error piece by piece and the VM's standard-error
+# buffer is bounded and grows fallibly (`Vm::stderr_max`; one `note` of a
+# 100 KB string reset the board), shared code of every firmware.
+vm_bytes_max = 310564  # [293716]
+# VM + builtins + board runtime + parser + compiler: the QEMU tether
+# firmware (`microraku-qemu-tether`), which carries the on-board compiler
+# since M4 (ADR 0012). Measured by `xtask budgets` from tools/test-qemu-tether's
+# `# tether-flash-bytes` (its `repl` group runs with the qemu group), else
+# from the newest tether ELF. Set 2026-12-03 to 589,824 by the M4 design
+# (a probe build measured 564,944 plus 24,880 B for the console code);
+# ratcheted the same day to the implementation's 574,616: parser and
+# compiler (+~230 KB), the standalone REPL (line editor with history and
+# escape sequences, type-ahead, commands, the compile guard and stack
+# floor, the board evaluator, `.gist` through the VM), the fallible
+# parser/compiler/image-builder growth. Against the flash layout: the
+# RP2350 plan's firmware region is 1 MiB; the Pico 2 firmware with the
+# compiler is ~548 KB of code there. Design ceiling: 768 KiB of firmware
+# code, a quarter of the region left for M5+ (the regex compiler, drivers).
+# Raised on 2026-12-03 by +312 B to 574,928 (M4 verified on a Pico 2):
+# the banner skipped once a terminal types (it interleaved with a scripted
+# session), `Session::close` dropping the REPL's state (it leaked).
+# Raised on 2026-12-03 by +2,576 B to 577,504 (m4-fix, the M4 review's
+# fixes; symbol diff +2,250 at the first build): a paste cut at a limit is
+# discarded until the link is quiet and the prompt waits for it (console,
+# runtime), the unfinished line of a closed terminal dropped (whole lines
+# it sent still run), compile-time values copied fallibly under a
+# budget (`to_const`), program output queued in 512-byte pieces, names
+# defined by BEGIN un-hidden when a line defines them, the bare-word rule
+# for constants and types, `repl-compile-ns` as 64-bit text, the VM growth
+# of vm_bytes_max (+640).
+vm_compiler_bytes_max = 577504  # [307200 provisional]
 # Per-ELF flash, first recorded 2026-12-03 (M2). rp2350 and tether are the
 # board firmwares (VM + board runtime + tether server + chip HAL); rp2350
 # includes the 60,048-byte prelude blob linked at the prelude partition,
@@ -99,7 +133,13 @@ microraku_qemu_prelude_bytes = 60528  # [60048]
 # of tools/test-qemu-tether failed about 1 run in 16 when the torn byte
 # happened to be complete; the image holds its source path, which differs
 # per run).
-microraku_qemu_tether_bytes = 327848  # [310616]
+# Raised on 2026-12-03 to 574,616 (+246,768; M4, ADR 0012): the parser
+# and the compiler go onto the board (the same value as
+# vm_compiler_bytes_max, which this firmware measures).
+# Raised on 2026-12-03 by +312 B to 574,928 (see vm_compiler_bytes_max).
+# Raised on 2026-12-03 by +2,576 B to 577,504 (m4-fix; see
+# vm_compiler_bytes_max).
+microraku_qemu_tether_bytes = 577504  # [310616]
 # Raised on 2026-12-03 to 359,856 (M3 hw-events): HEAD 578d4a4 measured
 # 358,384 (+1,384 over the M2 value); M3 adds +1,472: `Pin.pull`
 # (prelude +400 B), the edge task's lost-edge check, the faster XIP setup
@@ -112,7 +152,15 @@ microraku_qemu_tether_bytes = 327848  # [310616]
 # vm_bytes_max (+1,496) and the edge tasks' shared re-arm budget
 # (rp2350_logic::edgebudget, an embassy-time wait in the edge task), which
 # keeps a listened pin driven at MHz rates from starving the board.
-microraku_rp2350_bytes = 373244  # [357000]
+# Raised on 2026-12-03 to 608,244 (+235,000; M4, ADR 0012): the parser,
+# the compiler and the standalone REPL, as for the tether firmware
+# (release build of ports/rp2350 with its 60,528-byte prelude).
+# Raised on 2026-12-03 by +112 B to 608,356 (M4 verified on a Pico 2):
+# the board fixes of vm_compiler_bytes_max, and pins that stay configured
+# after a job (stop listening only; forgotten when a program starts).
+# Raised on 2026-12-03 by +2,616 B to 610,972 (m4-fix): the review fixes
+# of vm_compiler_bytes_max (+2,576).
+microraku_rp2350_bytes = 610972  # [357000]
 
 [heap]
 peak_bytes_max = 0         # 0 = not measured yet
@@ -125,6 +173,10 @@ peak_bytes_max = 0         # 0 = not measured yet
 # react of t/hw/latency.raku, now latency-gc.raku); budget = 22,732 + 25%. The same collection
 # is 2.24M instructions on tier 1 (qemu.react-blink-gc-max-pause), so the
 # board runs it at about 1.5 cycles per instruction.
+# Since M4 (ADR 0012) the heap is 320 KiB; tier 1's react-blink pause fell
+# 11% (2.25M -> 2.00M instructions). Measured on a Pico 2 on 2026-12-03
+# (M4, five runs): 20,649-20,650 (was 22,732; -9%). The budget stays:
+# a board budget is never lowered by a ratchet run.
 max_pause_us = 28500       # tier 2
 
 [hw]
@@ -166,7 +218,18 @@ edge_gc_lag_max_us = 1120
 # from `--info` before and after; first measured 2026-12-03, m3-fix):
 # 13.8-13.9% with the 4.7 ms churn (16.1-16.4% with 5 ms). A saturated
 # phase, whose median measures a queue, has ~0 and fails here.
-edge_gc_idle_pct_min = 11
+# Lowered on 2026-12-03 from 11 (M4 on a Pico 2, ADR 0012): measured
+# 10.6-11.5% (four runs), and 10.1-10.3% (four runs) after M4's board
+# fixes moved the code by ~100 bytes; the M3 firmware (HEAD 2589d39)
+# 12.7-12.9% the same day. Two causes, separated with an A/B build of
+# the M4 firmware with the old 384 KiB GC heap: (1) the 320 KiB GC heap collects 8 times in
+# this program instead of 5 (pauses 21.4 instead of 23.2 ms: less heap
+# to sweep), the split's accepted cost (ADR 0012 R14); (2) with the same
+# heap the M4 firmware sleeps less (9.4-9.5% vs 12.7-12.9%, 5
+# collections, same pauses) although the VM's instruction counts are
+# unchanged: +235 KB of code moves what runs from XIP flash (the same
+# effect as m3-fix's above), not profiled further.
+edge_gc_idle_pct_min = 8
 # repr('MMIO') edges (t/hw/mmio-edges.raku, first measured 2026-12-03,
 # five runs). `mmio_lag`: `now` before one register write (the XOR
 # alias of PADS_BANK0 GPIO2, swapping its pulls; an instance, so the
@@ -193,8 +256,26 @@ edge_pwm_idle_stamp_jitter_us = 250
 # 0.9-1.0 or 2.8-2.9 ms depending on how the two schedules lined up (six
 # runs). Measured with 4.7 ms (eight runs): median 1,350-1,627, max
 # 24,328-26,301.
-edge_pwm_gc_latency_median_us = 1950
-edge_pwm_gc_latency_max_us = 30900
+# Raised on 2026-12-03 from 1,950 (M4 on a Pico 2, ADR 0012): measured
+# 1,996-2,116 (four runs), 2,283-2,389 (four runs, after M4's board fixes
+# moved the code by ~100 bytes); the M3 firmware 1,580-1,654 the same
+# day. The 320 KiB GC heap collects more often (more edges land in a
+# collection; see edge_gc_idle_pct_min above); with the old 384 KiB heap
+# the M4 firmware measured 1,840-1,939. That a ~100-byte change moves it
+# by 10% is the flash layout again (XIP cache).
+edge_pwm_gc_latency_median_us = 3000
+# Raised on 2026-12-03 from 30,900 (m4-fix, the M4 review: `just test-hw`
+# failed on it 3 runs in 10): M3 measured 24,328-26,301 (above); the M4
+# firmware 30,087-31,482 in ten runs (the board agent's five, the
+# hardware review's four, this round's first), about 5 ms more although
+# the collection pause itself got shorter (20.6 ms, was 23.2). Not
+# attributed further: the 320 KiB GC heap collects 8 times instead of 5
+# under this load, so the worst edge is likelier to meet a collection
+# right after its handler was queued, and the larger firmware moved the
+# hot code in the XIP cache (see edge_gc_idle_pct_min and the median
+# above, re-based for the same two causes). Worst + 25%, as the other M4
+# budgets; ADR 0012 "What the RAM split cost on the board" records it.
+edge_pwm_gc_latency_max_us = 39400
 edge_pwm_gc_stamp_jitter_us = 250
 # An edge storm (t/hw/edge-storm.raku, first measured 2026-12-03, m3-fix):
 # PWM drives a listened GPIO 2 at 1 MHz during a 0.5 s react. Before the
@@ -218,6 +299,37 @@ gc_stall_max_us = 30000
 # sending the program and booting its VM) the CPU spent in WFI (measured
 # 93.5-93.7%). A board that polled instead would show about 0.
 idle_pct_min = 75
+# The standalone REPL on the plain USB console (ADR 0012; tools/run-hw
+# check 2: every board transcript of t/repl typed and pasted, right after
+# a flash or reboot; first measured 2026-12-03, M4 on a Pico 2, four
+# runs: line median 5,722-5,807, max 57,474-57,642; compile max
+# 14,107-14,280; heap peak 12,501; Rust heap peak 69,712; stack peak
+# 34,565). For scale, single compiles timed with `:info`: `1 + 2` 2.1 ms,
+# `my $x = 41` 3.0, a one-line sub 4.9, a 70-byte class 11.5, a dense
+# 645-byte class (8 attributes, 9 methods) 57 ms: about 5 cycles per
+# QEMU-counted instruction, the compiler running from XIP flash.
+# `repl_line_us_*`: Enter to the next prompt over USB (compile + run +
+# the link), the typed Raku lines of passing transcripts, measured by
+# the host; the median line is a short expression, the slowest
+# react.txt's `sleep 0.05` (its run time).
+# `repl_compile_us_max`: the slowest compile (parse + compile + BEGIN),
+# timed by the board (`:info`), nesting.txt's deepest input.
+# These are worst + 25%.
+# `repl_heap_peak_bytes`: the Rust heap a compile took at most (the
+# board's own count; the same on every run: a change means the compiler
+# changed), + 25%.
+# `repl_rust_heap_peak_bytes`: the whole Rust heap's peak since boot, the
+# VM's ~48 KB included: at most 131,072 - 49,152 = 81,920, where the
+# board says the session is full (the transcripts must never get near).
+# `repl_stack_peak_bytes`: the deepest stack of any compile; at most the
+# Pico 2's 50,736-byte stack less 8 KiB, the headroom tools/test-qemu-
+# tether check 17 asks of QEMU (whose figure is [qemu] repl-stack-peak).
+repl_line_us_median = 7260
+repl_line_us_max = 72100
+repl_compile_us_max = 17850
+repl_heap_peak_bytes = 15630
+repl_rust_heap_peak_bytes = 81920
+repl_stack_peak_bytes = 42544
 
 [qemu]
 # Exact guest instruction counts on the Cortex-M33 (`# icount` lines of
@@ -319,21 +431,30 @@ idle_pct_min = 75
 # wrap), and the loop costs 7,039,048. The react and supply cost is not
 # from typed stores (the prelude declares no typed variable) and is not
 # profiled yet (docs/adr/0011, "Open items").
-vm-boot = 5602594  # [5498039]
-arith-strings = 805349  # [791074]
-blink = 533687  # [528377]
-classes = 7019645  # [6977557]
-collections = 1350490  # [1348420]
-exceptions = 563918  # [566375]
-exit-status = 28475  # [28278]
-gc-churn = 248882653  # [245108210]
-hello = 27913  # [27536]
-subs-closures = 45828872  # [45612873]
-test-module = 795175  # [835158]
-uncaught = 43667  # [43222]
-int64 = 3176684
-mmio-sio = 1576261
-natives = 4126814
+# M4 (2026-12-03, ADR 0012): every M33 firmware's GC heap is 320 KiB (was
+# 384): vm-boot zeroes less (-0.5%), gc-churn collects at other points
+# (-5.6%) with shorter pauses (gc-churn-gc-max-pause -10%,
+# react-blink-gc-max-pause -11%: less heap to sweep). Ratcheted.
+# m4-fix (2026-12-03, the M4 review): improvements ratcheted (gc-churn
+# -1,887, arith-strings -59, mmio-sio -53, ...). Raised by a few
+# instructions: vm-boot +46, test-module +17, hello +5, exit-status +2,
+# uncaught +2: `Vm::new` sets the bounded standard error's fields, `say`
+# asks `streamable` before it looks at the stream, code layout.
+vm-boot = 5574028  # [5498039]
+arith-strings = 805290  # [791074]
+blink = 533676  # [528377]
+classes = 7019638  # [6977557]
+collections = 1350459  # [1348420]
+exceptions = 563917  # [566375]
+exit-status = 28477  # [28278]
+gc-churn = 235026181  # [245108210]
+hello = 27918  # [27536]
+subs-closures = 45828869  # [45612873]
+test-module = 795192  # [835158]
+uncaught = 43669  # [43222]
+int64 = 3176666
+mmio-sio = 1576201
+natives = 4126782
 
 # The tier-1 event path (ports/qemu/src/board.rs; ADR 0006, "The board's
 # event path"), first measured 2026-12-02 and recorded as ratchets:
@@ -356,7 +477,8 @@ natives = 4126814
 #   96,720 to 24,567 (react-idle: 19,044) and gc-churn's total by 25%.
 # - *-gc-max-pause: the longest collection, timed in timer counts (exact;
 #   `Stats::max_pause_ticks`). react-blink: inside the react loop, 100 KB
-#   live, a 384 KiB heap.
+#   live, a 320 KiB heap (384 KiB until M4).
+
 # A program that polls events has no total here: where its interrupts land
 # depends on the clock phase left by the programs before it (+-64 of 22.6M).
 react-blink-event-poll-max = 1778
@@ -364,9 +486,33 @@ react-idle-event-poll-max = 1778
 # Raised on 2026-12-03 by ADR 0011 (see above): event latencies +84 and
 # +11 instructions, GC pauses +0.4% and +0.07% (more boot objects to mark).
 react-idle-event-latency-max = 19107  # [19044]
-react-blink-event-latency-max = 24582  # [24567]
-react-blink-gc-max-pause = 2246104  # [2237052]
-gc-churn-gc-max-pause = 3577572  # [3575732]
+react-blink-event-latency-max = 24527  # [24567]
+react-blink-gc-max-pause = 1995915  # [2237052]
+gc-churn-gc-max-pause = 3216874  # [3575732]
+
+# The standalone REPL (ADR 0012), first measured 2026-12-03 by the `repl`
+# group of tools/test-qemu-tether on the QEMU tether board under
+# `-icount shift=0` (`:info` repl-compile-ns is then an instruction count):
+# - repl-compile: instructions spent parsing and compiling every input of
+#   the t/repl transcripts without control keys, typed line by line
+#   (BEGIN/constant evaluation included).
+#   Re-based on 2026-12-03 (m4-fix, the M4 review): until then
+#   `-icount shift=0` never reached QEMU (tools/lib/qemu-tether.bash
+#   dropped `tether_qemu_extra`), so the figure was host nanoseconds: the
+#   118.6M-166.6M recorded before were wall-clock time and load-dependent,
+#   not "real time leaking in". With the flag, three runs (alone, inside
+#   the parallel `just test-qemu`, in `just budgets`) measured 18,738,750,
+#   18,739,250 and 18,739,600 for this round's set (begin.txt and
+#   commands.txt grew); the budget is the worst plus 0.1% for the
+#   remaining few hundred instructions of noise (timer ticks while a line
+#   waits). About 2,400 instructions per byte of the ~7.9 KB of input.
+# - repl-stack-peak: the deepest stack (bytes from its top) any compile of
+#   those transcripts reached, the nesting transcript at max_depth 32
+#   included: 35,381 of the board's 48,576 (ADR 0012 estimated 37.4 KB).
+#   Raised on 2026-12-03 by +40 to 35,421 (m4-fix: the compile path's
+#   frames grew with the review's fixes in repl_step).
+repl-compile = 18760000
+repl-stack-peak = 35421
 
 [cycle]
 incremental_test_seconds_max = 10

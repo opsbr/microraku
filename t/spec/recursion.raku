@@ -5,7 +5,11 @@ plan 6;
 sub fib($n) { $n < 2 ?? $n !! fib($n - 1) + fib($n - 2) }
 is fib(25), 75025, 'fib(25)';
 sub depth($n) { $n == 0 ?? 0 !! 1 + depth($n - 1) }
-is depth(10_000), 10_000, '10_000 deep recursion';
+# 8,000 since 2026-12-03 (was 10,000): the M33 boards' GC heap is 320 KiB
+# since the compiler went onto the board (ADR 0012), and tier 1 runs this
+# file with the same heap; about 8,700 levels of this sub fit.
+is depth(8_000), 8_000, '8_000 deep recursion';
+
 sub fact(Int $n) { $n <= 1 ?? 1 !! $n * fact($n - 1) }
 is fact(10), 3628800, 'factorial';
 sub is-even($n) { $n == 0 ?? True !! is-odd($n - 1) }

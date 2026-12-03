@@ -16,6 +16,8 @@
 //! * [`front`]: the compiler front end with the board's environment.
 //! * [`session`]: the tethered REPL and the CLI actions.
 //! * [`sigint`]: Ctrl-C while a program runs.
+//! * [`transcript`]: the shared REPL transcripts (`t/repl`) and their
+//!   driver for a board's plain console (the standalone REPL, ADR 0012).
 //!
 //! The wire format itself lives in `port_common::proto`, shared with the
 //! board runtime (`ports/common/runtime`).
@@ -25,7 +27,9 @@ pub mod front;
 pub mod link;
 pub mod session;
 pub mod sigint;
+pub mod transcript;
 pub mod transport;
+
 
 pub use client::{Board, Captured, Error, JobEnd, Output, StdOutput};
 pub use front::{FrontEnd, ReplStep};

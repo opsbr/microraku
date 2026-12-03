@@ -800,11 +800,14 @@ impl Compiler<'_> {
     fn constant_value(&mut self, init: &Expr, span: Span) -> CResult<Option<ConstVal>> {
         let mut val = self.fold(init).or_else(|| self.const_literal(init));
         if val.is_none() && self.eval.is_some() {
-            val = self.evaluate(&[Stmt {
-                kind: StmtKind::Expr(init.clone()),
-                labels: Vec::new(),
+            val = self.evaluate(
+                &[Stmt {
+                    kind: StmtKind::Expr(init.clone()),
+                    labels: Vec::new(),
+                    span,
+                }],
                 span,
-            }])?;
+            )?;
         }
         if val == Some(ConstVal::Runtime) {
             val = None;
@@ -937,20 +940,27 @@ impl Compiler<'_> {
     }
 
     /// Runs statements through the evaluator; `None` when they cannot be
-    /// compiled standalone (they then run in place).
-    fn evaluate(&mut self, stmts: &[Stmt]) -> CResult<Option<ConstVal>> {
+    /// compiled standalone (they then run in place). `span` is the
+    /// declaration's (`constant`, `BEGIN`): its errors are reported there
+    /// (a top-level `constant` is evaluated by the pre-pass, before any
+    /// statement set the compiler's current position).
+    fn evaluate(&mut self, stmts: &[Stmt], span: Span) -> CResult<Option<ConstVal>> {
         let opts = CompileOptions {
             source_name: self.opts.source_name.clone(),
             kind: UnitKind::Program,
+            imports: self.opts.imports.clone(),
+            abort: self.opts.abort,
         };
-        let unit = CompUnit {
-            stmts: stmts.to_vec(),
-            span: self.span,
-        };
-        let image = match Compiler::new(self.env, &opts, None).compile_unit(&unit) {
+        let image = match Compiler::new(self.env, &opts, None).compile_stmts(stmts, span) {
             Ok(i) => i,
-            Err(_) => return Ok(None),
+            Err(_) => {
+                // Out of memory or stopped by the embedder: that is the
+                // compile's error. Anything else runs in place.
+                self.check(span)?;
+                return Ok(None);
+            }
         };
+
         let Some(ev) = self.eval.take() else {
             return Ok(None);
         };
@@ -962,7 +972,7 @@ impl Compiler<'_> {
                 let mut msg =
                     String::from("An exception occurred while evaluating a constant or BEGIN: ");
                 msg.push_str(&m);
-                Err(CompileError::at(self.span, msg))
+                Err(CompileError::at(span, msg))
             }
         }
     }
@@ -972,7 +982,7 @@ impl Compiler<'_> {
     pub(crate) fn begin_block(&mut self, body: &Block, span: Span) -> CResult<Reg> {
         let d = self.alloc(span)?;
         if self.eval.is_some() {
-            match self.evaluate(&body.stmts)? {
+            match self.evaluate(&body.stmts, span)? {
                 Some(ConstVal::Runtime) | None => {}
                 Some(v) => {
                     self.load_constval(&v, Some(d), span)?;

@@ -13,6 +13,8 @@ use crate::platform::Platform;
 
 /// How long one wait for `POLL` sleeps at most (HAL time).
 const PUMP_WAIT_US: u64 = 5_000;
+/// Program output is queued at most this many bytes at a time.
+const OUT_PIECE: usize = 512;
 
 /// The VM-facing HAL during a slice: the port's HAL plus the runtime's
 /// console. A port names this type in its RAM-placed
@@ -22,53 +24,99 @@ pub struct RtHal<'a, P: Platform> {
     pub(crate) hal: &'a mut P::Hal,
     pub(crate) transport: &'a mut P::Transport,
     pub(crate) con: &'a mut Console,
+    /// Compile-time code runs (`BEGIN`, `constant`): MMIO is refused, as on
+    /// the host (a register read would be baked into the program; ADR 0011).
+    pub(crate) no_mmio: bool,
 }
 
 impl<P: Platform> RtHal<'_, P> {
-    /// Framed output is full: serve `POLL` (and `INTERRUPT`, `HELLO`,
+    /// Output is full: framed, serve `POLL` (and `INTERRUPT`, `HELLO`,
     /// `BYE`; anything else is `BUSY`) until there is room, the job is
     /// interrupted, or the host stops polling (then the oldest output is
-    /// dropped and counted).
+    /// dropped and counted); plain, wait until the terminal has taken
+    /// enough, Ctrl-C is typed, or it takes nothing for
+    /// [`HOST_STALL_US`](crate::console::HOST_STALL_US) (then the queued
+    /// output is dropped).
     fn wait_for_poll(&mut self) {
+        let mut last_progress = self.plat.now_us();
+        let mut pending = self.con.tx_pending();
         loop {
             self.con.flush(self.transport);
             let now = self.plat.now_us();
-            while let Some(input) = self.con.poll_input(self.transport, now) {
-                match input {
-                    Input::Request { kind, seq, .. } => match kind {
-                        cmd::POLL => self.con.reply_poll(seq, now),
-                        cmd::INTERRUPT => {
-                            self.con.interrupt = true;
-                            self.con.ok(seq, &[]);
-                        }
-                        cmd::HELLO => {
-                            let h = core::mem::take(&mut self.con.hello);
-                            self.con.ok(seq, &h);
-                            self.con.hello = h;
-                        }
-                        cmd::BYE => {
-                            self.con.ok(seq, &[]);
-                            self.con.flush(self.transport);
-                            self.con.leave_framed();
-                        }
-                        _ => self.con.reply(seq, status::BUSY, &[]),
-                    },
-                    Input::CtrlC => self.con.interrupt = true,
-                    Input::Line(_) | Input::Connected | Input::Disconnected => {}
-                }
+            if self.con.tx_pending() < pending {
+                last_progress = now;
             }
+            pending = self.con.tx_pending();
+            self.pump_input(now);
             self.con.flush(self.transport);
-            if self.con.mode() != Mode::Framed || !self.con.out_full() || self.con.interrupt {
+            if !self.con.out_full() || self.con.interrupt {
                 return;
             }
-            if self.con.host_stalled(now) {
-                self.con.drop_oldest_output();
-                return;
+            match self.con.mode() {
+                Mode::Framed => {
+                    if self.con.host_stalled(now) {
+                        self.con.drop_oldest_output();
+                        return;
+                    }
+                }
+                Mode::Plain => {
+                    if now.saturating_sub(last_progress) > crate::console::HOST_STALL_US {
+                        self.con.drop_plain_output();
+                        return;
+                    }
+                }
             }
             let deadline = self.hal.now_us().saturating_add(PUMP_WAIT_US);
             let _ = self
                 .plat
                 .wait(self.hal, self.transport, Some(deadline), true);
+        }
+    }
+
+    /// Serves what the host sent while the runtime's main loop cannot: a
+    /// program's output call waits, or compile-time code runs. `POLL`,
+    /// `INTERRUPT`, `HELLO` and `BYE` are answered, every other request is
+    /// `BUSY` (and, during compile-time code, also interrupts it, so the
+    /// host's retry finds the board free); Ctrl-C sets the interrupt flag. Plain input is held
+    /// meanwhile (typed lines wait in the console's type-ahead).
+    pub(crate) fn pump_input(&mut self, now: u64) {
+        while let Some(input) = self.con.poll_input(self.transport, now) {
+            match input {
+                Input::Request { kind, seq, .. } => match kind {
+                    cmd::POLL => self.con.reply_poll(seq, now),
+                    cmd::INTERRUPT => {
+                        self.con.interrupt = true;
+                        self.con.ok(seq, &[]);
+                    }
+                    cmd::HELLO => {
+                        let h = core::mem::take(&mut self.con.hello);
+                        self.con.ok(seq, &h);
+                        self.con.hello = h;
+                    }
+                    cmd::BYE => {
+                        self.con.ok(seq, &[]);
+                        self.con.flush(self.transport);
+                        self.con.leave_framed();
+                    }
+                    _ => {
+                        self.con.reply(seq, status::BUSY, &[]);
+                        if self.no_mmio {
+                            // Compile-time code of a REPL input runs: the
+                            // host tool takes over, as it does from a
+                            // running REPL line. The compile ends
+                            // ("Interrupted"), the input is dropped, and
+                            // the main loop serves the host's retry.
+                            self.con.interrupt = true;
+                        }
+                    }
+                },
+                Input::CtrlC => self.con.interrupt = true,
+                Input::Line(_)
+                | Input::LineTooLong
+                | Input::CtrlD
+                | Input::Connected
+                | Input::Disconnected => {}
+            }
         }
     }
 }
@@ -129,26 +177,39 @@ impl<P: Platform> Uart for RtHal<'_, P> {
 
 impl<P: Platform> Mmio for RtHal<'_, P> {
     fn mmio_read32(&mut self, addr: u32) -> Result<u32, HalError> {
+        if self.no_mmio {
+            return Err(HalError::Unsupported);
+        }
         self.hal.mmio_read32(addr)
     }
     fn mmio_write32(&mut self, addr: u32, value: u32) -> Result<(), HalError> {
+        if self.no_mmio {
+            return Err(HalError::Unsupported);
+        }
         self.hal.mmio_write32(addr, value)
     }
 }
+
 
 impl<P: Platform> HalConsole for RtHal<'_, P> {
     /// Program output. Never blocks for long: in framed mode it waits for
     /// the host's `POLL` only while the queue is full and the host keeps
     /// polling; in plain mode output nobody reads is dropped.
     fn console_write(&mut self, bytes: &[u8]) {
-        if self.con.interrupt {
-            return;
+        // In pieces: the queues never hold much more than their limits,
+        // even for one huge write (`say $s` of a 100 KB string comes
+        // straight from the GC heap and must not be copied whole into the
+        // much smaller Rust heap).
+        for piece in bytes.chunks(OUT_PIECE) {
+            if self.con.interrupt {
+                return;
+            }
+            if !self.con.write_out(stream::STDOUT, piece) {
+                self.wait_for_poll();
+            }
+            self.con.flush(self.transport);
+            self.con.discard_tx_if_disconnected();
         }
-        if !self.con.write_out(stream::STDOUT, bytes) {
-            self.wait_for_poll();
-        }
-        self.con.flush(self.transport);
-        self.con.discard_tx_if_disconnected();
     }
 
     fn console_flush(&mut self) {

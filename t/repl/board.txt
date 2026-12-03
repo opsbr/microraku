@@ -1,0 +1,11 @@
+# The Board module's Pin on the (simulated) board, its gist from Raku.
+# targets: host board tethered
+> use Board
+> my $led = Pin.new(25, :out)
+Pin(25, :out)
+> $led.high; say $led.read
+True
+> $led.toggle; say $led.read
+False
+> $led
+Pin(25, :out)

@@ -22,13 +22,13 @@ The compiler and the VM are separate, and both are Rust crates shared by the hos
 
 &#91;embedded content: Architecture · host and board\]
 
-At first, bytecode compiled on the host is sent to the board over USB. Later, the same compiler crate runs on the board, so the REPL works standalone.
+At first, bytecode compiled on the host is sent to the board over USB. Later, the same compiler crate runs on the board, so the REPL works standalone (M4, ADR 0012).
 
 - **Read-only, position-independent bytecode**: bytecode, constants and the prelude execute in place from flash (XIP). Anything mutable (inline caches, dispatch caches, globals) lives in RAM side tables keyed by code offset.
 - **Flash layout**: a raw program partition holds XIP-able bytecode images (the prelude and the user's installed program), written contiguously and aligned. littlefs holds files and modules; they are loaded into RAM, or copied into the program partition on install, before they run. REPL input always lives in RAM.
 - **Power-loss-safe install**: a new image is written to a spare slot, verified, and only then made current by flipping a header. A failed or interrupted install leaves the old program running.
 - **Load-time verification**: every image, whether from flash, USB or (later) Wi-Fi, passes a verifier before it runs: format version, checksum, and register, jump-target and constant indices in range. The interpreter's unsafe code may then assume a valid image.
-- **Tethered REPL**: until the compiler fits on the board, the host compiles each input line and sends the bytecode. The goal is MicroPython-like REPL ergonomics.
+- **Tethered REPL**: until the compiler fits on the board, the host compiles each input line and sends the bytecode. The goal is MicroPython-like REPL ergonomics. From M4 the compiler also runs on the board and the plain serial console is a standalone REPL (ADR 0012, `docs/board.md`): same transcript as the host REPL (`t/repl`), 320 KiB GC heap, 128 KiB Rust heap and a ~48 KiB stack on the M33 boards, `max_depth` 32, out of memory or stack while compiling an error rather than a reset; the tethered tool remains the way to run files, install programs and compile inputs larger than the board's RAM allows.
 - **First target**: Pico 2 (RP2350, 520 KB SRAM, 4 MB flash).
 
 ## Language profile
@@ -48,11 +48,11 @@ The supported scope is pinned as the "Pico profile" in `PROFILE.md`, and only te
 | Simplified | Int | 31-bit small int; bignum is a build option. Without bignum, overflow throws an exception and never wraps silently |
 | Simplified | Num | double or float32, chosen at build time (RP2040 has no FPU) |
 | Simplified | Str | UTF-8, codepoint-level (no NFG); `.chars` counts codepoints |
-| Simplified | Regexes, grammars | Compiled to bytecode on the host; the board carries only a small matcher. Regex literals in the on-device REPL are decided in M4 |
+| Simplified | Regexes, grammars | Compiled to matcher bytecode by the compiler crate, the same on the host and on the board (ADR 0012: no board-only dialect; regexes estimated at +10-20 KB of board flash, grammars not estimated yet); the VM carries only a small matcher. Not implemented yet: a regex literal is a compile error on both |
 | Simplified | BEGIN, constant | Evaluated at compile time through the compiler's `Evaluator` trait (see VM and runtime); constant-foldable expressions only until the evaluator lands |
 | Simplified | Unicode properties | ASCII and Latin-1 only |
 | Later | Rat, FatRat | Optional module |
-| Later | EVAL on the board | Once the compiler runs on the board |
+| Later | EVAL on the board | The compiler runs on the board from M4 (ADR 0012); EVAL itself is later |
 | Out | Slangs, macros, full MOP introspection | — |
 
 ## VM and runtime
@@ -253,7 +253,7 @@ Testing has three tiers. More than 90% of agent iterations run on tier 0 (host);
 `budgets.toml` holds limits for the metrics below. CI fails when one gets worse, and agents see the numeric diff.
 
 - Passing roast tests after fudging (never decreases)
-- Flash usage: VM alone and VM with the compiler (provisional, unmeasured targets: about 100 KB and 300 KB)
+- Flash usage: VM alone and VM with the compiler (first targets were about 100 KB and 300 KB; measured 2026-12-03: the parser and compiler add ~230 KB, ADR 0012)
 - Peak heap across the benchmark set
 - Maximum GC pause on the board (tier 2)
 - QEMU instruction counts per benchmark
@@ -301,7 +301,7 @@ Work through M1 needs no hardware, so getting boards and a Debug Probe can happe
 ## Open questions
 
 - [ ] Parser: our own `no_std` Pratt parser from day one (default), or start from mutsu's front end to move faster. If the latter, ask the mutsu author about splitting the parser into its own crate.
-- [ ] When to put the compiler on the board, and its flash budget.
+- [x] When to put the compiler on the board, and its flash budget: M4, ADR 0012 (the whole compiler, ~230 KB; the Pico 2 firmware then uses about half of its 1 MiB region).
 - [ ] Whether bignum is on by default or a build option.
 - [ ] How much of the `.chars`-style divergence from dropping NFG to accept, and how to document it.
 - [ ] The value tag scheme (low-bit layout) and the sizes of the flash program partition and littlefs.

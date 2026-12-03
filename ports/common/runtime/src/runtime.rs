@@ -24,6 +24,10 @@ use crate::platform::{Platform, Transport as _};
 use crate::rthal::RtHal;
 use crate::session::{GcRegion, Session};
 
+#[path = "repl.rs"]
+mod repl;
+pub use repl::compile_abort;
+
 /// The bytecode image format this VM runs, as `HELLO` reports it.
 pub const IMAGE_VERSION: u32 = ((VERSION_MAJOR as u32) << 16) | VERSION_MINOR as u32;
 
@@ -54,6 +58,17 @@ pub struct Config {
     /// refused: a floor for what the program needs while it runs, so a
     /// program that only just loads is not committed to autorun.
     pub install_headroom: usize,
+    /// The standalone REPL's nesting limit (`parser::ParseOptions::
+    /// max_depth`): 32 on the boards, whose stack holds the parser's worst
+    /// path at that depth with room to spare (ADR 0012; the host's is 48).
+    pub max_depth: u32,
+    /// Longest standalone REPL input (all its lines), in bytes.
+    pub max_input: usize,
+    /// Rust heap the standalone REPL keeps free for compiling: once a
+    /// session's images and tables leave less, it asks for a new session
+    /// (with the port's [`GuardedHeap`](crate::GuardedHeap); without it,
+    /// [`repl_budget`](Self::repl_budget) of image bytes is the limit).
+    pub repl_heap_reserve: usize,
 }
 
 impl Default for Config {
@@ -64,6 +79,9 @@ impl Default for Config {
             max_ram_image: 32 * 1024,
             repl_budget: 16 * 1024,
             install_headroom: 16 * 1024,
+            max_depth: 32,
+            max_input: 2048,
+            repl_heap_reserve: 48 * 1024,
         }
     }
 }
@@ -124,8 +142,20 @@ enum Transfer {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Program,
+    /// A tethered REPL line (compiled on the host).
     Repl,
     Installed,
+    /// A standalone REPL line (compiled here).
+    Line,
+    /// The session's `END` phasers, then a new session (Ctrl-D, `:new`,
+    /// `exit` in a standalone line); the exit status, if any.
+    Ending(Option<u8>),
+}
+
+impl Kind {
+    fn repl(self) -> bool {
+        matches!(self, Kind::Repl | Kind::Line)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -174,13 +204,24 @@ pub struct Runtime<P: Platform> {
     /// use it as is (saves booting the prelude twice at power-up).
     fresh: bool,
     booted_us: u64,
+    /// The standalone REPL's input so far (lines joined with `\n`).
+    input: String,
+    /// `input` waits to be parsed (by the main loop: [`Runtime::step`]).
+    input_ready: bool,
+    repl_stats: repl::ReplStats,
+    /// The "a program is running" hint was shown for this job.
+    hint_shown: bool,
+    /// A prompt waits for the console to finish discarding the rest of a
+    /// paste ([`Console::discarding`]).
+    prompt_pending: bool,
 }
 
 /// How long after a host opens the port the banner waits. Until the host
 /// puts its end in raw mode, its tty echoes what it receives back to the
 /// board, and an immediate banner came back as a line of input ("microraku
 /// 0.1." → an error message). Host tools that start a frame within this
-/// time get no banner at all.
+/// time get no banner at all, nor does a terminal that types first (the
+/// banner would interleave with its session).
 pub const BANNER_DELAY_US: u64 = 150_000;
 
 fn push_num(s: &mut String, n: u64) {
@@ -227,6 +268,11 @@ impl<P: Platform> Runtime<P> {
             banner_due: None,
             fresh: false,
             booted_us,
+            input: String::new(),
+            input_ready: false,
+            repl_stats: repl::ReplStats::default(),
+            hint_shown: false,
+            prompt_pending: false,
         };
         rt.boot_prelude();
         rt.update_hello();
@@ -255,6 +301,11 @@ impl<P: Platform> Runtime<P> {
             self.reset_requested = false;
             return Step::Reset;
         }
+        if self.input_ready && self.job.is_none() {
+            self.repl_step();
+            self.con.flush(&mut self.transport);
+            return Step::Ran;
+        }
         if self.job.is_some() {
             self.run_slice();
             self.con.flush(&mut self.transport);
@@ -266,6 +317,13 @@ impl<P: Platform> Runtime<P> {
             if self.con.tx_pending() > 0 {
                 // Output still queued for a slow host: come back soon.
                 let d = self.hal.now_us().saturating_add(1_000);
+                let _ = self
+                    .plat
+                    .wait(&mut self.hal, &mut self.transport, Some(d), true);
+            } else if self.con.discarding() {
+                // The rest of a paste is being discarded: look again soon,
+                // so its end is seen (and the prompt follows) without input.
+                let d = self.hal.now_us().saturating_add(20_000);
                 let _ = self
                     .plat
                     .wait(&mut self.hal, &mut self.transport, Some(d), true);
@@ -423,6 +481,8 @@ impl<P: Platform> Runtime<P> {
                 Sync::Other(why) => return Err(fail(why)),
             }
         }
+        // Globals defined from here on are the REPL's (or a program's).
+        s.repl.base_slots = s.vm_ref().global_count();
         Ok(())
     }
 
@@ -495,16 +555,9 @@ impl<P: Platform> Runtime<P> {
             s.push('\n');
         }
         s.push_str(
-            "The compiler runs on the host: connect with `microraku --board PORT`. Type `help`.\n",
+            "Type Raku code; :help for commands. Ctrl-C interrupts, Ctrl-D starts a new session.\n",
         );
         self.con.say(&s);
-    }
-
-    fn prompt(&mut self) {
-        if self.con.mode() == Mode::Plain {
-            self.con.end_line();
-            self.con.say("> ");
-        }
     }
 
     // ---- sessions -------------------------------------------------------
@@ -559,6 +612,7 @@ impl<P: Platform> Runtime<P> {
                     hal: &mut self.hal,
                     transport: &mut self.transport,
                     con: &mut self.con,
+                    no_mmio: false,
                 };
                 P::run_slice(s.vm(), &mut h, self.config.slice)
             };
@@ -583,9 +637,10 @@ impl<P: Platform> Runtime<P> {
     // ---- jobs -----------------------------------------------------------
 
     fn start_job(&mut self, kind: Kind, idx: usize) -> Result<u16, String> {
-        if kind != Kind::Repl {
+        if matches!(kind, Kind::Program | Kind::Installed) {
             self.plat.program_start(&mut self.hal);
         }
+
         let s = self.session.as_mut().ok_or_else(|| self_msg("no VM"))?;
         s.vm().exit_code = None;
         s.vm().start_main(idx)?;
@@ -600,6 +655,10 @@ impl<P: Platform> Runtime<P> {
         };
         self.con.interrupt = false;
         self.con.start_job_output();
+        // Typed input waits until the job ends (the console's type-ahead).
+        self.con.hold();
+        self.prompt_pending = false;
+        self.hint_shown = false;
         self.fresh = false;
         self.con.touch_poll(self.plat.now_us());
         self.job = Some(Job {
@@ -643,9 +702,38 @@ impl<P: Platform> Runtime<P> {
         if quiesce {
             self.quiesce();
         }
+        if let Some(Job {
+            kind: Kind::Ending(code),
+            ..
+        }) = job
+        {
+            // The old session is done: a fresh VM, a clean REPL.
+            self.fresh = false;
+            self.close_session();
+            let r = self.new_session();
+            self.con.forget_history();
+            self.input.clear();
+            if self.con.mode() == Mode::Plain {
+                self.con.end_line();
+                let mut m = String::from("[");
+                if let Some(c) = code {
+                    m.push_str("exit ");
+                    push_num(&mut m, u64::from(c));
+                    m.push_str(": ");
+                }
+                m.push_str("new session]\n");
+                self.con.say(&m);
+                if let Err(e) = r {
+                    self.con.say(&e);
+                    self.con.say("\n");
+                }
+            }
+            self.prompt();
+            return;
+        }
         if self.con.mode() == Mode::Plain {
             if let Some(j) = job {
-                if j.kind != Kind::Repl && (exit != 0 || out != outcome::OK) {
+                if !j.kind.repl() && (exit != 0 || out != outcome::OK) {
                     self.con.end_line();
                     let mut m = String::from("[program ended: exit status ");
                     push_num(&mut m, u64::from(exit));
@@ -653,8 +741,37 @@ impl<P: Platform> Runtime<P> {
                     self.con.say(&m);
                 }
             }
-            self.prompt();
         }
+        self.prompt();
+    }
+
+    /// Ends the session: its `END` phasers run as a job, then a new one
+    /// starts (Ctrl-D, `:new`, `exit` in a standalone line). `code` is
+    /// `exit`'s status.
+    fn end_session(&mut self, code: Option<u8>) {
+        self.input.clear();
+        let Some(s) = self.session.as_mut() else {
+            self.job = Some(Job {
+                kind: Kind::Ending(code),
+                phase: Phase::End,
+                prior_exit: None,
+                code: 0,
+                outcome: outcome::OK,
+            });
+            self.end_job(outcome::OK, 0, true);
+            return;
+        };
+        s.vm().reset();
+        s.vm().exit_code = None;
+        self.con.hold();
+        self.job = Some(Job {
+            kind: Kind::Ending(code),
+            phase: Phase::End,
+            prior_exit: None,
+            code: 0,
+            outcome: outcome::OK,
+        });
+        self.next_end_phaser();
     }
 
     fn run_slice(&mut self) {
@@ -668,6 +785,7 @@ impl<P: Platform> Runtime<P> {
                 hal: &mut self.hal,
                 transport: &mut self.transport,
                 con: &mut self.con,
+                no_mmio: false,
             };
             P::run_slice(s.vm(), &mut h, self.config.slice)
         };
@@ -698,7 +816,7 @@ impl<P: Platform> Runtime<P> {
                 if self
                     .job
                     .as_ref()
-                    .is_some_and(|j| j.kind == Kind::Repl && j.phase == Phase::Main)
+                    .is_some_and(|j| j.kind.repl() && j.phase == Phase::Main)
                 {
                     self.show_value(v);
                 }
@@ -722,21 +840,41 @@ impl<P: Platform> Runtime<P> {
         }
     }
 
-    /// The REPL shows a line's value when the line printed nothing.
+    /// The REPL shows a line's value when the line printed nothing: its
+    /// `.gist`, calling a `gist` written in Raku through the VM when the
+    /// value needs one (a class's own `gist`, a `Pin`; bounded like an
+    /// exception's `message`: one that loops shows nothing).
     fn show_value(&mut self, v: Value) {
         if self.con.job.stdout_bytes > 0 || v == Value::NIL || v.is_empty() {
             return;
         }
-        let Some(s) = self.session.as_mut() else {
+        let Some(mut s) = self.session.take() else {
             return;
         };
-        if let Ok(mut text) = s.vm().format(v, vm_core::fmt::Mode::Gist) {
+        let root = s.vm().heap.save();
+        s.vm().heap.push(v.0);
+        let text = match s.vm().start_gist(v) {
+            Ok(Some(t)) => Some(t),
+            Ok(None) => match self.run_sync(&mut s, 50) {
+                Sync::Done(r) => Some(s.vm_ref().plain_str(r)),
+                Sync::Died => {
+                    s.vm().reset();
+                    None
+                }
+                Sync::Other(_) => None,
+            },
+            Err(_) => None,
+        };
+        s.vm().heap.restore(root);
+        self.session = Some(s);
+        if let Some(mut text) = text {
             text.push('\n');
             let mut h = RtHal {
                 plat: &mut self.plat,
                 hal: &mut self.hal,
                 transport: &mut self.transport,
                 con: &mut self.con,
+                no_mmio: false,
             };
             hal::Console::console_write(&mut h, text.as_bytes());
         }
@@ -751,7 +889,15 @@ impl<P: Platform> Runtime<P> {
         if job.phase == Phase::Main {
             job.code = code;
             job.outcome = out;
-            if job.kind == Kind::Repl {
+            if job.kind == Kind::Line && out == outcome::EXIT {
+                // `exit` in a standalone line ends the session.
+                let c = s.vm().exit_code.map_or(0, |c| c.clamp(0, 255) as u8);
+                self.job = None;
+                self.con.job.running = false;
+                self.end_session(Some(c));
+                return;
+            }
+            if job.kind.repl() {
                 // The REPL runs END phasers when it ends, like the host's.
                 let exit = match s.vm().exit_code {
                     Some(c) => c.clamp(0, 255) as u8,
@@ -781,6 +927,10 @@ impl<P: Platform> Runtime<P> {
             }
         }
         let Some(job) = self.job.as_ref() else { return };
+        if let Kind::Ending(_) = job.kind {
+            self.end_job(outcome::OK, 0, true);
+            return;
+        }
         let from_end = s.vm().exit_code;
         let exit = match job.prior_exit.or(from_end) {
             Some(c) => c.clamp(0, 255) as u8,
@@ -883,12 +1033,19 @@ impl<P: Platform> Runtime<P> {
         let s = self.session.as_mut().ok_or_else(|| self_msg("no VM"))?;
         self.fresh = false;
         let idx = s.load_static(image).map_err(|e| e.render())?;
+        // The REPL continues in this VM when the program ends: it starts
+        // with the program's modules imported (`use Board`).
+        s.repl.uses = repl::program_uses(image);
+        self.input.clear();
         self.start_job(Kind::Installed, idx)
     }
 
+
     // ---- input ----------------------------------------------------------
 
-    /// Handles everything the transport has delivered.
+    /// Handles everything the transport has delivered. Stops early when a
+    /// REPL input is complete: [`step`](Self::step) parses it from its own
+    /// frame.
     fn service(&mut self) {
         loop {
             self.con.flush(&mut self.transport);
@@ -896,38 +1053,89 @@ impl<P: Platform> Runtime<P> {
             let Some(input) = self.con.poll_input(&mut self.transport, now) else {
                 break;
             };
+            if matches!(
+                input,
+                Input::Line(_) | Input::LineTooLong | Input::CtrlC | Input::CtrlD
+            ) {
+                // Someone types before the banner is due (a script that
+                // drives the console, or fast fingers): the banner would
+                // land in the middle of their session, so it is skipped.
+                // Nothing was sent since the port opened, so this is not
+                // the host's tty echoing the banner back.
+                self.banner_due = None;
+            }
             match input {
                 Input::Request { kind, seq, payload } => {
                     // A host tool is talking: it wants no banner, even if it
                     // says BYE before this loop ends (the console is plain
-                    // again by the time the banner is due).
+                    // again by the time the banner is due); a half-typed
+                    // REPL input is dropped.
                     self.banner_due = None;
+                    self.input.clear();
+                    self.input_ready = false;
                     self.request(kind, seq, &payload)
                 }
-                Input::Line(l) => self.line(&l),
+                Input::Line(l) => self.plain_line(&l),
+                Input::LineTooLong => {
+                    self.input.clear();
+                    // As for an input over the maximum (`plain_line`): the
+                    // rest of a paste is discarded, not run line by line.
+                    self.con.start_discard();
+                    let mut m = String::from("microraku: line too long: ");
+                    push_num(&mut m, crate::console::LINE_MAX as u64);
+                    m.push_str(" bytes at most; split it over several lines\n");
+                    self.repl_error(&m);
+                }
                 Input::CtrlC => {
+                    self.con.echo_cancel();
+                    self.input.clear();
+                    self.input_ready = false;
                     if self.job.is_some() {
-                        self.con.echo_cancel();
                         self.interrupt_job();
                     } else {
-                        self.con.echo_cancel();
                         self.prompt();
                     }
                 }
+                Input::CtrlD => {
+                    if self.job.is_none() && self.input.is_empty() {
+                        self.con.say("^D\n");
+                        self.end_session(None);
+                    }
+
+                }
                 Input::Connected => {
+                    // A new terminal starts with a clean input (the console
+                    // dropped the bytes the old one left behind).
+                    self.input.clear();
+                    self.input_ready = false;
                     self.banner_due = Some(now.saturating_add(BANNER_DELAY_US));
                 }
                 Input::Disconnected => {
                     self.banner_due = None;
+                    self.input.clear();
+                    self.input_ready = false;
                     self.abandon_transfer();
                 }
             }
-            if self.reset_requested {
+            if self.reset_requested || self.input_ready {
                 break;
             }
         }
         if self.con.interrupt {
             self.interrupt_job();
+        }
+        if self.con.ahead_started && !self.hint_shown {
+            self.hint_shown = true;
+            if self.job.as_ref().is_some_and(|j| j.kind == Kind::Installed) {
+                self.con.end_line();
+                self.con.say(
+                    "[the installed program is running: Ctrl-C stops it; what you type runs after it]\n",
+                );
+            }
+        }
+        if self.prompt_pending && !self.con.discarding() && self.job.is_none() && !self.input_ready
+        {
+            self.prompt();
         }
         if let Some(due) = self.banner_due {
             if self.con.host_tool() || !self.con.connected() {
@@ -941,68 +1149,6 @@ impl<P: Platform> Runtime<P> {
             }
         }
         self.con.flush(&mut self.transport);
-    }
-
-    /// A line typed on the plain console.
-    fn line(&mut self, l: &[u8]) {
-        let text = core::str::from_utf8(l).unwrap_or("").trim();
-        match text {
-            "" => {}
-            "help" => self.con.say(
-                "microraku board console. The compiler runs on the host:\n\
-                 \x20 microraku --board PORT                    tethered REPL\n\
-                 \x20 microraku --board PORT FILE.raku          run a program\n\
-                 \x20 microraku --board PORT --install FILE.raku  run it at power-up\n\
-                 Commands here: help, info, run (the installed program), reset,\n\
-                 bootsel (reboot into the USB bootloader to flash firmware).\n\
-                 Ctrl-C stops a running program.\n",
-            ),
-            "info" => {
-                let mut s = String::new();
-                for (k, v) in self.info_pairs() {
-                    s.push_str(k);
-                    s.push_str(": ");
-                    match v {
-                        // In hex, as `microraku --board PORT --info` and
-                        // the host's handshake messages show them.
-                        InfoValue::Num(n) if k == "build-id" || k.ends_with("-crc") => {
-                            push_hex32(&mut s, n)
-                        }
-                        InfoValue::Num(n) => push_num(&mut s, u64::from(n)),
-                        InfoValue::Text(t) => s.push_str(&t),
-                    }
-                    s.push('\n');
-                }
-                self.con.say(&s);
-            }
-            "run" => match self.run_installed() {
-                Ok(_) => return,
-                Err(m) => {
-                    self.con.say(&m);
-                    self.con.say("\n");
-                }
-            },
-            "bootsel" => {
-                self.con.say("rebooting into the USB bootloader: flash with picotool or copy a UF2\n");
-                self.con.flush(&mut self.transport);
-                self.plat.reboot_to_bootloader();
-                self.con.say("this board has no USB bootloader\n");
-            }
-            "reset" => {
-                self.con.say("resetting\n");
-                self.con.flush(&mut self.transport);
-                self.reset_requested = true;
-                self.plat.reset();
-                return;
-            }
-            _ => self.con.say(
-                "microraku: the compiler is not on the board yet; run Raku code from the host with \
-                 `microraku --board PORT` (type `help`)\n",
-            ),
-        }
-        if self.job.is_none() {
-            self.prompt();
-        }
     }
 
     fn info_pairs(&mut self) -> Vec<(&'static str, InfoValue)> {
@@ -1062,8 +1208,10 @@ impl<P: Platform> Runtime<P> {
                 InfoValue::Num(ms.min(u64::from(u32::MAX)) as u32),
             ));
         }
+        self.repl_info(&mut v, false);
         v
     }
+
 
     /// A tether request.
     fn request(&mut self, kind: u8, seq: u8, p: &[u8]) {

@@ -190,6 +190,12 @@ pub struct Vm {
     /// `(callable, pc)` of the frames an exception passed through.
     pub(crate) trace: Vec<(Value, u32)>,
     pub(crate) stderr: Vec<u8>,
+    /// Most bytes of standard error held between two
+    /// [`take_stderr`](Self::take_stderr) calls; more is cut, with a note.
+    /// Unlimited by default; a board sets a bound (its Rust heap is small,
+    /// and one `note` of a large string would otherwise be copied whole).
+    pub stderr_max: usize,
+    stderr_cut: bool,
     /// Natives' and continuations' well-known values: Order enums etc.
     pub(crate) wk: WellKnown,
     /// Clock for GC pause measurement (none: pauses are not timed).
@@ -314,6 +320,8 @@ impl Vm {
             last_result: Value::EMPTY,
             trace: Vec::new(),
             stderr: Vec::new(),
+            stderr_max: usize::MAX,
+            stderr_cut: false,
             wk: WellKnown {
                 less: Value::EMPTY,
                 same: Value::EMPTY,
@@ -543,6 +551,7 @@ impl Vm {
     /// diagnostics) since the last call. Ports forward them to their error
     /// stream (on boards: the console).
     pub fn take_stderr(&mut self) -> Vec<u8> {
+        self.stderr_cut = false;
         core::mem::take(&mut self.stderr)
     }
 
@@ -550,9 +559,28 @@ impl Vm {
     /// soon as the current call returns, so a port that drains standard
     /// output before [`take_stderr`](Self::take_stderr) keeps both streams
     /// in program order.
+    ///
+    /// At most [`stderr_max`](Self::stderr_max) bytes are held (the rest
+    /// is cut, once, with a note), and the buffer grows fallibly: running
+    /// out of memory for diagnostics cuts them instead of failing.
     pub fn write_err(&mut self, b: &[u8]) {
-        self.stderr.extend_from_slice(b);
         self.yield_req = true;
+        if self.stderr_cut {
+            return;
+        }
+        let room = self.stderr_max.saturating_sub(self.stderr.len());
+        let n = b.len().min(room);
+        if self.stderr.try_reserve(n).is_ok() && n == b.len() {
+            self.stderr.extend_from_slice(b);
+            return;
+        }
+        let n = n.min(self.stderr.capacity() - self.stderr.len());
+        self.stderr.extend_from_slice(&b[..n]);
+        self.stderr_cut = true;
+        const CUT: &[u8] = b"\n[standard error cut: too long for this board]\n";
+        if self.stderr.try_reserve(CUT.len()).is_ok() {
+            self.stderr.extend_from_slice(CUT);
+        }
     }
 
     /// Registers an `END` phaser (a callable).
@@ -669,6 +697,42 @@ impl Vm {
     pub fn global_names(&self) -> impl Iterator<Item = &str> {
         self.global_names.keys().map(|k| k.as_str())
     }
+
+    /// True if an exported global `name` is defined.
+    pub fn has_global(&self, name: &str) -> bool {
+        self.global_names.contains_key(name)
+    }
+
+    /// The slot of the exported global `name`. Slots are numbered in
+    /// definition order, so a REPL can tell its own definitions (slots at
+    /// or above [`global_count`](Self::global_count) after the prelude)
+    /// from the builtins' and the prelude's.
+    pub fn global_slot(&self, name: &str) -> Option<usize> {
+        self.global_names.get(name).map(|&s| s as usize)
+    }
+
+    /// The number of global slots (defined so far).
+    pub fn global_count(&self) -> usize {
+        self.globals.len()
+    }
+
+
+    /// Names of the exported globals that start with `prefix`, in sorted
+    /// order (a range query: a board's compiler resolves `use Module`
+    /// through it without copying the table).
+    pub fn global_names_with_prefix<'a>(
+        &'a self,
+        prefix: &'a str,
+    ) -> impl Iterator<Item = &'a str> + 'a {
+        self.global_names
+            .range::<str, _>((
+                core::ops::Bound::Included(prefix),
+                core::ops::Bound::Unbounded,
+            ))
+            .map(|(k, _)| k.as_str())
+            .take_while(move |k| k.starts_with(prefix))
+    }
+
 
     // ---- images -------------------------------------------------------------
 

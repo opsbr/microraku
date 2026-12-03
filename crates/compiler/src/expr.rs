@@ -119,6 +119,8 @@ impl Compiler<'_> {
     /// `dest` when given, possibly a variable's own register otherwise).
     pub(crate) fn expr(&mut self, e: &Expr, dest: Option<Reg>) -> CResult<Reg> {
         self.at(e.span);
+        self.check(e.span)?;
+
         if let Some(c) = self.fold(e) {
             return self.load_constval(&c, dest, e.span);
         }
@@ -155,7 +157,11 @@ impl Compiler<'_> {
                 self.method_simple(d, "words", span)?;
                 Ok(d)
             }
-            ExprKind::Regex(_) => Err(CompileError::at(span, "regexes are not supported yet")),
+            ExprKind::Regex(_) => Err(CompileError::at(
+                span,
+                "regexes are not supported yet; for strings use .contains, .index, .starts-with, .split(Str) or .subst(Str, Str)",
+            )),
+
             ExprKind::Var(v) => self.var(v, dest, span),
             ExprKind::AnonVar(_) => Err(CompileError::at(
                 span,

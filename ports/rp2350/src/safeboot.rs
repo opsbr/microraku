@@ -49,7 +49,18 @@ const DHCSR: *const u32 = 0xE000_EDF0 as *const u32;
 /// DHCSR.C_DEBUGEN: a debugger is attached.
 const C_DEBUGEN: u32 = 1;
 
+/// The stack's size in bytes (`_stack_start − _stack_end`).
+pub fn stack_size() -> usize {
+    extern "C" {
+        static _stack_start: u32;
+    }
+    // Linker symbols: only their addresses are meaningful.
+    (core::ptr::addr_of!(_stack_start) as usize)
+        .saturating_sub(core::ptr::addr_of!(_stack_end) as usize)
+}
+
 /// Arms the Armv8-M stack limit (`MSPLIM`) at the bottom of the stack.
+
 ///
 /// Not `embassy_rp::install_core0_stack_guard`: it writes `_stack_end` as
 /// is, and `MSPLIM` ignores bits [2:0], so a 4-byte-aligned `_stack_end`

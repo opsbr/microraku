@@ -29,8 +29,8 @@ use crate::platform::{BoardInfo, Platform, Transport};
 use crate::rthal::RtHal;
 use crate::runtime::{Config, Parts, Runtime, Step};
 
-/// GC heap of a simulated board: the Pico 2's budget.
-pub const SIM_HEAP: usize = 384 * 1024;
+/// GC heap of a simulated board: the Pico 2's (320 KiB since M4, ADR 0012).
+pub const SIM_HEAP: usize = 320 * 1024;
 
 #[derive(Default)]
 struct Queue {
@@ -307,7 +307,18 @@ impl Transport for SimTransport {
 pub struct SimPlatform {
     start: Instant,
     resets: Arc<AtomicU32>,
+    /// The board thread's stack: its top (an address near the thread's
+    /// first frame) and its usable size.
+    stack_top: usize,
 }
+
+/// The simulated board's thread stack. `stack_free` reports it minus
+/// [`SIM_STACK_SLACK`], so the REPL's stack guard (ADR 0012) is exercised
+/// on the host too: debug builds have far larger frames than the boards.
+pub const SIM_STACK: usize = 8 * 1024 * 1024;
+/// Stack below the reported limit kept for frames between two of the
+/// compiler's polls in an unoptimised build.
+pub const SIM_STACK_SLACK: usize = 256 * 1024;
 
 impl Platform for SimPlatform {
     type Hal = FakeHal;
@@ -352,6 +363,16 @@ impl Platform for SimPlatform {
     fn now_us(&self) -> u64 {
         self.start.elapsed().as_micros() as u64
     }
+
+    fn stack_free(&self) -> Option<usize> {
+        let bottom = self.stack_top.saturating_sub(SIM_STACK - SIM_STACK_SLACK);
+        Some(crate::heap::stack_here().saturating_sub(bottom))
+    }
+
+    fn stack_size(&self) -> Option<usize> {
+        Some(SIM_STACK - SIM_STACK_SLACK)
+    }
+
 
     fn reset(&mut self) {
         self.resets.fetch_add(1, Ordering::SeqCst);
@@ -408,12 +429,14 @@ impl SimBoard {
         let (s, b) = (stop.clone(), boots.clone());
         let thread = std::thread::Builder::new()
             .name(std::string::String::from("sim-board"))
+            .stack_size(SIM_STACK)
             .spawn(move || {
                 let region: &'static mut [u8] = Box::leak(vec![0u8; SIM_HEAP].into_boxed_slice());
                 let mut parts = Parts {
                     platform: SimPlatform {
                         start: Instant::now(),
                         resets: Arc::new(AtomicU32::new(0)),
+                        stack_top: crate::heap::stack_here(),
                     },
                     hal,
                     transport,

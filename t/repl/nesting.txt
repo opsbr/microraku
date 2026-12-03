@@ -1,0 +1,131 @@
+# Nesting at the board's limit (`max_depth` 32, ADR 0012) and one step
+# past it, for every recursive shape of the parser and the compiler's
+# deepest paths (closures, try, anonymous classes, method chains): the
+# deepest input of each shape parses and compiles on the board's stack,
+# one more level is "Nesting too deep", never a fault. Expected output
+# from the host simulator, which the QEMU board must reproduce.
+# targets: board
+> say ((((((((((((((1))))))))))))))
+1
+> say (((((((((((((((1)))))))))))))))
+===SORRY!=== 1:20: Nesting too deep
+(the board compiles at most 32 levels of nesting; `microraku --board` compiles up to 48)
+> {{{{{{{{{{{{{{{1}}}}}}}}}}}}}}}
+1
+> {{{{{{{{{{{{{{{{1}}}}}}}}}}}}}}}}
+===SORRY!=== 1:17: Nesting too deep
+(the board compiles at most 32 levels of nesting; `microraku --board` compiles up to 48)
+> -> { -> { -> { -> { -> { -> { -> { 1 } } } } } } }
+-> { #`(Block) ... }
+> -> { -> { -> { -> { -> { -> { -> { -> { 1 } } } } } } } }
+===SORRY!=== 1:39: Nesting too deep
+(the board compiles at most 32 levels of nesting; `microraku --board` compiles up to 48)
+> sub f($x) { $x }; say f(f(f(f(f(f(f(f(f(f(f(f(f(f(1))))))))))))))
+1
+> sub f($x) { $x }; say f(f(f(f(f(f(f(f(f(f(f(f(f(f(f(1)))))))))))))))
+===SORRY!=== 1:53: Nesting too deep
+(the board compiles at most 32 levels of nesting; `microraku --board` compiles up to 48)
+> say [[[[[[[[[[[[[[1]]]]]]]]]]]]]]
+[1]
+> say [[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]
+===SORRY!=== 1:20: Nesting too deep
+(the board compiles at most 32 levels of nesting; `microraku --board` compiles up to 48)
+> my %h; say %h{{{{{{{{{{{{{1}}}}}}}}}}}}}
+(Any)
+> my %h; say %h{{{{{{{{{{{{{{1}}}}}}}}}}}}}}
+===SORRY!=== 1:28: Nesting too deep
+(the board compiles at most 32 levels of nesting; `microraku --board` compiles up to 48)
+> if 1 { if 1 { if 1 { if 1 { if 1 { if 1 { if 1 { if 1 { if 1 { if 1 { 1 } } } } } } } } } }
+1
+> if 1 { if 1 { if 1 { if 1 { if 1 { if 1 { if 1 { if 1 { if 1 { if 1 { if 1 { 1 } } } } } } } } } } }
+===SORRY!=== 1:76: Nesting too deep
+(the board compiles at most 32 levels of nesting; `microraku --board` compiles up to 48)
+> say 1 ?? 2 !! 1 ?? 2 !! 1 ?? 2 !! 1 ?? 2 !! 1 ?? 2 !! 1 ?? 2 !! 1 ?? 2 !! 1 ?? 2 !! 1 ?? 2 !! 1 ?? 2 !! 1 ?? 2 !! 1 ?? 2 !! 1 ?? 2 !! 1 ?? 2 !! 3
+2
+> say 1 ?? 2 !! 1 ?? 2 !! 1 ?? 2 !! 1 ?? 2 !! 1 ?? 2 !! 1 ?? 2 !! 1 ?? 2 !! 1 ?? 2 !! 1 ?? 2 !! 1 ?? 2 !! 1 ?? 2 !! 1 ?? 2 !! 1 ?? 2 !! 1 ?? 2 !! 1 ?? 2 !! 3
+===SORRY!=== 1:147: Nesting too deep
+(the board compiles at most 32 levels of nesting; `microraku --board` compiles up to 48)
+> my $x; $x = $x = $x = $x = $x = $x = $x = $x = $x = $x = $x = $x = $x = $x = $x = 1
+1
+> my $x; $x = $x = $x = $x = $x = $x = $x = $x = $x = $x = $x = $x = $x = $x = $x = $x = 1
+===SORRY!=== 1:86: Nesting too deep
+(the board compiles at most 32 levels of nesting; `microraku --board` compiles up to 48)
+> say do do do do do do do 1
+1
+> say do do do do do do do do 1
+===SORRY!=== 1:29: Nesting too deep
+(the board compiles at most 32 levels of nesting; `microraku --board` compiles up to 48)
+> say a => a => a => a => a => a => a => a => a => a => a => a => a => a => 1
+
+> say a => a => a => a => a => a => a => a => a => a => a => a => a => a => a => 1
+===SORRY!=== 1:80: Nesting too deep
+(the board compiles at most 32 levels of nesting; `microraku --board` compiles up to 48)
+> my $x = 1; say "{{{{{{{{{{{{{$x}}}}}}}}}}}}}"
+1
+> my $x = 1; say "{{{{{{{{{{{{{{$x}}}}}}}}}}}}}}"
+===SORRY!=== 1:31: Nesting too deep
+(the board compiles at most 32 levels of nesting; `microraku --board` compiles up to 48)
+> say sub { sub { sub { sub { sub { sub { sub { sub { sub { 1 } } } } } } } } }
+-> { #`(Block) ... }
+> say sub { sub { sub { sub { sub { sub { sub { sub { sub { sub { 1 } } } } } } } } } }
+===SORRY!=== 1:65: Nesting too deep
+(the board compiles at most 32 levels of nesting; `microraku --board` compiles up to 48)
+> say try { try { try { try { try { try { try { try { try { 1 } } } } } } } } }
+1
+> say try { try { try { try { try { try { try { try { try { try { 1 } } } } } } } } } }
+===SORRY!=== 1:65: Nesting too deep
+(the board compiles at most 32 levels of nesting; `microraku --board` compiles up to 48)
+> say class { method m { class { method m { class { method m { class { method m { 1 } } } } } } } }
+(<anon>)
+> say class { method m { class { method m { class { method m { class { method m { class { method m { 1 } } } } } } } } } }
+===SORRY!=== 1:100: Nesting too deep
+(the board compiles at most 32 levels of nesting; `microraku --board` compiles up to 48)
+> my $x = 1; say $x.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs
+1
+> my $x = 1; say $x.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs.abs
+===SORRY!=== 1:134: Nesting too deep
+(the board compiles at most 32 levels of nesting; `microraku --board` compiles up to 48)
+> say 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1
+28
+> say 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1
+===SORRY!=== 1:117: Nesting too deep
+(the board compiles at most 32 levels of nesting; `microraku --board` compiles up to 48)
+> say 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1
+1111111111111111111111111111
+> say 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1 ~ 1
+===SORRY!=== 1:117: Nesting too deep
+(the board compiles at most 32 levels of nesting; `microraku --board` compiles up to 48)
+> given 1 { when 1 { when 1 { when 1 { when 1 { when 1 { when 1 { when 1 { when 1 { say 1 } } } } } } } } }
+1
+> given 1 { when 1 { when 1 { when 1 { when 1 { when 1 { when 1 { when 1 { when 1 { when 1 { say 1 } } } } } } } } } }
+===SORRY!=== 1:96: Nesting too deep
+(the board compiles at most 32 levels of nesting; `microraku --board` compiles up to 48)
+> say --------------------------------------------------------1
+===SORRY!=== Error while compiling <repl-20>
+Cannot modify an immutable value
+at <repl-20>:1
+> say ---------------------------------------------------------1
+===SORRY!=== 1:62: Nesting too deep
+(the board compiles at most 32 levels of nesting; `microraku --board` compiles up to 48)
+> sub g([[[[[[[[[[[[[[$a]]]]]]]]]]]]]]) { }
+&g
+> sub g([[[[[[[[[[[[[[[$a]]]]]]]]]]]]]]]) { }
+===SORRY!=== 1:22: Nesting too deep
+(the board compiles at most 32 levels of nesting; `microraku --board` compiles up to 48)
+> my subset S of Int where { $_ > 0 && { $_ > 0 && { $_ > 0 && { $_ > 0 && 1 } } } }
+===SORRY!=== Error while compiling <repl-22>
+subset is not supported yet
+at <repl-22>:1
+> my subset S of Int where { $_ > 0 && { $_ > 0 && { $_ > 0 && { $_ > 0 && { $_ > 0 && 1 } } } } }
+===SORRY!=== 1:86: Nesting too deep
+(the board compiles at most 32 levels of nesting; `microraku --board` compiles up to 48)
+> sub h($a = -> { -> { -> { -> { -> { -> { 1 } } } } } }) { }
+&h
+> sub h($a = -> { -> { -> { -> { -> { -> { -> { 1 } } } } } } }) { }
+===SORRY!=== 1:47: Nesting too deep
+(the board compiles at most 32 levels of nesting; `microraku --board` compiles up to 48)
+> say "{"{"{"{"{"{"{1}"}"}"}"}"}"}"
+1
+> say "{"{"{"{"{"{"{"{1}"}"}"}"}"}"}"}"
+===SORRY!=== 1:20: Nesting too deep
+(the board compiles at most 32 levels of nesting; `microraku --board` compiles up to 48)

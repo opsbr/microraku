@@ -128,7 +128,8 @@ impl Compiler<'_> {
             "EVAL" => {
                 return Err(CompileError::at(
                     span,
-                    "EVAL is not supported (out of profile on the board)",
+                    "EVAL is not supported yet (PROFILE.md: Later)",
+
                 ))
             }
             _ => {}

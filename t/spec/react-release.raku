@@ -1,9 +1,10 @@
-# microraku-args: --heap-limit 393216
+# microraku-args: --heap-limit 327680
 # What a finished react's whenever bodies captured is garbage once the
-# react has returned (the board's 384 KiB heap). A `done` throws CX::Done
-# through the body; the VM's backtrace of that caught exception used to
-# keep the body's closure, and so its data, alive until the next exception:
-# the heap stayed fragmented and a later 100 KB array did not fit.
+# react has returned (the board's heap: 320 KiB since M4, ADR 0012; 384
+# KiB before). A `done` throws CX::Done through the body; the VM's
+# backtrace of that caught exception used to keep the body's closure, and
+# so its data, alive until the next exception: the heap stayed fragmented
+# and a later 100 KB array did not fit.
 use Test;
 plan 3;
 

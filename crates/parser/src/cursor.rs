@@ -75,12 +75,20 @@ pub(crate) struct Parser<'s> {
     pub depth: u32,
     /// Nesting limit ([`crate::ParseOptions::max_depth`]).
     max_depth: u32,
+    /// [`crate::ParseOptions::abort`]: polled at every nesting step and
+    /// statement.
+    abort: Option<crate::AbortHook>,
 }
 
 impl<'s> Parser<'s> {
     /// A parser for `src` starting from the given term and operator
     /// registries (taken from a [`crate::ParseContext`]).
-    pub fn new(src: &'s str, terms: Vec<Name>, user_ops: Vec<UserOp>, max_depth: u32) -> Self {
+    pub fn new(
+        src: &'s str,
+        terms: Vec<Name>,
+        user_ops: Vec<UserOp>,
+        opts: crate::ParseOptions,
+    ) -> Self {
         let mut line_starts = Vec::new();
         line_starts.push(0);
         for (i, b) in src.bytes().enumerate() {
@@ -103,7 +111,8 @@ impl<'s> Parser<'s> {
             rx_delim: '\0',
             unterminated: None,
             depth: 0,
-            max_depth,
+            max_depth: opts.max_depth,
+            abort: opts.abort,
         }
     }
 
@@ -656,13 +665,58 @@ impl<'s> Parser<'s> {
     }
 
     /// Enter `n` nesting levels at once (paths with large stack frames).
+    ///
+    /// "Nesting too deep" is always a syntax error, never
+    /// [`ErrorKind::Incomplete`], even when the construct that went too
+    /// deep is the last thing in the input: more input cannot make it
+    /// shallower, and a REPL must not read the next line into it.
     pub fn enter_n(&mut self, n: u32) -> PResult<()> {
         self.depth += n;
         if self.depth > self.max_depth {
-            return Err(self.error("Nesting too deep"));
+            let mut e = self.error("Nesting too deep");
+            e.kind = ErrorKind::Syntax;
+            return Err(e);
+        }
+        self.check_abort()
+    }
+
+    /// Polls [`crate::ParseOptions::abort`]: an embedder's out-of-memory
+    /// or out-of-stack condition stops the parse with
+    /// [`ErrorKind::Aborted`].
+    #[inline]
+    pub fn check_abort(&mut self) -> PResult<()> {
+        if let Some(f) = self.abort {
+            if let Some(why) = f() {
+                return Err(self.aborted(why));
+            }
         }
         Ok(())
     }
+
+    /// An [`ErrorKind::Aborted`] error at the cursor.
+    #[inline(never)]
+    pub fn aborted(&self, why: &str) -> ParseError {
+        ParseError {
+            kind: ErrorKind::Aborted,
+            message: String::from(why),
+            span: self.span_range(self.pos, self.pos),
+        }
+    }
+
+    /// Appends `x` to `v`, growing it fallibly: a list whose length follows
+    /// the input (statements, arguments, list elements, string parts,
+    /// parameters, regex atoms) must not abort the program when its next
+    /// doubling does not fit in the heap. Out of memory is an
+    /// [`ErrorKind::Aborted`] error instead.
+    #[inline]
+    pub fn push<T>(&self, v: &mut Vec<T>, x: T) -> PResult<()> {
+        if v.len() == v.capacity() && v.try_reserve(1).is_err() {
+            return Err(self.aborted(crate::OUT_OF_MEMORY));
+        }
+        v.push(x);
+        Ok(())
+    }
+
 
     /// Leave one nesting level.
     pub fn leave(&mut self) {

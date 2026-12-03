@@ -37,10 +37,11 @@ impl<'s> Parser<'s> {
             if self.peek() == b':' && self.peek_at(1) != b':' && params.is_empty() {
                 self.pos += 1;
                 p.invocant = true;
-                params.push(p);
+                self.push(&mut params, p)?;
                 continue;
             }
-            params.push(p);
+            self.push(&mut params, p)?;
+
             self.skip_ws();
             if self.eat(";;") || self.eat(",") {
                 continue;

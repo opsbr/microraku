@@ -122,10 +122,25 @@ pub trait Platform: Sized {
     /// Name and version for the banner and `HELLO`.
     fn info(&self) -> BoardInfo;
 
-    /// Rust-heap usage for `INFO`, if known.
+    /// Rust-heap usage for `INFO`, if known. The default reads the
+    /// [`GuardedHeap`](crate::GuardedHeap) statistics when a port installed
+    /// it as its global allocator.
     fn rust_heap(&self) -> Option<RustHeap> {
+        crate::heap::installed().then(crate::heap::usage)
+    }
+
+    /// Bytes of stack left below the current stack pointer (to the stack
+    /// limit), if the port knows: the standalone REPL then stops a compile
+    /// that is about to run out of stack with an error (ADR 0012).
+    fn stack_free(&self) -> Option<usize> {
         None
     }
+
+    /// The stack's size, if known (`INFO`'s `repl-stack-peak`).
+    fn stack_size(&self) -> Option<usize> {
+        None
+    }
+
 
     /// Microseconds the CPU has spent asleep (WFI) since boot, if the port
     /// counts them: `INFO`'s `idle-ms`, so a host can tell an idle board
@@ -143,13 +158,17 @@ pub trait Platform: Sized {
     /// program; not REPL lines). A port may re-base its clock here so
     /// `now` counts from the program's start, as on the host (the QEMU
     /// port does, ADR 0006); the simulator gives each program a fresh
-    /// `hal-fake` HAL, like a fresh `microraku` process.
+    /// `hal-fake` HAL, like a fresh `microraku` process, and the Pico 2
+    /// forgets its pin configurations.
     fn program_start(&mut self, hal: &mut Self::Hal) {
         let _ = hal;
     }
 
-    /// Stops HAL activity a finished program left behind (the runtime has
-    /// already cancelled every timer slot): typically pin interrupts.
+    /// Stops HAL activity a finished job left behind (the runtime has
+    /// already cancelled every timer slot): typically pin interrupts. The
+    /// standalone REPL may go on in the job's VM (after a REPL line that
+    /// died or was interrupted, after the installed program), so what its
+    /// objects refer to must keep working: pins stay configured.
     fn quiesce(&mut self, hal: &mut Self::Hal) {
         let _ = hal;
     }

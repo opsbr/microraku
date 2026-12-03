@@ -1,0 +1,9 @@
+# A module used on one line stays imported for the session.
+# targets: host board tethered
+> use Test
+> ok 1, "first"
+ok 1 - first
+> is 2 + 2, 4, "sum"
+ok 2 - sum
+> done-testing
+1..2

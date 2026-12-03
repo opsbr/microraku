@@ -11,7 +11,7 @@
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
-use port_common::line::{self, Key, LineEditor};
+use port_common::line::{self, Event, LineEditor};
 use port_common::proto::{
     self, cmd, job, kind, status, stream, FrameReader, PollReply, Received, Writer, MAX_ENCODED,
     MAX_PAYLOAD,
@@ -19,8 +19,10 @@ use port_common::proto::{
 
 use crate::platform::Transport;
 
-/// Longest plain-console input line.
-pub const LINE_MAX: usize = 160;
+/// Longest physical line of the plain console (the REPL; ADR 0012).
+pub const LINE_MAX: usize = 256;
+/// Type-ahead kept while an input is compiled or runs.
+pub const AHEAD_MAX: usize = 2048;
 /// Framed-mode output waiting for `POLL` before a program's output call
 /// blocks.
 pub const OUT_MAX: usize = 4096;
@@ -32,6 +34,9 @@ pub const CAPTURE_US: u64 = 250_000;
 /// A program's framed output call stops waiting for `POLL` after this
 /// long and drops its oldest output instead (the host stopped polling).
 pub const HOST_STALL_US: u64 = 2_000_000;
+/// Discarding the rest of a paste ([`Console::start_discard`]) ends once
+/// the link has been seen empty for this long.
+pub const PASTE_QUIET_US: u64 = 100_000;
 
 /// Console mode.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -54,10 +59,17 @@ pub enum Input {
         /// Payload.
         payload: Vec<u8>,
     },
-    /// A line typed on the plain console (already echoed).
+    /// A line typed on the plain console (already echoed). The console
+    /// then holds further input ([`Console::hold`]) until the runtime
+    /// prints its next prompt ([`Console::release`]).
     Line(Vec<u8>),
-    /// Ctrl-C typed on the plain console.
+    /// A line longer than [`LINE_MAX`]: refused whole (held like a line).
+    LineTooLong,
+    /// Ctrl-C typed on the plain console (also while input is held: what
+    /// was typed ahead is discarded).
     CtrlC,
+    /// Ctrl-D on an empty line.
+    CtrlD,
     /// A host opened the port.
     Connected,
     /// The host closed the port.
@@ -103,6 +115,31 @@ pub struct Console {
     connected: bool,
     /// Plain output: the last byte written ended a line.
     at_line_start: bool,
+    /// Plain input is held: a line was entered and the runtime has not
+    /// prompted for the next one yet (it compiles or runs the input).
+    /// Bytes typed meanwhile wait in `ahead`, unechoed, and are replayed
+    /// through the editor after the next prompt, so a pasted session
+    /// prints exactly as a typed one.
+    hold: bool,
+    ahead: VecDeque<u8>,
+    /// The rest of a paste is being discarded (see
+    /// [`start_discard`](Self::start_discard)).
+    discarding: bool,
+    /// While discarding: since when the link has been seen empty.
+    empty_since: Option<u64>,
+    /// Plain input bytes discarded since the last
+    /// [`release`](Self::release) (an overflowing type-ahead, the rest of a
+    /// paste after a limit error).
+    discarded: usize,
+    /// A host tool took over in the middle of a plain-text line: the next
+    /// plain output starts a fresh line.
+    resume_mid_line: bool,
+    /// The host closed the port; what it sent before is still being read
+    /// ([`Input::Disconnected`] follows once the link is empty).
+    closing: bool,
+    /// Set when type-ahead started while held (the runtime may explain
+    /// that a program is running).
+    pub ahead_started: bool,
     /// The job `POLL` reports.
     pub job: JobState,
     /// Set by `INTERRUPT` / Ctrl-C; the runtime stops the job between
@@ -134,6 +171,14 @@ impl Console {
             last_poll_us: 0,
             connected,
             at_line_start: true,
+            hold: false,
+            ahead: VecDeque::new(),
+            discarding: false,
+            empty_since: None,
+            discarded: 0,
+            resume_mid_line: false,
+            closing: false,
+            ahead_started: false,
             job: JobState::default(),
             interrupt: false,
             hello: Vec::new(),
@@ -186,7 +231,87 @@ impl Console {
     fn enter_plain(&mut self) {
         self.mode = Mode::Plain;
         self.reader.reset();
-        self.at_line_start = true;
+        // The terminal shows what it showed when the host tool took over:
+        // a half-typed line (or a prompt) is ended before the next prompt.
+        self.at_line_start = !core::mem::take(&mut self.resume_mid_line);
+    }
+
+    /// Holds plain input (see [`Input::Line`]): a job starts, or an input
+    /// is being compiled.
+    pub fn hold(&mut self) {
+        self.hold = true;
+    }
+
+    /// True while plain input is held.
+    pub fn held(&self) -> bool {
+        self.hold
+    }
+
+    /// The runtime printed a prompt: typed-ahead bytes are replayed through
+    /// the editor (echoed as if typed now). Returns how many input bytes
+    /// were discarded since the last release (the type-ahead overflowed,
+    /// or the rest of a paste followed a limit error); the runtime says so
+    /// and drops its unfinished input, so nothing after the gap runs.
+    pub fn release(&mut self) -> usize {
+        self.hold = false;
+        self.ahead_started = false;
+        core::mem::take(&mut self.discarded)
+    }
+
+    /// Forgets half-typed input: the editor's line and the type-ahead (a
+    /// host tool took over, the terminal went away or came back, Ctrl-C).
+    /// The history stays.
+    pub fn discard_input(&mut self) {
+        self.editor.clear();
+        self.ahead.clear();
+        self.discarded = 0;
+        self.discarding = false;
+        self.empty_since = None;
+    }
+
+    /// Discards the rest of a paste: the type-ahead now, and every plain
+    /// byte that arrives until the link has been seen empty for
+    /// [`PASTE_QUIET_US`] (or Ctrl-C, or a host tool's `0x00`). Called
+    /// when an input hits a limit (a line over [`LINE_MAX`], an input over
+    /// the REPL's maximum) or the type-ahead overflows: the lines after
+    /// the gap must not run on their own (the body of a half-pasted sub at
+    /// top level, half a line joined to the next). The runtime holds its
+    /// prompt back meanwhile ([`discarding`](Self::discarding)), so the
+    /// next `> ` means the board reads input again.
+    pub fn start_discard(&mut self) {
+        self.discarded += self.ahead.len();
+        self.ahead.clear();
+        self.discarding = true;
+        self.empty_since = None;
+    }
+
+    /// True while the rest of a paste is being discarded.
+    pub fn discarding(&self) -> bool {
+        self.discarding
+    }
+
+    /// The link had nothing to read at `now`: ends discarding after
+    /// [`PASTE_QUIET_US`] of that. (Two empty polls that far apart: a
+    /// gap in the bytes the board reads is not enough, as it reads nothing
+    /// while it compiles or runs a line and the paste's rest waits in the
+    /// transport.)
+    fn quiet(&mut self, now: u64) {
+        if !self.discarding {
+            return;
+        }
+        match self.empty_since {
+            None => self.empty_since = Some(now),
+            Some(t) if now.saturating_sub(t) >= PASTE_QUIET_US => {
+                self.discarding = false;
+                self.empty_since = None;
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// A new session: the history goes too.
+    pub fn forget_history(&mut self) {
+        self.editor.forget();
     }
 
     /// A new job starts: earlier jobs' queued output and drop counts are
@@ -202,15 +327,22 @@ impl Console {
     /// corrupted frames with a NAK.
     pub fn poll_input<T: Transport>(&mut self, tr: &mut T, now: u64) -> Option<Input> {
         let c = tr.connected();
-        if c != self.connected {
-            self.connected = c;
-            if !c {
-                self.leave_framed();
-                self.capture_since = None;
-                self.editor.clear();
-                return Some(Input::Disconnected);
-            }
+        if c && !self.connected {
+            self.connected = true;
+            self.closing = false;
+            // A new terminal starts with a clean line: nothing the old one
+            // left unfinished reaches its first input (unechoed).
+            self.rx_pos = self.rx_len;
+            self.discard_input();
             return Some(Input::Connected);
+        }
+        if !c && self.connected {
+            // The host closed the port. What it sent before is still read
+            // and handled (a script's `printf 'bootsel\r' > PORT` closes
+            // at once); once the link is empty the unfinished line is
+            // dropped and the disconnect reported.
+            self.connected = false;
+            self.closing = true;
         }
         if self.mode == Mode::Framed
             && now.saturating_sub(self.last_frame_us) > proto::FRAMED_IDLE_US
@@ -225,15 +357,43 @@ impl Console {
             }
         }
         loop {
+            if !self.hold && self.mode == Mode::Plain && self.capture_since.is_none() {
+                if let Some(b) = self.ahead.pop_front() {
+                    if let Some(input) = self.edit(b) {
+                        return Some(input);
+                    }
+                    continue;
+                }
+            }
             if self.rx_pos == self.rx_len {
                 self.rx_pos = 0;
                 self.rx_len = tr.read(&mut self.rx);
                 if self.rx_len == 0 {
+                    self.quiet(now);
+                    if self.closing {
+                        self.closing = false;
+                        self.leave_framed();
+                        self.capture_since = None;
+                        self.discard_input();
+                        return Some(Input::Disconnected);
+                    }
                     return None;
                 }
             }
             let b = self.rx[self.rx_pos];
             self.rx_pos += 1;
+            let plain = self.mode == Mode::Plain && self.capture_since.is_none();
+            if plain && self.discarding {
+                if b == 0x03 || b == 0 {
+                    // Ctrl-C, or a host tool: handled as usual.
+                    self.discarding = false;
+                    self.empty_since = None;
+                } else {
+                    self.discarded += 1;
+                    self.empty_since = None;
+                    continue;
+                }
+            }
             if let Some(input) = self.byte(b, now) {
                 return Some(input);
             }
@@ -250,20 +410,67 @@ impl Console {
             self.reader.reset();
             return None;
         }
-        match self.editor.feed(b) {
-            Key::Char(c) => self.push_tx(&[c]),
-            Key::Erase => self.push_tx(line::ERASE),
-            Key::Ignored => {}
-            Key::Cancel => return Some(Input::CtrlC),
-            Key::Enter => {
+        if self.hold || !self.ahead.is_empty() {
+            if b == 0x03 {
+                // Ctrl-C interrupts at once; what was typed ahead goes.
+                self.ahead.clear();
+                self.discarded = 0;
+                if self.hold {
+                    return Some(Input::CtrlC);
+                }
+                return self.edit(b);
+            }
+            if self.ahead.len() >= AHEAD_MAX {
+                // A paste longer than the type-ahead: dropping only this
+                // byte would join the lines around the gap; the whole
+                // rest of the paste goes instead (only whole lines that
+                // were typed before it ever run).
+                self.discarded += 1;
+                self.start_discard();
+            } else {
+                if self.ahead.is_empty() && self.hold {
+                    self.ahead_started = true;
+                }
+                self.ahead.push_back(b);
+            }
+            return None;
+        }
+        self.edit(b)
+    }
+
+    /// One byte through the line editor (echoed).
+    fn edit(&mut self, b: u8) -> Option<Input> {
+        let before = self.tx.len();
+        let tx = &mut self.tx;
+        let ev = self
+            .editor
+            .feed(b, &mut |s: &[u8]| tx.extend(s.iter().copied()));
+        if self.tx.len() != before {
+            self.at_line_start = false;
+        }
+
+        match ev {
+            Event::None => None,
+            Event::Cancel => Some(Input::CtrlC),
+            Event::Eof => Some(Input::CtrlD),
+            Event::Enter => {
                 self.push_tx(line::NEWLINE);
                 self.at_line_start = true;
-                let l = self.editor.line().to_vec();
-                self.editor.clear();
-                return Some(Input::Line(l));
+                self.hold = true;
+                let too_long = self.editor.overflowed();
+                let l = if too_long {
+                    Vec::new()
+                } else {
+                    self.editor.line().to_vec()
+                };
+                self.editor.commit();
+                Some(if too_long {
+                    Input::LineTooLong
+                } else {
+                    Input::Line(l)
+                })
             }
         }
-        None
     }
 
     fn frame_byte(&mut self, b: u8, now: u64) -> Option<Input> {
@@ -290,8 +497,21 @@ impl Console {
                     return None;
                 }
                 self.capture_since = None;
+                if self.mode == Mode::Plain {
+                    // A host tool took over: half-typed input is moot.
+                    // (Field by field: the frame borrows the reader.)
+                    self.editor.clear();
+                    self.ahead.clear();
+                    self.discarded = 0;
+                    self.discarding = false;
+                    self.empty_since = None;
+                    self.hold = false;
+                    self.resume_mid_line = !self.at_line_start;
+                }
+
                 self.mode = Mode::Framed;
                 self.lost_host = false;
+
                 self.last_frame_us = now;
                 if f.kind != cmd::HELLO
                     && Some(f.seq) == self.last_seq
@@ -376,8 +596,11 @@ impl Console {
     }
 
     /// Program output on `stream` (plain mode: text with CRLF line ends;
-    /// framed mode: queued records). Returns false when framed output is
-    /// over [`OUT_MAX`] and the caller should wait for `POLL`.
+    /// framed mode: queued records). Returns false when the caller should
+    /// wait before writing more: framed output is over [`OUT_MAX`] (wait
+    /// for `POLL`), or plain output for a connected terminal is over
+    /// [`TX_MAX`] (wait until the terminal has taken it: plain output is
+    /// not dropped while someone reads it, ADR 0012).
     pub fn write_out(&mut self, st: u8, bytes: &[u8]) -> bool {
         if st == stream::STDOUT {
             self.job.stdout_bytes = self.job.stdout_bytes.saturating_add(bytes.len());
@@ -388,17 +611,19 @@ impl Console {
                     // Shown to a terminal, but lost to the tether host.
                     self.out_dropped = self.out_dropped.saturating_add(bytes.len() as u32);
                 }
+                // Queued whole (never dropped here): the caller waits for
+                // the terminal to take it when the queue is over TX_MAX.
                 for &b in bytes {
                     if b == b'\n' {
-                        self.push_tx(b"\r\n");
+                        self.tx.extend(b"\r\n".iter().copied());
                     } else {
-                        self.push_tx(&[b]);
+                        self.tx.push_back(b);
                     }
                 }
                 if let Some(&last) = bytes.last() {
                     self.at_line_start = last == b'\n';
                 }
-                true
+                !self.connected || self.tx.len() < TX_MAX
             }
             Mode::Framed => {
                 for chunk in bytes.chunks(255) {
@@ -411,10 +636,23 @@ impl Console {
         }
     }
 
-    /// Framed output is over [`OUT_MAX`].
+    /// Framed output is over [`OUT_MAX`], or plain output for a connected
+    /// terminal over [`TX_MAX`].
     pub fn out_full(&self) -> bool {
-        self.out.len() >= OUT_MAX
+        match self.mode {
+            Mode::Framed => self.out.len() >= OUT_MAX,
+            Mode::Plain => self.connected && self.tx.len() >= TX_MAX,
+        }
     }
+
+    /// Drops plain output a stalled terminal did not take (counted for the
+    /// next prompt's notice).
+    pub fn drop_plain_output(&mut self) -> usize {
+        let n = self.tx.len();
+        self.tx.clear();
+        n
+    }
+
 
     /// True when the host has not polled for [`HOST_STALL_US`].
     pub fn host_stalled(&self, now: u64) -> bool {
@@ -782,5 +1020,255 @@ mod tests {
         all(&mut c, &mut p, 3 * t);
         let (_, text) = poll(&mut c, &mut p, 6, 3 * t);
         assert_eq!(text, "");
+    }
+
+    fn lines(got: &[Input]) -> Vec<Vec<u8>> {
+        got.iter()
+            .filter_map(|i| match i {
+                Input::Line(l) => Some(l.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Typed ahead while an input is held: not echoed until the runtime
+    /// prompts again, then replayed through the editor in order, so a paste
+    /// prints like typing.
+    #[test]
+    fn type_ahead_waits_for_the_prompt() {
+        let mut c = Console::new(true);
+        let mut p = Pipe {
+            connected: true,
+            ..Pipe::default()
+        };
+        p.input.extend(b"say 1\rsay 2\rsay 3\r");
+        let got = all(&mut c, &mut p, 0);
+        assert_eq!(lines(&got), [b"say 1".to_vec()]);
+        assert!(c.held());
+        assert_eq!(p.output, b"say 1\r\n", "the rest is not echoed yet");
+        // The runtime prints its prompt: the next line comes, echoed now.
+        p.output.clear();
+        assert_eq!(c.release(), 0);
+        let got = all(&mut c, &mut p, 0);
+        assert_eq!(lines(&got), [b"say 2".to_vec()]);
+        assert_eq!(p.output, b"say 2\r\n");
+        c.release();
+        assert_eq!(lines(&all(&mut c, &mut p, 0)), [b"say 3".to_vec()]);
+        c.release();
+        assert!(all(&mut c, &mut p, 0).is_empty());
+    }
+
+    /// Ctrl-C while held interrupts at once and drops the type-ahead; a
+    /// full type-ahead drops (and counts) the excess.
+    #[test]
+    fn ctrl_c_and_overflow_of_the_type_ahead() {
+        let mut c = Console::new(true);
+        let mut p = Pipe {
+            connected: true,
+            ..Pipe::default()
+        };
+        p.input.extend(b"loop {}\rsay 'late'\r\x03");
+        let got = all(&mut c, &mut p, 0);
+        assert!(matches!(&got[..], [Input::Line(_), Input::CtrlC]));
+        c.release();
+        assert!(all(&mut c, &mut p, 0).is_empty(), "the type-ahead was dropped");
+        // Over AHEAD_MAX: the whole type-ahead goes, not only the excess.
+        c.hold();
+        p.input.extend(core::iter::repeat_n(b'x', AHEAD_MAX + 10));
+        all(&mut c, &mut p, 0);
+        assert!(c.ahead_started);
+        assert!(c.discarding());
+        assert_eq!(c.release(), AHEAD_MAX + 10);
+        assert!(all(&mut c, &mut p, 0).is_empty(), "nothing is replayed");
+    }
+
+    /// A paste that overflows the type-ahead while lines are being run
+    /// (the reviewers' 5.5 KB paste on a Pico 2 ran `say te"`, the start
+    /// of one line joined to the end of a later one): only lines read
+    /// before the overflow ever run, whole; everything after the gap is
+    /// discarded until the link has been quiet, then typing works again.
+    #[test]
+    fn an_overflowing_paste_never_joins_lines() {
+        let mut c = Console::new(true);
+        let mut p = Pipe {
+            connected: true,
+            ..Pipe::default()
+        };
+        let mut paste = Vec::new();
+        for n in 0..300 {
+            paste.extend_from_slice(alloc::format!("say \"line {n} of the paste\"\r").as_bytes());
+        }
+        let mut got = Vec::new();
+        let mut now = 0;
+        // The board takes the paste in pieces while it runs each line.
+        for chunk in paste.chunks(700) {
+            p.input.extend(chunk.iter().copied());
+            for i in all(&mut c, &mut p, now) {
+                if let Input::Line(l) = i {
+                    got.push(l);
+                }
+            }
+            c.release();
+            now += 1_000;
+        }
+        let total = got.len();
+        assert!(total > 0 && total < 300, "{total} lines");
+        for (n, l) in got.iter().enumerate() {
+            assert_eq!(l, alloc::format!("say \"line {n} of the paste\"").as_bytes());
+        }
+        assert!(c.discarding());
+        // More of the paste after a pause shorter than PASTE_QUIET_US is
+        // still discarded...
+        p.input.extend(b"say \"tail\"\r");
+        now += PASTE_QUIET_US / 2;
+        assert!(lines(&all(&mut c, &mut p, now)).is_empty());
+        // ...and so is a burst that waited in the link while the board was
+        // busy (seen empty once, but not for long enough).
+        now += PASTE_QUIET_US * 3;
+        p.input.extend(b"say \"late\"\r");
+        assert!(lines(&all(&mut c, &mut p, now)).is_empty());
+        // Quiet for long enough: typing works again.
+        now += PASTE_QUIET_US;
+        all(&mut c, &mut p, now);
+        assert!(!c.discarding());
+        p.input.extend(b"say 1\r");
+        assert_eq!(lines(&all(&mut c, &mut p, now)), [b"say 1".to_vec()]);
+    }
+
+    /// `start_discard` (a limit error): the rest of a paste is dropped;
+    /// Ctrl-C or a host tool's frame ends discarding at once.
+    #[test]
+    fn discarding_ends_with_ctrl_c_or_a_host_tool() {
+        let mut c = Console::new(true);
+        let mut p = Pipe {
+            connected: true,
+            ..Pipe::default()
+        };
+        c.hold();
+        p.input.extend(b"  say 'body';\r}\r");
+        all(&mut c, &mut p, 0);
+        c.start_discard();
+        p.input.extend(b"more\r");
+        assert!(all(&mut c, &mut p, 0).is_empty());
+        assert_eq!(c.release(), 21);
+        p.input.extend(b"x\x03");
+        assert!(matches!(&all(&mut c, &mut p, 1)[..], [Input::CtrlC]));
+        assert!(!c.discarding());
+        c.start_discard();
+        p.input.push_back(0);
+        p.input.extend(frame_bytes(cmd::HELLO, 1, b""));
+        let got = all(&mut c, &mut p, 2);
+        assert!(matches!(&got[..], [Input::Request { kind: cmd::HELLO, .. }]));
+    }
+
+    /// An unfinished line an old terminal left (in the console's buffer
+    /// and in the transport) never reaches the next terminal's first line:
+    /// on a Pico 2, `say "stale` typed before closing the tty became
+    /// `say "stalesay 4` after the next terminal typed `say 4`. Whole
+    /// lines sent before the close are still input (`printf 'bootsel\r' >
+    /// PORT` is how tools/run-hw reboots the board into BOOTSEL).
+    #[test]
+    fn a_new_terminal_starts_with_clean_input() {
+        let mut c = Console::new(true);
+        let mut p = Pipe {
+            connected: true,
+            ..Pipe::default()
+        };
+        p.input.extend(b"say \"sta");
+        all(&mut c, &mut p, 0);
+        // The terminal closes with more bytes on their way.
+        p.input.extend(b"le");
+        p.connected = false;
+        let got = all(&mut c, &mut p, 0);
+        assert!(matches!(&got[..], [Input::Disconnected]));
+        // Bytes that come later (a race with the close) are dropped when
+        // the next terminal connects.
+        p.input.extend(b"xx");
+        all(&mut c, &mut p, 0);
+        p.connected = true;
+        let got = all(&mut c, &mut p, 0);
+        assert!(matches!(&got[..], [Input::Connected]));
+        p.input.extend(b"say 4\r");
+        assert_eq!(lines(&all(&mut c, &mut p, 0)), [b"say 4".to_vec()]);
+        // A command written just before the port closes still runs.
+        p.input.extend(b"\x03bootsel\r");
+        p.connected = false;
+        c.release();
+        let got = all(&mut c, &mut p, 0);
+        assert!(
+            matches!(&got[..], [Input::CtrlC, Input::Line(l), Input::Disconnected] if l == b"bootsel"),
+            "{} inputs",
+            got.len()
+        );
+    }
+
+    /// A host tool that takes over a half-typed line: when the console is
+    /// plain again, its next output starts on a fresh line.
+    #[test]
+    fn a_takeover_mid_line_ends_the_line_afterwards() {
+        let mut c = Console::new(true);
+        let mut p = Pipe {
+            connected: true,
+            ..Pipe::default()
+        };
+        p.input.extend(b"say \"half");
+        all(&mut c, &mut p, 0);
+        p.input.push_back(0);
+        p.input.extend(frame_bytes(cmd::HELLO, 1, b""));
+        all(&mut c, &mut p, 0);
+        assert_eq!(c.mode(), Mode::Framed);
+        c.leave_framed();
+        p.output.clear();
+        c.end_line();
+        c.say("> ");
+        c.flush(&mut p);
+        assert_eq!(p.output, b"\r\n> ");
+    }
+
+    #[test]
+    fn long_lines_and_ctrl_d() {
+        let mut c = Console::new(true);
+        let mut p = Pipe {
+            connected: true,
+            ..Pipe::default()
+        };
+        p.input.extend(core::iter::repeat_n(b'y', LINE_MAX + 5));
+        p.input.push_back(b'\r');
+        let got = all(&mut c, &mut p, 0);
+        assert!(matches!(&got[..], [Input::LineTooLong]));
+        c.release();
+        p.input.extend(b"\x04");
+        assert!(matches!(&all(&mut c, &mut p, 0)[..], [Input::CtrlD]));
+        // A host tool taking over drops a half-typed line.
+        p.input.extend(b"half");
+        all(&mut c, &mut p, 0);
+        p.input.push_back(0);
+        p.input.extend(frame_bytes(cmd::HELLO, 1, b""));
+        all(&mut c, &mut p, 0);
+        assert_eq!(c.mode(), Mode::Framed);
+        c.leave_framed();
+        p.input.extend(b"\r");
+        assert_eq!(lines(&all(&mut c, &mut p, 0)), [Vec::<u8>::new()]);
+    }
+
+    /// Plain output is not dropped while a terminal is connected: the
+    /// writer is told to wait (`out_full`) instead.
+    #[test]
+    fn plain_output_waits_instead_of_dropping() {
+        let mut c = Console::new(true);
+        let big = [b'z'; TX_MAX + 100];
+        assert!(!c.write_out(stream::STDOUT, &big));
+        assert!(c.out_full());
+        assert_eq!(c.tx_pending(), TX_MAX + 100);
+        let mut p = Pipe {
+            connected: true,
+            ..Pipe::default()
+        };
+        c.flush(&mut p);
+        assert_eq!(p.output.len(), TX_MAX + 100);
+        assert!(!c.out_full());
+        // Nobody connected: output never waits.
+        let mut d = Console::new(false);
+        assert!(d.write_out(stream::STDOUT, &big));
     }
 }

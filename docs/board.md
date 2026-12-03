@@ -9,11 +9,16 @@ programs, and make one start at power-up. The design behind it is in
 > path from real pin edges and timers to `whenever`, measured (M3: see
 > "Measured on a Pico 2"). `just test-hw` passes 71/71. Steps still
 > marked **(unverified)** need a Debug Probe, a button or another OS.
+> The standalone REPL (M4, "The standalone REPL") is implemented and
+> tested on the host simulator, the QEMU board and a Pico 2 (`just
+> test-hw` drives it over the USB console).
 
-The compiler runs on your computer, the VM on the board: `microraku
---board` compiles each program (or REPL line) to bytecode, checks it,
-sends it over USB, and the board verifies and runs it, streaming the
-output back. An installed program is stored in the board's flash and
+
+With `microraku --board` the compiler runs on your computer and the VM on
+the board: it compiles each program (or REPL line) to bytecode, checks
+it, sends it over USB, and the board verifies and runs it, streaming the
+output back. The board also has the compiler itself: any serial terminal
+is a REPL (see "The standalone REPL"). An installed program is stored in the board's flash and
 runs at every power-up, also without a computer.
 
 ## What you need
@@ -140,7 +145,7 @@ its bytecode format still fits the new VM).
 | Timers | 16 HAL timers (`Supply.interval`, `Promise.in`) on the 1 MHz system timer, absolute schedule |
 | `now` | microseconds since the program started (as on the host) |
 | MMIO (`repr('MMIO')`) | an allow-list: SIO GPIO registers, `IO_BANK0` GPIO control and status, `PADS_BANK0` pads of GPIO 0-29, the timer's raw count and the PWM slices; anything else is an `X::MMIO`, never a fault (see below) |
-| RAM | 384 KiB GC heap, 88 KiB Rust heap, ~26 KiB stack, whose top is in the SRAM8/9 scratch banks (core 1 is not used); a program or REPL line sent to RAM may be at most 32 KiB |
+| RAM | 320 KiB GC heap, 128 KiB Rust heap, ~49 KiB stack, whose top is in the SRAM8/9 scratch banks (core 1 is not used); a program or REPL line sent to RAM may be at most 32 KiB. Since M4 (ADR 0012; was 384 + 88 KiB and a ~26 KiB stack): the compiler on the board needs Rust heap and stack |
 | Interpreter | its dispatch loop runs from SRAM, programs and the prelude run in place from flash (XIP: the boot ROM's `BBh` dual-I/O read at 75 MHz instead of its 50 MHz) |
 | USB | CDC-ACM serial, VID:PID `1209:0001` (pid.codes test ID: private use only) |
 
@@ -299,25 +304,106 @@ loads it into a fresh VM, as the board does at power-up, and refuses it
 (`the program is too large for this board`, keeping the old one) when
 that does not leave enough RAM to run it.
 
-The board without a host tool is a plain serial console. With any
-terminal program (`picocom /dev/ttyACM0`, `tio /dev/ttyACM0`, `screen
-/dev/ttyACM0`) you see a banner, the running program's output, and a
-prompt:
+## The standalone REPL (no computer-side compiler)
+
+The board compiles Raku itself (M4, ADR 0012): any serial terminal is a
+REPL. Open the console with a terminal program (`picocom
+/dev/ttyACM0`, `tio /dev/ttyACM0`, `screen /dev/ttyACM0`):
 
 ```text
-microraku 0.1.0 on pico2 (bytecode 1.1, tether protocol 1)
-installed: blink.raku (812 bytes), running (Ctrl-C stops it)
-The compiler runs on the host: connect with `microraku --board PORT`. Type `help`.
-> help
-...
-> info
-...
-> run
+microraku 0.1.0 on pico2 (bytecode 1.2, tether protocol 1)
+no program installed
+Type Raku code; :help for commands. Ctrl-C interrupts, Ctrl-D starts a new session.
+> use Board
+> my $led = Pin.new(25, :out)
+Pin(25, :out)
+> sub blink($n) {
+*     for ^$n { $led.toggle; sleep 0.2 }
+* }
+&blink
+> blink 4
+> react { whenever Supply.interval(0.5) { $led.toggle } }
+^C
+Interrupted
+> say "a" ~~ /a/
+===SORRY!=== Error while compiling <repl-6>
+regexes are not supported yet; for strings use .contains, .index, .starts-with, .split(Str) or .subst(Str, Str)
+at <repl-6>:1
+>
 ```
 
-`run` starts the installed program again, `info` prints board
-statistics, `reset` reboots. Raku code itself cannot be typed here yet
-(the compiler is not on the board); use `microraku --board`.
+It prints what `microraku` prints on your computer for the same input
+(`t/repl/*.txt` are checked on both): a line's value when it printed
+nothing (through its `.gist`, also one written in Raku), lexicals, subs
+and classes kept across lines, `use` kept for the session, `BEGIN` and
+`constant` run while the line compiles, errors and exceptions that do not
+end the session.
+
+| Key or command | Does |
+| --- | --- |
+| `* ` prompt | the input is unfinished (open bracket, block, string, heredoc, trailing operator): type on |
+| Ctrl-C | stops the running line (or the installed program), or throws the unfinished input away |
+| Ctrl-D (empty line) | ends the session (its `END` phasers run) and starts a fresh one; `exit` in a line does too |
+| Up / Down | earlier lines (8, as typed: a multi-line input comes back line by line) |
+| Backspace, Ctrl-U | erase a character, the line |
+| `:help` `:info` `:run` `:new` `:reset` `:bootsel` | this list, board and memory statistics, run the installed program (in a fresh VM), new session, reboot, reboot into the USB bootloader. Only at the `> ` prompt; the bare words `help`, `info`, `run`, `reset` and `bootsel` work too unless you defined a sub, constant or class of that name |
+
+What you type while a line runs waits and runs after it, as if typed at
+the next prompt (up to 2 KiB; Ctrl-C drops it). A pasted session
+therefore prints as a typed one. A paste that does not fit (more than
+2 KiB waiting, a line over 256 bytes, an input over 2 KiB) is cut whole
+at that point: the lines read before it ran, the rest is discarded
+(`[N bytes of pasted input discarded ...]`) and never runs on its own,
+and the next `> ` appears once the paste has stopped arriving. Paste
+larger programs with `microraku --board PORT FILE.raku` instead.
+
+The installed program still starts at power-up; when it ends, or Ctrl-C
+stops it, the REPL continues **in its VM**: its variables, subs and
+classes are there (`$led.toggle`: pins stay configured until a program
+starts in a fresh VM), and the modules it `use`d are imported.
+`:run` restarts it in a fresh VM; Ctrl-D gives an empty session.
+
+**Limits on the board** (all errors, never a reset):
+
+* Nesting: 32 levels (`(((...)))`, blocks, closures; a chain of `+` or
+  method calls counts one level per link). Deeper input says `Nesting too
+  deep` and names the limit; `microraku --board` compiles up to 48.
+* One input: 2 KiB, one line 256 bytes.
+* RAM: an input needs roughly 20-50 bytes of Rust heap per byte of
+  source while it compiles. Anything shaped like ordinary code up to
+  1 KiB compiles (checked on QEMU near the session's limit); larger or
+  unusually dense inputs (thousands of statements, a 2 KiB string of
+  interpolated blocks) may stop with `Out of memory while compiling: ...
+  Split it, or run it with microraku --board`.
+* A session keeps every line's compiled code until it ends, and asks for
+  a new session (`:new`, which loses the definitions) when that leaves
+  48 KiB of the Rust heap: after about 55 lines like `my @f1 = 1..20; sub
+  f1 { @f1.sum }`, or about 100 one-line subs. `:info` shows
+  `rust-heap-used` against `rust-heap-bytes`.
+* Values built at compile time (`constant`, `BEGIN`) are copied into the
+  Rust heap several times while the line compiles: one larger than a
+  tenth of the free heap (about 7 KB in a fresh session) is refused
+  (`the value is too large for the board's RAM`); build it with `my` at
+  run time instead.
+* Standard error (`note`, warnings) is cut at 4 KiB per call
+  (`[standard error cut: too long for this board]`); standard output is
+  not limited. One exception to "never a reset": an exception whose
+  message is larger than the free Rust heap (`die "a" x 100000`) still
+  resets the board (ADR 0012, R22).
+* `BEGIN` blocks deep inside nested code may be refused for lack of stack
+  on the board (they compile with `microraku --board`).
+
+Speed (measured on a Pico 2): a typical line compiles in 2-6 ms and
+answers within about 6 ms over USB; a 70-byte class takes about 12 ms,
+a dense 650-byte class about 60 ms (the compiler runs from flash).
+
+Everything `microraku --board` does still works: the first frame a host
+tool sends takes the console over, also from a running line or from
+compile-time code (a half-typed input is dropped; a program or install
+from the tool starts a fresh VM, so the REPL session and its definitions
+end), and
+`--info` reports `repl-compile-us-max`, `repl-heap-peak` and
+`repl-stack-peak` for the board's compiles.
 
 ## Recover
 
@@ -563,7 +649,10 @@ tools/qemu-board --port 4555 trace-pins   # prints the LED's pin writes
 microraku --board tcp:127.0.0.1:4555 examples/blink.raku
 microraku --board tcp:127.0.0.1:4555 --install examples/blink.raku
 MICRORAKU_HW_RUNNER=none MICRORAKU_HW_PORT=tcp:127.0.0.1:4555 tools/run-hw
+socat -,raw,echo=0,escape=0x1d TCP:127.0.0.1:4555   # the standalone REPL; Ctrl-] quits
+microraku --board tcp:127.0.0.1:4555 --repl-transcripts t/repl/*.txt   # TAP
 ```
+
 
 ## Troubleshooting
 

@@ -1,6 +1,8 @@
 # ADR 0010: Tethered protocol, program install and the shared board runtime
 
-Status: accepted (2026-12-02)
+Status: accepted (2026-12-02); amended by ADR 0012 (2026-12-03): the plain
+console becomes a standalone REPL (the compiler runs on the board);
+framing, commands and versioning are unchanged
 
 (Planned as ADR 0009; that number went to the supplies ADR.)
 
@@ -95,7 +97,11 @@ firmware, bytecode and protocol versions, the installed program, prelude
 problems), program output with CRLF line ends, and a line console (`help`,
 `info`, `run` (the installed program), `reset`; anything else says the
 compiler is not on the board yet and to connect with
-`microraku --board PORT`). Ctrl-C stops a running program.
+`microraku --board PORT`). Ctrl-C stops a running program. Since M4 the
+line console is the standalone REPL (ADR 0012: the board compiles Raku
+itself, commands are `:help`, `:info`, `:run`, `:new`, `:reset`,
+`:bootsel`); framing, commands and versioning below are unchanged.
+
 
 The magic sequence that switches to framed mode is a `0x00` followed by
 any CRC-valid frame (the host sends `0x00` + `HELLO`). A typed line never

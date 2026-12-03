@@ -15,6 +15,11 @@
 //! microraku --board PORT --uninstall | --info | --reset
 //!     PORT: a serial device (/dev/ttyACM0), tcp:HOST:PORT, unix:PATH or auto
 //!     (docs/board.md)
+//! microraku --repl-echo                    REPL printing prompts and echoing
+//!     piped input, as a terminal session reads (t/repl transcripts)
+//! microraku --board PORT --repl-transcripts [--typed] FILE...  run t/repl transcripts
+//!     on the board's standalone REPL (plain console), TAP on stdout
+
 //! options: --heap-limit BYTES  --rust-heap-limit BYTES  --stats  --events FILE
 //!          --event-queue N (fake HAL event queue capacity, default 32)
 //!          --trace-pins (pin writes on stderr at exit)  --hal-trace FILE
@@ -47,7 +52,9 @@ fn usage() -> ExitCode {
          \x20      microraku [--no-prelude] --run-image IMAGE.mrbc...\n\
          \x20      microraku --compile-prelude --blob -o PRELUDE.mrpl\n\
          \x20      microraku --board PORT [FILE.raku | -e CODE | --install FILE.raku | --uninstall | --info | --reset]\n\
-         \x20      microraku            (REPL)"
+         \x20      microraku --board PORT --repl-transcripts [--typed] FILE...\n\
+         \x20      microraku [--repl-echo]  (REPL)"
+
     );
     ExitCode::from(2)
 }
@@ -71,6 +78,7 @@ fn main() -> ExitCode {
     let mut board: Option<String> = None;
     let mut board_action: Option<tether::session::Action> = None;
     let mut blob = false;
+    let mut repl_echo = false;
     let mut host_only: Vec<&'static str> = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -127,6 +135,7 @@ fn main() -> ExitCode {
                 opts.stats = true;
             }
             "--disasm" => opts.disasm = true,
+            "--repl-echo" => repl_echo = true,
             "--no-prelude" => opts.no_prelude = true,
             "--events" => {
                 host_only.push("--events");
@@ -188,6 +197,13 @@ fn main() -> ExitCode {
             }
             "--uninstall" => board_action = Some(tether::session::Action::Uninstall),
             "--info" => board_action = Some(tether::session::Action::Info),
+            "--repl-transcripts" => {
+                // Test tool: the remaining arguments are transcript files.
+                board_action = Some(tether::session::Action::Transcripts {
+                    files: args[i + 1..].to_vec(),
+                });
+                break;
+            }
             "--reset" => board_action = Some(tether::session::Action::Reset),
             "-o" => {
                 let Some(v) = value(&mut i) else {
@@ -233,6 +249,7 @@ fn main() -> ExitCode {
             &opts,
             &images,
             compile_file.is_some() || compile_prelude,
+            repl_echo,
         );
     }
     if board_action.is_some() {
@@ -264,12 +281,12 @@ fn main() -> ExitCode {
         opts.gc_stress = true;
     }
     let action = action.unwrap_or(Action::Repl);
-    let code = run(action, opts);
+    let code = run(action, opts, repl::Style { echo: repl_echo });
     let _ = std::io::stdout().flush();
     code
 }
 
-fn run(action: Action, opts: Opts) -> ExitCode {
+fn run(action: Action, opts: Opts, style: repl::Style) -> ExitCode {
     let stats = opts.stats;
     let mut host = match Host::new(opts) {
         Ok(h) => h,
@@ -280,7 +297,7 @@ fn run(action: Action, opts: Opts) -> ExitCode {
     };
     let code = match action {
         Action::Run { name, src } => host.run_source(&name, &src),
-        Action::Repl => repl::run(&mut host),
+        Action::Repl => repl::run(&mut host, style),
         Action::Compile { file, out } => host.compile_to_file(&file, &out),
         Action::CompilePrelude { out, blob: false } => host.compile_prelude_to_file(&out),
         Action::CompilePrelude { out, blob: true } => prelude_blob_to_file(&out),
@@ -323,6 +340,7 @@ fn board_main(
     opts: &Opts,
     images: &[String],
     compiling: bool,
+    repl_echo: bool,
 ) -> ExitCode {
     use tether::session::Action as B;
     if let Some(o) = host_only.first() {
@@ -340,7 +358,8 @@ fn board_main(
     let act = match (board_action, action) {
         (Some(a), None) => a,
         (None, Some(Action::Run { name, src })) => B::Run { name, src },
-        (None, None) => B::Repl,
+        (None, None) => B::Repl { echo: repl_echo },
+
         (Some(_), Some(_)) => {
             eprintln!(
                 "microraku: give a program, or one of --install, --uninstall, --info, --reset"

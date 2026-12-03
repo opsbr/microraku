@@ -633,7 +633,7 @@ impl<'s> Parser<'s> {
             }
             self.pos = save;
             let e = self.parse_expr(COMMA + 1)?;
-            items.push(e);
+            self.push(&mut items, e)?;
             let save = self.pos;
             if self.brace_ends_stmt() {
                 break;
@@ -662,7 +662,7 @@ impl<'s> Parser<'s> {
                 }) if self.op_info(&op).0 == CHAINING => {
                     self.pos += len;
                     let rhs = self.parse_expr(CHAINING + 1)?;
-                    rest.push((op, rhs));
+                    self.push(&mut rest, (op, rhs))?;
                 }
                 _ => {
                     self.pos = save;
@@ -708,7 +708,8 @@ impl<'s> Parser<'s> {
                     len,
                 }) if next == op => {
                     self.pos += len;
-                    items.push(self.parse_expr(p + 1)?);
+                    let e = self.parse_expr(p + 1)?;
+                    self.push(&mut items, e)?;
                 }
                 _ => {
                     self.pos = save;
@@ -1716,7 +1717,8 @@ impl<'s> Parser<'s> {
             let item = self.expr_bp(COMMA + 1)?;
             let colonpair =
                 item.1 == Shape::NamedPair && self.byte_at(item.0.span.start as usize) == b':';
-            items.push(item);
+            self.push(&mut items, item)?;
+
             trailing = false;
             let save = self.pos;
             if self.brace_ends_stmt() {

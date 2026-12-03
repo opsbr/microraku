@@ -20,9 +20,12 @@
 #   - debug channel: semihosting on QEMU's stdout (the log): boot lines,
 #     pin and flash traces; settings on the semihosting command line.
 #
-# Real time: no -icount. The host talks to the board in real time, and with
-# `sleep=off` virtual time would race through every timeout the runtime
-# keeps for its host.
+# Real time: no -icount by default. The host talks to the board in real
+# time, and with `sleep=off` virtual time would race through every timeout
+# the runtime keeps for its host. A caller that measures instructions sets
+# tether_qemu_extra="-icount shift=0": one virtual nanosecond per
+# instruction, and with the default `sleep=on` an idle board still follows
+# real time, so the host's timeouts hold.
 
 tether_port_dir="$root/ports/qemu"
 tether_triple=thumbv8m.main-none-eabihf
@@ -66,7 +69,8 @@ port_free() {
 # FLASH as its flash and, unless tether_no_prelude=1, the prelude ELF;
 # UART0 listens on a free TCP port; ARGs go on the firmware's semihosting
 # command line (trace-pins, trace-flash, safe-boot, cut=N[:K],
-# flash-timing=typ|max). QEMU's stdout and stderr go to LOG. Returns once
+# flash-timing=typ|max). tether_qemu_extra holds further QEMU options,
+# split at blanks (`-icount shift=0`). QEMU's stdout and stderr go to LOG. Returns once
 # the firmware printed its `up` line (the runtime booted, the installed
 # program started), or fails with the log's tail. Sets qemu_pid, qemu_port
 # and board ("tcp:127.0.0.1:PORT").
@@ -92,6 +96,9 @@ qemu_boot() {
             -kernel "$tether_elf"
         )
         [[ ${tether_no_prelude:-0} == 1 ]] || q+=(-device "loader,file=$prelude_elf")
+        local -a extra=()
+        read -ra extra <<<"${tether_qemu_extra:-}"
+        q+=("${extra[@]}")
         qemu-system-arm "${q[@]}" </dev/null >"$log" 2>&1 &
         qemu_pid=$!
         for ((i = 0; i < 400; i++)); do

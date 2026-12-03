@@ -1,14 +1,21 @@
 //! A VM over the board's static GC region, and the RAM images it runs.
 
 use alloc::boxed::Box;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem::ManuallyDrop;
+
+use parser::ParseContext;
 
 use vm_core::{LoadError, PauseClock, Vm, VmConfig};
 
 /// Root-stack capacity, as on the host (`port-host`) and tier 1, so a
 /// program that fits there fits here.
 pub const ROOT_CAPACITY: usize = 4096;
+
+/// Standard error the VM holds for the runtime between two slices
+/// ([`Vm::stderr_max`]); more is cut with a note.
+pub const STDERR_MAX: usize = 4096;
 
 /// The static GC region, handed to one VM at a time.
 pub struct GcRegion {
@@ -73,12 +80,33 @@ impl GcRegion {
     }
 }
 
+/// The standalone REPL's state of one session: it ends with the VM.
+#[derive(Default)]
+pub struct ReplState {
+    /// Operators and terms earlier lines declared.
+    pub ctx: ParseContext,
+    /// Modules `use`d by earlier lines (later lines start with them).
+    pub uses: Vec<String>,
+    /// Inputs compiled so far (`<repl-N>`).
+    pub lines: u32,
+    /// Globals that only compile-time code defined (`BEGIN { my $t }`):
+    /// the compile environment does not see them, as on the host, whose
+    /// environment never learns the evaluator's definitions.
+    pub hidden: Vec<String>,
+    /// Global slots after the builtins and the prelude: a global in a
+    /// later slot was defined by a REPL line (or the program the REPL
+    /// continues in), and a REPL line redeclaring it reuses the slot.
+    pub base_slots: usize,
+}
+
 /// A VM plus the RAM images it has loaded. Images live as long as the VM
 /// (ADR 0007): they are freed only after the VM is dropped.
 pub struct Session {
     vm: ManuallyDrop<Vm>,
     images: Vec<Box<[u8]>>,
     image_bytes: usize,
+    /// The standalone REPL's state.
+    pub repl: ReplState,
 }
 
 impl Session {
@@ -102,22 +130,26 @@ impl Session {
             }
         };
         vm.pause_clock = pause;
+        // The runtime takes standard error after every slice; one `note`
+        // of a large string must not fill the Rust heap meanwhile.
+        vm.stderr_max = STDERR_MAX;
         builtins::install(&mut vm);
         Ok(Session {
             vm: ManuallyDrop::new(vm),
             images: Vec::new(),
             image_bytes: 0,
+            repl: ReplState::default(),
         })
+
     }
 
     /// Closes the session and gives the region back.
-    pub fn close(mut self, region: &mut GcRegion) {
-        // SAFETY: dropped exactly once; `self` is forgotten below so `Drop`
-        // does not run.
-        unsafe { ManuallyDrop::drop(&mut self.vm) };
-        let images = core::mem::take(&mut self.images);
-        core::mem::forget(self);
-        drop(images);
+    pub fn close(self, region: &mut GcRegion) {
+        // `Drop` frees the VM; then the fields drop: its images and the
+        // REPL's state. (`mem::forget` here used to leak that state: ~33
+        // bytes of Rust heap per REPL session with a class, found on a
+        // Pico 2 by `:new` cycles.)
+        drop(self);
         region.release();
     }
 
@@ -165,10 +197,11 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        // A session dropped without `close` (a panic unwinding on the
-        // host): free the VM before its images. The region stays marked as
-        // taken, so it is never handed out twice.
-        // SAFETY: dropped exactly once, here.
+        // Free the VM before its images (the fields drop after this). A
+        // session dropped without `close` (a panic unwinding on the host)
+        // leaves the region marked as taken, so it is never handed out
+        // twice.
+        // SAFETY: dropped exactly once, here (`vm` is never used after).
         unsafe { ManuallyDrop::drop(&mut self.vm) };
     }
 }

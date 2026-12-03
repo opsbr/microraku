@@ -217,6 +217,7 @@ fn top_level_lexicals_are_exported_globals() {
     let opts = CompileOptions {
         source_name: "<repl>".into(),
         kind: UnitKind::Repl,
+        ..Default::default()
     };
     assert!(compile_str("say $x + f()", &env, &opts, None).is_ok());
 }
@@ -226,6 +227,7 @@ fn library_units_export_only_routines() {
     let opts = CompileOptions {
         source_name: "lib".into(),
         kind: UnitKind::Library,
+        ..Default::default()
     };
     let img = compile_str(
         "unit module M; my $private = 1; sub pub() is export { $private }; sub helper { }",
@@ -424,6 +426,7 @@ fn module_classes_are_qualified_globals() {
     let opts = CompileOptions {
         source_name: "lib".into(),
         kind: UnitKind::Library,
+        ..Default::default()
     };
     let img = compile_str(
         "unit module M; class Thing is export { method m { Thing } }",
@@ -660,4 +663,104 @@ fn mmio_compile_errors() {
     // Constants work for offsets and addresses.
     let d = disasm_of("constant BASE = 0x4000_0000; constant OFF = 8; class A is repr('MMIO') is address(BASE) { has uint32 $.x is offset(OFF) }; say A.x");
     assert!(d.contains("\"A.x\" +8"), "{d}");
+}
+
+/// `CompileOptions::imports`: a REPL line compiles as if it began with
+/// the `use` statements of earlier lines; a module that is gone is
+/// skipped.
+#[test]
+fn imports_option_makes_module_exports_visible() {
+    let mut opts = CompileOptions {
+        source_name: "<repl-2>".into(),
+        kind: UnitKind::Repl,
+        ..Default::default()
+    };
+    let e = compile_str("ok 1", &env(), &opts, None).err().expect("undeclared");
+    assert!(e.message.contains("ok"), "{}", e.message);
+    opts.imports.push("Test".into());
+    opts.imports.push("Gone".into());
+    let img = compile_str("ok 1", &env(), &opts, None)
+        .ok()
+        .expect("ok is Test::ok");
+    let view = Image::from_bytes(&img).ok().expect("verified");
+    let names: Vec<&str> = (0..view.global_count())
+        .map(|i| view.global(i).name)
+        .collect();
+    assert!(names.contains(&"&Test::ok"), "{names:?}");
+}
+
+/// The compiler only asks the `Globals` trait: a board implements it over
+/// its VM's own table instead of building an `Env`.
+#[test]
+fn any_globals_implementation_works() {
+    struct Fixed(Vec<&'static str>);
+    impl Globals for Fixed {
+        fn knows(&self, name: &str) -> bool {
+            self.0.contains(&name)
+        }
+        fn each_with_prefix(&self, prefix: &str, f: &mut dyn FnMut(&str)) {
+            let mut v: Vec<&str> = self.0.iter().copied().filter(|n| n.starts_with(prefix)).collect();
+            v.sort_unstable();
+            for n in v {
+                f(n);
+            }
+        }
+        fn redefinable(&self, name: &str) -> bool {
+            name == "$x"
+        }
+    }
+    let g = Fixed(alloc::vec!["&say", "Any", "&Test::ok", "$x"]);
+    let opts = CompileOptions {
+        source_name: "<repl-3>".into(),
+        kind: UnitKind::Repl,
+        ..Default::default()
+    };
+    assert!(compile_str("use Test; ok 1; say 2", &g, &opts, None).is_ok());
+    // A redeclaration of an earlier line's `$x` reuses its slot: the
+    // image imports `$x` instead of defining it.
+    let img = compile_str("my $x = 5", &g, &opts, None).ok().expect("compiles");
+    let view = Image::from_bytes(&img).ok().expect("verified");
+    let x = (0..view.global_count())
+        .map(|i| view.global(i))
+        .find(|g| g.name == "$x")
+        .expect("$x");
+    assert_eq!(x.flags & bytecode::image::global::DEFINE, 0);
+    assert!(compile_str("say $nope", &g, &opts, None).is_err());
+}
+
+std::thread_local! {
+    static CHECKS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+    static STOP_AT: core::cell::Cell<u32> = const { core::cell::Cell::new(u32::MAX) };
+}
+
+fn stop_hook() -> Option<&'static str> {
+    let n = CHECKS.with(|c| {
+        c.set(c.get() + 1);
+        c.get()
+    });
+    (n >= STOP_AT.with(|s| s.get())).then_some("stopped by the test")
+}
+
+/// The abort hook is polled at every statement and expression; when it
+/// fires the compile stops with its message.
+#[test]
+fn abort_hook_stops_the_compile() {
+    let src = "my $x = 1;\nsub f($n) { $n * 2 + $x }\nsay f(3) + f(4);\n".repeat(10);
+    let opts = CompileOptions {
+        abort: Some(stop_hook),
+        ..Default::default()
+    };
+    let unit = parser::parse(&src).ok().expect("parses");
+    CHECKS.with(|c| c.set(0));
+    STOP_AT.with(|s| s.set(u32::MAX));
+    assert!(compile(&unit, &env(), &opts, None).is_ok());
+    let checks = CHECKS.with(|c| c.get());
+    assert!(checks > 100, "polled {checks} times");
+    for stop in [1, checks / 3, checks] {
+        CHECKS.with(|c| c.set(0));
+        STOP_AT.with(|s| s.set(stop));
+        let e = compile(&unit, &env(), &opts, None).err().expect("stopped");
+        assert_eq!(e.message, "stopped by the test");
+        assert_eq!(CHECKS.with(|c| c.get()), stop);
+    }
 }

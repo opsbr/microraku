@@ -101,6 +101,9 @@
 # - In the REPL, redeclaring a top-level variable or sub reuses the
 #   earlier line's global slot (so a long session does not keep every
 #   shadowed value alive): closures from earlier lines see the new value.
+#   Checked against Rakudo 2026.09 (`raku --repl-mode=interactive`):
+#   `my $x = 1; sub g { $x }` / `my $x = 5` / `g()` prints 1 there and 5
+#   in every microraku REPL (host, board, tethered; t/repl/lexicals.txt).
 # - `xx` returns a List (Rakudo: a Seq).
 # - Parser: `(* > 3).WHAT` curries the method call into the WhateverCode;
 #   `* ~~ Type` is not curried; `{;}` is an empty Hash.

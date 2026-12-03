@@ -13,7 +13,12 @@ pub enum ErrorKind {
     /// The input ended inside an unfinished construct (open bracket, string,
     /// block, dangling operator). A REPL should read a continuation line.
     Incomplete,
+    /// The embedder stopped the parse ([`crate::ParseOptions::abort`]), or
+    /// a list could not grow ([`crate::OUT_OF_MEMORY`]). The message says
+    /// why; the input itself may be fine.
+    Aborted,
 }
+
 
 /// A parse error with its location.
 #[derive(Clone)]

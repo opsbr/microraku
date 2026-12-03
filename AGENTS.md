@@ -41,12 +41,13 @@ before you stop.
 | `prelude` | Builtins written in Raku (`.raku`), embedded as text | — |
 | `hal-fake` | Host HAL with virtual clock and event scripts (std) | `hal` |
 | `port-host` | Host CLI + REPL; injects the VM as the `Evaluator` (std) | all of the above |
-| `tether` | Host client of the tethered protocol: `microraku --board` (std) | `bytecode`, `parser`, `compiler`, `vm-core`, `builtins`, `prelude`, `port-common` |
+| `tether` | Host client of the tethered protocol: `microraku --board`, the REPL transcripts (`t/repl`) and their board driver (std) | `bytecode`, `parser`, `compiler`, `vm-core`, `builtins`, `prelude`, `port-common` |
+
 | `vm-capi` | C ABI for C-based ports | `vm-core`, `builtins`, `hal` |
 | `xtask` | Dev tooling: fudge, difftest, budgets, UF2 (std) | anything |
 | `ports/*` | Separate workspaces (target config, linker scripts) | core crates by path |
 | `port-common` (`ports/common`) | Shared board code: tether protocol, flash layout, program store, prelude blob, test runners (`no_std`) | — |
-| `board-runtime` (`ports/common/runtime`) | The board runtime both firmware ports run: VM lifecycle, console, tether server, installs (`no_std` + `alloc`) | `port-common`, `bytecode`, `gc`, `hal`, `vm-core`, `builtins` |
+| `board-runtime` (`ports/common/runtime`) | The board runtime both firmware ports run: VM lifecycle, console and standalone REPL (compiles on the board, ADR 0012), tether server, installs, the guarded Rust heap (`no_std` + `alloc`) | `port-common`, `bytecode`, `gc`, `hal`, `vm-core`, `builtins`, `parser`, `compiler` |
 | `rp2350-logic` (`ports/rp2350/logic`) | The Pico 2 firmware's chip-independent decisions, host-tested (`no_std`) | `hal` |
 
 Rules (enforced by `just check`):
@@ -79,6 +80,11 @@ feature outside the profile, changing the bytecode format, the value tag scheme
 
 - `t/spec/**/*.raku`: our own spec tests, TAP via the Raku-side `Test` module.
   Each file runs on `port-host`; all must pass.
+- `t/repl/*.txt`: REPL transcripts; the host REPL (`microraku --repl-echo`),
+  the board's standalone REPL and the tethered REPL must print each one byte
+  for byte (`crates/port-host/tests/repl.rs`; `MICRORAKU_REPL_SHOW=1` prints
+  what they printed, to write a new one).
+
 - Roast: fudged with `#?microraku skip|todo` directives (see `xtask fudge`);
   `roast-whitelist.txt` lists files that run after fudging. The passing count is
   a ratchet.

@@ -1,6 +1,8 @@
 # ADR 0004: Parser and AST
 
-Status: accepted (2026-12-02)
+Status: accepted (2026-12-02); amended by ADR 0012 (2026-12-03): the board
+compiles with `max_depth` 32, and closures, `try` blocks and anonymous
+classes cost more stack per level than the table below (measured there)
 
 ## Context
 

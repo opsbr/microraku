@@ -1,0 +1,21 @@
+# Top-level lexicals and subs persist across lines; a redeclaration
+# reuses the variable (a sub that captured it sees the new value).
+# targets: host board tethered
+> my $x = 1
+1
+> sub f { $x }
+&f
+> f()
+1
+> my $x = 2
+2
+> f()
+2
+> $x += 5
+7
+> say "x is $x"
+x is 7
+> my @list = <a b c>; @list.push("d"); @list.elems
+4
+> @list
+[a b c d]

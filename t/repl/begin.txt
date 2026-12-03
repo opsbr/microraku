@@ -1,0 +1,35 @@
+# BEGIN and constant run at compile time, before the line runs (as in
+# a program); the tethered REPL runs them in place instead.
+# targets: host board
+> say "a"; BEGIN say "b"
+b
+a
+> constant C = 6 * 7; say C
+42
+> BEGIN { say "compile time" }; say "run time"
+compile time
+run time
+> constant L = (1, 2, 3).map(* * 2).list; say L
+(2 4 6)
+> BEGIN { our sub hh { 1 } }
+&hh
+> sub hh { 2 }
+&hh
+> hh()
+2
+> BEGIN { our $zz = 7 }
+7
+> our $zz = 3
+3
+> $zz
+3
+> BEGIN { class Q { method m { 1 } } }
+(Q)
+> class Q { method m { 2 } }
+(Q)
+> Q.m
+2
+> constant X = do { die "x" }
+===SORRY!=== Error while compiling <repl-14>
+An exception occurred while evaluating a constant or BEGIN: x
+at <repl-14>:1

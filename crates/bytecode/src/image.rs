@@ -565,8 +565,16 @@ pub struct CodeDesc {
 }
 
 /// Builds an image. Strings and numbers are deduplicated.
+///
+/// Every buffer grows fallibly: when the heap cannot hold the next
+/// doubling, the builder records it ([`ImageBuilder::out_of_memory`]), the
+/// adders return placeholder references, and [`ImageBuilder::finish`] fails
+/// with [`BuildError::OutOfMemory`]. A compiler on a small board polls the
+/// flag and stops early; the program never aborts on a buffer whose size
+/// follows the input.
 #[derive(Default)]
 pub struct ImageBuilder {
+    oom: bool,
     data: Vec<u32>,
     consts: Vec<u32>,
     globals: Vec<(u32, u32)>,
@@ -593,6 +601,8 @@ pub enum BuildError {
     CodeTooLong,
     /// More than 65536 inline-cache slots.
     TooManyCaches,
+    /// The heap could not hold the image while it was built.
+    OutOfMemory,
 }
 
 impl BuildError {
@@ -604,6 +614,7 @@ impl BuildError {
             BuildError::TooManyGlobals => "too many globals (more than 65536)",
             BuildError::CodeTooLong => "routine too long (more than 65535 instructions)",
             BuildError::TooManyCaches => "too many method call sites (more than 65536)",
+            BuildError::OutOfMemory => "out of memory while building the image",
         }
     }
 }
@@ -623,6 +634,25 @@ impl ImageBuilder {
         (HEADER_BYTES + self.data.len() * 4) as u32
     }
 
+    /// True once a buffer could not grow: [`finish`](Self::finish) will
+    /// fail with [`BuildError::OutOfMemory`].
+    pub fn out_of_memory(&self) -> bool {
+        self.oom
+    }
+
+    /// Makes room for `n` more elements of `v`, or records that the heap is
+    /// full (false).
+    fn room<T>(oom: &mut bool, v: &mut Vec<T>, n: usize) -> bool {
+        if v.capacity() - v.len() >= n {
+            return true;
+        }
+        if *oom || v.try_reserve(n).is_err() {
+            *oom = true;
+            return false;
+        }
+        true
+    }
+
     /// Adds (or finds) a string object; returns its image-reference value.
     pub fn add_str(&mut self, s: &str) -> u32 {
         if let Some(&(_, r)) = self.strs.iter().find(|(t, _)| t == s) {
@@ -630,6 +660,15 @@ impl ImageBuilder {
         }
         let off = self.data_offset();
         let words = 3 + s.len().div_ceil(4);
+        let mut copy = alloc::string::String::new();
+        if !Self::room(&mut self.oom, &mut self.data, words)
+            || !Self::room(&mut self.oom, &mut self.strs, 1)
+            || copy.try_reserve_exact(s.len()).is_err()
+        {
+            self.oom = true;
+            return 0;
+        }
+        copy.push_str(s);
         self.data.push(kind::STR as u32 | (words as u32) << 8);
         self.data.push(s.len() as u32);
         self.data.push(s.chars().count() as u32);
@@ -639,7 +678,7 @@ impl ImageBuilder {
             self.data.push(u32::from_le_bytes(b));
         }
         let r = image_ref(off);
-        self.strs.push((s.into(), r));
+        self.strs.push((copy, r));
         r
     }
 
@@ -650,6 +689,9 @@ impl ImageBuilder {
             return r;
         }
         let off = self.data_offset();
+        if !Self::room(&mut self.oom, &mut self.data, 3) || !Self::room(&mut self.oom, &mut self.nums, 1) {
+            return 0;
+        }
         self.data.push(kind::NUM as u32 | 3 << 8);
         self.data.push(bits as u32);
         self.data.push((bits >> 32) as u32);
@@ -668,6 +710,9 @@ impl ImageBuilder {
             return r;
         }
         let off = self.data_offset();
+        if !Self::room(&mut self.oom, &mut self.data, 3) || !Self::room(&mut self.oom, &mut self.ints, 1) {
+            return 0;
+        }
         self.data.push(kind::INT as u32 | 3 << 8);
         self.data.push(v as u64 as u32);
         self.data.push((v as u64 >> 32) as u32);
@@ -695,6 +740,9 @@ impl ImageBuilder {
             + c.upvals.len().div_ceil(2)
             + c.exc.len() * 2
             + c.lines.len();
+        if self.oom || !Self::room(&mut self.oom, &mut self.data, 1 + words) {
+            return Err(BuildError::OutOfMemory);
+        }
         self.data.push(kind::CODE as u32 | (words as u32) << 8);
         self.data.push(
             c.nregs as u32 | (c.nreq as u32) << 8 | (c.nopt as u32) << 16 | (c.flags as u32) << 24,
@@ -728,6 +776,9 @@ impl ImageBuilder {
         if self.consts.len() >= 0x10000 {
             return Err(BuildError::TooManyConstants);
         }
+        if !Self::room(&mut self.oom, &mut self.consts, 1) {
+            return Err(BuildError::OutOfMemory);
+        }
         self.consts.push(value);
         Ok((self.consts.len() - 1) as u16)
     }
@@ -739,6 +790,9 @@ impl ImageBuilder {
             return Err(BuildError::TooManyGlobals);
         }
         let r = self.add_str(name);
+        if !Self::room(&mut self.oom, &mut self.globals, 1) {
+            return Err(BuildError::OutOfMemory);
+        }
         self.globals.push((r, flags));
         Ok((self.globals.len() - 1) as u16)
     }
@@ -765,8 +819,12 @@ impl ImageBuilder {
         self.source = self.add_str(name);
     }
 
-    /// Serialises the image (with its checksum).
+    /// Serialises the image (with its checksum). The image is written
+    /// straight into one buffer of its exact size, reserved fallibly.
     pub fn finish(self) -> Result<Vec<u8>, BuildError> {
+        if self.oom {
+            return Err(BuildError::OutOfMemory);
+        }
         let data_off = HEADER_BYTES;
         let data_len = self.data.len() * 4;
         let const_off = data_off + data_len;
@@ -775,7 +833,10 @@ impl ImageBuilder {
         if total >= MAX_IMAGE_BYTES {
             return Err(BuildError::TooLarge);
         }
-        let mut words: Vec<u32> = Vec::with_capacity(total / 4);
+        let mut bytes: Vec<u8> = Vec::new();
+        bytes
+            .try_reserve_exact(total)
+            .map_err(|_| BuildError::OutOfMemory)?;
         let header = [
             MAGIC,
             (VERSION_MAJOR as u32) << 16 | VERSION_MINOR as u32,
@@ -794,17 +855,17 @@ impl ImageBuilder {
             self.source,
             0,
         ];
-        words.extend_from_slice(&header);
-        words.extend_from_slice(&self.data);
-        words.extend_from_slice(&self.consts);
-        for (n, f) in &self.globals {
-            words.push(*n);
-            words.push(*f);
-        }
-        let mut bytes = Vec::with_capacity(total);
+        let globals = self.globals.iter().flat_map(|&(n, f)| [n, f]);
+        let words = header
+            .iter()
+            .chain(&self.data)
+            .chain(&self.consts)
+            .copied()
+            .chain(globals);
         for w in words {
             bytes.extend_from_slice(&w.to_le_bytes());
         }
+
         let crc = image_checksum(&bytes);
         bytes[hdr::CHECKSUM * 4..hdr::CHECKSUM * 4 + 4].copy_from_slice(&crc.to_le_bytes());
         Ok(bytes)

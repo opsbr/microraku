@@ -9,10 +9,11 @@
 //! | --- | --- |
 //! | `roast.passing_min` | the roast run (`xtask roast`) |
 //! | `flash.vm_bytes_max` | the `# flash-bytes` line of `tools/run-qemu` (the firmware it built and ran) when the qemu group runs; else the newest ELF `microraku-qemu` (tier 1, VM core only), `vm` or `*-vm` under `ports/*/target/<triple>/{size,release}/` or `$CARGO_TARGET_DIR/<triple>/{size,release}/` |
-//! | `flash.vm_compiler_bytes_max` | same, `vm-compiler` or `*-vm-compiler` |
+//! | `flash.vm_compiler_bytes_max` | the `# tether-flash-bytes` line of `tools/test-qemu-tether` (its `repl` group runs with the qemu group); else the newest `microraku-qemu-tether` (the tether firmware: VM, board runtime, parser and compiler, ADR 0012), `vm-compiler` or `*-vm-compiler` ELF, as above |
 //! | `heap.peak_bytes_max` | max `"peak_bytes"` of `microraku --stats` over `t/bench/*.raku` |
 //! | `gc.max_pause_us`, `hw.*` | tier 2: the `# metric` lines of a `tools/run-hw` log passed as `--hw-log` (`crate::hwlog`) |
-//! | `qemu.<bench>` | `# icount <bench> <n>` lines printed by `tools/run-qemu` |
+//! | `qemu.<bench>` | `# icount <bench> <n>` lines printed by `tools/run-qemu`, and by the `repl` group of `tools/test-qemu-tether` (`repl-compile`, `repl-stack-peak`) |
+
 //! | `cycle.incremental_test_seconds_max` | rebuild of `port-host` after dropping the compiled `vm-core` (dedicated target dir) + the spec suite |
 
 use std::fs;
@@ -383,8 +384,24 @@ pub fn measure_flash_in(root: &Path, target_dir: Option<&Path>) -> Vec<Measureme
             }
         }
     }
+    // The tether firmware is the VM with the compiler (ADR 0012).
+    let tether = best
+        .iter()
+        .find(|(k, ..)| k == "flash.microraku_qemu_tether_bytes")
+        .cloned();
+    if let Some((_, bytes, src, modified)) = tether {
+        if !best.iter().any(|(k, ..)| k == "flash.vm_compiler_bytes_max") {
+            best.push((
+                String::from("flash.vm_compiler_bytes_max"),
+                bytes,
+                src,
+                modified,
+            ));
+        }
+    }
     let mut out: Vec<Measurement> = Vec::new();
     for key in ["flash.vm_bytes_max", "flash.vm_compiler_bytes_max"] {
+
         if !best.iter().any(|(k, ..)| k == key) {
             out.push(Measurement::missing(
                 key,
@@ -494,9 +511,45 @@ pub fn measure_qemu(root: &Path, log: Option<&Path>) -> Vec<Measurement> {
                 format!("tools/run-qemu: {}", out.describe_exit()),
             )];
         }
-        out.stdout
+        let mut text = out.stdout;
+        // The standalone REPL's counts and the firmware with the compiler:
+        // the `repl` group of tools/test-qemu-tether (ADR 0012).
+        let tether = root.join("tools/test-qemu-tether");
+        if util::is_executable(&tether) {
+            let mut cmd = Command::new(&tether);
+            cmd.current_dir(root).env("MICRORAKU_QEMU_TETHER_GROUPS", "repl");
+            let out = runner::run_merged(cmd, Duration::from_secs(600));
+            if out.success() {
+                text.push_str(&out.stdout);
+            } else {
+                text.push_str("# tools/test-qemu-tether failed: no repl counts\n");
+            }
+        }
+        text
     };
     measure_qemu_text(&text)
+}
+
+/// `flash.vm_compiler_bytes_max` from tools/test-qemu-tether's
+/// `# tether-flash-bytes: N` (the tether firmware it built: VM, builtins,
+/// board runtime, parser and compiler; ADR 0012).
+pub fn parse_tether_flash(output: &str) -> Option<Measurement> {
+    let mut firmware = "";
+    let mut bytes = None;
+    for line in output.lines() {
+        if let Some(p) = line.strip_prefix("# tether-firmware: ") {
+            firmware = p.trim();
+        } else if let Some(n) = line.strip_prefix("# tether-flash-bytes: ") {
+            bytes = n.trim().parse::<u64>().ok();
+        }
+    }
+    bytes.map(|b| {
+        Measurement::value(
+            "flash.vm_compiler_bytes_max",
+            b as f64,
+            format!("tools/test-qemu-tether: {firmware}"),
+        )
+    })
 }
 
 /// The measurements in `tools/run-qemu` output: `qemu.*` instruction counts
@@ -509,6 +562,7 @@ pub fn measure_qemu_text(text: &str) -> Vec<Measurement> {
     // The firmware that produced these counts: its size is the flash
     // measurement of record (same build, whatever `CARGO_TARGET_DIR` is).
     m.extend(parse_run_qemu_flash(text));
+    m.extend(parse_tether_flash(text));
     m
 }
 
@@ -689,7 +743,21 @@ mod tests {
     }
 
     #[test]
+    fn tether_flash_is_the_vm_with_the_compiler() {
+        let out = "# tether-firmware: target/x/microraku-qemu-tether\n# tether-flash-bytes: 574544\n# icount repl-compile 120000000\n";
+        let m = measure_qemu_text(out);
+        let f = m
+            .iter()
+            .find(|m| m.key == "flash.vm_compiler_bytes_max")
+            .unwrap();
+        assert_eq!(f.value, Some(574544.0));
+        assert!(f.note.contains("microraku-qemu-tether"));
+        assert!(m.iter().any(|m| m.key == "qemu.repl-compile" && m.value == Some(120000000.0)));
+    }
+
+    #[test]
     fn flash_keys() {
+
         assert_eq!(flash_key("microraku-qemu"), "flash.vm_bytes_max");
         assert_eq!(flash_key("vm"), "flash.vm_bytes_max");
         assert_eq!(flash_key("x-vm-compiler"), "flash.vm_compiler_bytes_max");

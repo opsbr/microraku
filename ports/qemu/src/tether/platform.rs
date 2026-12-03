@@ -205,6 +205,18 @@ impl Platform for Qemu {
         Some(heap::rust_heap())
     }
 
+    /// `SP − MSPLIM`: the standalone REPL's stack guard (ADR 0012).
+    fn stack_free(&self) -> Option<usize> {
+        let sp = cortex_m::register::msp::read() as usize;
+        let limit = cortex_m::register::msplim::read() as usize;
+        Some(sp.saturating_sub(limit))
+    }
+
+    fn stack_size(&self) -> Option<usize> {
+        Some(stackmeter::size())
+    }
+
+
     fn pause_clock(&self) -> Option<PauseClock> {
         Some(PauseClock {
             now: cycles::now,

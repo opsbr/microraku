@@ -80,6 +80,28 @@ impl Vm {
         }
     }
 
+    /// `.gist` for a REPL: `Ok(Some(text))` when it needs no Raku code;
+    /// `Ok(None)` when it does (a class's own `gist`, or a container
+    /// holding such objects), and that call has been started: run the VM
+    /// to [`Status::Done`](crate::Status::Done), whose value's
+    /// [`plain_str`](Self::plain_str) is the text. `Err` when the call
+    /// cannot start. The VM must be idle.
+    pub fn start_gist(&mut self, v: Value) -> Result<Option<String>, String> {
+        match self.format(v, Mode::Gist) {
+            Ok(s) => Ok(Some(s)),
+            Err(Ctl::Call(req)) => {
+                let n = usize::from(req.nargs).min(req.args.len());
+                let args = &req.args[..n];
+                match req.method {
+                    Some(m) => self.start_method(req.callee, m, args)?,
+                    None => self.start_call(req.callee, args)?,
+                }
+                Ok(None)
+            }
+            Err(_) => Err(String::from("cannot format the value")),
+        }
+    }
+
     /// `.Str` of a value without calling user code: objects with their own
     /// `Str` render as `Name<id>`. For messages and diagnostics.
     pub fn plain_str(&self, v: Value) -> String {

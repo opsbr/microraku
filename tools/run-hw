@@ -18,10 +18,22 @@
 #   2. picks a board from runners.toml [hw.boards.*] (or auto-detects a single
 #      attached one) and takes its lock, so one run uses a board at a time;
 #   3. flashes and resets it with the selected runner (probe-rs or picotool;
-#      `none` uses the board as it is, e.g. after a UF2 drag-and-drop);
+#      `none` uses the firmware as it is, e.g. after a UF2 drag-and-drop,
+#      and only reboots the board with `microraku --board PORT --reset`);
 #   4. waits for the firmware's USB console (/dev/serial/by-id/
 #      usb-microraku_microraku-pico2_*-if00) and `microraku --board PORT
 #      --info` (test 1: the board is up and its prelude matches);
+#   4b. the standalone REPL (ADR 0012) on the plain console, as a person at
+#      a terminal uses it (tests 2-4, about 7 s): the shared transcripts
+#      t/repl/*.txt typed and pasted (`microraku --board PORT
+#      --repl-transcripts`; their line latencies and the board's `:info`
+#      REPL statistics are checked against budgets.toml [hw] repl_*);
+#      Ctrl-C of a sleep, an over-long line (typed, and inside a pasted
+#      sub, whose rest must be discarded) and out of memory while
+#      compiling; then the tethered tool's `-e` and `--install` (of
+#      examples/blink.raku, only when that or nothing is installed: the
+#      board ends with what it had; t/repl/run-none.txt runs in between,
+#      with nothing installed);
 #   5. one test per program: `microraku FILE` on the host and
 #      `microraku --board PORT FILE` on the board must print the same stdout
 #      and exit with the same status (a difference prints the first differing
@@ -275,14 +287,21 @@ case "$runner" in
     picotool)
         # Needs the board in BOOTSEL mode. A board already running microraku
         # is asked to go there (console command `bootsel`); otherwise hold
-        # BOOTSEL while plugging it in.
+        # BOOTSEL while plugging it in. The Ctrl-C first discards a
+        # half-typed REPL input (ADR 0012: commands count only at the
+        # primary prompt) and is harmless on older firmware.
         find_port
         if [[ -n $port && -c $port ]]; then
-            { stty raw -echo clocal <&3 && printf 'bootsel\r' >&3; } 3<>"$port" 2>/dev/null || true
+            # The port stays open until the board has left (closing it at
+            # once raced the board reading the command on some firmware).
+            if exec 3<>"$port" 2>/dev/null; then
+                { stty raw -echo clocal <&3 && printf '\003bootsel\r' >&3; } 2>/dev/null || true
+            fi
             for _ in $(seq 50); do
                 picotool info >/dev/null 2>&1 && break
                 sleep 0.2
             done
+            exec 3>&- 2>/dev/null || true
         fi
         # picotool's usage is `load [-v] [-x] <filename> [-t <type>]
         # [device-selection]`: the file type follows the file (cargo's ELF has
@@ -294,7 +313,17 @@ case "$runner" in
             die "no board found: picotool could not load $name" "put the Pico 2 in BOOTSEL mode (hold BOOTSEL while plugging it in)"
         fi
         ;;
-    none) ;;
+    none)
+        # Nothing to flash, but a reboot, so the REPL statistics the
+        # standalone-REPL check reads from `:info` (peaks since boot) are
+        # this run's alone, as after a flash. The wait below sees the
+        # board come back.
+        find_port
+        if [[ -n $port ]] && [[ -z ${MICRORAKU_HW_PORT:-} ]]; then
+            timeout -k 2 10 "$mr" --board "$port" --reset >/dev/null 2>&1 || true
+            sleep 1
+        fi
+        ;;
 esac
 
 # Right after a reset the device re-enumerates: the node may be missing or
@@ -311,7 +340,7 @@ while [[ $SECONDS -lt $deadline ]]; do
     sleep 0.5
 done
 
-total=$((1 + ${#programs[@]} + 1))
+total=$((1 + 3 + ${#programs[@]} + 1))
 echo "1..$total"
 if [[ -z $info_ok ]]; then
     echo "not ok 1 - board info"
@@ -426,11 +455,248 @@ run_board_only() {
     fi
 }
 
-# ---- programs ------------------------------------------------------------------
+# ---- the standalone REPL (ADR 0012) ------------------------------------------------
+# Tests 2-4 use the board's plain USB console as a person at a terminal
+# does (no tethered protocol). They come before the programs, so every
+# tethered run after them also shows framed mode working after REPL use.
 
 n=1
 failed=0
 : >"$work/hw.metrics"
+
+# check_metrics: check_metric for each "KEY VALUE" line on stdin; adds
+# failures to `problems`.
+check_metrics() {
+    local key value
+    while read -r key value; do
+        [[ -n $value ]] || continue
+        check_metric "$key" "$value" || problems+=("$why")
+    done
+}
+
+# console_open: the plain console as a terminal sees it (raw, no echo);
+# what the board says goes to $work/term. console_close ends it.
+console_open() {
+    : >"$work/term"
+    exec 3<>"$port" || return 1
+    stty raw -echo clocal <&3 || return 1
+    cat <&3 >>"$work/term" &
+    reader_pid=$!
+}
+
+console_close() {
+    exec 3>&-
+    kill "$reader_pid" 2>/dev/null || true
+    wait "$reader_pid" 2>/dev/null || true
+}
+
+# console_wait ERE SECONDS: waits until a line of the console's output
+# (CRs removed) matches.
+console_wait() {
+    local i
+    for ((i = 0; i < $2 * 50; i++)); do
+        tr -d '\r' <"$work/term" | grep -Eq -- "$1" && return 0
+        sleep 0.02
+    done
+    return 1
+}
+
+# console_prompt SECONDS: waits until the console's output ends with the
+# primary prompt (after a limit error the board holds its prompt back until
+# its input has been quiet: what is typed before that is discarded).
+console_prompt() {
+    local i
+    for ((i = 0; i < $1 * 50; i++)); do
+        [[ $(tail -c 2 "$work/term") == "> " ]] && return 0
+        sleep 0.02
+    done
+    return 1
+}
+
+# console_info KEY: KEY's value in the last `:info` on the console.
+console_info() {
+    tr -d '\r' <"$work/term" | awk -v k="$1:" '$1 == k { v = $2 } END { print v }'
+}
+
+# tap_result DESCRIPTION: prints test $n's TAP line from `problems`, then
+# $work/hw.diag; counts a failure.
+tap_result() {
+    if [[ ${#problems[@]} -eq 0 ]]; then
+        echo "ok $n - $1"
+    else
+        echo "not ok $n - $1"
+        printf '#     %s\n' "${problems[@]}"
+        failed=$((failed + 1))
+    fi
+    cat "$work/hw.diag"
+}
+
+# 2. The shared transcripts, typed and pasted, as on the host. The board
+# was just flashed (or booted), so `:info`'s REPL statistics are these
+# transcripts' alone (with MICRORAKU_HW_RUNNER=none, everything since the
+# board's boot).
+n=$((n + 1))
+problems=()
+: >"$work/hw.diag"
+start=$SECONDS
+status=0
+(cd "$root" && timeout -k 2 120 "$mr" --board "$port" --repl-transcripts t/repl/*.txt) \
+    >"$work/tr.tap" 2>"$work/tr.err" </dev/null || status=$?
+if [[ $status -ne 0 ]] || grep -q '^not ok' "$work/tr.tap"; then
+    problems+=("$(grep -c '^not ok' "$work/tr.tap" || true) of $(grep -cE '^(not )?ok' "$work/tr.tap" || true) transcript runs failed (exit status $status)")
+    grep -E '^not ok|^#   ' "$work/tr.tap" | head -24 | sed 's/^/#     /' >>"$work/hw.diag" || true
+    sed 's/^/#     stderr: /' "$work/tr.err" | head -5 >>"$work/hw.diag" || true
+fi
+runs=$(grep -cE '^ok ' "$work/tr.tap" || true)
+skips=$(grep -cE '^ok .*# SKIP' "$work/tr.tap" || true)
+echo "#     $((runs - skips)) runs passed, $skips skipped (another installed program); $((SECONDS - start))s" >>"$work/hw.diag"
+grep -E '^# repl-(lines-timed|line-slowest)' "$work/tr.tap" | sed 's/^# /#     /' >>"$work/hw.diag" || true
+{
+    sed -n 's/^# repl-line-us-median \([0-9]*\)$/hw.repl_line_us_median \1/p' "$work/tr.tap"
+    sed -n 's/^# repl-line-us-max \([0-9]*\)$/hw.repl_line_us_max \1/p' "$work/tr.tap"
+    sed -n 's/^# repl-info repl-compile-us-max \([0-9]*\)$/hw.repl_compile_us_max \1/p' "$work/tr.tap"
+    sed -n 's/^# repl-info repl-stack-peak \([0-9]*\)$/hw.repl_stack_peak_bytes \1/p' "$work/tr.tap"
+    sed -n 's/^# repl-info repl-heap-peak \([0-9]*\)$/hw.repl_heap_peak_bytes \1/p' "$work/tr.tap"
+    sed -n 's/^# repl-info rust-heap-peak \([0-9]*\)$/hw.repl_rust_heap_peak_bytes \1/p' "$work/tr.tap"
+} >"$work/repl.metrics"
+[[ $(wc -l <"$work/repl.metrics") -eq 6 ]] || problems+=("the transcripts printed no timings or no :info")
+check_metrics <"$work/repl.metrics"
+tap_result "standalone REPL: t/repl transcripts on the USB console, as on the host"
+
+# 3. What only a real board shows: Ctrl-C of a sleep (real time; the
+# simulator's clock is virtual), an over-long line typed and inside a
+# pasted sub (the paste's rest is discarded), and an input too big for the
+# free Rust heap (three times: an error, never a reset, and the third try
+# leaves the heap as the second did).
+n=$((n + 1))
+problems=()
+: >"$work/hw.diag"
+start=$SECONDS
+heap=()
+if [[ ! -c $port ]]; then
+    echo "ok $n - standalone REPL: Ctrl-C of a sleep, an over-long line, out of memory while compiling # SKIP $port is not a tty"
+elif console_open; then
+    printf '\003:new\r' >&3
+    console_wait '^\[new session\]' 5 || problems+=("no new session")
+    printf 'sleep 30\r' >&3
+    console_wait '^> sleep 30$' 5 || problems+=("no echo of sleep 30")
+    sleep 0.2
+    printf '\003' >&3
+    console_wait '^Interrupted$' 5 || problems+=("Ctrl-C did not interrupt sleep 30")
+    printf 'say "%s"\r' "$(printf 'x%.0s' {1..300})" >&3
+    console_wait 'line too long: 256 bytes at most' 5 || problems+=("no refusal of a 300-byte line")
+    console_prompt 5 || problems+=("no prompt after the 300-byte line")
+    # A paste with an over-long line inside a sub: the rest of the paste
+    # is discarded, none of it runs at top level (it used to: `end`, then
+    # a stray `}` error).
+    : >"$work/term"
+    printf 'sub g {\r  say "start";\r  say "%s";\r  say "end";\r}\rg()\r' "$(printf 'y%.0s' {1..300})" >&3
+    console_wait 'bytes of pasted input discarded' 5 || problems+=("the rest of a paste after a long line was not discarded")
+    console_prompt 5 || problems+=("no prompt after the discarded paste")
+    if tr -d '\r' <"$work/term" | grep -Eq '^(start|end)$|Expected a term|Undeclared'; then
+        problems+=("part of a discarded paste ran")
+    fi
+    # Three floods: the first two may raise high-water marks (history,
+    # queues, the allocator's free list; +242..250 bytes once, measured
+    # 2026-12-03), the third must not grow the heap.
+    for pass in 1 2 3; do
+        : >"$work/term"
+        # 2 KiB of statements in one block; each line ends inside a
+        # paren, so after the error the rest are inputs of their own.
+        printf '{(\r' >&3
+        for ((i = 0; i < 8; i++)); do
+            printf '1);%s(\r' "$(printf '1;%.0s' {1..118})" >&3
+        done
+        printf '1)}\r' >&3
+        console_wait 'Out of memory while compiling' 15 || problems+=("no out-of-memory error (pass $pass)")
+        console_wait "^> 1\)\}$" 15 || problems+=("the flood's last line was not read (pass $pass)")
+        printf ':info\r' >&3
+        console_wait '^repl-stack-peak' 5 || problems+=("no :info (pass $pass)")
+        heap[pass]=$(console_info rust-heap-used)
+    done
+    size=$(console_info rust-heap-bytes)
+    peak=$(console_info rust-heap-peak)
+    echo "#     Rust heap after the floods: ${heap[*]} bytes in use, peak ${peak:-?} of ${size:-?}" >>"$work/hw.diag"
+    [[ -n ${heap[2]} && -n ${heap[3]} && ${heap[3]} -le $((heap[2] + 16)) ]] ||
+        problems+=("the Rust heap grew from ${heap[2]:-?} to ${heap[3]:-?} bytes")
+    printf 'say "alive after oom"\r' >&3
+    console_wait '^alive after oom$' 5 || problems+=("the session did not go on")
+    # Compile-time values of every size from fitting to refused, in this
+    # used session: compiled or refused, never a reset (a 10,000-byte
+    # string constant reset the board while 4 copies were budgeted).
+    for ((k = 1000; k <= 20000; k += 1500)); do
+        printf 'constant S%d = "s" x %d; constant L%d = (^(%d div 8)).list; say S%d.chars + L%d.elems\r' "$k" "$k" "$k" "$k" "$k" "$k" >&3
+    done
+    printf 'say "alive after constants"\r' >&3
+    console_wait '^alive after constants$' 15 || problems+=("the board did not survive large constants")
+    refused=$(tr -d '\r' <"$work/term" | grep -c "too large for the board's RAM" || true)
+    echo "#     constants of 1,000-19,000 bytes: $refused of 13 refused" >>"$work/hw.diag"
+    printf '\003:new\r' >&3
+    console_wait '^\[new session\]' 5 || problems+=("no new session at the end")
+    console_close
+    if [[ ${#problems[@]} -gt 0 ]]; then
+        tr -d '\r' <"$work/term" | cut -c1-100 | tail -8 | sed 's/^/#     console: /' >>"$work/hw.diag"
+    fi
+else
+    problems+=("cannot open $port as a terminal")
+fi
+if [[ -c $port ]]; then
+    echo "#     $((SECONDS - start))s" >>"$work/hw.diag"
+    tap_result "standalone REPL: Ctrl-C of a sleep, an over-long line, out of memory while compiling"
+fi
+
+# 4. The tethered tool after REPL use: `-e`, and `--install` (blink.raku
+# re-installed when it is the installed program; installed and
+# uninstalled again on a board without one; another program is left
+# alone, as tools/run-hw never replaces a user's program). Before the
+# install, with nothing installed, t/repl/run-none.txt (`:run` explains
+# that no program is installed), which the reference board, always with
+# blink.raku, can run nowhere else.
+n=$((n + 1))
+problems=()
+: >"$work/hw.diag"
+if out="$(cd "$root" && timeout -k 2 30 "$mr" --board "$port" -e 'say "framed after the REPL"' 2>&1 </dev/null)" &&
+    [[ $out == "framed after the REPL" ]]; then
+    :
+else
+    problems+=("microraku --board -e after the REPL: $out")
+fi
+installed="$(info_field "$work/info" installed)"
+case $installed in
+    blink.raku | none)
+        # `:run` with nothing installed (t/repl/run-none.txt): the
+        # reference board always has blink.raku, so it runs only here.
+        if [[ $installed == blink.raku ]]; then
+            timeout -k 2 30 "$mr" --board "$port" --uninstall >/dev/null 2>&1 </dev/null || problems+=("--uninstall failed")
+        fi
+        (cd "$root" && timeout -k 2 60 "$mr" --board "$port" --repl-transcripts t/repl/run-none.txt) \
+            >"$work/none.tap" 2>&1 </dev/null || problems+=("run-none.txt failed")
+        if grep -Eq '^not ok|# SKIP' "$work/none.tap" || [[ $(grep -c '^ok ' "$work/none.tap") -lt 2 ]]; then
+            problems+=("run-none.txt: $(grep -E '^(not )?ok' "$work/none.tap" | head -2 | tr '\n' ' ')")
+        fi
+        (cd "$root" && timeout -k 2 30 "$mr" --board "$port" --install examples/blink.raku) \
+            >"$work/inst.out" 2>&1 </dev/null || problems+=("--install examples/blink.raku: $(head -c 200 "$work/inst.out")")
+        timeout -k 2 10 "$mr" --board "$port" --info >"$work/info.inst" 2>/dev/null || true
+        [[ $(info_field "$work/info.inst" installed) == blink.raku ]] ||
+            problems+=("installed after --install: $(info_field "$work/info.inst" installed)")
+        if [[ $installed == none ]]; then
+            timeout -k 2 30 "$mr" --board "$port" --uninstall >/dev/null 2>&1 </dev/null || problems+=("--uninstall failed")
+        fi
+        timeout -k 2 10 "$mr" --board "$port" --info >"$work/info.inst" 2>/dev/null || true
+        [[ $(info_field "$work/info.inst" installed) == "$installed" ]] ||
+            problems+=("installed afterwards: $(info_field "$work/info.inst" installed), was $installed")
+        tap_result "standalone REPL: then the tethered tool runs (-e) and installs; :run with nothing installed"
+        ;;
+    *)
+        if [[ ${#problems[@]} -eq 0 ]]; then
+            echo "ok $n - standalone REPL: then the tethered tool runs (-e); install # SKIP the board has $installed installed"
+        else
+            tap_result "standalone REPL: then the tethered tool runs (-e)"
+        fi
+        ;;
+esac
+
+# ---- programs ------------------------------------------------------------------
 for rel in "${programs[@]}"; do
     n=$((n + 1))
     if needs_args "$rel"; then

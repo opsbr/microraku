@@ -18,12 +18,12 @@ an ADR (`docs/adr/`).
 | Simplified | Int | 31-bit small Int unboxed, boxed 64-bit beyond it; past 64 bits throws `X::Numeric::Overflow` (bignum would be a build option, not implemented) |
 | Simplified | Num | double or float32, chosen at build time |
 | Simplified | Str | UTF-8, codepoint-level (no NFG); `.chars` counts codepoints |
-| Simplified | Regexes, grammars | Compiled to bytecode on the host; the board has a small matcher |
+| Simplified | Regexes, grammars | Compiled to matcher bytecode by the compiler crate, which runs on the host and, from M4, on the board: a regex literal behaves the same in both, there is no board dialect; the VM has a small matcher (ADR 0012; the regex compiler is estimated at +10-20 KB of board flash, grammars are not estimated yet). Not implemented yet: a regex literal is a compile error everywhere that points to `.contains`, `.index`, `.starts-with`, `.split(Str)`, `.subst(Str, Str)` |
 | Simplified | BEGIN, constant | Evaluated at compile time via the compiler's `Evaluator` trait |
 | Simplified | Unicode properties | ASCII and Latin-1 only |
 | Later | Rat, FatRat | Optional module |
 | Later | `uint64`/`uint`, `atomicint`, native arrays and hashes, Buf/Blob, MMIO register arrays and 8/16-bit MMIO access | Compile errors that name an alternative (ADR 0011) |
-| Later | EVAL on the board | Once the compiler runs on the board |
+| Later | EVAL on the board | The compiler runs on the board from M4 (ADR 0012); EVAL itself is later |
 | Out | Slangs, macros, full MOP introspection | — |
 
 ## Milestones and their roast files

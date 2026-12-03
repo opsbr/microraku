@@ -559,6 +559,7 @@ mod tests {
         let opts = compiler::CompileOptions {
             source_name: String::from(tag),
             kind: compiler::UnitKind::Program,
+            ..Default::default()
         };
         compiler::compile_str(&src, &env, &opts, None).unwrap_or_else(|e| panic!("{}", e.render()))
     }

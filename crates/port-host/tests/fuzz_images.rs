@@ -36,6 +36,7 @@ fn world() -> World {
         let opts = CompileOptions {
             source_name: s.name.into(),
             kind: UnitKind::Library,
+            ..Default::default()
         };
         let img = compiler::compile_str(s.text, &env, &opts, None)
             .ok()

@@ -68,6 +68,11 @@ pub struct Host {
     out: BufWriter<std::io::Stdout>,
     /// Bytes written to the console so far (for the REPL).
     pub written: usize,
+    /// `--repl-echo`: keep [`at_line_start`](Self::at_line_start) and
+    /// start error reports on a fresh line, as the board's console does.
+    pub track_line_start: bool,
+    /// The last byte written to standard output ended a line.
+    pub at_line_start: bool,
 }
 
 /// The result of running code to completion.
@@ -118,6 +123,8 @@ impl Host {
             opts,
             out: BufWriter::new(std::io::stdout()),
             written: 0,
+            track_line_start: false,
+            at_line_start: true,
         };
         if !host.opts.no_prelude {
             host.load_prelude()?;
@@ -152,6 +159,7 @@ impl Host {
             let opts = CompileOptions {
                 source_name: name.clone(),
                 kind: UnitKind::Library,
+                ..Default::default()
             };
             let img = compiler::compile_str(&text, &self.env, &opts, None)
                 .map_err(|e| sorry(&name, &e))?;
@@ -250,8 +258,9 @@ impl Host {
     /// Writes captured console output and the VM's stderr buffer.
     pub fn drain(&mut self) {
         let out = self.hal.take_console_output();
-        if !out.is_empty() {
+        if let Some(&last) = out.last() {
             self.written += out.len();
+            self.at_line_start = last == b'\n';
             let _ = self.out.write_all(&out);
         }
         let err = self.vm.take_stderr();
@@ -265,6 +274,46 @@ impl Host {
     pub fn flush(&mut self) {
         self.drain();
         let _ = self.out.flush();
+    }
+
+    /// With [`track_line_start`](Self::track_line_start): ends a line that
+    /// output left open (before a prompt or an error report), as the
+    /// board's console does.
+    pub fn end_line(&mut self) {
+        if self.track_line_start && !self.at_line_start {
+            let _ = self.out.write_all(b"\n");
+            let _ = self.out.flush();
+            self.at_line_start = true;
+        }
+    }
+
+    /// The `.gist` of a REPL line's value, calling a `gist` written in
+    /// Raku through the VM when the value needs one (a class's own
+    /// `gist`, a `Pin`). `None` when that call fails.
+    pub fn gist(&mut self, v: Value) -> Option<String> {
+        let root = self.vm.heap.save();
+        self.vm.heap.push(v.0);
+        let r = match self.vm.start_gist(v) {
+            Ok(Some(text)) => Some(text),
+            Ok(None) => loop {
+                match self.vm.run(&mut self.hal, SLICE) {
+                    Status::Yielded => continue,
+                    Status::NeedsEvent => {
+                        if !self.wait_for_event() {
+                            break None;
+                        }
+                    }
+                    Status::Done(s) => break Some(self.vm.plain_str(s)),
+                    Status::Error(_) => {
+                        self.vm.reset();
+                        break None;
+                    }
+                }
+            },
+            Err(_) => None,
+        };
+        self.vm.heap.restore(root);
+        r
     }
 
     /// Writes what `--trace-pins` and `--hal-trace` asked for: the pin
@@ -326,6 +375,7 @@ impl Host {
         let trace: Vec<(Value, u32)> = self.vm.last_trace().to_vec();
         let mut msg = self.exception_message(e);
         self.flush();
+        self.end_line();
         if !msg.ends_with('\n') {
             msg.push('\n');
         }
@@ -365,11 +415,25 @@ impl Host {
         let opts = CompileOptions {
             source_name: String::from(name),
             kind,
+            ..Default::default()
         };
         let env = self.env.clone();
         let mut ev = HostEval { host: self };
         compiler::compile_str(src, &env, &opts, Some(&mut ev)).map_err(|e| sorry(name, &e))
     }
+
+    /// Compiles a parsed unit (a REPL line) with the evaluator, so its
+    /// `BEGIN` blocks and constants run at compile time as in a program.
+    pub fn compile_unit(
+        &mut self,
+        unit: &parser::CompUnit,
+        opts: &CompileOptions,
+    ) -> Result<Vec<u8>, compiler::CompileError> {
+        let env = self.env.clone();
+        let mut ev = HostEval { host: self };
+        compiler::compile(unit, &env, opts, Some(&mut ev))
+    }
+
 
     pub fn run_source(&mut self, name: &str, src: &str) -> u8 {
         let img = match self.compile(name, src, UnitKind::Program) {

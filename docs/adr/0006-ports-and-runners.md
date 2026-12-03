@@ -1,6 +1,7 @@
 # ADR 0006: Firmware ports, tier runners and their dependencies
 
-Status: accepted (2026-12-02); amended 2026-12-02 (tier 1 runs the VM:
+Status: accepted (2026-12-02); amended by ADR 0012 (2026-12-03: the M33
+firmwares' RAM split, 320 KiB GC heap and 128 KiB Rust heap); amended 2026-12-02 (tier 1 runs the VM:
 program suites, memory budget, exact instruction counts); amended
 2026-12-02 (tier 1 board event path: alarm interrupt, simulated pins and
 timers, event scripts, pin timelines; suite format version 2); amended
@@ -96,7 +97,7 @@ tools/lib/qemu-tether.bash  build, flash and boot the QEMU tether board
 
   | Region | Size | Holds |
   | --- | --- | --- |
-  | GC heap | 384 KiB static in `.uninit` | `gc::Heap::from_static` (1/65 of it is the allocation bitmap); every Raku value |
+  | GC heap | 384 KiB static in `.uninit` (320 KiB since M4, ADR 0012) | `gc::Heap::from_static` (1/65 of it is the allocation bitmap); every Raku value |
   | Rust heap | 80 KiB static in `.uninit` | `embedded-alloc` LLFF; the VM's side tables (globals, natives, image links and inline caches, the 4096-entry root stack: ~38 KB after boot) and the temporaries of natives |
   | `.data` | ~12 KiB | the RAM-placed interpreter loop |
   | stack | the rest, ~36 KiB | guarded by `MSPLIM`; peak ~13 KB (`t/spec/limits.raku`, nesting at `MAX_NEST`) |
@@ -471,7 +472,8 @@ a rehearsal of the board, with the Pico 2's parts swapped for what QEMU has:
   images and runs them in place.
 - **Heaps.** The suite firmware's 384 KiB GC heap (a program that fits
   tier 1 fits here; at 352 KiB `t/spec/recursion.raku` ran out) and an
-  88 KiB Rust heap (the suite's is 80 KiB): the runtime keeps its queues
+  88 KiB Rust heap (since M4, ADR 0012: 320 KiB and 128 KiB on every M33
+  firmware, and recursion.raku recurses 8,000 deep instead of 10,000) (the suite's is 80 KiB): the runtime keeps its queues
   (~10 KB), RAM images (`EXEC`, REPL lines; at most 32 KiB,
   `MAX_RAM_IMAGE`) and the VM's side tables there. The stack gives up the
   8 KiB (~24 KiB left). Measured with `trace-mem` over every `t/spec` and
@@ -563,7 +565,7 @@ Consequences.
   | --- | --- | --- | --- |
   | `.data` | `0x2000_0000` | 13.3 KiB | the RAM-placed interpreter loop (`vm::run_slice`, 12.0 KiB) and embassy-rp's flash routines |
   | `.bss` | `0x2000_3530` | 8.8 KiB (M3: 9,028 B) | USB rings (1 KiB in, 2 KiB out), descriptors, Embassy task arenas (USB 1.1 KiB, 30 edge tasks 1.9 KiB, 2.6 KiB since the lost-edge check), event ring, timer table |
-  | `.uninit` | `0x2000_55A0` | 472 KiB | Rust heap 88 KiB, GC heap 384 KiB, as the tier-1 tether board |
+  | `.uninit` | `0x2000_55A0` | 472 KiB | Rust heap 88 KiB, GC heap 384 KiB, as the tier-1 tether board (128 + 320 KiB since M4, ADR 0012) |
   | stack | `0x2007_B5A0`-`0x2008_2000` | 26.6 KiB | guarded by `MSPLIM`; its top 8 KiB are SRAM8/9; the tether board measures a 16 KB peak; interrupts and the executor share it |
 
   The linker's `RAM` is the 512 KiB of main SRAM plus the scratch banks

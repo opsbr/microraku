@@ -20,7 +20,10 @@
 //!   open and clears it on close; a USB reset clears it. While it is clear,
 //!   `write` discards everything, so an installed program never waits for
 //!   a host that is not there, and [`TX`] is emptied so a reconnecting host
-//!   does not get stale output before the banner.
+//!   does not get stale output before the banner. [`RX`] is kept: what a
+//!   terminal sent before it closed is still read (`printf 'bootsel\r' >
+//!   /dev/ttyACM0` works); the runtime's console then drops the
+//!   unfinished line, so it never reaches the next terminal's input.
 //!
 //! Descriptors: VID:PID `1209:0001` (pid.codes test PID: private use only),
 //! manufacturer `microraku`, product `microraku-pico2`, serial number = the

@@ -13,10 +13,13 @@
 //! | `pin_listen(pin, edges)` | inputs only; removes queued edges no longer listened to; tracks the pin's drop counter |
 //! | `pin_pull(pin, pull)` | inputs only; sets the pad's pulls, keeps listening and queued events |
 //!
-//! [`PinBank::reset`] is what a finished program leaves behind: listening
-//! stops and every pin counts as unconfigured again (a new program starts
-//! from a fresh HAL, as on the host), while output levels stay driven (an
-//! LED a program turned on stays on, as with MicroPython).
+//! [`PinBank::stop_listening`] is what a finished job leaves behind:
+//! listening stops, configurations stay (the standalone REPL goes on in
+//! the job's VM, whose `Pin` objects must keep working; ADR 0012).
+//! [`PinBank::reset`] also forgets every configuration, before a program
+//! starts in a fresh VM (it starts from a fresh HAL, as on the host).
+//! Output levels always stay driven (an LED a program turned on stays on,
+//! as with MicroPython).
 
 use hal::{Edges, Event, EventKind, HalError, PinId, PinMode, Pull, SourceId};
 
@@ -218,9 +221,12 @@ impl PinBank {
         e
     }
 
-    /// After a program: stop listening everywhere (removing queued edges)
-    /// and forget every configuration. Output levels stay as they are.
-    pub fn reset(&mut self, io: &mut impl PinIo, q: &mut impl PinEvents) {
+    /// After a job (a program, or a REPL line that died or was
+    /// interrupted): stop listening everywhere and remove the pins' queued
+    /// events. Configurations stay, so the session's `Pin` objects keep
+    /// working when the REPL goes on in the same VM (as with `hal-fake`
+    /// and on the QEMU board).
+    pub fn stop_listening(&mut self, io: &mut impl PinIo, q: &mut impl PinEvents) {
         let listening = self.rising | self.falling;
         for pin in 0..PIN_COUNT {
             if listening & (1 << pin) != 0 {
@@ -230,6 +236,15 @@ impl PinBank {
                 q.purge(SourceId::pin(pin));
             }
         }
+        self.rising = 0;
+        self.falling = 0;
+    }
+
+    /// Before a program starts in a fresh VM: [`stop_listening`](Self::stop_listening)
+    /// and forget every configuration, so the program starts from a fresh
+    /// HAL, as on the host. Output levels stay as they are.
+    pub fn reset(&mut self, io: &mut impl PinIo, q: &mut impl PinEvents) {
+        self.stop_listening(io, q);
         *self = PinBank::new();
     }
 }
@@ -488,6 +503,30 @@ mod tests {
         b.configure(&mut io, &mut q, 25, PinMode::Output, Pull::None)
             .unwrap();
         assert_eq!(io.claims, 3, "every configure claims");
+    }
+
+    #[test]
+    fn stop_listening_keeps_configuration_for_the_session() {
+        let (mut b, mut io, mut q) = (PinBank::new(), FakeIo::default(), FakeQ::default());
+        b.configure(&mut io, &mut q, 25, PinMode::Output, Pull::None)
+            .unwrap();
+        b.set(&mut io, 25, true).unwrap();
+        b.configure(&mut io, &mut q, 15, PinMode::Input, Pull::Up)
+            .unwrap();
+        b.listen(&mut io, &mut q, 15, Edges::BOTH).unwrap();
+        q.purged.clear();
+        b.stop_listening(&mut io, &mut q);
+        assert_eq!(io.listening[15], 0);
+        assert_eq!(q.purged, [15, 25]);
+        assert_eq!(b.listened(15), Edges::NONE);
+        // Both pins still work: the REPL's `$led` after a Ctrl-C.
+        assert_eq!(b.read(&io, 25), Ok(true));
+        b.set(&mut io, 25, false).unwrap();
+        assert_eq!(b.read(&io, 25), Ok(false));
+        assert_eq!(b.pull(&mut io, 15, Pull::Down), Ok(()));
+        // Listening can start again.
+        b.listen(&mut io, &mut q, 15, Edges::RISING).unwrap();
+        assert_eq!(b.listened(15), Edges::RISING);
     }
 
     #[test]

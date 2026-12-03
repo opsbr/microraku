@@ -10,7 +10,7 @@ use bytecode::op::{self, Op, UPVAL_FROM_PARENT};
 use bytecode::{CodeDesc, ExcEntry, ImageBuilder};
 use parser::ast::{CompUnit, Span};
 
-use crate::{CResult, CompileError, CompileOptions, Env, Evaluator, UnitKind};
+use crate::{CResult, CompileError, CompileOptions, Evaluator, Globals, UnitKind};
 
 /// A register index.
 pub(crate) type Reg = u8;
@@ -134,7 +134,10 @@ impl Func {
 
 /// The compiler. Use [`crate::compile`].
 pub struct Compiler<'a> {
-    pub(crate) env: &'a Env,
+    pub(crate) env: &'a dyn Globals,
+    /// A code buffer could not grow: the compile fails at the next
+    /// [`Compiler::check`] (emission goes on harmlessly until then).
+    pub(crate) oom: bool,
     pub(crate) opts: &'a CompileOptions,
     pub(crate) eval: Option<&'a mut dyn Evaluator>,
     pub(crate) b: ImageBuilder,
@@ -185,12 +188,13 @@ pub(crate) struct ClassCtx {
 impl<'a> Compiler<'a> {
     /// A compiler for one unit.
     pub fn new(
-        env: &'a Env,
+        env: &'a dyn Globals,
         opts: &'a CompileOptions,
         eval: Option<&'a mut dyn Evaluator>,
     ) -> Self {
         Compiler {
             env,
+            oom: false,
             opts,
             eval,
             b: ImageBuilder::new(),
@@ -212,24 +216,53 @@ impl<'a> Compiler<'a> {
     }
 
     /// Compiles a whole unit into image bytes.
-    pub fn compile_unit(mut self, unit: &CompUnit) -> CResult<Vec<u8>> {
+    pub fn compile_unit(self, unit: &CompUnit) -> CResult<Vec<u8>> {
+        self.compile_stmts(&unit.stmts, unit.span)
+    }
+
+    /// Compiles statements as a whole unit (spanning `span`).
+    pub(crate) fn compile_stmts(mut self, stmts: &[parser::ast::Stmt], span: Span) -> CResult<Vec<u8>> {
         self.b.set_source(&self.opts.source_name.clone());
         if self.opts.kind == UnitKind::Library {
             self.b.set_flags(bytecode::image::FLAG_LIBRARY);
         }
         self.funcs.push(Func::new(FuncKind::Main, None));
-        crate::scan::analyse_main(&mut self, &unit.stmts);
-        let dest = self.alloc(unit.span)?;
-        self.stmts_value(&unit.stmts, Some(dest), true)?;
+        crate::scan::analyse_main(&mut self, stmts);
+        let dest = self.alloc(span)?;
+        let opts = self.opts;
+        for m in &opts.imports {
+            // A module an earlier REPL line used; it may have gone (a
+            // fresh VM), then it is simply not imported.
+            let _ = self.import_module(m, span);
+        }
+        self.stmts_value(stmts, Some(dest), true)?;
+
         self.emit_abc(Op::Ret, dest, 0, 0);
-        let main = self.finish_func(unit.span)?;
+        self.check(span)?;
+        let main = self.finish_func(span)?;
         self.b.set_main(main);
         self.b
             .add_caches(self.ncache)
-            .map_err(|e| CompileError::at(unit.span, e.as_str()))?;
+            .map_err(|e| CompileError::at(span, e.as_str()))?;
         self.b
             .finish()
-            .map_err(|e| CompileError::at(unit.span, e.as_str()))
+            .map_err(|e| CompileError::at(span, e.as_str()))
+    }
+
+    /// Stops the compile when a buffer could not grow or the embedder's
+    /// abort hook ([`CompileOptions::abort`]) fires. Called at every
+    /// statement and expression.
+    #[inline]
+    pub(crate) fn check(&mut self, span: Span) -> CResult<()> {
+        if self.oom || self.b.out_of_memory() {
+            return Err(CompileError::at(span, crate::OUT_OF_MEMORY));
+        }
+        if let Some(f) = self.opts.abort {
+            if let Some(why) = f() {
+                return Err(CompileError::at(span, why));
+            }
+        }
+        Ok(())
     }
 
     // ---- function stack -----------------------------------------------------
@@ -552,9 +585,21 @@ impl<'a> Compiler<'a> {
         self.fr().code.len()
     }
 
+    /// Appends an instruction word; returns its pc. The buffers grow
+    /// fallibly: when the heap is full the word is dropped and the compile
+    /// fails at the next [`check`](Self::check) (a jump patched meanwhile
+    /// fails too, see [`patch`](Self::patch)).
     pub(crate) fn emit(&mut self, w: u32) -> usize {
         let line = self.span.line;
-        let f = self.f();
+        let n = self.funcs.len() - 1;
+        let f = &mut self.funcs[n];
+        let full = |v: &mut Vec<u32>| v.len() == v.capacity() && v.try_reserve(1).is_err();
+        if full(&mut f.code)
+            || (f.lines.len() == f.lines.capacity() && f.lines.try_reserve(1).is_err())
+        {
+            self.oom = true;
+            return f.code.len();
+        }
         if line != f.last_line && line != 0 {
             f.last_line = line;
             let pc = f.code.len() as u16;
@@ -606,7 +651,11 @@ impl<'a> Compiler<'a> {
     pub(crate) fn patch(&mut self, at: usize, target: usize) -> CResult<()> {
         let span = self.span;
         let f = self.f();
-        let w = f.code[at];
+        let Some(&w) = f.code.get(at) else {
+            // The jump was dropped (out of memory).
+            return Err(CompileError::at(span, crate::OUT_OF_MEMORY));
+        };
+
         let off = target as i64 - (at as i64 + 1);
         let o = Op::from_u8(op::op_byte(w)).unwrap_or(Op::Nop);
         if o == Op::Jmp {

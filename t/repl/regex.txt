@@ -1,0 +1,11 @@
+# Regex literals are compiled by the same compiler on the host and the
+# board (ADR 0012): today both refuse them and point to Str methods.
+# targets: host board tethered
+> say "a" ~~ /a/
+===SORRY!=== Error while compiling <repl-1>
+regexes are not supported yet; for strings use .contains, .index, .starts-with, .split(Str) or .subst(Str, Str)
+at <repl-1>:1
+> "abc".contains("b")
+True
+> "a,b".split(",")
+(a b)

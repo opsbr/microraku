@@ -23,8 +23,10 @@ version = "0.1.0"
 dependencies = [
  "builtins",
  "bytecode",
+ "compiler",
  "gc",
  "hal",
+ "parser",
  "port-common",
  "vm-core",
 ]
@@ -40,6 +42,14 @@ dependencies = [
 [[package]]
 name = "bytecode"
 version = "0.1.0"
+
+[[package]]
+name = "compiler"
+version = "0.1.0"
+dependencies = [
+ "bytecode",
+ "parser",
+]
 
 [[package]]
 name = "cortex-m"
@@ -199,6 +209,10 @@ name = "nb"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8d5439c4ad607c3c23abf66de8c8bf57ba8adcd1f129e699851a6e43935d339d"
+
+[[package]]
+name = "parser"
+version = "0.1.0"
 
 [[package]]
 name = "port-common"

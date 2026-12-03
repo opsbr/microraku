@@ -63,9 +63,11 @@ fn subrule(name: &str) -> Subrule {
     }
 }
 
-/// Merge adjacent literals with the same case sensitivity.
-fn merge_literals(items: Vec<RxNode>) -> Vec<RxNode> {
-    let mut out: Vec<RxNode> = Vec::with_capacity(items.len());
+/// Merge adjacent literals with the same case sensitivity. `None` when the
+/// merged list cannot be allocated.
+fn merge_literals(items: Vec<RxNode>) -> Option<Vec<RxNode>> {
+    let mut out: Vec<RxNode> = Vec::new();
+    out.try_reserve_exact(items.len()).ok()?;
     for it in items {
         if let RxKind::Literal { text, icase } = &it.kind {
             if let Some(prev) = out.last_mut() {
@@ -86,10 +88,11 @@ fn merge_literals(items: Vec<RxNode>) -> Vec<RxNode> {
         }
         out.push(it);
     }
-    out
+    Some(out)
 }
 
-fn backslash_class(c: char) -> Option<(BuiltinClass, bool)> {
+fn backslash_class
+(c: char) -> Option<(BuiltinClass, bool)> {
     let neg = c.is_ascii_uppercase();
     let class = match c.to_ascii_lowercase() {
         'd' => BuiltinClass::Digit,
@@ -268,7 +271,8 @@ impl<'s> Parser<'s> {
         let mut items = Vec::new();
         let mut seps = Vec::new();
         loop {
-            items.push(self.rx_seq(close, flags)?);
+            let s = self.rx_seq(close, flags)?;
+            self.push(&mut items, s)?;
             self.rx_ws();
             let Some((level, len)) = self.rx_sep() else {
                 break;
@@ -339,7 +343,7 @@ impl<'s> Parser<'s> {
             let ws_start = self.pos;
             let had_ws = self.rx_ws();
             if had_ws && flags.sigspace && items.last().is_some_and(|l| !is_ws_node(l)) {
-                items.push(ws_node(self.span(ws_start)));
+                self.push(&mut items, ws_node(self.span(ws_start)))?;
             }
             let Some(c) = self.peek_char() else {
                 if close == '\0' {
@@ -357,7 +361,7 @@ impl<'s> Parser<'s> {
                 if self.starts(")>") && self.rx_paren_depth == 0 {
                     let s = self.pos;
                     self.pos += 2;
-                    items.push(rx(RxKind::CaptureEnd, self.span(s)));
+                    self.push(&mut items, rx(RxKind::CaptureEnd, self.span(s)))?;
                     continue;
                 }
                 break;
@@ -374,15 +378,16 @@ impl<'s> Parser<'s> {
                 let closing = self.rx_quantified_or_empty(close, flags)?;
                 self.rx_ws();
                 let inner = self.rx_quantified_or_empty(close, flags)?;
-                items.push(atom);
-                items.push(inner);
-                items.push(closing);
+                self.push(&mut items, atom)?;
+                self.push(&mut items, inner)?;
+                self.push(&mut items, closing)?;
                 continue;
             }
             self.pos = save;
-            items.push(atom);
+            self.push(&mut items, atom)?;
         }
-        let mut items = merge_literals(items);
+        let mut items = merge_literals(items).ok_or_else(|| self.aborted(crate::OUT_OF_MEMORY))?;
+
         Ok(match items.len() {
             0 => rx(RxKind::Empty, self.span_range(open, open)),
             1 => match items.pop() {

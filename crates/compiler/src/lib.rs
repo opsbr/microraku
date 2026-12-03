@@ -73,6 +73,18 @@ pub struct CompileOptions {
     pub source_name: String,
     /// Unit kind.
     pub kind: UnitKind,
+    /// Modules the unit starts out `use`-ing, as if it began with `use
+    /// M;` for each (in order): a REPL passes the modules earlier lines
+    /// used, so `use Test` on one line makes `ok` visible on the next
+    /// (as in Rakudo's REPL). Names that the module does not export (any
+    /// more) are skipped silently.
+    pub imports: Vec<String>,
+    /// Polled at every statement and expression (and passed to the code
+    /// that compiles compile-time code): `Some(reason)` stops the compile
+    /// with that message. A board uses it to stop a compile that is
+    /// running out of Rust heap or stack (ADR 0012). The parser has the
+    /// same hook ([`parser::ParseOptions::abort`]).
+    pub abort: Option<parser::AbortHook>,
 }
 
 impl Default for CompileOptions {
@@ -80,9 +92,46 @@ impl Default for CompileOptions {
         CompileOptions {
             source_name: String::from("-e"),
             kind: UnitKind::Program,
+            imports: Vec::new(),
+            abort: None,
         }
     }
 }
+
+/// What the compiler asks about the world outside the unit: the globals
+/// the VM will provide at link time. [`Env`] is a standalone set of names
+/// (the host and the tethered front end); a board implements it over its
+/// session VM's own global table, so the compile environment costs no RAM
+/// (ADR 0012).
+pub trait Globals {
+    /// True if the VM provides `name`.
+    fn knows(&self, name: &str) -> bool;
+    /// Calls `f` with every known name that starts with `prefix`, in
+    /// sorted order.
+    fn each_with_prefix(&self, prefix: &str, f: &mut dyn FnMut(&str));
+    /// True if `name` was defined by an earlier REPL line (a redeclaration
+    /// reuses its slot).
+    fn redefinable(&self, name: &str) -> bool;
+}
+
+impl Globals for Env {
+    fn knows(&self, name: &str) -> bool {
+        Env::knows(self, name)
+    }
+
+    fn each_with_prefix(&self, prefix: &str, f: &mut dyn FnMut(&str)) {
+        for n in self.with_prefix(prefix) {
+            f(n);
+        }
+    }
+
+    fn redefinable(&self, name: &str) -> bool {
+        Env::redefinable(self, name)
+    }
+}
+
+/// The message of a compile stopped because a buffer could not grow.
+pub const OUT_OF_MEMORY: &str = "Out of memory while compiling";
 
 /// The compiler's view of the globals the VM will provide.
 #[derive(Clone, Default)]
@@ -223,20 +272,44 @@ pub(crate) type CResult<T> = Result<T, CompileError>;
 /// time in program order.
 pub fn compile<'a>(
     unit: &CompUnit,
-    env: &'a Env,
+    env: &'a dyn Globals,
     opts: &'a CompileOptions,
     eval: Option<&'a mut dyn Evaluator>,
 ) -> Result<Vec<u8>, CompileError> {
     Compiler::new(env, opts, eval).compile_unit(unit)
 }
 
+/// The modules a unit `use`s at its top level, in order (pragmas such as
+/// `lib` or `MONKEY-SEE-NO-EVAL`, versions and `no` excluded). A REPL
+/// remembers them and passes them to later lines as
+/// [`CompileOptions::imports`], so a `use` lasts for the session.
+pub fn used_modules(unit: &CompUnit) -> Vec<String> {
+    use parser::ast::{StmtKind, UseKind};
+    let mut v: Vec<String> = Vec::new();
+    for s in &unit.stmts {
+        if let StmtKind::Use(u) = &s.kind {
+            let m: &str = &u.module;
+            let pragma = matches!(
+                m,
+                "lib" | "MONKEY-TYPING" | "MONKEY-SEE-NO-EVAL" | "MONKEY" | "strict" | "nqp"
+            );
+            if u.kind != UseKind::No && !u.is_version && !pragma && !v.iter().any(|x| x == m) {
+                v.push(String::from(m));
+            }
+        }
+    }
+    v
+}
+
 /// Parses and compiles source text (convenience for tools and tests).
+
 pub fn compile_str<'a>(
     src: &str,
-    env: &'a Env,
+    env: &'a dyn Globals,
     opts: &'a CompileOptions,
     eval: Option<&'a mut dyn Evaluator>,
 ) -> Result<Vec<u8>, CompileError> {
+
     let unit = parser::parse(src).map_err(|e| CompileError {
         message: e.message,
         line: e.span.line,
