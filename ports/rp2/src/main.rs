@@ -1,5 +1,6 @@
 //! microraku firmware for the rp2 boards on Embassy: the Raspberry Pi
-//! Pico 2 (RP2350A) and, from M6 step 5, the Pico (RP2040). One port for
+//! Pico 2 (RP2350A) and the Pico (RP2040; built and unit-tested, not yet
+//! run on a Pico 1). One port for
 //! both chips (ADR 0014): each build is for one board, whose definition
 //! (`rp2_logic::boards`, selected by `build.rs` from the `board-*`
 //! feature) gives the memory map, the heap sizes, the REPL's and the
@@ -16,18 +17,19 @@
 //! | Module | Provides |
 //! | --- | --- |
 //! | [`board`] | `Platform`: sleep, clock, reset, info, the stack check's floor |
-//! | [`chip`] | the chip: stack guard and fault entry, XIP speed, USB serial |
+//! | [`chip`] | the chip: stacks and their guards, fault entry, XIP speed, USB serial; on the RP2040 also the boot ROM's double routines |
 //! | [`picohal`] | the VM's HAL: GPIO, timers, events, MMIO |
 //! | [`pins`], [`timers`], [`events`], [`clock`] | GPIO registers and edge tasks, HAL timers, the event ring, time |
 //! | [`usb`] | the host link: USB CDC-ACM |
 //! | [`flash`] | the program partition (embassy-rp's flash driver, XIP) |
 //! | [`vm`] | the RAM-placed interpreter loop |
-//! | [`heap`] | GC heap and Rust heap, sized by the board (Pico 2: 320 and 128 KiB) |
+//! | [`heap`] | GC heap and Rust heap, sized by the board (Pico 2: 320 and 128 KiB; Pico: the rest and 64 KiB) |
 //! | [`safeboot`] | watchdog, panic/fault handlers, safe boot |
 //! | [`prelude`] | the prelude blob in its flash region |
 //!
 //! **Execution model.** Thread mode runs the runtime's synchronous main
-//! loop ([`board_runtime::Runtime::run`]). Embassy runs in an
+//! loop ([`board_runtime::Runtime::run`]; on the RP2040 on its own process
+//! stack, `chip::start`). Embassy runs in an
 //! `InterruptExecutor` on the `SWI_IRQ_0` software interrupt: the USB
 //! device and CDC tasks, the HAL timer task and one edge task per claimed
 //! pin. Interrupt-level code only moves bytes and pushes events into
@@ -83,10 +85,18 @@ unsafe fn SWI_IRQ_0() {
 
 #[entry]
 fn main() -> ! {
-    chip::init_stack_guard();
+    // The stack guards; on the RP2040 also the move to the thread stack.
+    chip::start(firmware)
+}
+
+/// The firmware, on the runtime's stack. Inlined into `main` where
+/// `chip::start` calls it directly (the RP2350).
+#[inline(always)]
+extern "C" fn firmware() -> ! {
     heap::init();
     let p = embassy_rp::init(Default::default());
     chip::speed_up_flash();
+    let float = chip::init_float();
     let decision = safeboot::boot();
     #[cfg(feature = "defmt")]
     defmt::info!(
@@ -95,11 +105,19 @@ fn main() -> ! {
         decision.autorun
     );
 
+    let plan = board::PLAN;
+    let mut flash = flash::PicoFlash::new(p.FLASH, plan);
     // Same priority as embassy-rp's GPIO interrupt; above thread mode.
     interrupt::SWI_IRQ_0.set_priority(Priority::P3);
     let spawner = EXECUTOR.start(interrupt::SWI_IRQ_0);
-    spawner.spawn(unwrap(usb::usb_task(p.USB, chip::serial_number())));
+    spawner.spawn(unwrap(usb::usb_task(
+        p.USB,
+        chip::serial_number(&mut flash),
+    )));
     spawner.spawn(unwrap(timers::timer_task()));
+    if let Err(why) = float {
+        usb::refuse(why)
+    }
 
     let pins = [
         p.PIN_0.into(),
@@ -138,12 +156,11 @@ fn main() -> ! {
         // `main` runs once; the region is taken only here.
         panic!("GC region taken twice");
     };
-    let plan = board::PLAN;
     let mut rt = Runtime::new(Parts {
         platform: board::Rp2Board::new(safeboot::board_info(&decision)),
         hal: picohal::PicoHal::new(pins::RegIo::new(pins, spawner)),
         transport: usb::UsbTransport::new(),
-        flash: flash::PicoFlash::new(p.FLASH, plan),
+        flash,
         gc_region,
         plan,
         config: board::config(decision.autorun),

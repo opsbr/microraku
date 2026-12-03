@@ -102,7 +102,8 @@ impl Platform for Rp2Board {
     }
 
     /// `SP − floor`, the floor a linker symbol (`chip::stack_floor`; on
-    /// the RP2350 `_stack_end`, where `MSPLIM` also points): the
+    /// the RP2350 `_stack_end`, where `MSPLIM` also points; on the RP2040
+    /// `__microraku_thread_stack_bottom`, the start of SRAM): the
     /// standalone REPL's stack check (ADR 0012 R3, ADR 0014 D1).
     fn stack_free(&self) -> Option<usize> {
         Some(chip::stack_pointer().saturating_sub(chip::stack_floor()))

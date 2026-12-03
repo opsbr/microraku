@@ -39,7 +39,7 @@ definition in `ports/rp2/logic/src/boards.rs` (ADR 0014 D6), printed by
 | Board | Chip | Flash | RAM split (full profile) | REPL `max_depth` | Standalone REPL |
 | --- | --- | --- | --- | --- | --- |
 | `pico2`: Raspberry Pi Pico 2 | RP2350A (Cortex-M33, 150 MHz) | 4 MiB | GC heap 320 KiB, Rust heap 128 KiB, the stack the rest (~49.6 KiB) | 32 | yes |
-| `pico`: Raspberry Pi Pico (not built yet: M6 step 5) | RP2040 (Cortex-M0+, 125 MHz) | 2 MiB | thread stack 32 KiB, handler stack 4 KiB + 1 KiB guard, Rust heap 64 KiB, the GC heap the rest (ESTIMATE; ~79 KB free after boot on the QEMU v6m lane with this split) | 20 | yes, if a Pico 1 meets ADR 0014's acceptance |
+| `pico`: Raspberry Pi Pico (built since M6 step 5; not run on a Pico 1 yet) | RP2040 (Cortex-M0+, 125 MHz) | 2 MiB | thread stack 32 KiB, handler stack 4 KiB + 1 KiB guard, Rust heap 64 KiB, the GC heap the rest: 141,840 B (79,648 B free after boot on the rp2040js emulator; UNVERIFIED on a board) | 20 | yes, if a Pico 1 meets ADR 0014's acceptance |
 
 Either can be built without the compiler (`--no-default-features`, the
 tethered profile): programs and REPL lines then come from `microraku
@@ -114,14 +114,25 @@ cargo build --release -p port-host     # target/release/microraku
 ```
 
 `ports/rp2` is one firmware for the rp2 boards (ADR 0014): a build names
-its board with a Cargo feature (`board-pico2`; `board-pico`, the RP2040,
-comes with M6's chip support) and its chip's target, and the build script
-refuses anything else with one sentence. Cargo names every build
-`microraku-rp2`; `tools/run-hw` copies it to `microraku-pico2.elf`. The
+its board with a Cargo feature (`board-pico2`, `board-pico`) and its
+chip's target, and the build script refuses anything else with one
+sentence. Cargo names every build `microraku-rp2`; `tools/run-hw` and
+`tools/build-rp2` copy it to `microraku-<board>[-tethered].elf`. The
 alias `cargo pico2` is `cargo build --release --target
-thumbv8m.main-none-eabihf --features board-pico2`; add
-`--no-default-features` for the tethered profile (no compiler on the
-board: programs and REPL lines come from `microraku --board`).
+thumbv8m.main-none-eabihf --features board-pico2`, `cargo pico` the same
+for `thumbv6m-none-eabi` and `board-pico`; add `--no-default-features`
+for the tethered profile (no compiler on the board: programs and REPL
+lines come from `microraku --board`).
+
+`just firmware BOARD [full|tethered]` (`tools/build-rp2`) does all of it
+without a board attached: the host tool, the firmware, the named ELF,
+its UF2 next to it, and the size report:
+
+```sh
+just firmware pico2               # .../thumbv8m.main-none-eabihf/release/microraku-pico2.uf2
+just firmware pico                # .../thumbv6m-none-eabi/release/microraku-pico.uf2
+just firmware pico tethered       # .../microraku-pico-tethered.uf2
+```
 
 With a Debug Probe:
 
@@ -151,6 +162,13 @@ what a UF2 file writes where. `picotool load -v -x FILE.uf2` (board in
 BOOTSEL; `picotool` is in the dev shell) flashes, verifies and starts it
 without mounting the drive; `picotool load -x ELF -t elf` works too.
 
+A Pico (RP2040) takes `microraku-pico.uf2` the same way: its BOOTSEL
+drive is named `RPI-RP2`, and the UF2 carries the RP2040 family
+(`0xe48bff56`) with boot2 in the first 256 bytes of flash. Not tried on
+a Pico 1 yet (none was at hand): the firmware boots, enumerates USB and
+runs the standalone REPL on the rp2040js emulator (with three harness
+fixes, ADR 0014 "M6 status notes"), which is all that is checked.
+
 Once MicroRaku runs, later updates need no button: type `bootsel` on the
 board's console (or send `bootsel\r` to the port) and it reboots into
 the same BOOTSEL mode, ready for `picotool load` or a UF2 copy (checked on a Pico 2, RP2350 A4,
@@ -159,9 +177,13 @@ with picotool 2.3.1).
 The flash layout (4 MiB, `port_common::layout::RP2350`): firmware
 `0x000000` (1 MiB), program slots A and B at `0x100000` and `0x180000`
 (512 KiB each), program headers at `0x200000`, prelude at `0x202000`
-(128 KiB), littlefs from `0x222000`. Flashing new firmware does not touch
-the program slots: an installed program survives a firmware update (if
-its bytecode format still fits the new VM).
+(128 KiB), littlefs from `0x222000`. The Pico's (2 MiB,
+`port_common::layout::PICO`, ADR 0014 D5): firmware `0x000000` (768 KiB,
+boot2 in its first 256 bytes), slots at `0x0C0000` and `0x100000`
+(256 KiB each), headers at `0x140000`, prelude at `0x142000` (128 KiB,
+the same blob as the Pico 2's), littlefs from `0x162000`. Flashing new
+firmware does not touch the program slots: an installed program survives
+a firmware update (if its bytecode format still fits the new VM).
 
 ### What the firmware does with the chip
 
@@ -174,6 +196,19 @@ its bytecode format still fits the new VM).
 | RAM | 320 KiB GC heap, 128 KiB Rust heap, ~49 KiB stack, whose top is in the SRAM8/9 scratch banks (core 1 is not used); a program or REPL line sent to RAM may be at most 32 KiB. Since M4 (ADR 0012; was 384 + 88 KiB and a ~26 KiB stack): the compiler on the board needs Rust heap and stack |
 | Interpreter | its dispatch loop runs from SRAM, programs and the prelude run in place from flash (XIP: the boot ROM's `BBh` dual-I/O read at 75 MHz instead of its 50 MHz) |
 | USB | CDC-ACM serial, VID:PID `1209:0001` (pid.codes test ID: private use only) |
+
+The Pico (RP2040) runs the same firmware with these differences (ADR
+0014; built and unit-tested, **not yet run on a Pico 1**):
+
+| Part | Pico |
+| --- | --- |
+| Stacks | thread mode (the runtime, the VM, the compiler) on its own 32 KiB stack at the bottom of SRAM, interrupt handlers on 4 KiB at the top of SRAM5; the Cortex-M0+ has no `MSPLIM`, so MPU no-access regions lie below both. An overflow locks the M0+ up until the 8 s watchdog resets it; the next boot reads the painted stack bottoms and says `restarted after a stack overflow (likely)` |
+| RAM | 64 KiB Rust heap, the GC heap the rest (141,840 B; 154,144 B in the tethered profile), 25,072 B of statics; RAM images at most 16 KiB, REPL `max_depth` 20 |
+| Num | double add, subtract, multiply and divide run in the boot ROM (ROM v2, B1 silicon or later) when the operands are finite (and the divisor is a normal number); results and operands too small to be normal (subnormals, below 2.2e-308) become 0 there, unlike every other board. Everything else (NaN, ±Inf, division by zero, conversions such as `.Int`) is compiler-builtins' IEEE arithmetic. A boot ROM v1 (B0 silicon) starts no VM and says why on the console |
+| Watchdog | `LOAD` is twice the period (erratum RP2040-E1) |
+| Pins, MMIO | the RP2040's register map (`ports/rp2/logic/src/mmio.rs`, `RP2040`): SIO's `GPIO_OUT_SET/CLR/XOR` at `0x014`-`0x01C`, `IO_BANK0` `0x4001_4000`, `PADS_BANK0` `0x4001_C000`, `TIMER` `0x4005_4000`, 8 PWM slices at `0x4005_0000`; pads have no isolation latch |
+| Flash | 2 MiB; XIP as boot2 sets it up |
+| USB | serial number = the flash's unique ID, which `picotool --ser` also matches in BOOTSEL |
 
 ### Registers from Raku (`repr('MMIO')`)
 
@@ -249,7 +284,9 @@ within 30 s of boot, it starts **without** the installed program once;
 the banner says `pico2 (safe boot: autorun skipped after 3 crash
 resets ...)`. Connect and run `microraku --board auto --uninstall` (or
 fix and `--install` again). A banner `pico2 (restarted after a panic)`
-(or a fault, or a hang) tells you the previous boot crashed. With a Debug
+(or a fault, or a hang) tells you the previous boot crashed; on a Pico,
+`pico (restarted after a stack overflow (likely))` is a hang whose
+watchdog reset found a stack's painted bottom overwritten. With a Debug
 Probe attached, a crash halts on a breakpoint instead of resetting, so
 `probe-rs` shows where.
 

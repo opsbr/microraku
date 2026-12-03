@@ -25,6 +25,8 @@ use embassy_rp::{clocks, otp, pac, rom_data};
 use rp2_logic::xip;
 use static_cell::StaticCell;
 
+use crate::flash::PicoFlash;
+
 extern "C" {
     /// Lowest address of the stack region (top of `.uninit`), from
     /// cortex-m-rt.
@@ -53,12 +55,27 @@ pub fn stack_pointer() -> usize {
     cortex_m::register::msp::read() as usize
 }
 
+/// Starts the firmware: arms the stack guard and runs `firmware` on the
+/// one stack. Called first in `main`.
+#[inline(always)]
+pub fn start(firmware: extern "C" fn() -> !) -> ! {
+    init_stack_guard();
+    firmware()
+}
+
+/// Nothing to set up: the M33 has a single-precision FPU only, and
+/// doubles are compiler-builtins' soft-float (ADR 0014 D4 is the RP2040's).
+#[inline(always)]
+pub fn init_float() -> Result<(), &'static str> {
+    Ok(())
+}
+
 /// Arms the Armv8-M stack limit (`MSPLIM`) at the bottom of the stack.
 ///
 /// Not `embassy_rp::install_core0_stack_guard`: it writes `_stack_end` as
 /// is, and `MSPLIM` ignores bits [2:0], so a 4-byte-aligned `_stack_end`
 /// would let the stack overwrite the heap's last word before faulting.
-pub fn init_stack_guard() {
+fn init_stack_guard() {
     let limit = port_common::stack::msplim_for(stack_floor() as u32);
     // SAFETY: this runs first in `main`, with the stack pointer far above
     // the bottom of the stack region, so setting the limit cannot fault now.
@@ -85,8 +102,9 @@ pub fn speed_up_flash() {
 
 /// The USB serial number: the RP2350's 64-bit chip ID in hex, so
 /// `/dev/serial/by-id/` names each board stably and `runners.toml` can pin
-/// one. All zeros if OTP cannot be read.
-pub fn serial_number() -> &'static str {
+/// one. All zeros if OTP cannot be read. (The flash is the RP2040's
+/// source; unused here.)
+pub fn serial_number(_flash: &mut PicoFlash) -> &'static str {
     static SERIAL: StaticCell<[u8; 16]> = StaticCell::new();
     let id = otp::get_chipid().unwrap_or(0);
     let buf = SERIAL.init([0; 16]);

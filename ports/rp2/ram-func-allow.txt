@@ -1,7 +1,9 @@
 # Flash functions the RAM-placed interpreter loop (`vm::run_slice`) of the
-# rp2 firmware may call, for the Pico 2's target (thumbv8m.main-none-eabihf;
-# the RP2040's thumbv6m loop calls other helpers and gets its own list with
-# its chip support, ADR 0014 D1).
+# rp2 firmware may call, on both chips: the Pico 2's thumbv8m loop and the
+# Pico's thumbv6m loop call the same set (checked when the RP2040 chip
+# support landed, M6 step 5, by `tools/build-rp2 pico`, which runs this
+# check too; the QEMU lanes agree). A chip whose loop needs other helpers
+# would get its own list (ADR 0014 D1).
 #
 # `tools/run-hw` lists every function in flash that code in SRAM calls
 # directly (through a linker long-branch thunk; see

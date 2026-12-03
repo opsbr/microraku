@@ -38,8 +38,7 @@ standalone-repl = ["board-runtime/standalone-repl"]
 
 # Boards: exactly one per build. Each implies its chip and boot block.
 board-pico2 = ["rp235xa"]
-# The RP2040 chip support is M6 step 5; `build.rs` refuses this board
-# until then.
+# The RP2040 (M6 step 5; not run on a Pico 1 yet: UNVERIFIED on silicon).
 board-pico = ["rp2040", "boot2-w25q080"]
 
 # Chips: exactly one, implied by the board.

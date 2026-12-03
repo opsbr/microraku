@@ -306,14 +306,15 @@ const _: () = PICO2.validate();
 
 /// The Raspberry Pi Pico (RP2040), ADR 0014 D3 and D6. The RAM split is
 /// the one after the boot-RAM cuts (M6 step 4): a 64 KiB Rust heap in both
-/// profiles, the GC heap the rest; every figure is an ESTIMATE until a
-/// Pico 1 reports its static RAM. Not built yet: the RP2040 chip support
-/// is M6 step 5. The QEMU v6m tether firmware runs with this definition
-/// (`ports/qemu/build.rs`, M6 step 3), which measured on ARMv6-M code:
-/// the deepest compile at `max_depth` 20 takes 27.9 KB of the 32 KiB
-/// thread stack; compile-time code needs up to 11.2 KB of stack once it
-/// starts (`eval_stack` = that + 4 KiB); 79,296 B of GC heap are free
-/// after boot (with the QEMU board's statics).
+/// profiles, the GC heap the rest. The firmware is built since M6 step 5
+/// (static RAM 25,072 B, so a GC heap of 141,840 B in the full profile
+/// and 154,144 B tethered), but has not run on a Pico 1: everything it
+/// does on silicon is UNVERIFIED. The QEMU v6m tether firmware runs with
+/// this definition (`ports/qemu/build.rs`, M6 step 3), which measured on
+/// ARMv6-M code: the deepest compile at `max_depth` 20 takes 27.9 KB of
+/// the 32 KiB thread stack; compile-time code needs up to 11.2 KB of
+/// stack once it starts (`eval_stack` = that + 4 KiB); 79,296 B of GC
+/// heap are free after boot (with the QEMU board's statics).
 pub const PICO: BoardDef = BoardDef {
     name: "pico",
     feature: "board-pico",
@@ -375,6 +376,43 @@ pub static BOARDS: [BoardDef; 2] = [PICO, PICO2];
 /// `.bss` (22,976 B) rounded up, plus the v6m RAM loop's ~1.9 KB.
 const STATIC_ALLOWANCE: u32 = 26 * 1024;
 
+/// The no-access region below SRAM that guards a split layout's thread
+/// stack (ADR 0014 D1): larger than every frame of that stack (the
+/// largest is `Runtime::new`'s, ~5 KB), so an overflowing frame cannot
+/// step over it into memory that exists.
+pub const LOW_GUARD: u32 = 8 * 1024;
+
+/// The addresses of a split-stack layout ([`Stacks::Split`]), from the
+/// bottom of RAM up:
+///
+/// ```text
+/// low_guard   .. thread_bottom   MPU no-access (below SRAM)
+/// thread_bottom .. thread_top    thread stack (PSP), grows down to thread_bottom
+/// thread_top  .. guard           .data, .bss, the Rust heap, the GC heap (the rest)
+/// guard       .. handler_bottom  MPU no-access
+/// handler_bottom .. handler_top  handler stack (MSP): cortex-m-rt's _stack_end .. _stack_start
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
+pub struct SplitMap {
+    /// Lowest address of the thread stack (its software floor,
+    /// `__microraku_thread_stack_bottom`): the start of RAM.
+    pub thread_bottom: u32,
+    /// Top of the thread stack (`__microraku_thread_stack_top`, the initial
+    /// PSP) and start of the linker's `RAM` region.
+    pub thread_top: u32,
+    /// Start of the guard below the handler stack: the end of the linker's
+    /// `RAM` region and of the GC heap.
+    pub guard: u32,
+    /// Lowest address of the handler stack (`_stack_end`).
+    pub handler_bottom: u32,
+    /// Top of the handler stack (`_stack_start`): the end of RAM.
+    pub handler_top: u32,
+    /// Start of the guard below RAM ([`LOW_GUARD`] bytes up to
+    /// `thread_bottom`).
+    pub low_guard: u32,
+}
+
 impl BoardDef {
     /// The RAM split of `profile`.
     pub const fn ram(&self, profile: Profile) -> RamSplit {
@@ -390,6 +428,48 @@ impl BoardDef {
         match self.ram(profile).gc_heap {
             GcHeap::Fixed(n) => Some(n),
             GcHeap::Rest => None,
+        }
+    }
+
+    /// Where a split-stack layout puts the stacks and their guards in the
+    /// chip's RAM (ADR 0014 D1), or `None` for a single stack. The
+    /// firmware's `build.rs` writes these addresses into `memory.x`; the
+    /// firmware arms the MPU guards from them.
+    pub const fn split_map(&self, profile: Profile) -> Option<SplitMap> {
+        let Stacks::Split {
+            thread,
+            handler,
+            guard,
+        } = self.ram(profile).stacks
+        else {
+            return None;
+        };
+        let (base, size) = self.chip.ram();
+        let handler_top = base + size;
+        let handler_bottom = handler_top - handler;
+        Some(SplitMap {
+            thread_bottom: base,
+            thread_top: base + thread,
+            guard: handler_bottom - guard,
+            handler_bottom,
+            handler_top,
+            low_guard: base - LOW_GUARD,
+        })
+    }
+
+    /// The GC heap of `profile` in bytes when the firmware's static RAM
+    /// (`.data` + `.bss`, everything in RAM but the stacks and the two
+    /// heaps) is `static_bytes`: the fixed size, or what a split layout
+    /// leaves (the arithmetic of ADR 0014 D3's split tables; the linker
+    /// computes the real value from the same terms, 16-byte aligned).
+    pub const fn gc_heap_with_statics(&self, profile: Profile, static_bytes: u32) -> u32 {
+        let split = self.ram(profile);
+        match (split.gc_heap, self.split_map(profile)) {
+            (GcHeap::Fixed(n), _) => n,
+            (GcHeap::Rest, Some(m)) => m
+                .guard
+                .saturating_sub(m.thread_top + static_bytes + split.rust_heap),
+            (GcHeap::Rest, None) => 0,
         }
     }
 
@@ -495,6 +575,18 @@ impl BoardDef {
                 assert!(
                     thread % 1024 == 0 && handler % 1024 == 0,
                     "stacks in whole KiB"
+                );
+                // PMSAv6 regions are a power of two, at least 256 B, at
+                // an address aligned to their size.
+                let (base, _) = self.chip.ram();
+                let top = base + ram;
+                assert!(
+                    crate::mpu::no_access(0, top - handler - guard, guard).is_some(),
+                    "the handler stack's guard is not an MPU region"
+                );
+                assert!(
+                    crate::mpu::no_access(0, base - LOW_GUARD, LOW_GUARD).is_some(),
+                    "the guard below RAM is not an MPU region"
                 );
                 thread + handler + guard + split.rust_heap
             }
@@ -662,6 +754,51 @@ mod tests {
         // Pico: 65,536 - 11,885 - 16,384 = 37,267 B; REPL 53,651 >= 40,960.
         assert_eq!(64 * 1024 - RUST_HEAP_IDLE - 16 * 1024, 37_267);
         assert_eq!(64 * 1024 - RUST_HEAP_IDLE, 53_651);
+    }
+
+    #[test]
+    fn the_picos_split_map() {
+        let m = PICO.split_map(Profile::Full).unwrap();
+        assert_eq!(m.low_guard, 0x1FFF_E000);
+        assert_eq!(m.thread_bottom, 0x2000_0000);
+        assert_eq!(m.thread_top, 0x2000_8000);
+        assert_eq!(m.guard, 0x2004_0C00);
+        assert_eq!(m.handler_bottom, 0x2004_1000);
+        assert_eq!(m.handler_top, 0x2004_2000);
+        let t = PICO.split_map(Profile::Tethered).unwrap();
+        assert_eq!(t.thread_top, 0x2000_5000);
+        assert_eq!((t.guard, t.handler_bottom), (m.guard, m.handler_bottom));
+        assert!(PICO2.split_map(Profile::Full).is_none());
+        // Both guards are MPU regions (PMSAv6: a power of two, aligned).
+        assert!(crate::mpu::no_access(0, m.low_guard, LOW_GUARD).is_some());
+        assert!(crate::mpu::no_access(1, m.guard, m.handler_bottom - m.guard).is_some());
+    }
+
+    /// ADR 0014 D3's split tables, with the Pico 2's 22,976 B of statics:
+    /// 143,936 B of GC heap in the full profile, 156,224 B tethered.
+    #[test]
+    fn gc_heap_from_the_statics() {
+        assert_eq!(PICO.gc_heap_with_statics(Profile::Full, 22_976), 143_936);
+        assert_eq!(
+            PICO.gc_heap_with_statics(Profile::Tethered, 22_976),
+            156_224
+        );
+        // Every byte of RAM is accounted for.
+        let m = PICO.split_map(Profile::Full).unwrap();
+        let (_, ram) = Chip::Rp2040.ram();
+        assert_eq!(
+            (m.thread_top - m.thread_bottom)
+                + 22_976
+                + 64 * 1024
+                + 143_936
+                + (m.handler_bottom - m.guard)
+                + (m.handler_top - m.handler_bottom),
+            ram
+        );
+        assert_eq!(
+            PICO2.gc_heap_with_statics(Profile::Full, 22_976),
+            320 * 1024
+        );
     }
 
     #[test]

@@ -28,7 +28,9 @@
 //! Descriptors, from the board definition (`rp2_logic::boards::Usb`):
 //! VID:PID `1209:0001` (pid.codes test PID: private use only),
 //! manufacturer `microraku`, product `microraku-<board>`
-//! (`microraku-pico2`), serial number = the chip's ID in hex
+//! (`microraku-pico2`, `microraku-pico`), serial number in hex: the
+//! RP2350's chip ID, the RP2040's flash unique ID (what `picotool --ser`
+//! matches in BOOTSEL)
 //! (`crate::chip::serial_number`), so Linux names the port
 //! `/dev/serial/by-id/usb-microraku_microraku-pico2_<ID>-if00`, which
 //! `microraku --board auto` and `tools/run-hw` find by name.
@@ -240,6 +242,39 @@ async fn lines(control: ControlChanged<'static>) -> ! {
                 TX.borrow_ref_mut(cs).clear();
             }
         });
+    }
+}
+
+/// The firmware cannot run on this chip (`why`; the RP2040's boot ROM v1,
+/// ADR 0014 D4): starts no VM, says why to every host that opens the
+/// port, and reads and drops its input. The watchdog stays fed; `bootsel`
+/// is the way out (the BOOTSEL button, or `picotool reboot -u`).
+pub fn refuse(why: &str) -> ! {
+    let mut link = UsbTransport::new();
+    let mut told = false;
+    loop {
+        let connected = link.connected();
+        if connected && !told {
+            for part in [
+                concat!(
+                    "microraku ",
+                    env!("CARGO_PKG_VERSION"),
+                    " on ",
+                    board_name!(),
+                    ": "
+                )
+                .as_bytes(),
+                why.as_bytes(),
+                b"\r\n",
+            ] {
+                link.write(part);
+            }
+        }
+        told = connected;
+        let mut drop = [0u8; MAX_PACKET];
+        while link.read(&mut drop) > 0 {}
+        let next = crate::clock::hal_us().saturating_add(1_000_000);
+        crate::timers::sleep(Some(next), |cs| link.input_pending(cs));
     }
 }
 

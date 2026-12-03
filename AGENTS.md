@@ -19,6 +19,7 @@ just check        # cargo check: host + every core crate for the embedded target
 just test-host    # tier 0: unit tests + spec tests + fudged roast subset + difftests
 just test-qemu    # tier 1: VM core on Cortex-M33 (QEMU mps2-an505), size and icount; then as thumbv6m code with the Pico's split
 just test-hw      # tier 2: real Pico 2 (takes a per-board lock, runs serially)
+just firmware B   # an rp2 firmware without a board: ELF, UF2, size report (B = pico2, pico; then full|tethered)
 just budgets      # measure ratchet metrics and print the diff against budgets.toml
 just gate         # check + test-host; what every harness hook calls
 ```
@@ -50,8 +51,8 @@ before you stop.
 | `ports/*` | Separate workspaces (target config, linker scripts) | core crates by path |
 | `port-common` (`ports/common`) | Shared board code: tether protocol, flash layout, program store, prelude blob, test runners (`no_std`) | — |
 | `board-runtime` (`ports/common/runtime`) | The board runtime both firmware ports run: VM lifecycle, console and standalone REPL (compiles on the board, ADR 0012; the default-on feature `standalone-repl`, without which a board is tethered-only, ADR 0014), tether server, installs, the guarded Rust heap (`no_std` + `alloc`) | `port-common`, `bytecode`, `gc`, `hal`, `vm-core`, `builtins`, `parser` and `compiler` (with `standalone-repl`) |
-| `microraku-rp2` (`ports/rp2`) | The rp2 firmware (ADR 0014): one port for the Pico (RP2040, from M6 step 5) and the Pico 2 (RP2350); a build selects one board (`board-pico2`, `board-pico`) and its chip's target, `--no-default-features` is the tethered profile | `board-runtime`, `port-common`, `rp2-logic`, Embassy |
-| `rp2-logic` (`ports/rp2/logic`) | The rp2 firmware's decisions, host-tested (`no_std`): HAL semantics, both chips' tables (MMIO allow-lists, watchdog), the board definitions (`boards::PICO`, `boards::PICO2`) | `hal`, `port-common` |
+| `microraku-rp2` (`ports/rp2`) | The rp2 firmware (ADR 0014): one port for the Pico (RP2040; built since M6 step 5, not yet run on a Pico 1) and the Pico 2 (RP2350); a build selects one board (`board-pico2`, `board-pico`) and its chip's target, `--no-default-features` is the tethered profile | `board-runtime`, `port-common`, `rp2-logic`, Embassy |
+| `rp2-logic` (`ports/rp2/logic`) | The rp2 firmware's decisions, host-tested (`no_std`): HAL semantics, both chips' tables (MMIO allow-lists, watchdog), the board definitions (`boards::PICO`, `boards::PICO2`), the RP2040's MPU guards, boot-ROM double operand checks and stack-paint classification | `hal`, `port-common` |
 
 Rules (enforced by `just check`):
 
@@ -61,7 +62,8 @@ Rules (enforced by `just check`):
   read-modify-write, strict alignment), `riscv32imac-unknown-none-elf` and
   `riscv32imc-unknown-none-elf` (no atomic CAS). `port-common` and
   `board-runtime` also build for `thumbv6m-none-eabi`, `board-runtime` with
-  and without its `standalone-repl` feature.
+  and without its `standalone-repl` feature, and `ports/rp2` for both boards
+  in both size profiles.
 - No nightly features, no target-specific `cfg`/attributes, no Embassy, defmt or
   chip HAL in core crates. Synchronisation uses `critical-section` /
   `portable-atomic`, never CAS from `core::sync::atomic`.

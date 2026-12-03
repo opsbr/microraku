@@ -100,7 +100,8 @@ pub enum LastReset {
     Panic,
     /// A HardFault.
     Fault,
-    /// The watchdog was not fed: something hung below Raku.
+    /// The watchdog was not fed: something hung below Raku (on the RP2040
+    /// possibly a stack overflow, [`likely_stack_overflow`]).
     Watchdog,
 }
 
@@ -114,6 +115,16 @@ impl LastReset {
             LastReset::Watchdog => "a hang (watchdog)",
         }
     }
+}
+
+/// Whether a [`decide`]d boot follows a likely stack overflow: on the
+/// RP2040 an overflow locks the core up and only the watchdog ends it, so
+/// it reads as a [`LastReset::Watchdog`] reset, told from a hang by a
+/// disturbed stack paint (`crate::stackpaint`). Counted as a crash exactly
+/// as the hang it otherwise is (the decision is unchanged); a cold boot's
+/// SRAM never holds the paint, so only a watchdog reset asks.
+pub const fn likely_stack_overflow(d: &Decision, paint_disturbed: bool) -> bool {
+    matches!(d.last, LastReset::Watchdog) && paint_disturbed
 }
 
 /// The boot decision.
@@ -228,6 +239,34 @@ mod tests {
         assert!(d.autorun);
         // A debugger reset (nothing recorded, no watchdog) is not a crash.
         assert_eq!(boot(record(Cause::None, 2), false).crashes, 0);
+    }
+
+    #[test]
+    fn a_disturbed_paint_turns_a_hang_into_a_likely_overflow() {
+        let s = boot(0, false).scratch;
+        let hang = boot(s, true);
+        assert_eq!(hang.last, LastReset::Watchdog);
+        assert!(likely_stack_overflow(&hang, true));
+        assert!(!likely_stack_overflow(&hang, false));
+        // Counted as the hang it is: one crash, autorun still on.
+        assert_eq!((hang.crashes, hang.autorun), (1, true));
+        // Only a watchdog reset asks: a cold boot, a panic, a fault or a
+        // requested reset keeps its reading whatever SRAM holds.
+        for d in [
+            boot(0, false),
+            boot(record(Cause::Panic, 0), false),
+            boot(record(Cause::Fault, 0), true),
+            boot(record(Cause::Requested, 0), true),
+        ] {
+            assert!(!likely_stack_overflow(&d, true), "{d:?}");
+        }
+        // Repeated overflows reach safe boot like repeated hangs.
+        let mut d = boot(s, true);
+        for _ in 1..CRASH_LIMIT {
+            d = boot(d.scratch, true);
+        }
+        assert!(likely_stack_overflow(&d, true));
+        assert!(!d.autorun);
     }
 
     #[test]

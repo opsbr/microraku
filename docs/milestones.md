@@ -162,4 +162,12 @@ was not included in the exported draft; this list is the working version.)
   acceptance; Num f64 with add/sub/mul/div through the RP2040 boot ROM
   (conversions stay IEEE, subnormals flush to zero); a 2 MiB flash plan
   (768 KiB firmware, 2 x 256 KiB slots, 128 KiB prelude, 632 KiB
-  littlefs).
+  littlefs). Step 5 (2026-12-03): the Pico's firmware builds in both
+  size profiles (`just firmware pico [tethered]`: 619,332 B of firmware
+  with the compiler, 349,372 B tethered, plus the 63,440 B prelude; 25,072 B
+  of static RAM, so 141,840 B of GC heap), with the split stacks and MPU
+  guards, boot2, the stack-paint lockup classification, the RP2040-E1
+  watchdog, the RP2040 MMIO table and pins, and the boot-ROM double
+  shims; it boots and runs the standalone REPL on the rp2040js emulator
+  (79,648 B of GC heap free after boot there). Nothing has run on a
+  Pico 1 yet.
