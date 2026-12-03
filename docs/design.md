@@ -14,7 +14,7 @@ MicroRaku is a Raku-subset implementation whose VM runs on microcontrollers such
 
 - Passing all of roast, NFG strings, slangs and macros, compatibility with the Rakudo module ecosystem
 - A JIT
-- RP2040 (264 KB SRAM) support at first; revisit once RP2350 is stable
+- RP2040 (264 KB SRAM) support at first: the RP2350 came first, and the RP2040 joins it in M6, after M5 Packages (ADR 0014: `ports/rp2` serves both chips)
 
 ## Architecture
 
@@ -47,7 +47,7 @@ The supported scope is pinned as the "Pico profile" in `PROFILE.md`, and only te
 | In | gather/take, start/await, react/whenever | All built on one coroutine mechanism |
 | In | Modules: `use`/`need`/`import`, `unit module`, `our`, `is export` with tags | The host compiler finds modules (`use lib`, `-I`, the project's `lib/`, `microraku.lock` packages) and links the program and its modules into one image (ADR 0013) |
 | Simplified | Int | 31-bit small int; bignum is a build option. Without bignum, overflow throws an exception and never wraps silently |
-| Simplified | Num | double or float32, chosen at build time (RP2040 has no FPU) |
+| Simplified | Num | double on every board; there is no float32 build (`vm-core`'s `num32` feature only refuses mismatching images). On the RP2040 the boot ROM does double add/sub/mul/div and flushes subnormals to zero (ADR 0014; f32 would make a Num op only 1-4% faster, an ESTIMATE, and save no GC heap) |
 | Simplified | Str | UTF-8, codepoint-level (no NFG); `.chars` counts codepoints |
 | Simplified | Regexes, grammars | Compiled to matcher bytecode by the compiler crate, the same on the host and on the board (ADR 0012: no board-only dialect; regexes estimated at +10-20 KB of board flash, grammars not estimated yet); the VM carries only a small matcher. Not implemented yet: a regex literal is a compile error on both |
 | Simplified | BEGIN, constant | Evaluated at compile time through the compiler's `Evaluator` trait (see VM and runtime); constant-foldable expressions only until the evaluator lands |
@@ -202,7 +202,7 @@ Every tool outside the core crates sits behind a narrow interface. Swapping a co
 
 **Rules**
 
-- **Core crates stay toolchain-neutral.** `bytecode`, `parser`, `compiler`, `gc`, `vm-core`, `builtins` and `hal` build on stable upstream Rust: no nightly features, no target-specific `cfg` or attributes, no dependency on Embassy, defmt or any chip HAL. Synchronisation uses `critical-section` / `portable-atomic`, never compare-and-swap from `core::sync`. CI builds the core crates for `x86_64`, `thumbv8m.main-none-eabihf`, `riscv32imac-unknown-none-elf` and `riscv32imc-unknown-none-elf` (no atomic CAS, like the ESP32-C3) to keep that honest.
+- **Core crates stay toolchain-neutral.** `bytecode`, `parser`, `compiler`, `gc`, `vm-core`, `builtins` and `hal` build on stable upstream Rust: no nightly features, no target-specific `cfg` or attributes, no dependency on Embassy, defmt or any chip HAL. Synchronisation uses `critical-section` / `portable-atomic`, never compare-and-swap from `core::sync`. CI builds the core crates for `x86_64`, `thumbv8m.main-none-eabihf`, `riscv32imac-unknown-none-elf` and `riscv32imc-unknown-none-elf` (no atomic CAS, like the ESP32-C3) to keep that honest (and `thumbv6m-none-eabi`, the RP2040, from M6: ADR 0014).
 - **Ports may bring their own toolchain.** A port that needs a different toolchain (for example Xtensa for ESP32-S3) lives outside the root workspace with its own `rust-toolchain.toml` and depends on the core crates by path.
 - **A C ABI for C-based ports.** `vm-capi` exposes a small C interface (create a VM, load an image, run, push an event, poll) and takes the HAL from the port as a C function table (pins, timers, console). A port can then be written in C on ESP-IDF, pico-sdk or Zephyr without touching the Rust ports.
 - **Images are ours, not the flasher's.** Firmware and bytecode images are separate artifacts in our own format (`bytecode` crate), so any tool that can write a partition or a UF2 file can install a program.
@@ -297,9 +297,9 @@ just gate         # check + test-host; what every harness hook calls
 
 Milestones have exit criteria, not dates. The first big one is M2: a blink program written in Raku running on the board.
 
-&#91;embedded content: Milestones · six stages and their exit criteria\]
+&#91;embedded content: Milestones · stages and their exit criteria (the working list is `docs/milestones.md`)\]
 
-Work through M1 needs no hardware, so getting boards and a Debug Probe can happen in parallel with M1. The second port (ESP32) is M6, after M5 Packages; see open questions.
+Work through M1 needs no hardware, so getting boards and a Debug Probe can happen in parallel with M1. M6 brings the RP2040 into one `ports/rp2` with the RP2350 (ADR 0014); the second port (ESP32) is M7, after it; see open questions.
 
 ## Open questions
 
@@ -308,11 +308,13 @@ Work through M1 needs no hardware, so getting boards and a Debug Probe can happe
 - [ ] Whether bignum is on by default or a build option.
 - [ ] How much of the `.chars`-style divergence from dropping NFG to accept, and how to document it.
 - [ ] The value tag scheme (low-bit layout) and the sizes of the flash program partition and littlefs.
-- [ ] Bytecode format versioning, so a host compiler and a board VM of different versions fail cleanly.
+- [x] Bytecode format versioning, so a host compiler and a board VM of different versions fail cleanly: major/minor format rule (ADR 0007), the `HELLO` handshake with format, VM build id and prelude (ADR 0010), image metadata globals (ADR 0013), and from M6 the `?abi` (build id and prelude CRC) and `?mmio` globals, the chip and REPL kind appended to `HELLO`, messages that say which side is older, and no chip field in the header (ADR 0014; the format stays 1.2, the protocol 1).
 - [ ] Tethered REPL protocol over USB CDC (framing, retransmission on errors).
 - [x] License: Artistic-2.0, the same as mutsu, roast and the Raku ecosystem (`LICENSE`; vendored code keeps its own, see the README).
-- [ ] Modules and packages: M5 (ADR 0013; phase 1, modules, implemented): `use` of project and package modules linked into one image, and `microraku pkg` over the zef ecosystem index, limited to `MicroRaku::` distributions.
-- [ ] Second target (M6, after M5 Packages). Recommended: ESP32-C6 or C3 (RISC-V, upstream Rust targets, esp-hal with Embassy, Espressif's QEMU fork for tier 1). ESP32-S3 (Xtensa) needs Espressif's forked toolchain but brings PSRAM. Port work in either case: mapping the program partition into the flash cache window for XIP, the ESP partition table, flash writes with the cache disabled, and USB-serial for the REPL.
+- [x] Modules and packages: M5 (ADR 0013, done): `use` of project and package modules linked into one image, and `microraku pkg` over the zef ecosystem index, limited to `MicroRaku::` distributions.
+- [ ] RP2040 (M6, ADR 0014 accepted, not implemented): `ports/rp2` for both chips, the standalone REPL with `max_depth` 20 and the real stack check as backstop, or a board that says it is tethered-only, a Pico 1 in tier 2. What needs a Pico 1 is UNVERIFIED in the ADR.
+- [ ] Second target (M7, after M6 RP2040). Recommended: ESP32-C6 or C3 (RISC-V, upstream Rust targets, esp-hal with Embassy, Espressif's QEMU fork for tier 1). ESP32-S3 (Xtensa) needs Espressif's forked toolchain but brings PSRAM. Port work in either case: mapping the program partition into the flash cache window for XIP, the ESP partition table, flash writes with the cache disabled, and USB-serial for the REPL.
+- [ ] Distribution (M8, not designed): releases from the board definitions, per-chip firmware plus a board blob (ADR 0014 D6).
 
 ## References
 
