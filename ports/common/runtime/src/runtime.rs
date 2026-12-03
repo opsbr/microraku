@@ -897,7 +897,13 @@ impl<P: Platform> Runtime<P> {
                 break;
             };
             match input {
-                Input::Request { kind, seq, payload } => self.request(kind, seq, &payload),
+                Input::Request { kind, seq, payload } => {
+                    // A host tool is talking: it wants no banner, even if it
+                    // says BYE before this loop ends (the console is plain
+                    // again by the time the banner is due).
+                    self.banner_due = None;
+                    self.request(kind, seq, &payload)
+                }
                 Input::Line(l) => self.line(&l),
                 Input::CtrlC => {
                     if self.job.is_some() {

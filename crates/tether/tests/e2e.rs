@@ -32,6 +32,27 @@ impl HostTransport for Loop {
     }
 }
 
+/// The loopback, keeping a copy of every byte the client reads. The link
+/// reads in chunks, so plain text that arrives right behind a reply (a
+/// rebooted board's banner and autorun output, behind RESET's reply) ends
+/// up in the client, not in a later `read_until`.
+struct Tee(HostEnd, Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl HostTransport for Tee {
+    fn read(&mut self, buf: &mut [u8], timeout: Duration) -> std::io::Result<usize> {
+        let n = self.0.read_timeout(buf, timeout);
+        self.1.lock().unwrap().extend_from_slice(&buf[..n]);
+        Ok(n)
+    }
+    fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        self.0.write(buf);
+        Ok(())
+    }
+    fn describe(&self) -> String {
+        String::from("loopback (tee)")
+    }
+}
+
 /// A transport that damages traffic in both directions: bit flips,
 /// dropped bytes, duplicated chunks (whole frames), inserted garbage.
 struct Faulty<T: HostTransport> {
@@ -107,9 +128,12 @@ fn front() -> FrontEnd {
     FrontEnd::new().expect("front end")
 }
 
+/// The link for tests with a working board. A timeout only fires when a
+/// reply is lost (never, on a healthy loopback), so it is generous: under
+/// nextest every test runs at once and a reply can be late.
 fn fast() -> LinkConfig {
     LinkConfig {
-        timeout: Duration::from_millis(500),
+        timeout: Duration::from_secs(3),
         retries: 10,
     }
 }
@@ -438,7 +462,7 @@ fn install_reboot_autorun_uninstall() {
 
     // Power up: the installed program runs by itself, output as plain text.
     let (sim, h) = spawn(flash, Config::default());
-    let text = read_until(&h, "blink done", Duration::from_secs(10));
+    let text = read_until(&h, "blink done\r\n", Duration::from_secs(10));
     assert!(text.contains("installed: blink.raku"), "{text}");
     assert!(text.contains("blink done\r\n"), "{text}");
     let mut b = connect(&f, &h);
@@ -467,14 +491,22 @@ fn install_reboot_autorun_uninstall() {
 fn install_then_reset_command_reboots_into_the_program() {
     let f = front();
     let (sim, h) = spawn(fresh_flash(&f), Config::default());
-    let mut b = connect(&f, &h);
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut b = Board::connect(Tee(h.clone(), seen.clone()), &f, fast())
+        .unwrap_or_else(|e| panic!("connect: {e}"));
     let img = f
         .compile_program("hi.raku", "say 'hi from flash';")
         .unwrap();
     b.install(&img, "hi.raku").unwrap();
+    seen.lock().unwrap().clear();
     b.reset().unwrap();
-    let text = read_until(&h, "hi from flash", Duration::from_secs(10));
-    assert!(text.contains("hi from flash"), "{text}");
+    // The reboot's output: what the client read behind the reply, then the
+    // rest of it.
+    let mut text = String::from_utf8_lossy(&seen.lock().unwrap()).into_owned();
+    if !text.contains("hi from flash") {
+        text.push_str(&read_until(&h, "hi from flash", Duration::from_secs(10)));
+    }
+    assert!(text.contains("hi from flash"), "{text:?}");
     assert_eq!(sim.boots(), 2);
     // Autorun can be disabled by the port (safe boot).
     let (flash, _) = sim.power_off();

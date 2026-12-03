@@ -27,9 +27,16 @@ test-host: unit spec roast difftest
 # Unit tests: the root workspace, then the port workspaces' host-testable
 # crates (ports/common: tether protocol, program store with its power-loss
 # tests, board runtime; ports/rp2350/logic: the firmware's decisions), which
-# the root workspace builds only as dependencies.
+# the root workspace builds only as dependencies. With cargo-nextest on PATH
+# (the flake has it) the root workspace's tests run all in parallel (about
+# 4 s instead of 12 s), and its doctests run separately.
 unit:
-    cargo test --workspace --quiet 2>&1 | tools/summarize-cargo-test
+    if command -v cargo-nextest >/dev/null 2>&1; then \
+        tools/summarize-cargo-test tools/nextest-libtest --workspace && \
+        tools/summarize-cargo-test cargo test --workspace --doc --quiet; \
+    else \
+        tools/summarize-cargo-test cargo test --workspace --quiet; \
+    fi
     cd ports/common && ../../tools/summarize-cargo-test cargo test --quiet
     cd ports/rp2350 && ../../tools/summarize-cargo-test cargo test --quiet -p rp2350-logic --target "$(rustc -vV | sed -n 's/^host: //p')"
 

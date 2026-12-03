@@ -27,6 +27,7 @@
             pkgs.just
             pkgs.probe-rs-tools
             pkgs.picotool
+            pkgs.cargo-nextest
             pkgs.qemu
             pkgs.sccache
             pkgs.mold

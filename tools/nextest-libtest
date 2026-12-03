@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Runs `cargo nextest run ARGS...` and prints its results as `cargo test`
+# would, for tools/summarize-cargo-test (`just unit` uses it when
+# cargo-nextest is on PATH):
+#
+#   tools/summarize-cargo-test tools/nextest-libtest --workspace
+#
+# nextest runs every test of every binary in parallel (one process per
+# test); `cargo test` runs the binaries one after another. On this
+# workspace that is about 4 s instead of 12 s. nextest does not run
+# doctests: run `cargo test --doc` next to it.
+#
+# Mapping, from nextest's libtest JSON (NEXTEST_EXPERIMENTAL_LIBTEST_JSON):
+# - a failed test with a panic: `Running` (its crate), `test T ... FAILED`,
+#   `---- T stdout ----` and its output;
+# - a failed test without a panic message (killed by a signal, aborted,
+#   exit(..)): cargo's crashed-binary lines, so the summary reports it as
+#   a crash, which flaky-tests.txt never excuses;
+# - each binary's result: `test result: ...` with its counts;
+# - every other line (cargo's build output, compile errors) as it is,
+#   except nextest's `error: test run failed` (the summary decides).
+# Exit status: nextest's.
+set -uo pipefail
+NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1 cargo nextest run --no-fail-fast \
+    --message-format libtest-json-plus "$@" 2>&1 |
+    jq -rR --unbuffered '
+. as $line
+| (try fromjson catch null) as $j
+| if ($j | type) != "object" then
+    # nextest'"'"'s own verdict; the summary decides (flaky tests pass).
+    if $line | test("^error: test run failed") then empty else $line end
+  elif $j.type == "test" and $j.event == "failed" then
+    ($j.name | split("$")) as $p
+    | ($p[0] | split("::")[0]) as $crate
+    | ($p[1] // $p[0]) as $t
+    | ($j.stdout // "") as $out
+    | "     Running unittests (deps/\($crate)-0)\n"
+      + if ($out | test("panicked at")) then
+          "test \($t) ... FAILED\n---- \($t) stdout ----\n\($out)"
+        else
+          "error: test failed, to rerun pass `-p \($crate) --test \($t)`\n"
+          + "  process didn'"'"'t exit successfully: `\($t)` (signal: the test process died without a panic message)"
+        end
+  elif $j.type == "suite" and ($j.event == "ok" or $j.event == "failed") then
+    "test result: \(if $j.event == "ok" then "ok" else "FAILED" end). "
+      + "\($j.passed) passed; \($j.failed) failed; \($j.ignored) ignored; "
+      + "\($j.measured) measured; \($j.filtered_out) filtered out"
+  else empty end'
+exit "${PIPESTATUS[0]}"

@@ -494,7 +494,10 @@ a rehearsal of the board, with the Pico 2's parts swapped for what QEMU has:
   fails in flash operation `N` after `K` bytes, the rest of it torn as in
   `SimFlash`; the firmware prints the cut and exits QEMU).
 - **`tools/test-qemu-tether`** (run by `just test-qemu` after
-  `tools/test-run-qemu`; about 26 s after the build): handshake and
+  `tools/test-run-qemu`; about 15 s after the build, in four groups that
+  run at once, each on its own QEMU board and flash file: checks 1-8,
+  9-13, 14 and 15; the power cuts and the kills each run in parallel
+  too, on their own copy of the flash): handshake and
   `INFO`; the plain console; the tethered REPL against the host REPL; every
   `t/qemu` program and a 3000-line output against `microraku FILE`
   (stdout, stderr, exit status); Ctrl-C of `loop { }` and of a sleeping
@@ -521,9 +524,13 @@ a rehearsal of the board, with the Pico 2's parts swapped for what QEMU has:
 ### Tier 2: `ports/rp2350` (the VM on the Pico 2: amended 2026-12-03)
 
 The Pico 2 firmware links the shared board runtime (`board-runtime`,
-ADR 0010) and plugs in the chip. Nothing here has run on a board yet (none
-is attached to the development machines); what needs one to confirm is
-listed under Consequences.
+ADR 0010) and plugs in the chip. First run on a Pico 2 (RP2350 A4) on
+2026-12-03: USB CDC enumeration, the console, the tethered REPL, Ctrl-C,
+GPIO output, timers, flash installs with autorun after a reset, the
+`bootsel` console command, and `just test-hw` (65/65, flashed with
+picotool through `bootsel`, no button). What still needs a board to
+confirm (GPIO edges from a real input, safe boot, latency) is listed under
+Consequences.
 
 - **Execution model.** Thread mode (`cortex_m_rt::entry`, no thread-mode
   executor) runs the runtime's synchronous main loop

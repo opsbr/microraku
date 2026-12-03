@@ -44,6 +44,28 @@ firmware (`ports/rp2350`, built without a prelude), and `just unit` also
 runs the port workspaces' host tests: `cargo test` in `ports/common` and
 `cargo test -p rp2350-logic --target <host>` in `ports/rp2350`.
 
+**Speed.** The gate takes about 10 s on a warm build (16 cores); keep it
+there. With `cargo-nextest` on `PATH` (the flake has it), `just unit` runs
+the root workspace's tests through `tools/nextest-libtest`: every test of
+every binary at once, about 4 s instead of 12 s with `cargo test`, which
+runs the binaries one after another. Doctests run separately with `cargo
+test --doc` (nextest does not run them). `tools/nextest-libtest` prints
+nextest's results as `cargo test` does, so `tools/summarize-cargo-test` and
+`flaky-tests.txt` work unchanged; a test that dies without a panic message
+reports as a crash. Without nextest, `just unit` falls back to `cargo test`.
+
+Tests run concurrently, so a test must not rely on timing that only holds
+on an idle machine. Two such races in the tether end-to-end tests showed
+up under nextest: reading until a marker that arrives in two pieces, and
+reading plain text that the client had already pulled in behind a reply.
+
+Exhaustive tests whose cost is quadratic in the input go behind
+`#[ignore]`, with a sampled version in the gate: the parser's
+`mangled_corpus_never_panics` mutates 400 evenly spaced positions per
+corpus file (1 s, on every core), and `mangled_corpus_never_panics_exhaustive`
+mutates every position (20 s; run it after parser changes with `cargo test
+-p parser --test corpus -- --ignored`). It used to take 196 s of the gate.
+
 ### Unit tests: `tools/summarize-cargo-test`
 
 Filters `cargo test` output to failing test names, the first lines of their
