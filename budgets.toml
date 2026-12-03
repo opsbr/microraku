@@ -29,7 +29,9 @@ passing_min = 0            # never decreases
 # core review fixes (step generators, Seq consumption, sink context, lazy
 # list methods; measured 290,624 before this round) plus the board's
 # punctuality check, the vm-boot breakdown and their diagnostics (+2,176).
-vm_bytes_max = 292800  # [281628]
+# Raised on 2026-12-03 by +88 B: gc's first-fit search skips fully
+# allocated bitmap bytes and words (see [qemu]).
+vm_bytes_max = 292888  # [292800]
 vm_compiler_bytes_max = 307200  # provisional: VM + compiler, ~300 KB
 
 [heap]
@@ -55,6 +57,14 @@ max_pause_us = 0           # tier 2, not measured yet
 # +28% (uncaught +28%, blink +10%, collections and test-module +7%,
 # exit-status -5%): their paths through the prelude changed.
 #
+# Re-baselined on 2026-12-03 for gc's first-fit search skipping fully
+# allocated ATB bytes (4 blocks) and words (16 blocks) instead of walking
+# them block by block. Most programs got cheaper: gc-churn -25% (324.4M ->
+# 244.9M), collections -7%, test-module -10%, uncaught -24%. Raised:
+# subs-closures +1.2% (+553k; its holes sit in partly used words, so the
+# skip test is pure overhead there), vm-boot +0.17%, hello and exit-status
+# +10 and +44 instructions, react-idle-event-latency-max +0.9%.
+#
 # Earlier re-baseline (2026-12-02, the QEMU review fixes; they included
 # the core review fixes' +0.4% to +5.4%):
 # - the clock is now a polled 32-bit timer: SysTick's wrap interrupt used
@@ -65,18 +75,18 @@ max_pause_us = 0           # tier 2, not measured yet
 #   (-10%);
 # - join builds its result on the GC heap in two passes (formatting
 #   non-Str elements twice): arith-strings +0.6%, collections +0.6%.
-vm-boot = 5648822  # [3499112]
-arith-strings = 824416  # [796797]
-blink = 590253  # [536592]
-classes = 6989552  # [6948682]
-collections = 1452413  # [1355703]
-exceptions = 610207  # [576417]
-exit-status = 28229  # [29859]
-gc-churn = 324424962  # [323036604]
-hello = 27500  # [27989]
-subs-closures = 45066450  # [45562463]
-test-module = 926817  # [865969]
-uncaught = 57292  # [44764]
+vm-boot = 5658281  # [5648822]
+arith-strings = 796784  # [796797]
+blink = 533609  # [536592]
+classes = 6988780  # [6948682]
+collections = 1349925  # [1355703]
+exceptions = 568733  # [576417]
+exit-status = 28273  # [28229]
+gc-churn = 244863261  # [323036604]
+hello = 27510  # [27500]
+subs-closures = 45619776  # [45066450]
+test-module = 837327  # [865969]
+uncaught = 43422  # [44764]
 
 # The tier-1 event path (ports/qemu/src/board.rs; ADR 0006, "The board's
 # event path"), first measured 2026-12-02 and recorded as ratchets:
@@ -94,10 +104,9 @@ uncaught = 57292  # [44764]
 #   the allocation bitmap one block at a time from the lowest hole (the
 #   small storage an array leaves when it grows), across every live and
 #   dead block up to the free tail, so a body's first allocations cost
-#   O(heap in use) until a collection. Measured 2026-12-02: skipping
-#   fully allocated bitmap words in that walk cut this ratchet from 96,720
-#   to 24,567 (react-idle: 18,881) and gc-churn's total by 25%; the
-#   change belongs to the gc crate (not made here).
+#   O(heap in use) until a collection. Since 2026-12-03 that walk skips
+#   fully allocated bitmap bytes and words, which cut this ratchet from
+#   96,720 to 24,567 (react-idle: 19,044) and gc-churn's total by 25%.
 # - *-gc-max-pause: the longest collection, timed in timer counts (exact;
 #   `Stats::max_pause_ticks`). react-blink: inside the react loop, 100 KB
 #   live, a 384 KiB heap.
@@ -105,9 +114,9 @@ uncaught = 57292  # [44764]
 # depends on the clock phase left by the programs before it (+-64 of 22.6M).
 react-blink-event-poll-max = 1778
 react-idle-event-poll-max = 1778
-react-idle-event-latency-max = 18881
-react-blink-event-latency-max = 96720  # [96819]
-react-blink-gc-max-pause = 2238376  # [2227905]
+react-idle-event-latency-max = 19044  # [18881]
+react-blink-event-latency-max = 24567  # [96819]
+react-blink-gc-max-pause = 2237052  # [2227905]
 gc-churn-gc-max-pause = 3575732  # [3539330]
 
 [cycle]

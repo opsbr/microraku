@@ -386,6 +386,28 @@ impl Heap {
         let mut run = 0;
         let mut b = start;
         while b < self.n_blocks {
+            if run == 0 && b & 3 == 0 {
+                // Skip ATB bytes (4 blocks), and words (16) where aligned,
+                // with no FREE (0) field.
+                let i = b >> 2;
+                if b & 15 == 0 && i + 4 <= self.atb.len() {
+                    let w = u32::from_le_bytes([
+                        self.atb[i],
+                        self.atb[i + 1],
+                        self.atb[i + 2],
+                        self.atb[i + 3],
+                    ]);
+                    if (w | (w >> 1)) & 0x5555_5555 == 0x5555_5555 {
+                        b += 16;
+                        continue;
+                    }
+                }
+                let x = self.atb[i];
+                if (x | (x >> 1)) & 0x55 == 0x55 {
+                    b += 4;
+                    continue;
+                }
+            }
             if self.atb_get(b) == FREE {
                 if first_free == 0 {
                     first_free = b;

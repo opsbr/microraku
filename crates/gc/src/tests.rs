@@ -197,6 +197,106 @@ fn reuse_is_zeroed_and_first_fit() {
     h.verify().unwrap();
 }
 
+/// Allocates an object of exactly `n` blocks.
+fn blocks(h: &mut Heap, n: usize) -> Result<Ref, AllocError> {
+    h.alloc(Header::new(K_RAW, 0, 0), n * 16 - 4)
+}
+
+/// The first-fit position of a run of `n` free blocks in `used` (block 0
+/// is reserved), or `None`.
+fn model_first_fit(used: &[bool], n: usize) -> Option<usize> {
+    let mut run = 0;
+    for (b, &u) in used.iter().enumerate().skip(1) {
+        run = if u { 0 } else { run + 1 };
+        if run == n {
+            return Some(b + 1 - n);
+        }
+    }
+    None
+}
+
+// `find_free` skips whole bitmap bytes (4 blocks) and words (16 blocks) with
+// no FREE field. A single free block at any position in a byte or word, at
+// the edges of a byte or word, or in the last partial word, must still be
+// found, and free runs that cross byte and word boundaries must still count.
+//
+// `free` lowers the hint to the freed block, which would start the search
+// right at the hole. So each case also frees block 1 and refills it first:
+// the search for the hole then starts at block 2 and has to skip every full
+// byte and word below the hole.
+#[test]
+fn first_fit_finds_holes_at_every_bitmap_position() {
+    const N: usize = 100; // usable blocks: 6 full ATB words plus a tail
+    let full_heap = || {
+        let mut h = heap(16 * (N + 1));
+        let objs: Vec<Ref> = (0..N).map(|_| blocks(&mut h, 1).unwrap()).collect();
+        assert_eq!(blocks(&mut h, 1), Err(AllocError::Limit));
+        (h, objs)
+    };
+    for hole in 3..=N {
+        let (mut h, objs) = full_heap();
+        assert!(h.free(objs[hole - 1]));
+        assert!(h.free(objs[0]));
+        assert_eq!(blocks(&mut h, 1).unwrap(), objs[0]);
+        let r = blocks(&mut h, 1).unwrap();
+        assert_eq!(r.offset() as usize / 16, hole, "hole at block {hole}");
+        h.verify().unwrap();
+    }
+    // Two-block holes, including ones that straddle a byte or word edge;
+    // the single free block 1 is too small and is passed over.
+    for first in 3..N {
+        let (mut h, objs) = full_heap();
+        assert!(h.free(objs[first - 1]));
+        assert!(h.free(objs[first]));
+        assert!(h.free(objs[0]));
+        let r = blocks(&mut h, 2).unwrap();
+        assert_eq!(r.offset() as usize / 16, first, "run at block {first}");
+        h.verify().unwrap();
+    }
+}
+
+// Random allocations and frees, with every placement checked against a
+// naive first-fit model of the block map.
+#[test]
+fn placement_matches_a_naive_first_fit_model() {
+    const N: usize = 700;
+    for seed in [1u32, 0x9E37_79B9, 0xDEAD_BEEF, 12345] {
+        let mut rng = Rng(seed);
+        let mut h = heap(16 * (N + 1));
+        let mut used = vec![false; N + 1];
+        used[0] = true;
+        let mut live: Vec<(Ref, usize)> = Vec::new();
+        for step in 0..6000 {
+            if live.is_empty() || rng.below(100) < 60 {
+                // Mostly small objects, sometimes a large one.
+                let n = if rng.below(10) == 0 {
+                    1 + rng.below(40)
+                } else {
+                    1 + rng.below(3)
+                };
+                match (blocks(&mut h, n), model_first_fit(&used, n)) {
+                    (Ok(r), Some(at)) => {
+                        let b = r.offset() as usize / 16;
+                        assert_eq!(b, at, "seed {seed:#x} step {step}: {n} blocks");
+                        used[b..b + n].iter_mut().for_each(|u| *u = true);
+                        live.push((r, n));
+                    }
+                    (Err(_), None) => {}
+                    (got, want) => {
+                        panic!("seed {seed:#x} step {step}: {n} blocks: got {got:?}, want {want:?}")
+                    }
+                }
+            } else {
+                let (r, n) = live.swap_remove(rng.below(live.len()));
+                let b = r.offset() as usize / 16;
+                assert!(h.free(r));
+                used[b..b + n].iter_mut().for_each(|u| *u = false);
+            }
+        }
+        h.verify().unwrap();
+    }
+}
+
 #[test]
 fn large_objects() {
     let mut h = heap(64 * 1024);
