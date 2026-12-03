@@ -89,7 +89,7 @@ feature outside the profile, changing the bytecode format, the value tag scheme
   `roast-whitelist.txt` lists files that run after fudging. The passing count is
   a ratchet.
 - Differential tests (`xtask difftest`): the same program on Rakudo (if
-  installed) and on microraku; normalised output must match, except entries in
+  installed) and on MicroRaku; normalised output must match, except entries in
   `known-divergences.txt`.
 - `flaky-tests.txt`: tests whose failure never blocks the gate.
 - Output is machine-readable (TAP/JSON) and short; on failure print only failing

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.90"
 license = "Artistic-2.0"
-description = "microraku tether firmware's prelude: the prelude blob at the emulated flash's prelude region, as a data-only ELF"
+description = "MicroRaku tether firmware's prelude: the prelude blob at the emulated flash's prelude region, as a data-only ELF"
 publish = false
 build = "build.rs"
 

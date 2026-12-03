@@ -1,6 +1,6 @@
 # Testing
 
-How microraku is tested, what each tool does, and the file formats the tools
+How MicroRaku is tested, what each tool does, and the file formats the tools
 read. The tiers and the reasons behind them are in `docs/design.md`
 ("Development and test environment"); the entry commands are in `AGENTS.md`.
 
@@ -166,7 +166,7 @@ apply to the next statement(s) or column-0 `{ ... }` block(s):
 | `#?microraku [N] try 'reason'` / `eval 'reason'` | wrap in `try` / `EVAL` (kept for completeness) |
 | `#?microraku emit CODE` | replace the directive with `CODE` and no newline, so `emit #` comments out the next line |
 | `#?DOES N` | the next statement or block counts as N tests; before a `sub`, registers that sub as a test function counting N |
-| `#!microraku ...` | negated: applies to every implementation except microraku |
+| `#!microraku ...` | negated: applies to every implementation except MicroRaku |
 | `#?v6.e+ [N] [verb] ['reason']` | language-version gating (skip by default when the version does not match) |
 | `#?NAME ...` (uppercase) | applies when environment variable `NAME` is true |
 
@@ -180,7 +180,7 @@ Unlike the Perl script's default, a fudged file does not end with `exit(1)`
 
 #### `roast-fudges.txt`
 
-Roast is upstream, so microraku's directives live in a side file and are
+Roast is upstream, so MicroRaku's directives live in a side file and are
 injected into the source before fudging:
 
 ```
@@ -215,14 +215,14 @@ just difftest
 
 Each program in `t/diff/*.raku` runs on every installed reference
 (`rakudo` or `raku`, and `mutsu`, found on `PATH`; `--ref` overrides) and on
-microraku. Stdout and success/failure are compared after normalisation.
+MicroRaku. Stdout and success/failure are compared after normalisation.
 
 - One reference installed: it is the oracle. References agreeing: their output
   is the oracle. References disagreeing: Rakudo decides if present (a `note`
   says who dissented); otherwise the case is *parked* and fails until a human
   lists it in `known-divergences.txt`.
 - Mismatches listed in `known-divergences.txt` print as `KNOWN` and do not fail.
-- No reference installed, no microraku binary, or a binary that fails the
+- No reference installed, no MicroRaku binary, or a binary that fails the
   `say 1` probe (see Roast): `SKIP difftest: ...`, exit 0.
 - `--check-refs` runs only the references and checks they succeed: use it when
   writing a new program.

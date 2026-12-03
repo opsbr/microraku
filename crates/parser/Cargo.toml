@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "no_std Pratt parser for the microraku Raku subset (Pico profile)"
+description = "no_std Pratt parser for the MicroRaku Raku subset (Pico profile)"
 
 [features]
 default = []

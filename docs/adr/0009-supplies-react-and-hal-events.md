@@ -48,7 +48,7 @@ builtins that call closures. Semantics follow Rakudo:
   all resolved **lexically**, so `whenever` outside a react or supply
   block is a compile error (Rakudo's message), and `emit`/`done` there
   are runtime `X::ControlFlow` errors. Lexical resolution also works
-  where dynamic variables would not (microraku resolves `$*FOO`
+  where dynamic variables would not (MicroRaku resolves `$*FOO`
   lexically, ADR 0008).
 * The state (`__ReactState`) is Rakudo's "protect or queue on
   recursion" lock: a body runs at once unless another body of the same

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.90"
 license = "Artistic-2.0"
-description = "Target-neutral pieces shared by the microraku firmware ports: TAP output, smoke tests, the tether protocol, flash layout and the program store"
+description = "Target-neutral pieces shared by the MicroRaku firmware ports: TAP output, smoke tests, the tether protocol, flash layout and the program store"
 publish = false
 
 # Shared by the `ports/qemu` and `ports/rp2350` workspaces through a path

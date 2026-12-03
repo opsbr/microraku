@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Synchronous VM-facing HAL traits, event types and the interrupt-safe event ring for microraku"
+description = "Synchronous VM-facing HAL traits, event types and the interrupt-safe event ring for MicroRaku"
 
 [features]
 # Derive `Debug` on the public types. Off by default to keep `core::fmt` out of

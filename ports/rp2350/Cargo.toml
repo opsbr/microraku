@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.90"
 license = "Artistic-2.0"
-description = "microraku tier-2 firmware: Raspberry Pi Pico 2 (RP2350) on Embassy"
+description = "MicroRaku tier-2 firmware: Raspberry Pi Pico 2 (RP2350) on Embassy"
 publish = false
 
 # A standalone workspace: target, linker script and probe-rs runner live in

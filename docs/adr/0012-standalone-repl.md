@@ -694,7 +694,7 @@ were ratcheted.
 * Known divergences from Rakudo's REPL: a redeclared top-level variable
   reuses its slot, so a sub that captured it sees the new value (checked
   against Rakudo 2026.09, which prints the old value: each line is a new
-  scope there; known-divergences.txt); Rakudo echoes `Nil`, microraku
+  scope there; known-divergences.txt); Rakudo echoes `Nil`, MicroRaku
   shows nothing.
 
 ## Verified on a Pico 2 (2026-12-03)

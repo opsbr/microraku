@@ -1,6 +1,6 @@
 ---
 name: add-spec-test
-description: Add a microraku spec test (t/spec/**/*.raku, TAP via the Raku Test module) or a differential test program (t/diff/*.raku). Use when implementing or fixing a language feature or builtin.
+description: Add a MicroRaku spec test (t/spec/**/*.raku, TAP via the Raku Test module) or a differential test program (t/diff/*.raku). Use when implementing or fixing a language feature or builtin.
 ---
 
 # Adding a spec test

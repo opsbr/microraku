@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.90"
 license = "Artistic-2.0"
-description = "The shared board runtime of microraku: VM lifecycle, plain console, tether server, program install"
+description = "The shared board runtime of MicroRaku: VM lifecycle, plain console, tether server, program install"
 publish = false
 
 [features]

@@ -1,10 +1,10 @@
-# microraku
+# MicroRaku
 
-**microraku is not a full Raku implementation.** It is a Raku-family subset
+**MicroRaku is not a full Raku implementation.** It is a Raku-family subset
 with a defined profile (the "Pico profile", see [PROFILE.md](PROFILE.md)), in
 the way mruby relates to Ruby. It does not aim to pass all of roast.
 
-microraku's VM runs on microcontrollers, first the Raspberry Pi Pico 2
+MicroRaku's VM runs on microcontrollers, first the Raspberry Pi Pico 2
 (RP2350). Like MicroPython and PicoRuby, programs run on the board itself, with
 a REPL and code reloading that need no firmware reflash.
 
@@ -51,7 +51,7 @@ The Nix flake is the reference environment; rustup plus the tools in
 
 ## License
 
-microraku is licensed under the **Artistic License 2.0**, the same as
+MicroRaku is licensed under the **Artistic License 2.0**, the same as
 [mutsu](https://github.com/tokuhirom/mutsu), roast and the Raku ecosystem;
 see [LICENSE](LICENSE).
 

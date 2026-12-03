@@ -1,6 +1,6 @@
 # The Pico profile
 
-microraku implements a defined subset of Raku, the way mruby relates to Ruby.
+MicroRaku implements a defined subset of Raku, the way mruby relates to Ruby.
 Only tests inside this profile are expected to pass. Changing the boundary needs
 an ADR (`docs/adr/`).
 
@@ -10,7 +10,7 @@ an ADR (`docs/adr/`).
 | In | class, attributes, methods, roles | Roles flattened at compile time |
 | In | multi dispatch | Resolved at compile time where types are known |
 | In | Native types (int8–int64, uint8–uint32, num32/num64; `int`, `byte`, `num`) | Every store into a native variable, attribute or parameter wraps to the width (`num32` rounds through f32); reads are Ints/Nums; natives default to 0/0e0. Native type names are only declared types, not values (ADR 0011) |
-| In | `repr('MMIO')` (microraku extension) | Register maps of 32-bit `uint32`/`int32` registers, `is address`, `is offset`; one bus access per access, through the board's HAL (ADR 0011) |
+| In | `repr('MMIO')` (MicroRaku extension) | Register maps of 32-bit `uint32`/`int32` registers, `is address`, `is offset`; one bus access per access, through the board's HAL (ADR 0011) |
 | In | Array, Hash, Pair, Range, given/when, junctions, hyper operators | Simplified smartmatch |
 | In | try/CATCH, string interpolation | — |
 | In | Failure, X:: exceptions | Failures throw when sunk; only the exception classes the profile needs |

@@ -1,6 +1,6 @@
 ---
 name: add-builtin
-description: Add a builtin sub or method to microraku and decide between the Raku prelude and Rust (crates/builtins). Use when a spec/roast/difftest fails because a builtin is missing.
+description: Add a builtin sub or method to MicroRaku and decide between the Raku prelude and Rust (crates/builtins). Use when a spec/roast/difftest fails because a builtin is missing.
 ---
 
 # Adding a builtin

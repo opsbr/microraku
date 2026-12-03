@@ -1,6 +1,6 @@
-# microraku on a Raspberry Pi Pico 2
+# MicroRaku on a Raspberry Pi Pico 2
 
-How to put microraku on a Pico 2, talk to it from your computer, run
+How to put MicroRaku on a Pico 2, talk to it from your computer, run
 programs, and make one start at power-up. The design behind it is in
 `docs/adr/0010-tethered-protocol-and-install.md`.
 
@@ -26,14 +26,14 @@ runs at every power-up, also without a computer.
 | Item | Why |
 | --- | --- |
 | Raspberry Pi **Pico 2** (RP2350A) | the board; its LED is GPIO 25. (On a Pico 2 W the LED hangs off the wireless chip, so `Pin.new(25)` does not light it.) |
-| A USB **data** cable (micro-USB) | power, flashing in BOOTSEL mode, and microraku's console |
+| A USB **data** cable (micro-USB) | power, flashing in BOOTSEL mode, and MicroRaku's console |
 | Optional: Raspberry Pi **Debug Probe** | flashing over SWD with `probe-rs` and recovering a stuck board without pressing BOOTSEL |
 | Optional: an LED + 330 Ω resistor, a push button, a breadboard | `examples/button.raku` (button between GPIO 15 and GND) |
 
 Wiring the Debug Probe (optional): its **D** port to the Pico 2's 3-pin
 **SWD** header (SWCLK, GND, SWDIO) with the cable that comes with it. The
-probe's **U** (UART) port is not used by microraku. Power the Pico 2 from
-its own USB port: that is also microraku's console.
+probe's **U** (UART) port is not used by MicroRaku. Power the Pico 2 from
+its own USB port: that is also MicroRaku's console.
 
 ## Your computer: udev rules (NixOS)
 
@@ -83,7 +83,7 @@ callout device, `/dev/cu.usbmodem*` (unverified).
 
 ## Flash the firmware (unverified)
 
-The firmware and the **prelude** (microraku's builtins written in Raku,
+The firmware and the **prelude** (MicroRaku's builtins written in Raku,
 compiled to bytecode) go into flash together: the board refuses to start
 its VM with a prelude from another build, and says so. The firmware build
 compiles the prelude with the host `microraku` and links it into the same
@@ -116,7 +116,7 @@ cargo run -p xtask -- uf2 ports/rp2350/target/thumbv8m.main-none-eabihf/release/
 1. Hold the **BOOTSEL** button while plugging the Pico 2 in. It appears
    as a USB drive named `RP2350`.
 2. Copy `microraku-pico2.uf2` to that drive; the board reboots into
-   microraku when the copy finishes.
+   MicroRaku when the copy finishes.
 
 `xtask uf2` needs no other tool: it writes every loadable segment of the
 ELF (firmware and prelude) as 256-byte blocks for the RP2350's Secure Arm
@@ -125,7 +125,7 @@ what a UF2 file writes where. `picotool load -v -x FILE.uf2` (board in
 BOOTSEL; `picotool` is in the dev shell) flashes, verifies and starts it
 without mounting the drive; `picotool load -x ELF -t elf` works too.
 
-Once microraku runs, later updates need no button: type `bootsel` on the
+Once MicroRaku runs, later updates need no button: type `bootsel` on the
 board's console (or send `bootsel\r` to the port) and it reboots into
 the same BOOTSEL mode, ready for `picotool load` or a UF2 copy (checked on a Pico 2, RP2350 A4,
 with picotool 2.3.1).
@@ -264,7 +264,7 @@ the running line on the board; at the prompt it quits (exit status 130), as
 does Ctrl-D (0). Either way the board is told the session ended, so its
 plain console is back at once.
 
-If the board and your microraku come from different checkouts, the
+If the board and your MicroRaku come from different checkouts, the
 handshake says so and what to do ("the board runs bytecode 1.0, this
 compiler writes 1.1: flash the firmware built from this checkout"),
 instead of failing later.
@@ -432,7 +432,7 @@ From mild to drastic:
 
 `just test-hw` (= `tools/run-hw`) builds the host tool and the firmware,
 checks the firmware's size report and RAM placement, flashes the board
-(picotool by default: a board already running microraku is sent the
+(picotool by default: a board already running MicroRaku is sent the
 console command `bootsel`, so no button is needed, otherwise hold BOOTSEL
 while plugging it in; `MICRORAKU_HW_RUNNER=probe-rs` with a Debug Probe;
 `MICRORAKU_HW_RUNNER=none` for a board you flashed yourself),
@@ -659,7 +659,7 @@ microraku --board tcp:127.0.0.1:4555 --repl-transcripts t/repl/*.txt   # TAP
 | Message | Meaning |
 | --- | --- |
 | `cannot open /dev/ttyACM0: permission denied` | the udev rule or group is missing (see above) |
-| `no answer from ...: is it a microraku board?` | the device is not running microraku firmware, or is another serial device |
+| `no answer from ...: is it a microraku board?` | the device is not running MicroRaku firmware, or is another serial device |
 | `the board's firmware has different builtins` | firmware and `microraku` come from different checkouts: reflash |
 | `the prelude in flash is unusable` / `no prelude in flash` | reflash firmware and prelude from one build |
 | `warning: the prelude on the board differs from this host's` | you changed the prelude without reflashing; programs using the changes may fail to load |

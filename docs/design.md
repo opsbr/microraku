@@ -1,14 +1,14 @@
-# microraku design doc (draft)
+# MicroRaku design doc (draft)
 
 Dec 1, 2026 · @Ryosuke Iwanaga
 
 ## Goals and scope
 
-microraku is a Raku-subset implementation whose VM runs on microcontrollers such as the Raspberry Pi Pico 2 (RP2350). Like PicoRuby and MicroPython, programs run on the board itself and can be driven interactively from a REPL.
+MicroRaku is a Raku-subset implementation whose VM runs on microcontrollers such as the Raspberry Pi Pico 2 (RP2350). Like PicoRuby and MicroPython, programs run on the board itself and can be driven interactively from a REPL.
 
 - **Positioning**: not a "Raku implementation" that passes all of roast, but a Raku-family subset with a defined profile (like mruby vs. Ruby). The README says so up front.
 - **Differentiators**: Raku's `react` / `whenever` wired directly to interrupts and timers, and native types plus `repr` for describing peripheral register maps (MMIO).
-- **Prior art**: Raku++'s `--target=arduino` / `--target=microbit` transpile to C++, so no Raku runtime lives on the board. microraku runs a VM on the board, with a REPL and code reloading without reflashing firmware.
+- **Prior art**: Raku++'s `--target=arduino` / `--target=microbit` transpile to C++, so no Raku runtime lives on the board. MicroRaku runs a VM on the board, with a REPL and code reloading without reflashing firmware.
 
 **Non-goals**
 
@@ -226,7 +226,7 @@ Testing has three tiers. More than 90% of agent iterations run on tier 0 (host);
 
 **Differential testing**
 
-- Run the same `.raku` on every reference implementation that is installed (mutsu, Rakudo) and on the microraku host build, and compare the output. Agents generate large numbers of in-profile programs to compare.
+- Run the same `.raku` on every reference implementation that is installed (mutsu, Rakudo) and on the MicroRaku host build, and compare the output. Agents generate large numbers of in-profile programs to compare.
 - Normalise before comparing: sort hash output (Raku's hash order is randomised) and match `.gist`, `.raku` and Num formatting to Rakudo exactly.
 - Neither reference is required. With only one installed, it is the oracle. When references disagree, Rakudo decides if it is present; otherwise the case is parked in `known-divergences.txt` for a human.
 - Intended differences (no NFG and so on) also go in `known-divergences.txt`.

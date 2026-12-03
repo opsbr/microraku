@@ -38,7 +38,7 @@ is the oracle):
 2. **Native types parse but do nothing.** The compiler maps
    `int8`…`uint64` to `Int` and `num32`/`num64` to `Num`, so nothing wraps:
 
-   | Program | Rakudo | microraku now |
+   | Program | Rakudo | MicroRaku now |
    | --- | --- | --- |
    | `my uint8 $b = 255; $b++` | 0 | 256 |
    | `my int8 $c = 127; $c = $c + 1` | -128 | 128 |
@@ -270,7 +270,7 @@ Verifier: `B` in 1..=9, `Kx` a string constant, `Cx` 0.
 
 ### 3. `repr('MMIO')`
 
-`repr('MMIO')` is a microraku extension (Rakudo rejects the REPR), so
+`repr('MMIO')` is a MicroRaku extension (Rakudo rejects the REPR), so
 MMIO programs have no difftests. Their semantics are tested on all three
 tiers instead (section 6).
 
@@ -406,7 +406,7 @@ reference to the GC and never needs boxing), or `EMPTY` without
   read on the M33 and protects nothing reachable: the static path is only
   emitted for the class's own type object or `self` in its own methods,
   bound natives live in that class's method table, MMIO classes are final
-  and do no roles, and microraku cannot borrow a method onto another
+  and do no roles, and MicroRaku cannot borrow a method onto another
   invocant). The address is computed with overflow checks. The
   interpreter then makes exactly one `mmio_read32`/`mmio_write32` call.
   Verifier rules (format 1.2, new format `Mmio`): register operands below
@@ -648,7 +648,7 @@ user sees.
 * `PROFILE.md` changes:
   * **In:** native types (int8–int64, uint8–uint32, num32/num64), wrapping
     on store into native variables, attributes and parameters.
-  * **In:** `repr('MMIO')` (microraku extension), 32-bit registers through
+  * **In:** `repr('MMIO')` (MicroRaku extension), 32-bit registers through
     the board's HAL.
   * **Simplified:** Int is unboxed in 31 bits and boxed to 64 bits; past
     64 bits it throws `X::Numeric::Overflow`; bignum is a build option.
@@ -668,7 +668,7 @@ user sees.
   * REPL lines see an earlier line's native variables as plain Ints, as
     they already do for declared types, unless the REPL's compiler session
     keeps declared types; both are fixed together.
-  * Aliases that do not write back in microraku at all (`for $x { $_ =
+  * Aliases that do not write back in MicroRaku at all (`for $x { $_ =
     ... }`, `given`, `my $y := $x`) leave a native untouched, so the
     invariant "a native holds an in-range value" holds; when they start
     writing back, the write must go through `native_store`.

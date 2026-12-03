@@ -1,5 +1,5 @@
 {
-  description = "microraku: a Raku-subset VM for microcontrollers";
+  description = "MicroRaku: a Raku-subset VM for microcontrollers";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";

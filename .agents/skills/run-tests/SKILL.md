@@ -1,6 +1,6 @@
 ---
 name: run-tests
-description: Which microraku test tier to run and how to read its output (just check / spec / roast / difftest / gate / budgets, tier 1 QEMU, tier 2 hardware). Use before stopping, after any code change, or when a gate/stop hook reports failures.
+description: Which MicroRaku test tier to run and how to read its output (just check / spec / roast / difftest / gate / budgets, tier 1 QEMU, tier 2 hardware). Use before stopping, after any code change, or when a gate/stop hook reports failures.
 ---
 
 # Running the test tiers

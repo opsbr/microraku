@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Host HAL for microraku with a virtual clock and deterministic event scripts"
+description = "Host HAL for MicroRaku with a virtual clock and deterministic event scripts"
 
 [dependencies]
 hal = { workspace = true, features = ["debug"] }

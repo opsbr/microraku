@@ -1,6 +1,6 @@
 # Tier-1 programs
 
-Raku programs that `tools/run-qemu` (`just test-qemu`) runs on the microraku
+Raku programs that `tools/run-qemu` (`just test-qemu`) runs on the MicroRaku
 VM on a Cortex-M33 under QEMU `mps2-an505`, the stand-in for the Pico 2.
 
 For each program (these files, then the spec files and examples that

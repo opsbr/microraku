@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.90"
 license = "Artistic-2.0"
-description = "The chip-independent logic of the microraku Pico 2 firmware (HAL semantics, timers, MMIO allow-list, safe boot, byte rings), tested on the host"
+description = "The chip-independent logic of the MicroRaku Pico 2 firmware (HAL semantics, timers, MMIO allow-list, safe boot, byte rings), tested on the host"
 publish = false
 
 # Part of the `ports/rp2350` workspace, but free of Embassy and of any

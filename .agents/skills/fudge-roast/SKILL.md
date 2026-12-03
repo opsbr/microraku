@@ -1,6 +1,6 @@
 ---
 name: fudge-roast
-description: Enable a roast (Raku spec suite) file for microraku - fetch roast, fudge out-of-profile tests with roast-fudges.txt, whitelist the file and ratchet the passing count. Use when growing roast coverage or when `just roast` reports a regression.
+description: Enable a roast (Raku spec suite) file for MicroRaku - fetch roast, fudge out-of-profile tests with roast-fudges.txt, whitelist the file and ratchet the passing count. Use when growing roast coverage or when `just roast` reports a regression.
 ---
 
 # Fudging a roast file
