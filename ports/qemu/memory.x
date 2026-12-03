@@ -9,7 +9,7 @@
  *
  * QEMU loads the ELF segments straight into SSRAM1, so "flash" is plain RAM
  * here; it is treated as read-only to match the Pico 2's XIP flash, and it
- * is split like the Pico 2's (ports/rp2350/src/layout.rs):
+ * is split like the Pico 2's (port_common::layout::RP2350):
  *
  *   FLASH    1 MiB at 0x1000_0000  the firmware (this ELF): VM, builtins, HAL
  *   PROGRAM  3 MiB at 0x1010_0000  the program partition: bytecode images,

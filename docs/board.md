@@ -30,6 +30,21 @@ runs at every power-up, also without a computer.
 | Optional: Raspberry Pi **Debug Probe** | flashing over SWD with `probe-rs` and recovering a stuck board without pressing BOOTSEL |
 | Optional: an LED + 330 Ω resistor, a push button, a breadboard | `examples/button.raku` (button between GPIO 15 and GND) |
 
+### Boards
+
+The firmware (`ports/rp2`) is built per board; each board's values are a
+definition in `ports/rp2/logic/src/boards.rs` (ADR 0014 D6), printed by
+`cargo run -p xtask -- board NAME`:
+
+| Board | Chip | Flash | RAM split (full profile) | REPL `max_depth` | Standalone REPL |
+| --- | --- | --- | --- | --- | --- |
+| `pico2`: Raspberry Pi Pico 2 | RP2350A (Cortex-M33, 150 MHz) | 4 MiB | GC heap 320 KiB, Rust heap 128 KiB, the stack the rest (~49.6 KiB) | 32 | yes |
+| `pico`: Raspberry Pi Pico (not built yet: M6 step 5) | RP2040 (Cortex-M0+, 125 MHz) | 2 MiB | thread stack 32 KiB, handler stack 4 KiB + 1 KiB guard, Rust heap 96 KiB, the GC heap the rest (ESTIMATE) | 20 | yes, if a Pico 1 meets ADR 0014's acceptance |
+
+Either can be built without the compiler (`--no-default-features`, the
+tethered profile): programs and REPL lines then come from `microraku
+--board`, and Raku typed at the console gets one line saying so.
+
 Wiring the Debug Probe (optional): its **D** port to the Pico 2's 3-pin
 **SWD** header (SWCLK, GND, SWDIO) with the cable that comes with it. The
 probe's **U** (UART) port is not used by MicroRaku. Power the Pico 2 from
@@ -92,25 +107,36 @@ ELF at its flash address (`0x10202000`), so every way below writes both.
 First build the host tool; the firmware's build uses it. It is looked for
 in `$CARGO_TARGET_DIR` (if you set one) and `<repo>/target`, newest of
 `release`, `test-fast` and `debug`; `MICRORAKU_BIN=/path/to/microraku`
-picks one explicitly (`ports/rp2350/build.rs`):
+picks one explicitly (`ports/rp2/build.rs`):
 
 ```sh
 cargo build --release -p port-host     # target/release/microraku
 ```
 
+`ports/rp2` is one firmware for the rp2 boards (ADR 0014): a build names
+its board with a Cargo feature (`board-pico2`; `board-pico`, the RP2040,
+comes with M6's chip support) and its chip's target, and the build script
+refuses anything else with one sentence. Cargo names every build
+`microraku-rp2`; `tools/run-hw` copies it to `microraku-pico2.elf`. The
+alias `cargo pico2` is `cargo build --release --target
+thumbv8m.main-none-eabihf --features board-pico2`; add
+`--no-default-features` for the tethered profile (no compiler on the
+board: programs and REPL lines come from `microraku --board`).
+
 With a Debug Probe:
 
 ```sh
-cd ports/rp2350
-cargo run --release        # builds, flashes over SWD, resets (probe-rs)
+cd ports/rp2
+cargo run --release --target thumbv8m.main-none-eabihf --features board-pico2
+                           # builds, flashes over SWD, resets (probe-rs)
 ```
 
 Without one (BOOTSEL and UF2):
 
 ```sh
-(cd ports/rp2350 && cargo build --release)
-cargo run -p xtask -- uf2 ports/rp2350/target/thumbv8m.main-none-eabihf/release/microraku-rp2350 \
-    --out microraku-pico2.uf2
+(cd ports/rp2 && cargo pico2)
+cargo run -p xtask -- uf2 ports/rp2/target/thumbv8m.main-none-eabihf/release/microraku-rp2 \
+    --board pico2 --out microraku-pico2.uf2
 ```
 
 1. Hold the **BOOTSEL** button while plugging the Pico 2 in. It appears
@@ -154,8 +180,8 @@ its bytecode format still fits the new VM).
 A class declared `is repr('MMIO')` maps a block of 32-bit registers
 (ADR 0011); every read or write of one of its attributes is exactly one
 volatile bus access, checked against the firmware's allow-list
-(`ports/rp2350/logic/src/mmio.rs`, which gives the RP2350 datasheet
-section and the reason for each entry):
+(`ports/rp2/logic/src/mmio.rs`, `RP2350`, which gives the RP2350
+datasheet section and the reason for each entry):
 
 ```raku
 use Board;
@@ -474,7 +500,7 @@ First run on a new board, in order (each step narrows down what broke):
 1. `cargo build --release -p port-host`, flash (above), plug in. The
    by-id name `usb-microraku_microraku-pico2_<ID>-if00` appears within a
    few seconds (`ls /dev/serial/by-id/`). If not: `probe-rs attach --chip
-   RP235x ports/rp2350/target/thumbv8m.main-none-eabihf/release/microraku-rp2350`
+   RP235x ports/rp2/target/thumbv8m.main-none-eabihf/release/microraku-rp2`
    with a `--features defmt` build shows where it stopped.
 2. `picocom /dev/ttyACM0` (or `tio`): the banner, `info` (prelude `ok`,
    heap sizes), `help`. Close the terminal and open it again: the banner

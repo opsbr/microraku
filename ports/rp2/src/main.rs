@@ -1,4 +1,10 @@
-//! microraku firmware for the Raspberry Pi Pico 2 (RP2350A) on Embassy.
+//! microraku firmware for the rp2 boards on Embassy: the Raspberry Pi
+//! Pico 2 (RP2350A) and, from M6 step 5, the Pico (RP2040). One port for
+//! both chips (ADR 0014): each build is for one board, whose definition
+//! (`rp2_logic::boards`, selected by `build.rs` from the `board-*`
+//! feature) gives the memory map, the heap sizes, the REPL's and the
+//! images' limits and the USB identity; the few chip-specific parts are
+//! in [`chip`].
 //!
 //! The board runtime (`board-runtime`, shared with tier 1 and the host
 //! simulator) does everything that is not about this chip: it boots the VM
@@ -9,15 +15,15 @@
 //!
 //! | Module | Provides |
 //! | --- | --- |
-//! | [`board`] | `Platform`: sleep, clock, reset, info |
+//! | [`board`] | `Platform`: sleep, clock, reset, info, the stack check's floor |
+//! | [`chip`] | the chip: stack guard and fault entry, XIP speed, USB serial |
 //! | [`picohal`] | the VM's HAL: GPIO, timers, events, MMIO |
 //! | [`pins`], [`timers`], [`events`], [`clock`] | GPIO registers and edge tasks, HAL timers, the event ring, time |
 //! | [`usb`] | the host link: USB CDC-ACM |
 //! | [`flash`] | the program partition (embassy-rp's flash driver, XIP) |
-//! | [`xip`] | flash reads at 75 MHz instead of the boot ROM's 50 MHz |
 //! | [`vm`] | the RAM-placed interpreter loop |
-//! | [`heap`] | GC heap (320 KiB) and Rust heap (128 KiB) |
-//! | [`safeboot`] | stack guard, watchdog, panic/fault handlers, safe boot |
+//! | [`heap`] | GC heap and Rust heap, sized by the board (Pico 2: 320 and 128 KiB) |
+//! | [`safeboot`] | watchdog, panic/fault handlers, safe boot |
 //! | [`prelude`] | the prelude blob in its flash region |
 //!
 //! **Execution model.** Thread mode runs the runtime's synchronous main
@@ -29,16 +35,21 @@
 //! sleeps in WFI when there is nothing to run (`timers::sleep`). Core 1 is
 //! not started.
 //!
-//! The chip-independent decisions (HAL semantics, the timer schedule, the
-//! MMIO allow-list, the safe-boot policy, the byte rings) are in
-//! `rp2350-logic`, tested on the host. See docs/adr/0006-ports-and-runners.md
+//! The decisions (HAL semantics, the timer schedule, both chips' MMIO
+//! allow-lists and tables, the board definitions, the safe-boot policy,
+//! the byte rings) are in `rp2-logic`, tested on the host. See
+//! docs/adr/0006-ports-and-runners.md, docs/adr/0014-rp2-port-and-rp2040.md
 //! and docs/board.md.
 #![no_std]
 #![no_main]
 
 extern crate alloc;
 
+// `BOARD`, `PROFILE`, `CHIP` and the `board_name!` macro, from build.rs.
+include!(concat!(env!("OUT_DIR"), "/board.rs"));
+
 mod board;
+mod chip;
 mod clock;
 mod events;
 mod flash;
@@ -50,25 +61,15 @@ mod safeboot;
 mod timers;
 mod usb;
 mod vm;
-mod xip;
 
-use board_runtime::{Config, Parts, Runtime};
+use board_runtime::{Parts, Runtime};
 use cortex_m_rt::entry;
 use embassy_executor::InterruptExecutor;
 use embassy_rp::interrupt;
 use embassy_rp::interrupt::{InterruptExt, Priority};
-use embassy_rp::otp;
-use port_common::layout::RP2350;
-use static_cell::StaticCell;
 
 #[cfg(feature = "defmt")]
 use defmt_rtt as _;
-
-/// The largest program or REPL line accepted into RAM, as on the tier-1
-/// tether board (`ports/qemu/src/tether/main.rs`), whose Rust heap is the
-/// same size ([`heap::RUST_HEAP_SIZE`]). Larger programs are installed and
-/// run in place from flash.
-pub const MAX_RAM_IMAGE: usize = 32 * 1024;
 
 /// Runs Embassy (USB, timers, pin edges) above thread mode.
 static EXECUTOR: InterruptExecutor = InterruptExecutor::new();
@@ -82,18 +83,22 @@ unsafe fn SWI_IRQ_0() {
 
 #[entry]
 fn main() -> ! {
-    safeboot::init_stack_limit();
+    chip::init_stack_guard();
     heap::init();
     let p = embassy_rp::init(Default::default());
-    xip::speed_up();
+    chip::speed_up_flash();
     let decision = safeboot::boot();
     #[cfg(feature = "defmt")]
-    defmt::info!("microraku-rp2350 booted; autorun: {}", decision.autorun);
+    defmt::info!(
+        "microraku-rp2 ({}) booted; autorun: {}",
+        BOARD.name,
+        decision.autorun
+    );
 
     // Same priority as embassy-rp's GPIO interrupt; above thread mode.
     interrupt::SWI_IRQ_0.set_priority(Priority::P3);
     let spawner = EXECUTOR.start(interrupt::SWI_IRQ_0);
-    spawner.spawn(unwrap(usb::usb_task(p.USB, serial_number())));
+    spawner.spawn(unwrap(usb::usb_task(p.USB, chip::serial_number())));
     spawner.spawn(unwrap(timers::timer_task()));
 
     let pins = [
@@ -133,18 +138,15 @@ fn main() -> ! {
         // `main` runs once; the region is taken only here.
         panic!("GC region taken twice");
     };
+    let plan = board::PLAN;
     let mut rt = Runtime::new(Parts {
-        platform: board::Pico2::new(safeboot::board_info(&decision)),
+        platform: board::Rp2Board::new(safeboot::board_info(&decision)),
         hal: picohal::PicoHal::new(pins::RegIo::new(pins, spawner)),
         transport: usb::UsbTransport::new(),
-        flash: flash::PicoFlash::new(p.FLASH, RP2350),
+        flash: flash::PicoFlash::new(p.FLASH, plan),
         gc_region,
-        plan: RP2350,
-        config: Config {
-            autorun: decision.autorun,
-            max_ram_image: MAX_RAM_IMAGE,
-            ..Config::default()
-        },
+        plan,
+        config: board::config(decision.autorun),
     });
     rt.run()
 }
@@ -156,23 +158,4 @@ fn unwrap<T, E>(r: Result<T, E>) -> T {
         Ok(t) => t,
         Err(_) => panic!("task pool exhausted"),
     }
-}
-
-/// The USB serial number: the RP2350's 64-bit chip ID in hex, so
-/// `/dev/serial/by-id/` names each board stably and `runners.toml` can pin
-/// one. All zeros if OTP cannot be read.
-fn serial_number() -> &'static str {
-    static SERIAL: StaticCell<[u8; 16]> = StaticCell::new();
-    let id = otp::get_chipid().unwrap_or(0);
-    let buf = SERIAL.init([0; 16]);
-    for (i, b) in buf.iter_mut().enumerate() {
-        // The nibble for this digit, most significant first.
-        let nibble = ((id >> (60 - 4 * i)) & 0xF) as u8;
-        *b = match nibble {
-            0..=9 => b'0' + nibble,
-            _ => b'A' + nibble - 10,
-        };
-    }
-    // Only ASCII hex digits were written.
-    core::str::from_utf8(buf).unwrap_or("0000000000000000")
 }

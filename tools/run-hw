@@ -5,15 +5,19 @@
 #
 #   tools/run-hw [--list] [ELF] [FILE.raku...]
 #
-# Without ELF, builds the host `microraku` and ports/rp2350 (whose build bakes
-# the prelude compiled by that host tool into the ELF). Without programs, runs
-# the tier-1 set (`tools/run-qemu --list`: t/qemu/*.raku and the spec files
-# t/qemu/spec-list.txt selects, examples included) minus those that need an
-# event script or extra arguments, which a board run cannot take, then the
-# board-only programs t/hw/*.raku. `--list` prints the programs and exits.
+# The board definition is the Pico 2's (`pico2` in ports/rp2/logic, read
+# with `xtask board`; several board definitions are ADR 0014 D8, M6 step
+# 7). Without ELF, builds the host `microraku` and ports/rp2 for the board
+# (whose build bakes the prelude compiled by that host tool into the ELF)
+# and copies cargo's `microraku-rp2` to `microraku-pico2.elf` (and writes
+# `microraku-pico2.uf2`) next to it.
+# Without programs, runs the tier-1 set (`tools/run-qemu --list`:
+# t/qemu/*.raku and the spec files t/qemu/spec-list.txt selects, examples
+# included) minus those that need an event script or extra arguments,
+# which a board run cannot take, then the board-only programs t/hw/*.raku. `--list` prints the programs and exits.
 # Steps:
 #   1. builds, prints the size report and checks the RAM-placed interpreter
-#      loop's flash calls against ports/rp2350/ram-func-allow.txt (as
+#      loop's flash calls against ports/rp2/ram-func-allow.txt (as
 #      tools/run-qemu does on tier 1);
 #   2. picks a board from runners.toml [hw.boards.*] (or auto-detects a single
 #      attached one) and takes its lock, so one run uses a board at a time;
@@ -24,11 +28,13 @@
 #      usb-microraku_microraku-pico2_*-if00) and `microraku --board PORT
 #      --info` (test 1: the board is up and its prelude matches);
 #   4b. the standalone REPL (ADR 0012) on the plain console, as a person at
-#      a terminal uses it (tests 2-4, about 7 s): the shared transcripts
+#      a terminal uses it (tests 2-5, about 9 s): the shared transcripts
 #      t/repl/*.txt typed and pasted (`microraku --board PORT
 #      --repl-transcripts`; their line latencies and the board's `:info`
-#      REPL statistics are checked against budgets.toml [hw] repl_*);
-#      Ctrl-C of a sleep, an over-long line (typed, and inside a pasted
+#      REPL statistics are checked against budgets.toml [hw] repl_*),
+#      then t/repl/programs*.txt, the 50-line programs ADR 0014 measured
+#      the compiler with (their peaks printed, not budgeted: they would
+#      dwarf the short lines' figures); Ctrl-C of a sleep, an over-long line (typed, and inside a pasted
 #      sub, whose rest must be discarded) and out of memory while
 #      compiling; then the tethered tool's `-e` and `--install` (of
 #      examples/blink.raku, only when that or nothing is installed: the
@@ -89,15 +95,28 @@ pick_runner picotool probe-rs picotool none
 timeout_s="$(tier_env TIMEOUT || setting timeout 60)"
 program_timeout="${MICRORAKU_HW_PROGRAM_TIMEOUT:-$(setting program_timeout 60)}"
 profile="$(tier_env PROFILE || setting profile release)"
-chip="$(setting chip RP235x)"
 lock_dir="$(setting lock_dir /tmp)"
 lock_wait="$(setting lock_wait 600)"
 by_id=/dev/serial/by-id
-# Must match USB_MANUFACTURER and USB_PRODUCT in ports/rp2350/src/usb.rs.
-usb_prefix="usb-microraku_microraku-pico2_"
-port_dir="$root/ports/rp2350"
-triple=thumbv8m.main-none-eabihf
+port_dir="$root/ports/rp2"
 allow_file="$port_dir/ram-func-allow.txt"
+
+# The board definition (rp2_logic::boards): target, Cargo feature, USB
+# product string, firmware file name and probe-rs chip.
+hw_board=pico2
+require cargo
+board_info="$(cd "$root" && cargo run --quiet -p xtask -- board "$hw_board")" ||
+    die "xtask board $hw_board failed"
+board_value() {
+    sed -n "s/^$1 //p" <<<"$board_info"
+}
+triple="$(board_value target)"
+board_feature="$(board_value feature)"
+board_elf="$(board_value elf)"
+chip="$(setting chip "$(board_value probe_chip)")"
+# The firmware's USB strings (manufacturer `microraku`, the board's
+# product), as Linux names the console in /dev/serial/by-id.
+usb_prefix="usb-microraku_$(board_value usb_product)_"
 
 [[ $timeout_s =~ ^[0-9]+$ ]] || die "timeout must be whole seconds, got '$timeout_s'"
 [[ $program_timeout =~ ^[0-9]+$ ]] || die "program_timeout must be whole seconds, got '$program_timeout'"
@@ -165,7 +184,15 @@ fi
 mr="$(realpath "$mr")"
 if [[ -z $elf ]]; then
     # The firmware's build.rs compiles the prelude with this host tool.
-    MICRORAKU_BIN="$mr" build_port "$port_dir" microraku-rp2350 "$triple" "$profile"
+    MICRORAKU_BIN="$mr" build_port "$port_dir" microraku-rp2 "$triple" "$profile" \
+        --features "$board_feature"
+    # One binary name for every board: the copy names the board (and is
+    # what `xtask budgets` measures as flash.microraku_<board>_bytes), with
+    # its UF2 next to it for BOOTSEL drag-and-drop.
+    cp "$elf" "$(dirname "$elf")/$board_elf"
+    elf="$(dirname "$elf")/$board_elf"
+    (cd "$root" && cargo run --quiet -p xtask -- uf2 "$elf" --board "$hw_board" \
+        --out "${elf%.elf}.uf2" >/dev/null) || die "xtask uf2 failed for $elf"
 fi
 require flock timeout cmp
 [[ $runner == none ]] || require "$runner"
@@ -547,7 +574,12 @@ problems=()
 : >"$work/hw.diag"
 start=$SECONDS
 status=0
-(cd "$root" && timeout -k 2 120 "$mr" --board "$port" --repl-transcripts t/repl/*.txt) \
+# The 50-line programs run on their own (2b), after the statistics.
+repl_files=()
+for f in "$root"/t/repl/*.txt; do
+    [[ ${f##*/} == programs*.txt ]] || repl_files+=("t/repl/${f##*/}")
+done
+(cd "$root" && timeout -k 2 120 "$mr" --board "$port" --repl-transcripts "${repl_files[@]}") \
     >"$work/tr.tap" 2>"$work/tr.err" </dev/null || status=$?
 if [[ $status -ne 0 ]] || grep -q '^not ok' "$work/tr.tap"; then
     problems+=("$(grep -c '^not ok' "$work/tr.tap" || true) of $(grep -cE '^(not )?ok' "$work/tr.tap" || true) transcript runs failed (exit status $status)")
@@ -569,6 +601,27 @@ grep -E '^# repl-(lines-timed|line-slowest)' "$work/tr.tap" | sed 's/^# /#     /
 [[ $(wc -l <"$work/repl.metrics") -eq 6 ]] || problems+=("the transcripts printed no timings or no :info")
 check_metrics <"$work/repl.metrics"
 tap_result "standalone REPL: t/repl transcripts on the USB console, as on the host"
+
+# 2b. The 50-line programs and the dense class of ADR 0014 (t/repl/
+# programs*.txt), typed and pasted, after the statistics above were
+# taken; the board's peaks since boot (now theirs where larger) are
+# printed for the record.
+n=$((n + 1))
+problems=()
+: >"$work/hw.diag"
+start=$SECONDS
+status=0
+(cd "$root" && timeout -k 2 120 "$mr" --board "$port" --repl-transcripts t/repl/programs*.txt) \
+    >"$work/prog.tap" 2>"$work/prog.err" </dev/null || status=$?
+if [[ $status -ne 0 ]] || grep -q '^not ok' "$work/prog.tap"; then
+    problems+=("$(grep -c '^not ok' "$work/prog.tap" || true) of $(grep -cE '^(not )?ok' "$work/prog.tap" || true) transcript runs failed (exit status $status)")
+    grep -E '^not ok|^#   ' "$work/prog.tap" | head -24 | sed 's/^/#     /' >>"$work/hw.diag" || true
+    sed 's/^/#     stderr: /' "$work/prog.err" | head -5 >>"$work/hw.diag" || true
+fi
+echo "#     $(grep -cE '^ok ' "$work/prog.tap" || true) runs passed; $((SECONDS - start))s" >>"$work/hw.diag"
+grep -E '^# repl-(line-us-max|line-slowest)|^# repl-info (repl-compile-us-max|repl-stack-peak|repl-heap-peak|rust-heap-peak) ' "$work/prog.tap" |
+    sed 's/^# /#     programs: /' >>"$work/hw.diag" || true
+tap_result "standalone REPL: the 50-line programs (t/repl/programs*.txt), as on the host"
 
 # 3. What only a real board shows: Ctrl-C of a sleep (real time; the
 # simulator's clock is virtual), an over-long line typed and inside a

@@ -24,11 +24,11 @@ use crate::platform::{Platform, Transport as _};
 use crate::rthal::RtHal;
 use crate::session::{GcRegion, Session};
 
-#[path = "repl.rs"]
-mod repl;
 #[cfg(feature = "standalone-repl")]
 #[path = "compile.rs"]
 mod compile;
+#[path = "repl.rs"]
+mod repl;
 #[cfg(feature = "standalone-repl")]
 pub use compile::compile_abort;
 
@@ -63,9 +63,17 @@ pub struct Config {
     /// program that only just loads is not committed to autorun.
     pub install_headroom: usize,
     /// The standalone REPL's nesting limit (`parser::ParseOptions::
-    /// max_depth`): 32 on the boards, whose stack holds the parser's worst
-    /// path at that depth with room to spare (ADR 0012; the host's is 48).
+    /// max_depth`): the board's (32 on the Pico 2, whose stack holds the
+    /// parser's worst path at that depth with room to spare; ADR 0012,
+    /// per board since ADR 0014; the host's is 48).
     pub max_depth: u32,
+    /// Stack the standalone REPL's stack check keeps below its floor for
+    /// what runs between two polls (one nesting level of the parser or
+    /// the compiler and the leaf calls under it), bytes.
+    pub stack_margin: usize,
+    /// Stack that must be free when compile-time code (`BEGIN`,
+    /// `constant`) starts: the VM's run path plus margin, bytes.
+    pub eval_stack: usize,
     /// Longest standalone REPL input (all its lines), in bytes.
     pub max_input: usize,
     /// Rust heap the standalone REPL keeps free for compiling: once a
@@ -75,18 +83,26 @@ pub struct Config {
     pub repl_heap_reserve: usize,
 }
 
+impl Config {
+    /// The defaults (the Pico 2's values), usable in a `const`: a port
+    /// builds its board's settings as `Config { .., ..Config::DEFAULT }`.
+    pub const DEFAULT: Config = Config {
+        slice: 20_000,
+        autorun: true,
+        max_ram_image: 32 * 1024,
+        repl_budget: 16 * 1024,
+        install_headroom: 16 * 1024,
+        max_depth: 32,
+        stack_margin: 6 * 1024,
+        eval_stack: 20 * 1024,
+        max_input: 2048,
+        repl_heap_reserve: 48 * 1024,
+    };
+}
+
 impl Default for Config {
     fn default() -> Self {
-        Config {
-            slice: 20_000,
-            autorun: true,
-            max_ram_image: 32 * 1024,
-            repl_budget: 16 * 1024,
-            install_headroom: 16 * 1024,
-            max_depth: 32,
-            max_input: 2048,
-            repl_heap_reserve: 48 * 1024,
-        }
+        Config::DEFAULT
     }
 }
 
@@ -1047,7 +1063,6 @@ impl<P: Platform> Runtime<P> {
         self.start_job(Kind::Installed, idx)
     }
 
-
     // ---- input ----------------------------------------------------------
 
     /// Handles everything the transport has delivered. Stops early when a
@@ -1108,7 +1123,6 @@ impl<P: Platform> Runtime<P> {
                         self.con.say("^D\n");
                         self.end_session(None);
                     }
-
                 }
                 Input::Connected => {
                     // A new terminal starts with a clean input (the console
@@ -1218,7 +1232,6 @@ impl<P: Platform> Runtime<P> {
         self.repl_info(&mut v, false);
         v
     }
-
 
     /// A tether request.
     fn request(&mut self, kind: u8, seq: u8, p: &[u8]) {

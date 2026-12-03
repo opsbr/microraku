@@ -7,7 +7,7 @@
 # the tether server and the watchdog feed. Without a limit on how often it
 # re-arms, this program kept the CPU in interrupts until the watchdog reset
 # the board after 8 s. With the shared re-arm budget
-# (ports/rp2350/logic/src/edgebudget.rs) the edges merge in the pin's latch,
+# (ports/rp2/logic/src/edgebudget.rs) the edges merge in the pin's latch,
 # the event ring overflows (`.dropped` counts it), and the program and the
 # host connection keep running: the react ends on time (its Promise.in
 # fires). The 100 Hz timer is only reported, not checked: while the ring

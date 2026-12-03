@@ -6,7 +6,7 @@
 //!   (core 1 is never started, so nothing else touches flash), call the
 //!   boot ROM's flash routines, then `flash_flush_cache` (invalidating the
 //!   XIP cache) and re-enter XIP with the boot ROM's saved setup (which
-//!   [`crate::xip::speed_up`] then makes fast again). So the
+//!   [`crate::chip::speed_up_flash`] then makes fast again). So the
 //!   XIP view ([`Flash::mapped`]) shows the new bytes right after a write.
 //!   A sector erase takes tens of milliseconds, during which USB is NAKed
 //!   and interrupts wait; the tether protocol's 1 s timeout covers it.
@@ -93,7 +93,7 @@ impl Flash for PicoFlash {
             .flash
             .blocking_erase(offset, end)
             .map_err(|_| FlashError::Device);
-        crate::xip::speed_up();
+        crate::chip::speed_up_flash();
         r
     }
 
@@ -113,7 +113,7 @@ impl Flash for PicoFlash {
             .flash
             .blocking_write(offset, data)
             .map_err(|_| FlashError::Device);
-        crate::xip::speed_up();
+        crate::chip::speed_up_flash();
         r
     }
 

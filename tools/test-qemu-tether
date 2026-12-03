@@ -778,9 +778,12 @@ group_repl() {
     # Typed first, for the instruction count (nothing arrives while the
     # board compiles), then typed and pasted.
     # Only transcripts without control keys: an interrupted job leaves the
-    # heaps in a state that depends on when the Ctrl-C came.
+    # heaps in a state that depends on when the Ctrl-C came. Nor the
+    # 50-line programs of ADR 0014 (programs*.txt): the count stays the
+    # short lines' (`[qemu] repl-compile`); they run in the second pass.
     local counted=()
     for f in "${files[@]}"; do
+        [[ ${f##*/} == programs*.txt ]] && continue
         grep -qE '^(\^C|[>*] \^[CD])$' "$f" || counted+=("${f#"$root"/}")
     done
     (cd "$root" && "$mr" --board "$board" --repl-transcripts --typed "${counted[@]}") >"$work/tr.tap" 2>"$work/tr.err" || r=1

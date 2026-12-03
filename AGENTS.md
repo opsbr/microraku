@@ -46,11 +46,12 @@ before you stop.
 | `port-host` | Host CLI + REPL; injects the VM as the `Evaluator` (std) | all of the above |
 | `tether` | Host client of the tethered protocol: `microraku --board`, the REPL transcripts (`t/repl`) and their board driver (std) | `bytecode`, `parser`, `compiler`, `vm-core`, `builtins`, `prelude`, `port-common`, `modules` |
 | `vm-capi` | C ABI for C-based ports | `vm-core`, `builtins`, `hal` |
-| `xtask` | Dev tooling: fudge, difftest, budgets, UF2, the package fixture registry (std) | anything |
+| `xtask` | Dev tooling: fudge, difftest, budgets, UF2, the package fixture registry, the rp2 board definitions for the shell tools (`xtask board`) (std) | anything (`rp2-logic` by path) |
 | `ports/*` | Separate workspaces (target config, linker scripts) | core crates by path |
 | `port-common` (`ports/common`) | Shared board code: tether protocol, flash layout, program store, prelude blob, test runners (`no_std`) | — |
 | `board-runtime` (`ports/common/runtime`) | The board runtime both firmware ports run: VM lifecycle, console and standalone REPL (compiles on the board, ADR 0012; the default-on feature `standalone-repl`, without which a board is tethered-only, ADR 0014), tether server, installs, the guarded Rust heap (`no_std` + `alloc`) | `port-common`, `bytecode`, `gc`, `hal`, `vm-core`, `builtins`, `parser` and `compiler` (with `standalone-repl`) |
-| `rp2350-logic` (`ports/rp2350/logic`) | The Pico 2 firmware's chip-independent decisions, host-tested (`no_std`) | `hal` |
+| `microraku-rp2` (`ports/rp2`) | The rp2 firmware (ADR 0014): one port for the Pico (RP2040, from M6 step 5) and the Pico 2 (RP2350); a build selects one board (`board-pico2`, `board-pico`) and its chip's target, `--no-default-features` is the tethered profile | `board-runtime`, `port-common`, `rp2-logic`, Embassy |
+| `rp2-logic` (`ports/rp2/logic`) | The rp2 firmware's decisions, host-tested (`no_std`): HAL semantics, both chips' tables (MMIO allow-lists, watchdog), the board definitions (`boards::PICO`, `boards::PICO2`) | `hal`, `port-common` |
 
 Rules (enforced by `just check`):
 

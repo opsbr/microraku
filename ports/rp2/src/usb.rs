@@ -25,9 +25,11 @@
 //!   /dev/ttyACM0` works); the runtime's console then drops the
 //!   unfinished line, so it never reaches the next terminal's input.
 //!
-//! Descriptors: VID:PID `1209:0001` (pid.codes test PID: private use only),
-//! manufacturer `microraku`, product `microraku-pico2`, serial number = the
-//! chip ID in hex, so Linux names the port
+//! Descriptors, from the board definition (`rp2_logic::boards::Usb`):
+//! VID:PID `1209:0001` (pid.codes test PID: private use only),
+//! manufacturer `microraku`, product `microraku-<board>`
+//! (`microraku-pico2`), serial number = the chip's ID in hex
+//! (`crate::chip::serial_number`), so Linux names the port
 //! `/dev/serial/by-id/usb-microraku_microraku-pico2_<ID>-if00`, which
 //! `microraku --board auto` and `tools/run-hw` find by name.
 
@@ -42,8 +44,10 @@ use embassy_rp::{bind_interrupts, Peri};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_usb::class::cdc_acm::{CdcAcmClass, ControlChanged, Receiver, Sender, State};
-use rp2350_logic::bytering::ByteRing;
+use rp2_logic::bytering::ByteRing;
 use static_cell::{ConstStaticCell, StaticCell};
+
+use crate::BOARD;
 
 bind_interrupts!(struct Irqs {
     USBCTRL_IRQ => InterruptHandler<USB>;
@@ -52,12 +56,12 @@ bind_interrupts!(struct Irqs {
 /// USB vendor/product ID: the pid.codes test pair (VID 0x1209, PID 0x0001),
 /// valid for private development only. Allocate a real PID before boards
 /// are distributed. Tools find the board by the strings below, not by ID.
-const USB_VID: u16 = 0x1209;
-const USB_PID: u16 = 0x0001;
+const USB_VID: u16 = BOARD.run.usb.vid;
+const USB_PID: u16 = BOARD.run.usb.pid;
 /// Must match `usb_prefix` in `tools/run-hw`; `microraku --board auto`
 /// looks for `microraku` in the by-id name.
-const USB_MANUFACTURER: &str = "microraku";
-const USB_PRODUCT: &str = "microraku-pico2";
+const USB_MANUFACTURER: &str = BOARD.run.usb.manufacturer;
+const USB_PRODUCT: &str = BOARD.run.usb.product;
 
 /// Full-speed bulk packet size.
 const MAX_PACKET: usize = 64;

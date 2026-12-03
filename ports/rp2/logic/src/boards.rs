@@ -1,0 +1,721 @@
+//! Board definitions as data (ADR 0014 D6): one `const` [`BoardDef`] per
+//! board ([`PICO`], [`PICO2`]), checked at compile time like
+//! `port_common::layout`'s flash plans, read by the firmware's build
+//! script (board selection, `memory.x`), by the firmware (the run-time
+//! values) and, through `xtask board`, by the shell tools.
+//!
+//! A definition has a **link-time** part ([`LinkTime`]: flash plan, boot
+//! block, RAM split per size profile), baked into a firmware build, and a
+//! **run-time** part ([`RunTime`]: REPL and image limits, pins, USB
+//! strings, clock), which the firmware reads as constants today and which
+//! becomes the schema of a board blob when per-chip firmware arrives (M8
+//! Distribution). Every board and the host keep the same global names:
+//! boards differ in values, never in names (D6), so one VM build id
+//! serves every board of a checkout.
+//!
+//! **The Rust-heap contract** (D3), checked by [`BoardDef::validate`] for
+//! every profile against the stated idle figure [`RUST_HEAP_IDLE`]: a
+//! program the host accepts may use [`RUST_HEAP_LIMIT`] of Rust heap for
+//! native temporaries while the board holds its RAM image in the same
+//! heap, so `Rust heap − idle − max_ram_image ≥ rust_heap_limit`; and the
+//! standalone REPL keeps its reserve, `Rust heap − idle ≥ heap_reserve`.
+
+use port_common::layout::{self, FlashPlan};
+
+use crate::chip::Chip;
+
+/// Rust heap in use once a VM has booted, the figure every definition's
+/// contract is checked against: 47,129 B measured on the QEMU tether
+/// firmware, whose split mirrors the Pico 2's (ADR 0014 "Measurements").
+/// The boot-RAM cuts of M6 step 4 re-base it (~10.7 KB, ESTIMATE).
+pub const RUST_HEAP_IDLE: u32 = 47_129;
+
+/// Rust heap a program may use for native temporaries: what the host
+/// enforces (`MICRORAKU_RUST_HEAP_LIMIT`, the justfile's `spec`,
+/// `runners.toml [qemu] rust_heap_limit`).
+pub const RUST_HEAP_LIMIT: u32 = 32 * 1024;
+
+/// How the board's boot ROM finds the firmware.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
+pub enum Boot {
+    /// An RP2040 second stage bootloader for a W25Q080-compatible flash
+    /// (embassy-rp's `boot2-w25q080`) in the first 256 bytes of flash.
+    Boot2W25q080,
+    /// An RP2350 `IMAGE_DEF` block in the first 4 KiB of flash (embassy-rp
+    /// emits it).
+    ImageDef,
+}
+
+impl Boot {
+    /// The firmware's Cargo feature that selects this boot block, if any:
+    /// a build script cannot enable a dependency's feature, so the board
+    /// feature turns it on and `build.rs` checks it matches.
+    pub const fn feature(self) -> Option<&'static str> {
+        match self {
+            Boot::Boot2W25q080 => Some("boot2-w25q080"),
+            Boot::ImageDef => None,
+        }
+    }
+}
+
+/// A size profile: what one firmware build of a board contains.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
+pub enum Profile {
+    /// The standalone REPL: the parser and the compiler on the board.
+    Full,
+    /// Without them (`--no-default-features`): programs and REPL lines
+    /// are compiled by `microraku --board` on the host.
+    Tethered,
+}
+
+impl Profile {
+    /// Both profiles.
+    pub const ALL: [Profile; 2] = [Profile::Full, Profile::Tethered];
+
+    /// The profile's name (`tethered` names the firmware files:
+    /// `microraku-<board>-tethered.elf`).
+    pub const fn name(self) -> &'static str {
+        match self {
+            Profile::Full => "full",
+            Profile::Tethered => "tethered",
+        }
+    }
+}
+
+/// Where the stacks live.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
+pub enum Stacks {
+    /// One main stack (MSP) at the top of RAM, everything the heaps and
+    /// statics leave, guarded by `MSPLIM` (the RP2350). Its floor is the
+    /// linker symbol `_stack_end`.
+    Single,
+    /// Thread mode on the process stack (PSP), `thread` bytes at the bottom
+    /// of RAM; handlers on the main stack (MSP), `handler` bytes at the top
+    /// of RAM with `guard` bytes of MPU no-access region below it (the
+    /// RP2040, ADR 0014 D1). The thread stack's floor is the linker symbol
+    /// `__microraku_thread_stack_bottom`.
+    Split {
+        /// Thread stack (the runtime, the VM, the compiler), bytes.
+        thread: u32,
+        /// Handler stack (interrupts, the Embassy executor), bytes.
+        handler: u32,
+        /// No-access guard below the handler stack, bytes.
+        guard: u32,
+    },
+}
+
+/// The GC heap's size.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
+pub enum GcHeap {
+    /// A fixed size; the stack takes the rest ([`Stacks::Single`]).
+    Fixed(u32),
+    /// What the stacks, the statics and the Rust heap leave.
+    Rest,
+}
+
+/// The RAM split of one size profile.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
+pub struct RamSplit {
+    /// Where the stacks are and how large.
+    pub stacks: Stacks,
+    /// The Rust heap (the VM's tables, RAM images, compiles), bytes.
+    pub rust_heap: u32,
+    /// The GC heap (every Raku value).
+    pub gc_heap: GcHeap,
+}
+
+/// The standalone REPL's limits (ADR 0012's constants, per board since
+/// ADR 0014 D3; `board_runtime::Config` fields).
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
+pub struct ReplLimits {
+    /// Nesting the board's parser accepts (the language limit, with its
+    /// message; the host's is 48).
+    pub max_depth: u32,
+    /// Stack kept below the stack-check floor for what runs between two
+    /// polls, bytes.
+    pub stack_margin: u32,
+    /// Stack that must be free before compile-time code runs, bytes.
+    pub eval_stack: u32,
+    /// Rust heap the REPL keeps free for compiling, bytes.
+    pub heap_reserve: u32,
+}
+
+/// Program image limits (`board_runtime::Config` fields).
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
+pub struct ImageLimits {
+    /// Largest program or REPL line accepted into RAM, bytes.
+    pub max_ram_image: u32,
+    /// RAM all REPL lines of one tethered session may use, bytes.
+    pub repl_budget: u32,
+    /// Rust heap that must stay free after an installed program loads.
+    pub install_headroom: u32,
+    /// Rust heap a program may use for native temporaries (also read by
+    /// the host tools).
+    pub rust_heap_limit: u32,
+}
+
+/// The board's LED.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
+pub enum Led {
+    /// On a GPIO of the chip.
+    Gpio(u8),
+}
+
+/// Where the USB serial number comes from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
+pub enum Serial {
+    /// The flash's 64-bit unique ID: on the RP2040, `picotool --ser`
+    /// matches a board in BOOTSEL by it, so the same serial selects the
+    /// board in both modes.
+    FlashUniqueId,
+    /// The chip's 64-bit ID from OTP (the RP2350).
+    ChipId,
+}
+
+/// The board's USB device identity.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
+pub struct Usb {
+    /// Vendor ID (the pid.codes test pair: private use only).
+    pub vid: u16,
+    /// Product ID.
+    pub pid: u16,
+    /// Manufacturer string: `microraku` (`microraku --board auto` looks
+    /// for it in `/dev/serial/by-id`).
+    pub manufacturer: &'static str,
+    /// Product string, `microraku-<board>` (`tools/run-hw` finds the
+    /// console by it).
+    pub product: &'static str,
+    /// Serial number source.
+    pub serial: Serial,
+}
+
+/// The link-time part of a board definition: baked into a build.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct LinkTime {
+    /// The flash partition plan.
+    pub flash: FlashPlan,
+    /// The boot block.
+    pub boot: Boot,
+    /// The RAM split of the `full` profile.
+    pub full: RamSplit,
+    /// The RAM split of the `tethered` profile.
+    pub tethered: RamSplit,
+}
+
+/// The run-time part of a board definition: values the firmware reads
+/// (the schema of a later board blob).
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
+pub struct RunTime {
+    /// The standalone REPL's limits.
+    pub repl: ReplLimits,
+    /// Program image limits.
+    pub images: ImageLimits,
+    /// The LED, if the board has one on a GPIO.
+    pub led: Option<Led>,
+    /// Named header pins `GP0` up to `GP<n>` (the Pico's header ends at
+    /// `GP28`).
+    pub last_gp: u8,
+    /// USB identity.
+    pub usb: Usb,
+    /// System clock, Hz.
+    pub clock_hz: u32,
+}
+
+/// A board.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct BoardDef {
+    /// The board's name (`pico`, `pico2`): its firmware is
+    /// `microraku-<name>[-tethered].elf`, and the banner and `HELLO` say it.
+    pub name: &'static str,
+    /// The firmware's Cargo feature that selects the board:
+    /// `board-<name>` (checked).
+    pub feature: &'static str,
+    /// The chip (link time: target, RAM, MMIO table; run time:
+    /// `Board::chip()`).
+    pub chip: Chip,
+    /// The profile a plain build of the board makes (the Cargo default
+    /// feature `standalone-repl` is the `full` profile).
+    pub default_profile: Profile,
+    /// Link-time part.
+    pub link: LinkTime,
+    /// Run-time part.
+    pub run: RunTime,
+}
+
+/// The Raspberry Pi Pico 2 (RP2350A): today's values (ADR 0012's split
+/// and limits), unchanged by ADR 0014.
+pub const PICO2: BoardDef = BoardDef {
+    name: "pico2",
+    feature: "board-pico2",
+    chip: Chip::Rp2350,
+    default_profile: Profile::Full,
+    link: LinkTime {
+        flash: layout::RP2350,
+        boot: Boot::ImageDef,
+        // The stack takes the rest (~49.6 KiB with today's statics).
+        full: RamSplit {
+            stacks: Stacks::Single,
+            rust_heap: 128 * 1024,
+            gc_heap: GcHeap::Fixed(320 * 1024),
+        },
+        tethered: RamSplit {
+            stacks: Stacks::Single,
+            rust_heap: 128 * 1024,
+            gc_heap: GcHeap::Fixed(320 * 1024),
+        },
+    },
+    run: RunTime {
+        repl: ReplLimits {
+            max_depth: 32,
+            stack_margin: 6 * 1024,
+            eval_stack: 20 * 1024,
+            heap_reserve: 48 * 1024,
+        },
+        images: ImageLimits {
+            max_ram_image: 32 * 1024,
+            repl_budget: 16 * 1024,
+            install_headroom: 16 * 1024,
+            rust_heap_limit: RUST_HEAP_LIMIT,
+        },
+        led: Some(Led::Gpio(25)),
+        last_gp: 28,
+        usb: Usb {
+            vid: 0x1209,
+            pid: 0x0001,
+            manufacturer: "microraku",
+            product: "microraku-pico2",
+            serial: Serial::ChipId,
+        },
+        clock_hz: 150_000_000,
+    },
+};
+const _: () = PICO2.validate();
+
+/// The Raspberry Pi Pico (RP2040), ADR 0014 D3 and D6. The RAM split is
+/// the one before the boot-RAM cuts (M6 step 4 shrinks the Rust heap to
+/// 64 KiB in both profiles and gives the GC heap the difference); every
+/// figure is an ESTIMATE until a Pico 1 reports its static RAM. Not built
+/// yet: the RP2040 chip support is M6 step 5.
+pub const PICO: BoardDef = BoardDef {
+    name: "pico",
+    feature: "board-pico",
+    chip: Chip::Rp2040,
+    default_profile: Profile::Full,
+    link: LinkTime {
+        flash: layout::PICO,
+        boot: Boot::Boot2W25q080,
+        full: RamSplit {
+            stacks: Stacks::Split {
+                thread: 32 * 1024,
+                handler: 4 * 1024,
+                guard: 1024,
+            },
+            rust_heap: 96 * 1024,
+            gc_heap: GcHeap::Rest,
+        },
+        tethered: RamSplit {
+            stacks: Stacks::Split {
+                thread: 20 * 1024,
+                handler: 4 * 1024,
+                guard: 1024,
+            },
+            rust_heap: 96 * 1024,
+            gc_heap: GcHeap::Rest,
+        },
+    },
+    run: RunTime {
+        repl: ReplLimits {
+            max_depth: 20,
+            stack_margin: 2 * 1024,
+            eval_stack: 16 * 1024,
+            heap_reserve: 40 * 1024,
+        },
+        images: ImageLimits {
+            max_ram_image: 16 * 1024,
+            repl_budget: 16 * 1024,
+            install_headroom: 16 * 1024,
+            rust_heap_limit: RUST_HEAP_LIMIT,
+        },
+        led: Some(Led::Gpio(25)),
+        last_gp: 28,
+        usb: Usb {
+            vid: 0x1209,
+            pid: 0x0001,
+            manufacturer: "microraku",
+            product: "microraku-pico",
+            serial: Serial::FlashUniqueId,
+        },
+        clock_hz: 125_000_000,
+    },
+};
+const _: () = PICO.validate();
+
+/// Every board, in the order the tools list them.
+pub static BOARDS: [BoardDef; 2] = [PICO, PICO2];
+
+/// Static RAM the checks leave room for: the Pico 2's measured `.data` +
+/// `.bss` (22,976 B) rounded up, plus the v6m RAM loop's ~1.9 KB.
+const STATIC_ALLOWANCE: u32 = 26 * 1024;
+
+impl BoardDef {
+    /// The RAM split of `profile`.
+    pub const fn ram(&self, profile: Profile) -> RamSplit {
+        match profile {
+            Profile::Full => self.link.full,
+            Profile::Tethered => self.link.tethered,
+        }
+    }
+
+    /// The fixed GC heap size of `profile`, or `None` when the GC heap is
+    /// what the rest of RAM leaves (computed at link time).
+    pub const fn gc_heap(&self, profile: Profile) -> Option<u32> {
+        match self.ram(profile).gc_heap {
+            GcHeap::Fixed(n) => Some(n),
+            GcHeap::Rest => None,
+        }
+    }
+
+    /// The pin a name means on this board: `LED` (when the LED is on a
+    /// GPIO) or `GP0` up to the last header pin.
+    pub fn pin(&self, name: &str) -> Option<u8> {
+        if name == "LED" {
+            return match self.run.led {
+                Some(Led::Gpio(n)) => Some(n),
+                None => None,
+            };
+        }
+        let digits = name.strip_prefix("GP")?;
+        if digits.is_empty() || digits.len() > 2 || (digits.len() > 1 && digits.starts_with('0')) {
+            return None;
+        }
+        let mut n: u8 = 0;
+        for b in digits.bytes() {
+            if !b.is_ascii_digit() {
+                return None;
+            }
+            n = n * 10 + (b - b'0');
+        }
+        (n <= self.run.last_gp).then_some(n)
+    }
+
+    /// The compile-time checks of a definition (call in a `const`):
+    /// the boot block matches the chip, the flash plan is valid, each
+    /// profile's RAM split fits the chip and keeps the Rust-heap contract.
+    pub const fn validate(&self) {
+        self.link.flash.validate();
+        assert!(
+            is_board_feature(self.feature.as_bytes(), self.name.as_bytes()),
+            "a board's feature is board-<name>"
+        );
+        match (self.chip, self.link.boot) {
+            (Chip::Rp2040, Boot::Boot2W25q080) | (Chip::Rp2350, Boot::ImageDef) => {}
+            _ => panic!("the boot block does not suit the chip"),
+        }
+        let r = &self.run;
+        assert!(
+            r.repl.max_depth >= 16 && r.repl.max_depth <= 48,
+            "max_depth out of range"
+        );
+        assert!(
+            r.images.rust_heap_limit == RUST_HEAP_LIMIT,
+            "the host enforces RUST_HEAP_LIMIT"
+        );
+        assert!(r.last_gp < 30, "bank 0 has 30 GPIOs");
+        match r.led {
+            Some(Led::Gpio(n)) => assert!(n < 30, "the LED is not on a bank 0 GPIO"),
+            None => {}
+        }
+        self.validate_ram(Profile::Full);
+        self.validate_ram(Profile::Tethered);
+    }
+
+    const fn validate_ram(&self, profile: Profile) {
+        let split = self.ram(profile);
+        let (_, ram) = self.chip.ram();
+        // The Rust-heap contract (ADR 0014 D3).
+        let free = match split
+            .rust_heap
+            .checked_sub(RUST_HEAP_IDLE + self.run.images.max_ram_image)
+        {
+            Some(f) => f,
+            None => panic!("Rust heap smaller than idle + max_ram_image"),
+        };
+        assert!(
+            free >= self.run.images.rust_heap_limit,
+            "Rust heap - idle - max_ram_image < rust_heap_limit"
+        );
+        if matches!(profile, Profile::Full) {
+            assert!(
+                split.rust_heap - RUST_HEAP_IDLE >= self.run.repl.heap_reserve,
+                "Rust heap - idle < the REPL's heap reserve"
+            );
+        }
+        let fixed = match (split.stacks, split.gc_heap) {
+            (Stacks::Single, GcHeap::Fixed(gc)) => {
+                // The stack (the rest) must hold the deepest compile at the
+                // board's max_depth (~7.2 KB + 0.9 KB per level on the M33,
+                // ADR 0014) plus the margin.
+                let stack = ram - STATIC_ALLOWANCE - split.rust_heap - gc;
+                assert!(
+                    stack >= 7_400 + 920 * self.run.repl.max_depth + self.run.repl.stack_margin,
+                    "the stack left over is too small for max_depth"
+                );
+                split.rust_heap + gc
+            }
+            (
+                Stacks::Split {
+                    thread,
+                    handler,
+                    guard,
+                },
+                GcHeap::Rest,
+            ) => {
+                assert!(
+                    handler >= 1024 && guard >= 1024,
+                    "handler stack and guard too small"
+                );
+                assert!(
+                    thread % 1024 == 0 && handler % 1024 == 0,
+                    "stacks in whole KiB"
+                );
+                thread + handler + guard + split.rust_heap
+            }
+            _ => panic!("one region takes the rest: the stack (Single) or the GC heap (Split)"),
+        };
+        assert!(
+            fixed + STATIC_ALLOWANCE < ram,
+            "the RAM split does not fit the chip"
+        );
+    }
+}
+
+/// Whether `feature` is `board-<name>`.
+const fn is_board_feature(feature: &[u8], name: &[u8]) -> bool {
+    const PREFIX: &[u8] = b"board-";
+    if feature.len() != PREFIX.len() + name.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < feature.len() {
+        let want = if i < PREFIX.len() {
+            PREFIX[i]
+        } else {
+            name[i - PREFIX.len()]
+        };
+        if feature[i] != want {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[cfg(test)]
+impl core::fmt::Debug for BoardDef {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "BoardDef({})", self.name)
+    }
+}
+
+/// A board by name.
+pub fn by_name(name: &str) -> Option<&'static BoardDef> {
+    BOARDS.iter().find(|b| b.name == name)
+}
+
+/// Why a firmware build's features and target select no board (the
+/// firmware's `build.rs` says it in one sentence, ADR 0014 D1).
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
+pub enum SelectError {
+    /// No `board-*` feature.
+    NoBoard,
+    /// Two `board-*` features.
+    TwoBoards(&'static BoardDef, &'static BoardDef),
+    /// The target is not the board's chip's.
+    WrongTarget(&'static BoardDef),
+    /// The other chip's feature is on too.
+    OtherChip(&'static BoardDef, Chip),
+    /// A boot block feature the board does not use.
+    WrongBoot(&'static BoardDef, &'static str),
+}
+
+/// Every boot block feature the firmware has.
+pub const BOOT_FEATURES: [&str; 1] = ["boot2-w25q080"];
+
+/// The board a firmware build makes: exactly one `board-<name>` feature,
+/// built for its chip's target, with no other chip's feature and no boot
+/// block feature but the board's. `feature` says whether the build has a
+/// feature of the firmware crate on.
+pub fn select(
+    feature: impl Fn(&str) -> bool,
+    target: &str,
+) -> Result<&'static BoardDef, SelectError> {
+    let mut found: Option<&'static BoardDef> = None;
+    for b in BOARDS.iter() {
+        if feature(b.feature) {
+            if let Some(first) = found {
+                return Err(SelectError::TwoBoards(first, b));
+            }
+            found = Some(b);
+        }
+    }
+    let b = found.ok_or(SelectError::NoBoard)?;
+    if target != b.chip.target() {
+        return Err(SelectError::WrongTarget(b));
+    }
+    for c in [Chip::Rp2040, Chip::Rp2350] {
+        if c != b.chip && feature(c.feature()) {
+            return Err(SelectError::OtherChip(b, c));
+        }
+    }
+    for f in BOOT_FEATURES {
+        if feature(f) && b.link.boot.feature() != Some(f) {
+            return Err(SelectError::WrongBoot(b, f));
+        }
+    }
+    Ok(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pico2_keeps_todays_values() {
+        let b = PICO2;
+        assert_eq!(b.chip, Chip::Rp2350);
+        assert!(b.link.flash == layout::RP2350);
+        assert_eq!(b.gc_heap(Profile::Full), Some(320 * 1024));
+        assert_eq!(b.ram(Profile::Full).rust_heap, 128 * 1024);
+        assert_eq!(b.ram(Profile::Full).stacks, Stacks::Single);
+        assert_eq!(b.run.repl.max_depth, 32);
+        assert_eq!(b.run.repl.stack_margin, 6 * 1024);
+        assert_eq!(b.run.repl.eval_stack, 20 * 1024);
+        assert_eq!(b.run.repl.heap_reserve, 48 * 1024);
+        assert_eq!(b.run.images.max_ram_image, 32 * 1024);
+        assert_eq!(b.run.images.repl_budget, 16 * 1024);
+        assert_eq!(b.run.images.install_headroom, 16 * 1024);
+        assert_eq!(b.run.usb.product, "microraku-pico2");
+        assert_eq!(b.run.usb.serial, Serial::ChipId);
+    }
+
+    #[test]
+    fn pico_follows_adr_0014() {
+        let b = PICO;
+        assert_eq!(b.chip, Chip::Rp2040);
+        assert!(b.link.flash == layout::PICO);
+        assert_eq!(b.link.boot.feature(), Some("boot2-w25q080"));
+        assert_eq!(
+            b.ram(Profile::Full).stacks,
+            Stacks::Split {
+                thread: 32 * 1024,
+                handler: 4 * 1024,
+                guard: 1024
+            }
+        );
+        assert_eq!(b.gc_heap(Profile::Full), None);
+        let Stacks::Split { thread, .. } = b.ram(Profile::Tethered).stacks else {
+            panic!("split stacks");
+        };
+        assert_eq!(thread, 20 * 1024);
+        assert_eq!(b.run.repl.max_depth, 20);
+        assert_eq!(b.run.repl.stack_margin, 2 * 1024);
+        assert_eq!(b.run.repl.eval_stack, 16 * 1024);
+        assert_eq!(b.run.repl.heap_reserve, 40 * 1024);
+        assert_eq!(b.run.images.max_ram_image, 16 * 1024);
+        assert_eq!(b.run.usb.product, "microraku-pico");
+        assert_eq!(b.run.usb.serial, Serial::FlashUniqueId);
+        assert_eq!(b.run.clock_hz, 125_000_000);
+    }
+
+    /// The contract with the stated idle figure, written out (the `const`
+    /// checks enforce it; this shows the margins).
+    #[test]
+    fn rust_heap_contract_margins() {
+        for b in &BOARDS {
+            for p in Profile::ALL {
+                let heap = b.ram(p).rust_heap;
+                let left = heap - RUST_HEAP_IDLE - b.run.images.max_ram_image;
+                assert!(left >= RUST_HEAP_LIMIT, "{} {}: {left}", b.name, p.name());
+            }
+        }
+        // Pico 2: 131,072 - 47,129 - 32,768 = 51,175 B for natives.
+        assert_eq!(128 * 1024 - RUST_HEAP_IDLE - 32 * 1024, 51_175);
+        // Pico: 98,304 - 47,129 - 16,384 = 34,791 B; REPL 51,175 >= 40,960.
+        assert_eq!(96 * 1024 - RUST_HEAP_IDLE - 16 * 1024, 34_791);
+    }
+
+    #[test]
+    fn named_pins() {
+        for b in &BOARDS {
+            assert_eq!(b.pin("LED"), Some(25));
+            assert_eq!(b.pin("GP0"), Some(0));
+            assert_eq!(b.pin("GP28"), Some(28));
+            assert_eq!(b.pin("GP29"), None);
+            assert_eq!(b.pin("GP"), None);
+            assert_eq!(b.pin("GP01"), None);
+            assert_eq!(b.pin("GP-1"), None);
+            assert_eq!(b.pin("GP100"), None);
+            assert_eq!(b.pin("led"), None);
+            assert_eq!(b.pin("25"), None);
+        }
+    }
+
+    #[test]
+    fn lookup_by_name() {
+        assert_eq!(by_name("pico").map(|b| b.chip), Some(Chip::Rp2040));
+        assert_eq!(by_name("pico2").map(|b| b.chip), Some(Chip::Rp2350));
+        assert!(by_name("pico3").is_none());
+        for b in &BOARDS {
+            assert_eq!(b.feature, ["board-", b.name].concat());
+        }
+        assert!(!is_board_feature(b"board-pico", b"pico2"));
+        assert!(!is_board_feature(b"board-pico3", b"pico2"));
+    }
+
+    fn with<'a>(on: &'a [&'a str]) -> impl Fn(&str) -> bool + 'a {
+        move |f| on.contains(&f)
+    }
+
+    #[test]
+    fn selection() {
+        const V8: &str = "thumbv8m.main-none-eabihf";
+        const V6: &str = "thumbv6m-none-eabi";
+        let pico2 = with(&["board-pico2", "rp235xa", "standalone-repl"]);
+        assert_eq!(select(pico2, V8).map(|b| b.name), Ok("pico2"));
+        let pico = with(&["board-pico", "rp2040", "boot2-w25q080"]);
+        assert_eq!(select(pico, V6).map(|b| b.name), Ok("pico"));
+        assert_eq!(select(with(&["rp235xa"]), V8), Err(SelectError::NoBoard));
+        assert_eq!(
+            select(with(&["board-pico", "board-pico2"]), V8),
+            Err(SelectError::TwoBoards(&BOARDS[0], &BOARDS[1]))
+        );
+        assert_eq!(
+            select(with(&["board-pico"]), V8),
+            Err(SelectError::WrongTarget(&BOARDS[0]))
+        );
+        assert_eq!(
+            select(with(&["board-pico2"]), V6),
+            Err(SelectError::WrongTarget(&BOARDS[1]))
+        );
+        assert_eq!(
+            select(with(&["board-pico2", "rp2040"]), V8),
+            Err(SelectError::OtherChip(&BOARDS[1], Chip::Rp2040))
+        );
+        assert_eq!(
+            select(with(&["board-pico2", "boot2-w25q080"]), V8),
+            Err(SelectError::WrongBoot(&BOARDS[1], "boot2-w25q080"))
+        );
+    }
+}

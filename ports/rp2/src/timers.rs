@@ -1,6 +1,6 @@
 //! HAL timers and the board's sleep.
 //!
-//! **Timers.** The schedule is an `rp2350_logic::timers::TimerTable` (host
+//! **Timers.** The schedule is an `rp2_logic::timers::TimerTable` (host
 //! tested: absolute periodic schedule, firings stamped with their scheduled
 //! time, ties in id order) in a `critical_section::Mutex`. One Embassy task,
 //! [`timer_task`], sleeps with `embassy_time::Timer::at` (the TIMER0 alarm
@@ -30,7 +30,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use hal::{HalError, SourceId, TimerId, Wake};
-use rp2350_logic::timers::TimerTable;
+use rp2_logic::timers::TimerTable;
 
 use crate::clock;
 use crate::events::EVENTS;

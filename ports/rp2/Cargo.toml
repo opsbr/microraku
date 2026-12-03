@@ -1,0 +1,138 @@
+[package]
+name = "microraku-rp2"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+license = "Artistic-2.0"
+description = "MicroRaku tier-2 firmware for the rp2 boards: Raspberry Pi Pico (RP2040) and Pico 2 (RP2350) on Embassy"
+publish = false
+
+# One port for both chips (ADR 0014 D1): every build selects exactly one
+# board (`board-pico2`, `board-pico`), which implies its chip and boot
+# block, and passes the chip's target (`.cargo/config.toml` has the
+# aliases `cargo pico2` and `cargo pico`); `build.rs` refuses any other
+# combination with one sentence. A standalone workspace: linker scripts
+# and probe-rs runners live here, away from the host workspace at the
+# repo root.
+[workspace]
+# `logic/`: the firmware's decisions, both chips' tables and the board
+# definitions, unit-tested on the host (`cargo test -p rp2-logic --target
+# <host triple>`).
+members = ["logic"]
+# MSRV-aware resolution: lock only versions that support `rust-version`.
+resolver = "3"
+
+# One binary name for every board; the tools copy each build to
+# `microraku-<board>[-tethered].elf` (and `.uf2`).
+[[bin]]
+name = "microraku-rp2"
+test = false
+bench = false
+
+[features]
+# The standalone REPL (the parser and the compiler on the board, ADR
+# 0012). The `tethered` size profile is a build without it
+# (`--no-default-features` plus the board feature, ADR 0014 D3).
+default = ["standalone-repl"]
+standalone-repl = ["board-runtime/standalone-repl"]
+
+# Boards: exactly one per build. Each implies its chip and boot block.
+board-pico2 = ["rp235xa"]
+# The RP2040 chip support is M6 step 5; `build.rs` refuses this board
+# until then.
+board-pico = ["rp2040", "boot2-w25q080"]
+
+# Chips: exactly one, implied by the board.
+rp235xa = ["embassy-rp/rp235xa"]
+# v6-M has no read-modify-write atomics: portable-atomic (already in the
+# tree through static_cell) falls back to critical sections.
+rp2040 = ["embassy-rp/rp2040", "portable-atomic/critical-section"]
+
+# The RP2040's second stage bootloader for the Pico's W25Q16 flash: a
+# Cargo feature because a build script cannot enable a dependency's
+# feature; `build.rs` checks it is the board definition's `boot`.
+boot2-w25q080 = ["embassy-rp/boot2-w25q080"]
+# Debug logging over RTT with defmt. Off by default: the console and the
+# tether protocol (USB CDC) never depend on it (docs/design.md, "Test
+# results never depend on defmt").
+defmt = [
+    "dep:defmt",
+    "dep:defmt-rtt",
+    "embassy-rp/defmt",
+    "embassy-executor/defmt",
+    "embassy-time/defmt",
+    "embassy-usb/defmt",
+]
+
+[dependencies]
+# The board runtime (VM life cycle, console, tether server, program store)
+# and the core crates it is built on, by path. `bytecode`, `gc` and
+# `builtins` come in through `board-runtime`.
+port-common = { path = "../common" }
+board-runtime = { path = "../common/runtime", default-features = false }
+hal = { path = "../../crates/hal" }
+vm-core = { path = "../../crates/vm-core" }
+# This port's decisions, chip tables and board definitions (host-tested).
+rp2-logic = { path = "logic" }
+
+# `unstable-pac`: the register blocks (SIO, IO_BANK0, PADS_BANK0, WATCHDOG,
+# POWMAN) for the pin HAL, the edge latches and safe boot.
+# The chip feature comes from the board (above). `intrinsics`,
+# `rom-v2-intrinsics` and `rom-func-cache` stay off (ADR 0014 D4).
+embassy-rp = { version = "0.10.0", features = ["time-driver", "critical-section-impl", "unstable-pac"] }
+# `executor-interrupt`: Embassy runs in a software interrupt (USB, timers,
+# pin edges); thread mode runs the board runtime, which is synchronous.
+embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-interrupt"] }
+embassy-time = "0.5.1"
+embassy-usb = "0.6.0"
+embassy-sync = "0.8.0"
+embassy-futures = "0.1.2"
+
+cortex-m = "0.7.7"
+cortex-m-rt = "0.7.5"
+critical-section = "1.2.0"
+embedded-alloc = { version = "0.7.0", default-features = false, features = ["llff"] }
+static_cell = "2.1.1"
+# Only for the `rp2040` feature's `critical-section` fallback (see there).
+portable-atomic = { version = "1.11", default-features = false }
+
+defmt = { version = "1.0.1", optional = true }
+defmt-rtt = { version = "1.0.0", optional = true }
+
+# The prelude blob's checks, the board definitions (board selection, the
+# memory map), at build time.
+[build-dependencies]
+port-common = { path = "../common" }
+rp2-logic = { path = "logic" }
+
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = "z"
+
+# Matches the root workspace: LTO, size-optimised, abort on panic. Debug info
+# stays in the ELF for probe-rs and costs no flash.
+[profile.release]
+lto = true
+opt-level = "z"
+panic = "abort"
+codegen-units = 1
+debug = true
+
+# The firmware crate itself (not its dependencies) at "s" rather than "z",
+# as on tier 1 (ports/qemu/Cargo.toml): the interpreter loop is
+# instantiated here (`src/vm.rs`, `run_slice`, copied to SRAM), and LLVM
+# sizes its inlining by the caller's attributes; at "z" the per-instruction
+# heap and object accessors stay in flash behind long-branch thunks.
+[profile.release.package.microraku-rp2]
+opt-level = "s"
+
+# Same as release; kept separate so budgets can diverge later.
+[profile.size]
+inherits = "release"
+
+[profile.size.package.microraku-rp2]
+opt-level = "s"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

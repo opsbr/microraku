@@ -1,5 +1,7 @@
 # Flash functions the RAM-placed interpreter loop (`vm::run_slice`) of the
-# Pico 2 firmware may call.
+# rp2 firmware may call, for the Pico 2's target (thumbv8m.main-none-eabihf;
+# the RP2040's thumbv6m loop calls other helpers and gets its own list with
+# its chip support, ADR 0014 D1).
 #
 # `tools/run-hw` lists every function in flash that code in SRAM calls
 # directly (through a linker long-branch thunk; see
@@ -11,7 +13,7 @@
 # should become `#[inline(always)]` in the core crates instead.
 #
 # The list starts as tier 1's (ports/qemu/ram-func-allow.txt): the same
-# loop instantiated with this board's HAL (`board_runtime::RtHal<Pico2>`)
+# loop instantiated with this board's HAL (`board_runtime::RtHal<Rp2Board>`)
 # calls the same functions, except for the panic paths noted below.
 #
 # One demangled Rust path per line, without the `::h<hash>` suffix. A leading
@@ -95,7 +97,7 @@ vm_core::interp::<impl vm_core::vm::Vm>::new_int64_iter
 vm_core::interp::<impl vm_core::vm::Vm>::int64_iter_next
 # Native-type stores past the inline small-Int check (wraps, Nums, errors)
 # and MMIO register accesses (one HAL call each: on this board an
-# allow-list check, rp2350_logic::mmio, and one volatile access), ADR 0011,
+# allow-list check, rp2_logic::mmio, and one volatile access), ADR 0011,
 # 2026-12-03.
 vm_core::interp::ncoerce
 vm_core::interp::mmio_op

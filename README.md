@@ -45,7 +45,7 @@ The Nix flake is the reference environment; rustup plus the tools in
 - `crates/`: the core crates (`bytecode`, `parser`, `compiler`, `gc`, `vm-core`,
   `builtins`, `prelude`, `hal`), host-side crates (`hal-fake`, `port-host`,
   `xtask`), and `vm-capi` for C-based ports.
-- `ports/`: target firmware (`qemu` for tier-1 tests, `rp2350` for the Pico 2).
+- `ports/`: target firmware (`qemu` for tier-1 tests, `rp2` for the Pico 2 and, from M6, the Pico; `common` for the board runtime they share).
 - `docs/design.md`: the design doc. `docs/adr/`: decisions.
 - `AGENTS.md`: instructions for coding agents (and humans).
 

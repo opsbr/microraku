@@ -118,6 +118,14 @@ name = "prelude"
 version = "0.1.0"
 
 [[package]]
+name = "rp2-logic"
+version = "0.1.0"
+dependencies = [
+ "hal",
+ "port-common",
+]
+
+[[package]]
 name = "tether"
 version = "0.1.0"
 dependencies = [
@@ -156,4 +164,5 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "pkg",
+ "rp2-logic",
 ]

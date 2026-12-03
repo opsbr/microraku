@@ -354,7 +354,15 @@ pub fn measure_flash_in(root: &Path, target_dir: Option<&Path>) -> Vec<Measureme
                 };
                 let mut found = false;
                 for f in entries.filter_map(|e| e.ok().map(|e| e.path())) {
-                    if f.extension().is_some() || !f.is_file() {
+                    // Cargo's ELFs have no extension; the rp2 tools copy
+                    // each build to `microraku-<board>[-tethered].elf`
+                    // (ADR 0014), the ELF measured for that board, since
+                    // cargo names every board's build `microraku-rp2`.
+                    let elf_copy = f.extension().is_some_and(|e| e == "elf");
+                    if (f.extension().is_some() && !elf_copy) || !f.is_file() {
+                        continue;
+                    }
+                    if f.file_name().is_some_and(|n| n == "microraku-rp2") {
                         continue;
                     }
                     let Ok(bytes) = fs::read(&f) else { continue };
@@ -365,7 +373,7 @@ pub fn measure_flash_in(root: &Path, target_dir: Option<&Path>) -> Vec<Measureme
                         .and_then(|m| m.modified())
                         .unwrap_or(std::time::UNIX_EPOCH);
                     let name = f
-                        .file_name()
+                        .file_stem()
                         .and_then(|n| n.to_str())
                         .unwrap_or("")
                         .to_string();
@@ -762,8 +770,12 @@ mod tests {
         assert_eq!(flash_key("vm"), "flash.vm_bytes_max");
         assert_eq!(flash_key("x-vm-compiler"), "flash.vm_compiler_bytes_max");
         assert_eq!(
-            flash_key("microraku-rp2350"),
-            "flash.microraku_rp2350_bytes"
+            flash_key("microraku-pico2"),
+            "flash.microraku_pico2_bytes"
+        );
+        assert_eq!(
+            flash_key("microraku-pico-tethered"),
+            "flash.microraku_pico_tethered_bytes"
         );
     }
 
@@ -848,6 +860,18 @@ mod tests {
         let m = measure_flash_in(t.path(), Some(&agent));
         let vm = m.iter().find(|m| m.key == "flash.vm_bytes_max").unwrap();
         assert_eq!(vm.value, Some(500.0));
+
+        // The rp2 port: cargo's `microraku-rp2` (any board) is skipped, the
+        // tools' per-board copy is measured under its board's key.
+        let rp2 = t.path().join("ports/rp2/target/thumbv8m.main-none-eabihf/release");
+        fs::create_dir_all(&rp2).unwrap();
+        fs::write(rp2.join("microraku-rp2"), elf_of(640)).unwrap();
+        fs::write(rp2.join("microraku-pico2.elf"), elf_of(641)).unwrap();
+        fs::write(rp2.join("microraku-pico2.uf2"), elf_of(642)).unwrap();
+        let m = measure_flash_in(t.path(), None);
+        let pico2 = m.iter().find(|m| m.key == "flash.microraku_pico2_bytes").unwrap();
+        assert_eq!(pico2.value, Some(641.0));
+        assert!(m.iter().all(|m| !m.key.contains("rp2_bytes")));
     }
 
     #[test]

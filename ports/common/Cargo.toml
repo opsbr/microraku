@@ -7,7 +7,7 @@ license = "Artistic-2.0"
 description = "Target-neutral pieces shared by the MicroRaku firmware ports: TAP output, smoke tests, the tether protocol, flash layout and the program store"
 publish = false
 
-# Shared by the `ports/qemu` and `ports/rp2350` workspaces through a path
+# Shared by the `ports/qemu` and `ports/rp2` workspaces through a path
 # dependency, and by the host client (`crates/tether`). Its own workspace
 # also holds the board runtime (`runtime/`), so `cargo test` here runs the
 # host unit tests of both without touching either firmware workspace.

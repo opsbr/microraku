@@ -1,0 +1,20 @@
+# The dense 645-byte class ADR 0014 measured the on-board compiler with
+# (memory report 3.1: 28 KB of Rust heap above idle for its compile, 57 ms
+# on a Pico 2), verbatim, and one line using it. With programs.txt, the
+# inputs the Pico (RP2040) must compile in its standalone REPL (ADR 0014
+# D3); tools/run-hw runs both apart from the other transcripts.
+# targets: host board tethered
+> class K {
+*     has $.alpha = 1; method get-alpha($by = 2) { $!alpha * $by + self.base }
+*     has $.beta = 1; method get-beta($by = 2) { $!beta * $by + self.base }
+*     has $.gamma = 1; method get-gamma($by = 2) { $!gamma * $by + self.base }
+*     has $.delta = 1; method get-delta($by = 2) { $!delta * $by + self.base }
+*     has $.epsilon = 1; method get-epsilon($by = 2) { $!epsilon * $by + self.base }
+*     has $.zeta = 1; method get-zeta($by = 2) { $!zeta * $by + self.base }
+*     has $.eta = 1; method get-eta($by = 2) { $!eta * $by + self.base }
+*     has $.theta = 1; method get-theta($by = 2) { $!theta * $by + self.base }
+*     method base { 42 }
+* }
+(K)
+> say K.new(alpha => 2).get-alpha(3), " ", K.new.get-theta
+48 44

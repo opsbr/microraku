@@ -1,6 +1,6 @@
 //! The RP2350 registers of the simulated board (ADR 0011): decoding and
 //! access rules, the same as `hal-fake`'s (`crates/hal-fake/src/mmio.rs`),
-//! which follow the Pico 2's MMIO allow-list (`rp2350_logic::mmio`).
+//! which follow the Pico 2's MMIO allow-list (`rp2_logic::mmio`).
 //! The host produced the expected output of every program, so the two
 //! simulations must agree register for register; `t/spec/mmio.raku`
 //! checks they do (`tools/run-qemu` compares the output and pin writes).
@@ -117,7 +117,7 @@ impl Reg {
         )
     }
 
-    /// A write refused for its value, as on the Pico (`rp2350_logic::mmio`):
+    /// A write refused for its value, as on the Pico (`rp2_logic::mmio`):
     /// setting `GPIOn_CTRL.IRQOVER` through the register or its XOR/SET
     /// alias.
     pub fn value_denied(self, value: u32) -> bool {

@@ -3,7 +3,7 @@
 //!
 //! The semantics (which call is valid when, what an output starts at, which
 //! queued events a reconfiguration removes) are
-//! `rp2350_logic::pins::PinBank`'s, tested on the host. This module is the
+//! `rp2_logic::pins::PinBank`'s, tested on the host. This module is the
 //! [`PinIo`] it drives, plus one Embassy task per claimed pin for edges.
 //!
 //! **Levels** go straight to the hardware: SIO's atomic `GPIO_OUT_SET/CLR`
@@ -21,15 +21,15 @@
 //! interrupt): it reads which edges `IO_BANK0.INTR` latched (embassy-rp does
 //! not clear them), clears exactly those, stamps them with the HAL clock,
 //! and pushes the listened ones into the ring
-//! (`rp2350_logic::pins::decode_edges`), then re-arms. Edges are latched by
+//! (`rp2_logic::pins::decode_edges`), then re-arms. Edges are latched by
 //! the hardware, so none is lost while the task runs. Re-arming clears the
 //! latch, so an edge between the task's read of the latch and the re-arm
 //! would be lost; the task compares the pad's level right after arming
 //! with the level it last reported and reports the difference as an edge
-//! (`rp2350_logic::pins::edges_since`), so the program always ends up
+//! (`rp2_logic::pins::edges_since`), so the program always ends up
 //! with the pin's real level. Two edges of the same kind before the task
 //! runs still count as one. The tasks share a re-arm budget
-//! (`rp2350_logic::edgebudget`: a burst of 64, then one wake-up per 50 µs
+//! (`rp2_logic::edgebudget`: a burst of 64, then one wake-up per 50 µs
 //! on average), so a listened pin driven at MHz rates (PWM, a fast external
 //! signal) merges edges in its latch instead of starving thread mode (the
 //! VM, the tether server, the watchdog feed). The timestamp is the task's, a few tens of
@@ -53,8 +53,8 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::Timer;
 use hal::{Edges, Pull};
-use rp2350_logic::edgebudget::EdgeBudget;
-use rp2350_logic::pins::{decode_edges, edges_since, PinBank, PinIo, PIN_COUNT};
+use rp2_logic::edgebudget::EdgeBudget;
+use rp2_logic::pins::{decode_edges, edges_since, PinBank, PinIo, PIN_COUNT};
 
 use crate::clock;
 use crate::events::EVENTS;
@@ -65,7 +65,7 @@ const PINS: usize = PIN_COUNT as usize;
 pub static BANK: Mutex<RefCell<PinBank>> = Mutex::new(RefCell::new(PinBank::new()));
 
 /// How often the edge tasks may re-arm, all pins together
-/// (`rp2350_logic::edgebudget`).
+/// (`rp2_logic::edgebudget`).
 static EDGE_BUDGET: Mutex<RefCell<EdgeBudget>> = Mutex::new(RefCell::new(EdgeBudget::new()));
 
 /// Tells a pin's [`edge_task`] that its listened edges changed.

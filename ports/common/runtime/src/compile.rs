@@ -41,12 +41,6 @@ use crate::session::Session;
 const OUT_OF_MEMORY: &str = "Out of memory while compiling";
 /// Why a compile stopped: the stack floor was reached.
 const OUT_OF_STACK: &str = "Nesting too deep for the board's stack";
-/// Stack compile-time code needs on top of the compiler's frames: the
-/// VM's run path (~16 KB measured on the M33) plus margin.
-const EVAL_STACK: usize = 20 * 1024;
-/// Stack kept below the floor's poll for what runs between two polls (one
-/// nesting level of the parser or compiler and the leaf calls under it).
-const STACK_MARGIN: usize = 6 * 1024;
 
 /// The stack guard's state: the lowest stack address a compile may reach
 /// (0: no floor; the port does not report its stack), the lowest address
@@ -57,7 +51,6 @@ const STACK_MARGIN: usize = 6 * 1024;
 mod stack_guard {
     use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    
     static FLOOR: AtomicUsize = AtomicUsize::new(0);
     static LOW: AtomicUsize = AtomicUsize::new(usize::MAX);
     static TRIPPED: AtomicBool = AtomicBool::new(false);
@@ -179,6 +172,9 @@ struct BoardEval<'c, 's, 'r, P: Platform> {
     transport: &'r mut P::Transport,
     con: &'r mut Console,
     slice: u32,
+    /// Stack that must be free when compile-time code starts
+    /// ([`Config::eval_stack`](crate::Config)).
+    eval_stack: usize,
 }
 
 impl<P: Platform> Evaluator for BoardEval<'_, '_, '_, P> {
@@ -187,7 +183,7 @@ impl<P: Platform> Evaluator for BoardEval<'_, '_, '_, P> {
             return Err(String::from(OUT_OF_MEMORY));
         }
         let floor = stack_guard::floor();
-        if floor != 0 && heap::stack_here() < floor.saturating_add(EVAL_STACK) {
+        if floor != 0 && heap::stack_here() < floor.saturating_add(self.eval_stack) {
             return Err(String::from(
                 "not enough stack left on the board to run compile-time code nested this deeply",
             ));
@@ -420,7 +416,9 @@ impl<P: Platform> Runtime<P> {
         stack_guard::set_low(usize::MAX);
         let here = heap::stack_here();
         let floor = match self.plat.stack_free() {
-            Some(f) => here.saturating_sub(f).saturating_add(STACK_MARGIN),
+            Some(f) => here
+                .saturating_sub(f)
+                .saturating_add(self.config.stack_margin),
             None => 0,
         };
         stack_guard::set_floor(floor);
@@ -486,7 +484,11 @@ impl<P: Platform> Runtime<P> {
             )
         } else {
             let used = self.session.as_ref().map_or(0, |s| s.ram_images().1);
-            (used > self.config.repl_budget, used, self.config.repl_budget)
+            (
+                used > self.config.repl_budget,
+                used,
+                self.config.repl_budget,
+            )
         };
         if !full {
             return None;
@@ -495,9 +497,7 @@ impl<P: Platform> Runtime<P> {
         push_num(&mut m, used as u64);
         m.push_str(" of ");
         push_num(&mut m, size as u64);
-        m.push_str(
-            " bytes in use); `:new` starts a new session (its definitions are lost)\n",
-        );
+        m.push_str(" bytes in use); `:new` starts a new session (its definitions are lost)\n");
         Some(m)
     }
 
@@ -524,9 +524,7 @@ impl<P: Platform> Runtime<P> {
                 if e.kind == ErrorKind::Syntax && e.message == "Nesting too deep" {
                     m.push_str("(the board compiles at most ");
                     push_num(&mut m, u64::from(max_depth));
-                    m.push_str(
-                        " levels of nesting; `microraku --board` compiles up to 48)\n",
-                    );
+                    m.push_str(" levels of nesting; `microraku --board` compiles up to 48)\n");
                 }
                 return Compiled::Error(m, None);
             }
@@ -546,6 +544,7 @@ impl<P: Platform> Runtime<P> {
         };
         let uses = compiler::used_modules(&unit);
         let slice = self.config.slice;
+        let eval_stack = self.config.eval_stack;
         let s: &mut Session = self.session.as_mut().expect("session");
         let cell = RefCell::new(s);
         let r = {
@@ -557,6 +556,7 @@ impl<P: Platform> Runtime<P> {
                 transport: &mut self.transport,
                 con: &mut self.con,
                 slice,
+                eval_stack,
             };
             compiler::compile(&unit, &view, &opts, Some(&mut ev))
         };
@@ -695,7 +695,9 @@ pub(super) fn seed_imports(s: &mut Session) {
         let mut src = String::from("use ");
         src.push_str(spec);
         src.push(';');
-        let Ok(unit) = parser::parse(&src) else { continue };
+        let Ok(unit) = parser::parse(&src) else {
+            continue;
+        };
         let Some(parser::ast::StmtKind::Use(u)) = unit.stmts.first().map(|s| &s.kind) else {
             continue;
         };
@@ -754,7 +756,10 @@ impl UseHook for BoardHook<'_> {
                 }
                 if sigil.is_empty() {
                     decls.terms.push(String::from(name));
-                } else if ["infix:<", "prefix:<", "postfix:<"].iter().any(|o| name.starts_with(o)) {
+                } else if ["infix:<", "prefix:<", "postfix:<"]
+                    .iter()
+                    .any(|o| name.starts_with(o))
+                {
                     ops.push(String::from(name));
                 }
             }

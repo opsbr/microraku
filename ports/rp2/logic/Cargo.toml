@@ -1,0 +1,32 @@
+[package]
+name = "rp2-logic"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+license = "Artistic-2.0"
+description = "The host-tested logic of the MicroRaku rp2 firmware (HAL semantics, timers, both chips' MMIO allow-lists and tables, board definitions, safe boot, byte rings)"
+publish = false
+
+# Part of the `ports/rp2` workspace, but free of Embassy and of any
+# target-specific code, so its unit tests run on the host:
+#
+#   cd ports/rp2 && cargo test -p rp2-logic --target "$(rustc -vV | sed -n 's/^host: //p')"
+#
+# The firmware (`src/`) only moves bytes between these types and the chip's
+# registers and Embassy's drivers. Its build script reads the board
+# definitions (`boards`) as a build-dependency, and `xtask board` (root
+# workspace) by path.
+
+[dependencies]
+hal = { path = "../../../crates/hal" }
+# The flash plans (`layout::PICO`, `layout::RP2350`) of the board
+# definitions. port-common has no dependencies.
+port-common = { path = "../../common" }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unsafe_code = "forbid"
+
+# Host tests compare HAL values with `assert_eq!`, which needs `Debug`.
+[dev-dependencies]
+hal = { path = "../../../crates/hal", features = ["debug"] }

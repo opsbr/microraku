@@ -21,22 +21,26 @@ default:
 # Type errors only: host workspace + core crates for every embedded target;
 # the shared board code (port-common, board-runtime) for the RP2040's
 # thumbv6m (no atomic read-modify-write), board-runtime also without the
-# standalone REPL (the tethered profile, ADR 0014); then the Pico 2
-# firmware (built without a prelude, so no host tool is needed; a
-# board-runtime API change that breaks it fails here).
+# standalone REPL (the tethered profile, ADR 0014); then the rp2 firmware
+# for the Pico 2, in both size profiles (built without a prelude, so no
+# host tool is needed; a board-runtime API change or a cfg break in the
+# tethered profile fails here). The Pico (RP2040) joins with its chip
+# support (ADR 0014, M6 step 5).
 check:
     cargo check --workspace --all-targets --quiet
     for t in {{embedded_targets}}; do RUSTFLAGS= cargo check {{core}} --target $t --quiet; done
     cd ports/common && RUSTFLAGS= cargo check -p port-common -p board-runtime --target thumbv6m-none-eabi --quiet
     cd ports/common && RUSTFLAGS= cargo check -p board-runtime --no-default-features --target thumbv6m-none-eabi --quiet
-    cd ports/rp2350 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
+    cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv8m.main-none-eabihf --features board-pico2 --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
+    cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv8m.main-none-eabihf --no-default-features --features board-pico2 --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
 
 # Tier 0: unit tests + spec tests + fudged roast subset + differential tests.
 test-host: unit spec roast difftest
 
 # Unit tests: the root workspace, then the port workspaces' host-testable
 # crates (ports/common: tether protocol, program store with its power-loss
-# tests, board runtime; ports/rp2350/logic: the firmware's decisions), which
+# tests, board runtime; ports/rp2/logic: the firmware's decisions, both
+# chips' tables and the board definitions), which
 # the root workspace builds only as dependencies. With cargo-nextest on PATH
 # (the flake has it) the root workspace's tests run all in parallel (about
 # 4 s instead of 12 s), and its doctests run separately.
@@ -48,7 +52,7 @@ unit:
         tools/summarize-cargo-test cargo test --workspace --quiet; \
     fi
     cd ports/common && ../../tools/summarize-cargo-test cargo test --quiet
-    cd ports/rp2350 && ../../tools/summarize-cargo-test cargo test --quiet -p rp2350-logic --target "$(rustc -vV | sed -n 's/^host: //p')"
+    cd ports/rp2 && ../../tools/summarize-cargo-test cargo test --quiet -p rp2-logic --target "$(rustc -vV | sed -n 's/^host: //p')"
 
 # Spec tests in t/spec (all, or the given files). The Rust heap may grow by
 # at most 32 KiB while a program runs: what a booted VM leaves free of the

@@ -120,7 +120,7 @@ react {
 
 **HAL and MMIO**
 
-- The VM-facing HAL is a synchronous trait: non-blocking calls (set a pin, read a pin, start a timer) plus `poll_event()`, which drains the event queue. Neither the VM nor `hal-fake` uses async; only `port-rp2350` bridges to Embassy tasks.
+- The VM-facing HAL is a synchronous trait: non-blocking calls (set a pin, read a pin, start a timer) plus `poll_event()`, which drains the event queue. Neither the VM nor `hal-fake` uses async; only the rp2 firmware (`ports/rp2`) bridges to Embassy tasks.
 - Peripheral register maps can be written with `repr('MMIO')`.
 
 ```raku
@@ -163,7 +163,7 @@ The implementation language is Rust (`no_std + alloc`). The same crates run on t
 | `hal` | Synchronous HAL trait (Pin, Timer, UART, event queue) and the Console trait for test output | — |
 | `hal-fake` | Host HAL with a virtual clock and event scripts | `hal` |
 | `port-host` | Host CLI and REPL; injects the VM as the `Evaluator` | All of the above |
-| `port-rp2350` | Pico 2 firmware on Embassy | All of the above except `hal-fake` |
+| `microraku-rp2` (`ports/rp2`) | The rp2 boards' firmware on Embassy, one board per build (Pico 2 today, Pico from M6 step 5; ADR 0014); `rp2-logic` holds its host-tested decisions, both chips' tables and the board definitions | All of the above except `hal-fake` |
 | `vm-capi` | C ABI for ports written in C (ESP-IDF, pico-sdk, Zephyr); the port passes in the HAL as a C function table | `vm-core`, `builtins` |
 
 **Build profiles**
@@ -312,7 +312,7 @@ Work through M1 needs no hardware, so getting boards and a Debug Probe can happe
 - [ ] Tethered REPL protocol over USB CDC (framing, retransmission on errors).
 - [x] License: Artistic-2.0, the same as mutsu, roast and the Raku ecosystem (`LICENSE`; vendored code keeps its own, see the README).
 - [x] Modules and packages: M5 (ADR 0013, done): `use` of project and package modules linked into one image, and `microraku pkg` over the zef ecosystem index, limited to `MicroRaku::` distributions.
-- [ ] RP2040 (M6, ADR 0014 accepted, not implemented): `ports/rp2` for both chips, the standalone REPL with `max_depth` 20 and the real stack check as backstop, or a board that says it is tethered-only, a Pico 1 in tier 2. What needs a Pico 1 is UNVERIFIED in the ADR.
+- [ ] RP2040 (M6, ADR 0014 accepted, in progress: `ports/rp2` with chip features and board definitions serves the Pico 2; the RP2040 chip support is step 5): `ports/rp2` for both chips, the standalone REPL with `max_depth` 20 and the real stack check as backstop, or a board that says it is tethered-only, a Pico 1 in tier 2. What needs a Pico 1 is UNVERIFIED in the ADR.
 - [ ] Second target (M7, after M6 RP2040). Recommended: ESP32-C6 or C3 (RISC-V, upstream Rust targets, esp-hal with Embassy, Espressif's QEMU fork for tier 1). ESP32-S3 (Xtensa) needs Espressif's forked toolchain but brings PSRAM. Port work in either case: mapping the program partition into the flash cache window for XIP, the ESP partition table, flash writes with the cache disabled, and USB-serial for the REPL.
 - [ ] Distribution (M8, not designed): releases from the board definitions, per-chip firmware plus a board blob (ADR 0014 D6).
 

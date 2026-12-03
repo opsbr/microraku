@@ -10,16 +10,16 @@
 //! out-of-line function it calls (natives, allocation, slow paths) stays
 //! in flash behind a linker long-branch thunk. `tools/run-hw` reports
 //! `# ram-code-bytes` and checks every such call against
-//! `ports/rp2350/ram-func-allow.txt`, as `tools/run-qemu` does on tier 1.
+//! `ports/rp2/ram-func-allow.txt`, as `tools/run-qemu` does on tier 1.
 
 use board_runtime::RtHal;
 use vm_core::{Status, Vm};
 
-use crate::board::Pico2;
+use crate::board::Rp2Board;
 
 /// Runs up to `budget` interpreter steps of the started code.
 #[inline(never)]
 #[link_section = ".data.ram_func.vm_run_slice"]
-pub fn run_slice(vm: &mut Vm, hal: &mut RtHal<'_, Pico2>, budget: u32) -> Status {
+pub fn run_slice(vm: &mut Vm, hal: &mut RtHal<'_, Rp2Board>, budget: u32) -> Status {
     vm_core::run_loop(vm, hal, budget)
 }

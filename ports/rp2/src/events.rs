@@ -4,7 +4,7 @@
 
 use critical_section::CriticalSection;
 use hal::{Edges, EventKind, EventRing, PinId, SourceId};
-use rp2350_logic::pins::PinEvents;
+use rp2_logic::pins::PinEvents;
 
 /// Capacity of the queue, as on tier 1 and in `hal-fake`.
 pub const QUEUE_CAPACITY: usize = 32;

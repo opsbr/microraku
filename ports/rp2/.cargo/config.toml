@@ -1,0 +1,28 @@
+# Tier-2 firmware for the rp2 boards (ADR 0014): one build per board and
+# size profile, each for its chip's target. There is no `[build] target`:
+# a build names the target and the board, as the aliases do.
+#
+#   cargo pico2                 # Pico 2 (RP2350A), release
+#   cargo pico                  # Pico (RP2040), release (M6 step 5)
+#   cargo pico2 --no-default-features   # the tethered profile
+#
+# `cargo run --release --target ... --features board-...` flashes over SWD
+# with a Debug Probe and streams RTT (defmt logs when built with
+# `--features defmt`). `tools/run-hw` is the scripted runner (board lock,
+# TAP over USB CDC); `just test-hw` calls that, never these runners
+# directly.
+
+[alias]
+pico2 = "build --release --target thumbv8m.main-none-eabihf --features board-pico2"
+pico = "build --release --target thumbv6m-none-eabi --features board-pico"
+
+# Linker scripts are passed from build.rs (`cargo:rustc-link-arg`), not as
+# rustflags here, so they survive a RUSTFLAGS set in the environment.
+[target.thumbv8m.main-none-eabihf]
+runner = "probe-rs run --chip RP235x"
+
+[target.thumbv6m-none-eabi]
+runner = "probe-rs run --chip RP2040"
+
+[env]
+DEFMT_LOG = "debug"

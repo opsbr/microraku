@@ -1,5 +1,5 @@
 # Tier 2: repr('MMIO') on the Pico 2's real registers (ADR 0011), through
-# the firmware's allow-list (rp2350_logic::mmio). Board-only: what it
+# the firmware's allow-list (rp2_logic::mmio). Board-only: what it
 # checks is what only silicon has (the pad and function bits the chip
 # reports back, its 1 MHz timer, the drive of a real pad), plus every kind
 # of refused access, each of which must give its X::MMIO and leave the

@@ -227,6 +227,23 @@ pub const RP2350: FlashPlan = FlashPlan::new(
 );
 const _: () = RP2350.validate();
 
+/// The Raspberry Pi Pico (RP2040): 2 MiB QSPI flash (W25Q16), with the
+/// Pico 2's geometry (ADR 0014 D5). 768 KiB firmware (boot2 in its first
+/// 256 bytes), two 256 KiB slots at `0xC0000` and `0x100000`, headers at
+/// `0x140000`, a 128 KiB prelude at `0x142000` (the prelude images are
+/// chip-neutral: the same blob as the Pico 2's) and 632 KiB of littlefs
+/// from `0x162000`.
+pub const PICO: FlashPlan = FlashPlan::new(
+    2 * 1024 * 1024,
+    768 * 1024,
+    256 * 1024,
+    128 * 1024,
+    4 * 1024,
+    64 * 1024,
+    256,
+);
+const _: () = PICO.validate();
+
 /// The host simulator and the end-to-end tests: 1 MiB of simulated NOR
 /// flash with the Pico 2's geometry and small slots.
 pub const SIM: FlashPlan = FlashPlan::new(
@@ -256,6 +273,25 @@ mod tests {
         assert_eq!(p.littlefs.end(), 0x40_0000);
         assert_eq!(p.program_partition().size, 0x12_2000);
         assert_eq!(p.slots[0].xip_addr(0x1000_0000), 0x1010_0000);
+    }
+
+    #[test]
+    fn pico_matches_the_documented_plan() {
+        let p = PICO;
+        assert_eq!(p.firmware.offset, 0);
+        assert_eq!(p.firmware.size, 768 * 1024);
+        assert_eq!(p.slots[0].offset, 0x0C_0000);
+        assert_eq!(p.slots[0].size, 256 * 1024);
+        assert_eq!(p.slots[1].offset, 0x10_0000);
+        assert_eq!(p.headers[0].offset, 0x14_0000);
+        assert_eq!(p.headers[1].offset, 0x14_1000);
+        assert_eq!(p.prelude.offset, 0x14_2000);
+        assert_eq!(p.prelude.size, 128 * 1024);
+        assert_eq!(p.littlefs.offset, 0x16_2000);
+        assert_eq!(p.littlefs.size, 632 * 1024);
+        assert_eq!(p.littlefs.end(), 0x20_0000);
+        // The same prelude region size as the Pico 2's: one blob for both.
+        assert_eq!(p.prelude.size, RP2350.prelude.size);
     }
 
     #[test]

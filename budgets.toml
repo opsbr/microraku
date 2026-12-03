@@ -124,10 +124,17 @@ vm_bytes_max = 310564  # [293716]
 # +7,704 first; a Vec instead of a second BTreeMap for the reserved
 # names, which dropped BTreeMap::remove, and exporting enum values as
 # entries instead of scanning a module's names brought it down.)
-vm_compiler_bytes_max = 607552  # [307200 provisional]
-# Per-ELF flash, first recorded 2026-12-03 (M2). rp2350 and tether are the
-# board firmwares (VM + board runtime + tether server + chip HAL); rp2350
-# includes the 60,048-byte prelude blob linked at the prelude partition,
+# Raised on 2026-12-03 by +80 B to 607,632 (M6 steps 1-2, ADR 0014): the
+# standalone REPL's compile side moved from repl.rs to compile.rs behind
+# the new `standalone-repl` feature, so panic locations carry one more
+# source path (~64 B here; step 1 alone measured +128 B in a worktree,
+# whose longer paths inflate it); `Config` gained the per-board stack
+# margin and EVAL_STACK. (Reading them instead of the old constants
+# costs nothing: 607,640 with the constants put back, layout noise.)
+vm_compiler_bytes_max = 607632  # [307200 provisional]
+# Per-ELF flash, first recorded 2026-12-03 (M2). pico2 (was rp2350) and
+# tether are the board firmwares (VM + board runtime + tether server + chip
+# HAL); pico2 includes the 60,048-byte prelude blob linked at the prelude partition,
 # which `microraku_qemu_prelude_bytes` measures on its own.
 # Raised on 2026-12-03 (ADR 0011): the prelude +96 B (the sixth
 # `&__class-attr` argument, Nil for every attribute of its classes); the
@@ -181,7 +188,9 @@ microraku_qemu_prelude_bytes = 61216  # [60048]
 # Raised on 2026-12-03 to 603,384 with vm_compiler_bytes_max (M5 phase 1).
 # Raised on 2026-12-03 by +344 B to 603,728 with vm_compiler_bytes_max (M5 merge).
 # Raised on 2026-12-03 by +3,824 B to 607,552 with vm_compiler_bytes_max (m5-fix).
-microraku_qemu_tether_bytes = 607552  # [310616]
+# Raised on 2026-12-03 by +80 B to 607,632 with vm_compiler_bytes_max (M6
+# steps 1-2).
+microraku_qemu_tether_bytes = 607632  # [310616]
 # Raised on 2026-12-03 to 359,856 (M3 hw-events): HEAD 578d4a4 measured
 # 358,384 (+1,384 over the M2 value); M3 adds +1,472: `Pin.pull`
 # (prelude +400 B), the edge task's lost-edge check, the faster XIP setup
@@ -192,7 +201,7 @@ microraku_qemu_tether_bytes = 607552  # [310616]
 # re-selecting SIO at every configure, the output latch read from SIO.
 # Raised on 2026-12-03 by +1,732 B (m3-fix): the VM growth of
 # vm_bytes_max (+1,496) and the edge tasks' shared re-arm budget
-# (rp2350_logic::edgebudget, an embassy-time wait in the edge task), which
+# (rp2_logic::edgebudget, an embassy-time wait in the edge task), which
 # keeps a listened pin driven at MHz rates from starving the board.
 # Raised on 2026-12-03 to 608,244 (+235,000; M4, ADR 0012): the parser,
 # the compiler and the standalone REPL, as for the tether firmware
@@ -210,7 +219,20 @@ microraku_qemu_tether_bytes = 607552  # [310616]
 # less LTO and layout differences between the two firmwares.
 # Raised on 2026-12-03 by +3,656 B to 640,272 (m5-fix; release build of
 # ports/rp2350): the same review fixes as vm_compiler_bytes_max.
-microraku_rp2350_bytes = 640272  # [357000]
+# Renamed on 2026-12-03 from microraku_rp2350_bytes, same value (ADR 0014
+# D1, M6 step 2): ports/rp2350 became ports/rp2, cargo names every board's
+# build microraku-rp2, and tools/run-hw copies the Pico 2's to
+# microraku-pico2.elf, which this key measures.
+# Raised on 2026-12-03 by +80 B to 640,352 (M6 step 2, ADR 0014; release
+# build of ports/rp2 --features board-pico2, the same prelude blob):
+# .text +64, .rodata +16. The heap regions' take-once flags in critical
+# sections instead of AtomicBool::swap, which ARMv6-M lacks (+24 B,
+# measured by putting the swap back), the per-board Config fields
+# (stack margin, EVAL_STACK) and the MMIO allow-list as a per-chip table
+# (MmioMap; -34 B against the old check). A first build was +252 B: the
+# whole BoardDef constant landed in .rodata from a field read in a
+# function; the firmware now reads it through `const` items.
+microraku_pico2_bytes = 640352  # [357000]
 
 [heap]
 peak_bytes_max = 0         # 0 = not measured yet
@@ -329,7 +351,7 @@ edge_pwm_gc_latency_max_us = 39400
 edge_pwm_gc_stamp_jitter_us = 250
 # An edge storm (t/hw/edge-storm.raku, first measured 2026-12-03, m3-fix):
 # PWM drives a listened GPIO 2 at 1 MHz during a 0.5 s react. Before the
-# edge tasks' shared re-arm budget (rp2350_logic::edgebudget) thread mode
+# edge tasks' shared re-arm budget (rp2_logic::edgebudget) thread mode
 # never ran again and the watchdog reset the board after 8 s; now the
 # react ends on time: 517-538 ms measured (five runs), and a 10 s storm
 # ended after 10,040 ms with the board's uptime intact.
@@ -588,8 +610,14 @@ gc-churn-gc-max-pause = 3216994  # [3575732]
 # repl-stack-peak lowered by 276 to 35,701 on 2026-12-03 (m5-fix): the
 #   parser's `use` hook call is no longer inlined into the recursive
 #   statement parser.
+# repl-stack-peak raised by +4 to 35,705 on 2026-12-03 (M6 step 2, ADR
+#   0014 D3): the stack margin and EVAL_STACK became per-board
+#   `board_runtime::Config` fields, and the Runtime that holds the Config
+#   lives in the firmware's `main` frame, below every compile (measured:
+#   35,705 with the compile code still using the old constants, so the
+#   reads are not the cost). Deterministic: two runs measured 35,705.
 repl-compile = 20170000
-repl-stack-peak = 35701
+repl-stack-peak = 35705
 
 [cycle]
 incremental_test_seconds_max = 10

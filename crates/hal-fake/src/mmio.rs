@@ -108,7 +108,7 @@ impl MmioMap {
 /// output enable of pins 0–31: a set bit makes the pin an output, a clear
 /// one an input (the pad then shows the external level or its pull).
 ///
-/// Access follows the Pico 2's MMIO allow-list (`rp2350_logic::mmio`):
+/// Access follows the Pico 2's MMIO allow-list (`rp2_logic::mmio::RP2350`):
 /// other registers of the block are `AccessDenied`. With more than 30 pins
 /// (an RP2350B-like fake) the `GPIO_HI_OUT` registers are writable too; on
 /// the Pico 2 they drive the QSPI flash pins and are denied.
@@ -286,7 +286,7 @@ impl Reg {
     }
 
     /// Whether a write of `value` is refused for its value, as on the Pico
-    /// (`rp2350_logic::mmio`): setting `GPIOn_CTRL.IRQOVER` through the
+    /// (`rp2_logic::mmio`): setting `GPIOn_CTRL.IRQOVER` through the
     /// register or its XOR/SET alias.
     pub(crate) fn value_denied(self, value: u32) -> bool {
         matches!(self, Reg::IoCtrl(_, op) if op != OutOp::Clear)

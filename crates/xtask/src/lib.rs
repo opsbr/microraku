@@ -16,6 +16,7 @@
 //!   prints `SKIP <suite>: <reason>` and exits 0.
 //! - Summary lines start with `# `.
 
+pub mod board;
 pub mod budgets;
 pub mod cli;
 pub mod diff;

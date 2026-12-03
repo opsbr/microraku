@@ -1,11 +1,12 @@
-//! Crash handling and safe boot: the stack guard, the watchdog, the panic
-//! and HardFault handlers, and the boot decision
-//! (`rp2350_logic::safeboot`, host-tested, has the policy and the scratch
-//! register format).
+//! Crash handling and safe boot: the watchdog, the panic and HardFault
+//! handlers, and the boot decision (`rp2_logic::safeboot`, host-tested,
+//! has the policy and the scratch register format; `rp2_logic::chip` the
+//! chips' watchdog tables).
 //!
-//! - **Stack guard**: `MSPLIM` at the bottom of the stack (the top of the
-//!   heaps), rounded up as on tier 1, so an overflow faults instead of
-//!   overwriting a heap.
+//! - **Stack guard**: the chip's (`crate::chip::init_stack_guard`; on the
+//!   RP2350 `MSPLIM` at the bottom of the stack), so an overflow faults
+//!   instead of overwriting a heap; the chip's `HardFault` entry moves to
+//!   a safe stack and calls [`hard_fault`].
 //! - **Watchdog**: started at boot with [`WATCHDOG_US`]; [`feed`] reloads
 //!   it from thread mode only: before every interpreter slice and at least
 //!   every second while the board sleeps (`crate::timers::sleep`). A hang
@@ -13,7 +14,7 @@
 //!   Raku code cannot starve it: the runtime runs programs in bounded
 //!   slices, and the interrupt-level work a program can cause is bounded
 //!   too (timers are its own schedule; pin edge tasks share a re-arm
-//!   budget, `rp2350_logic::edgebudget`, so a listened pin driven at MHz
+//!   budget, `rp2_logic::edgebudget`, so a listened pin driven at MHz
 //!   rates cannot keep the CPU in interrupts). It pauses while a debugger
 //!   halts the core.
 //! - **Crashes**: a panic or HardFault records its cause in watchdog
@@ -24,53 +25,37 @@
 //!   program does not autorun once, and the banner says so. Uninstall it
 //!   from the host (`microraku --board PORT --uninstall`).
 
-use core::arch::global_asm;
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use board_runtime::BoardInfo;
 use embassy_rp::pac;
-use rp2350_logic::safeboot::{self, Cause, Decision, LastReset, CRASH_LIMIT, STABLE_US};
+use rp2_logic::safeboot::{self, Cause, Decision, LastReset, CRASH_LIMIT, STABLE_US};
 
+use crate::board::CHIP;
+use crate::chip;
 use crate::clock;
 
 /// Watchdog period: generous next to the longest thing thread mode does
 /// without feeding it (a slice, a collection, a flash sector erase).
 pub const WATCHDOG_US: u32 = 8_000_000;
 
-extern "C" {
-    /// Lowest address of the stack region (top of `.uninit`), from
-    /// cortex-m-rt.
-    static _stack_end: u32;
-}
+/// The watchdog's `LOAD` for [`WATCHDOG_US`] on this chip (RP2040-E1
+/// doubles it there).
+const WATCHDOG_LOAD: u32 = match CHIP.watchdog_load(WATCHDOG_US) {
+    Some(l) => l,
+    None => panic!("WATCHDOG_US is longer than this chip's watchdog"),
+};
 
 /// Debug Halting Control and Status Register.
 const DHCSR: *const u32 = 0xE000_EDF0 as *const u32;
 /// DHCSR.C_DEBUGEN: a debugger is attached.
 const C_DEBUGEN: u32 = 1;
 
-/// The stack's size in bytes (`_stack_start − _stack_end`).
+/// The runtime's stack size in bytes (from its top down to
+/// [`chip::stack_floor`]).
 pub fn stack_size() -> usize {
-    extern "C" {
-        static _stack_start: u32;
-    }
-    // Linker symbols: only their addresses are meaningful.
-    (core::ptr::addr_of!(_stack_start) as usize)
-        .saturating_sub(core::ptr::addr_of!(_stack_end) as usize)
-}
-
-/// Arms the Armv8-M stack limit (`MSPLIM`) at the bottom of the stack.
-
-///
-/// Not `embassy_rp::install_core0_stack_guard`: it writes `_stack_end` as
-/// is, and `MSPLIM` ignores bits [2:0], so a 4-byte-aligned `_stack_end`
-/// would let the stack overwrite the heap's last word before faulting.
-pub fn init_stack_limit() {
-    // A linker symbol: only its address is meaningful.
-    let limit = port_common::stack::msplim_for(core::ptr::addr_of!(_stack_end) as u32);
-    // SAFETY: this runs first in `main`, with the stack pointer far above
-    // the bottom of the stack region, so setting the limit cannot fault now.
-    unsafe { cortex_m::register::msplim::write(limit) };
+    chip::stack_top().saturating_sub(chip::stack_floor())
 }
 
 /// Decides this boot (autorun or safe boot), records it, and starts the
@@ -96,14 +81,17 @@ pub fn boot() -> Decision {
 pub fn board_name(d: &Decision) -> &'static str {
     const _: () = assert!(CRASH_LIMIT == 3, "update the safe-boot banner");
     match (d.autorun, d.last) {
-        (false, _) => {
-            "pico2 (safe boot: autorun skipped after 3 crash resets; \
+        (false, _) => concat!(
+            board_name!(),
+            " (safe boot: autorun skipped after 3 crash resets; \
              `microraku --board PORT --uninstall` removes the program)"
+        ),
+        (true, LastReset::Panic) => concat!(board_name!(), " (restarted after a panic)"),
+        (true, LastReset::Fault) => concat!(board_name!(), " (restarted after a fault)"),
+        (true, LastReset::Watchdog) => {
+            concat!(board_name!(), " (restarted after a hang: watchdog)")
         }
-        (true, LastReset::Panic) => "pico2 (restarted after a panic)",
-        (true, LastReset::Fault) => "pico2 (restarted after a fault)",
-        (true, LastReset::Watchdog) => "pico2 (restarted after a hang: watchdog)",
-        (true, LastReset::Clean) => "pico2",
+        (true, LastReset::Clean) => board_name!(),
     }
 }
 
@@ -122,7 +110,7 @@ fn start_watchdog() {
     wd.ctrl().modify(|w| w.set_enable(false));
     select_watchdog_resets();
     wd.load()
-        .write_value(pac::watchdog::regs::Load(WATCHDOG_US));
+        .write_value(pac::watchdog::regs::Load(WATCHDOG_LOAD));
     wd.ctrl().modify(|w| {
         w.set_pause_dbg0(true);
         w.set_pause_dbg1(true);
@@ -132,30 +120,27 @@ fn start_watchdog() {
 }
 
 /// What a watchdog reset resets: every PSM stage except the ring and
-/// crystal oscillators, as the Pico SDK's `watchdog_reboot` selects on the
-/// RP2350 (`PSM_WDSEL_BITS & ~(ROSC | XOSC)`).
+/// crystal oscillators, as the Pico SDK's `watchdog_reboot` selects
+/// (`PSM_WDSEL_BITS & ~(ROSC | XOSC)`; the chip's mask is
+/// `rp2_logic::chip::Chip::psm_wdsel`).
 ///
 /// Not embassy-rp 0.10's `Watchdog`: it writes the RP2040 layout
 /// (`0x0001_ffff & !0b11`), which on the RP2350 (25 stages: PROC_COLD, OTP,
 /// ROSC, XOSC, ..., SIO, ACCESSCTRL, PROC0, PROC1) selects both
 /// oscillators and leaves the processors, SIO and XIP out.
 fn select_watchdog_resets() {
-    /// PSM_WDSEL_BITS: stages 0..=24.
-    const ALL: u32 = 0x01FF_FFFF;
-    const ROSC: u32 = 1 << 2;
-    const XOSC: u32 = 1 << 3;
     pac::PSM
         .wdsel()
-        .write_value(pac::psm::regs::Wdsel(ALL & !(ROSC | XOSC)));
+        .write_value(pac::psm::regs::Wdsel(CHIP.psm_wdsel()));
 }
 
 /// Reloads the watchdog; once the board has been up for
-/// `rp2350_logic::safeboot::STABLE_US`, also clears the crash count.
+/// `rp2_logic::safeboot::STABLE_US`, also clears the crash count.
 /// Thread mode only.
 pub fn feed() {
     pac::WATCHDOG
         .load()
-        .write_value(pac::watchdog::regs::Load(WATCHDOG_US));
+        .write_value(pac::watchdog::regs::Load(WATCHDOG_LOAD));
     // Plain loads and stores (no compare-and-swap): only thread mode
     // calls `feed`.
     static STABLE: AtomicBool = AtomicBool::new(false);
@@ -213,26 +198,9 @@ fn crash(cause: Cause) -> ! {
     reset_with(cause)
 }
 
-// The HardFault vector. A stack overflow enters here with SP at the limit,
-// so before running any Rust code the handler lifts the limit and resets SP
-// to the top of RAM (it never returns, so the old stack is dead anyway).
-// Defining the global `HardFault` symbol overrides cortex-m-rt's weak
-// default (as on tier 1, ports/qemu/src/fault.rs).
-global_asm!(
-    ".section .HardFault.microraku, \"ax\"",
-    ".global HardFault",
-    ".type HardFault, %function",
-    ".thumb_func",
-    "HardFault:",
-    "    movs r0, #0",
-    "    msr MSPLIM, r0",
-    "    ldr r0, =_stack_start",
-    "    mov sp, r0",
-    "    b {handler}",
-    handler = sym hard_fault,
-);
-
-extern "C" fn hard_fault() -> ! {
+/// The HardFault handler proper, entered from the chip's `HardFault`
+/// (`crate::chip`) on a safe stack.
+pub extern "C" fn hard_fault() -> ! {
     #[cfg(feature = "defmt")]
     defmt::error!("HardFault");
     crash(Cause::Fault)

@@ -148,8 +148,10 @@ build_port() {
     require cargo
     # The root justfile exports RUSTFLAGS for mold on the host; it would
     # replace the port's target flags, so port builds never inherit it.
+    # The target is always passed: ports/rp2 has no default target (one
+    # workspace, two chips: ADR 0014).
     if ! (cd "$port_dir" && env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS \
-        CARGO_TARGET_DIR="$target_dir" cargo build --quiet --profile "$profile" "$@" >&2); then
+        CARGO_TARGET_DIR="$target_dir" cargo build --quiet --profile "$profile" --target "$target" "$@" >&2); then
         die "cargo build failed in ${port_dir#"$root"/}"
     fi
     elf="$target_dir/$target/$profile_dir/$bin"

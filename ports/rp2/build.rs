@@ -1,13 +1,23 @@
-//! Generates `memory.x` from the shared flash plan, bakes the prelude blob
-//! into the firmware ELF, and selects the linker scripts.
+//! Selects the board, generates `memory.x` from its definition, bakes the
+//! prelude blob into the firmware ELF, and selects the linker scripts.
 //!
-//! **Memory map.** `port_common::layout::RP2350` is the single source of
-//! truth for flash (ADR 0010): the linker's `FLASH` region is the plan's
-//! firmware region and `PRELUDE` its prelude region. RAM is the 512 KiB of
-//! striped main SRAM plus the two 4 KiB scratch banks SRAM8 and SRAM9,
-//! which follow it directly (`0x2008_0000`, `0x2008_1000`): core 1 is never
-//! started, so, as the Pico SDK does for core 0, the top of the stack lives
-//! there and the 8 KiB go to the Rust heap (88 KiB, as on tier 1).
+//! **Board.** `rp2_logic::boards` holds the board definitions (ADR 0014
+//! D6). The build's Cargo features must select exactly one board
+//! (`board-pico2`, `board-pico`), be built for its chip's target, and
+//! carry no other chip's or boot block's feature; anything else fails
+//! here with one sentence. `board.rs` in `OUT_DIR` (included by
+//! `main.rs`) names the board and the size profile (`standalone-repl`
+//! on: `full`; off: `tethered`).
+//!
+//! **Memory map.** The board's flash plan (`port_common::layout`) is the
+//! single source of truth for flash (ADR 0010): the linker's `FLASH`
+//! region is the plan's firmware region and `PRELUDE` its prelude region.
+//! RAM is the chip's (`rp2_logic::chip::Chip::ram`); on the RP2350 the
+//! 512 KiB of striped main SRAM plus the two 4 KiB scratch banks SRAM8 and
+//! SRAM9, which follow it directly (`0x2008_0000`, `0x2008_1000`): core 1
+//! is never started, so, as the Pico SDK does for core 0, the top of the
+//! stack lives there. The stack is the rest of RAM above the heaps, from
+//! cortex-m-rt's `_stack_start` (the end of RAM) down to `_stack_end`.
 //!
 //! **Prelude.** The prelude is compiled on the host by the same `microraku`
 //! that compiles programs for this board (`--compile-prelude --blob`), and
@@ -38,23 +48,23 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
 
-use port_common::layout::RP2350;
 use port_common::prelude::PreludeBlob;
-
-/// Start of the XIP-mapped flash window (cached, Secure alias).
-const XIP_BASE: u32 = 0x1000_0000;
-/// Main SRAM (SRAM0-7, striped, 512 KiB) followed by SRAM8 and SRAM9 (4 KiB
-/// each, at 0x2008_0000 and 0x2008_1000): one contiguous 520 KiB region.
-const RAM_BASE: u32 = 0x2000_0000;
-const RAM_SIZE: u32 = (512 + 4 + 4) * 1024;
+use rp2_logic::boards::{self, BoardDef, Boot, Profile, SelectError, Stacks};
 
 fn main() {
+    let board = select_board();
+    let profile = if feature("standalone-repl") {
+        Profile::Full
+    } else {
+        Profile::Tethered
+    };
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR is set by cargo"));
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("set by cargo"))
         .join("../..")
         .canonicalize()
         .expect("the repository root");
-    fs::write(out.join("memory.x"), memory_x()).expect("write memory.x");
+    fs::write(out.join("memory.x"), memory_x(board, profile)).expect("write memory.x");
+    fs::write(out.join("board.rs"), board_rs(board, profile)).expect("write board.rs");
     println!("cargo:rustc-link-search={}", out.display());
     println!("cargo:rerun-if-changed=build.rs");
 
@@ -64,7 +74,7 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=-Tdefmt.x");
     }
 
-    let blob = prelude_blob(&root, &out);
+    let blob = prelude_blob(&root, &out, board);
     fs::write(out.join("prelude.mrpl"), &blob).expect("write prelude.mrpl");
     fs::write(
         out.join("prelude.rs"),
@@ -80,22 +90,112 @@ fn main() {
     .expect("write prelude.rs");
 }
 
-fn memory_x() -> String {
-    let p = RP2350;
+/// Whether the build has the firmware crate's feature `name` on.
+fn feature(name: &str) -> bool {
+    let var = format!("CARGO_FEATURE_{}", name.to_uppercase().replace('-', "_"));
+    println!("cargo:rerun-if-env-changed={var}");
+    env::var_os(var).is_some()
+}
+
+/// The board the features select (ADR 0014 D1), or a one-sentence error.
+fn select_board() -> &'static BoardDef {
+    let target = env::var("TARGET").expect("TARGET is set by cargo");
+    let b = match boards::select(feature, &target) {
+        Ok(b) => b,
+        Err(e) => fail(&match e {
+            SelectError::NoBoard => {
+                let all: Vec<&str> = boards::BOARDS.iter().map(|b| b.feature).collect();
+                format!(
+                    "no board selected: build with --features BOARD, one of {} \
+                     (or `cargo pico2`)",
+                    all.join(", ")
+                )
+            }
+            SelectError::TwoBoards(a, b) => format!(
+                "two boards selected ({} and {}): a firmware is built for one board",
+                a.feature, b.feature
+            ),
+            SelectError::WrongTarget(b) => format!(
+                "board {} is an {}: build with --target {}",
+                b.name,
+                b.chip.name().to_uppercase(),
+                b.chip.target()
+            ),
+            SelectError::OtherChip(b, c) => format!(
+                "board {} is an {}: drop the feature {} (the {} chip)",
+                b.name,
+                b.chip.name().to_uppercase(),
+                c.feature(),
+                c.name().to_uppercase()
+            ),
+            SelectError::WrongBoot(b, f) => format!(
+                "board {} does not boot with {f}: drop that feature (it boots with {})",
+                b.name,
+                match b.link.boot {
+                    Boot::ImageDef => "the RP2350's IMAGE_DEF",
+                    Boot::Boot2W25q080 => "boot2-w25q080",
+                }
+            ),
+        }),
+    };
+    if let Stacks::Split { .. } = b.link.full.stacks {
+        fail(&format!(
+            "board {} ({}) is not supported yet: its chip support (the split \
+             PSP/MSP stacks, boot2, the ROM float shims) is M6 step 5 of ADR 0014",
+            b.name,
+            b.chip.name().to_uppercase()
+        ));
+    }
+    b
+}
+
+/// `board.rs`: the board and size profile for the firmware (`include!`d
+/// by `main.rs`), and the board's name as a macro for `concat!`.
+fn board_rs(board: &BoardDef, profile: Profile) -> String {
+    let konst = match board.name {
+        "pico" => "PICO",
+        "pico2" => "PICO2",
+        other => fail(&format!("build.rs knows no constant for board {other}")),
+    };
+    let profile = match profile {
+        Profile::Full => "Full",
+        Profile::Tethered => "Tethered",
+    };
     format!(
-        "/* Generated by build.rs from port_common::layout::RP2350. Do not edit. */
+        "// Generated by build.rs from rp2_logic::boards. Do not edit.\n\
+         /// The board this firmware is built for (its `board-*` feature).\n\
+         pub const BOARD: rp2_logic::boards::BoardDef = rp2_logic::boards::{konst};\n\
+         /// The size profile (`standalone-repl` on: full; off: tethered).\n\
+         pub const PROFILE: rp2_logic::boards::Profile = rp2_logic::boards::Profile::{profile};\n\
+         /// The board's chip.\n\
+         pub const CHIP: rp2_logic::chip::Chip = BOARD.chip;\n\
+         /// The board's name as a literal (for `concat!`).\n\
+         macro_rules! board_name {{\n    () => {{\n        {name:?}\n    }};\n}}\n",
+        name = board.name,
+    )
+}
+
+fn memory_x(board: &BoardDef, profile: Profile) -> String {
+    let p = board.link.flash;
+    let xip = board.chip.xip_base();
+    let (ram, ram_len) = board.chip.ram();
+    // A split-stack (RP2040) layout is refused in `select_board` until
+    // M6 step 5; a single stack takes the rest of RAM.
+    debug_assert!(matches!(board.ram(profile).stacks, Stacks::Single));
+    format!(
+        "/* Generated by build.rs from rp2_logic::boards::{name} ({profile} profile). Do not edit. */
 MEMORY {{
     FLASH   : ORIGIN = {flash:#010x}, LENGTH = {flash_len:#x}
     PRELUDE : ORIGIN = {pre:#010x}, LENGTH = {pre_len:#x}
     RAM     : ORIGIN = {ram:#010x}, LENGTH = {ram_len:#x}
 }}
 {SECTIONS}",
-        flash = p.firmware.xip_addr(XIP_BASE),
+        name = board.name,
+        profile = profile.name(),
+        flash = p.firmware.xip_addr(xip),
         flash_len = p.firmware.size,
-        pre = p.prelude.xip_addr(XIP_BASE),
+        pre = p.prelude.xip_addr(xip),
         pre_len = p.prelude.size,
-        ram = RAM_BASE,
-        ram_len = RAM_SIZE,
     )
 }
 
@@ -157,7 +257,8 @@ PROVIDE(end_to_start = __start_block_addr - __end_block_addr);
 ";
 
 /// The prelude blob to bake in (empty with `MICRORAKU_PRELUDE=none`).
-fn prelude_blob(root: &Path, out: &Path) -> Vec<u8> {
+fn prelude_blob(root: &Path, out: &Path, board: &BoardDef) -> Vec<u8> {
+    let region = board.link.flash.prelude;
     println!("cargo:rerun-if-env-changed=MICRORAKU_BIN");
     println!("cargo:rerun-if-env-changed=MICRORAKU_PRELUDE");
     let blob = match env::var("MICRORAKU_PRELUDE").ok().filter(|v| !v.is_empty()) {
@@ -174,11 +275,11 @@ fn prelude_blob(root: &Path, out: &Path) -> Vec<u8> {
         }
         None => compile_prelude(root, out),
     };
-    if blob.len() > RP2350.prelude.size as usize {
+    if blob.len() > region.size as usize {
         fail(&format!(
             "the prelude blob is {} bytes; the prelude region holds {}",
             blob.len(),
-            RP2350.prelude.size
+            region.size
         ));
     }
     if let Err(e) = PreludeBlob::parse(&blob) {

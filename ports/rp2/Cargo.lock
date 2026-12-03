@@ -978,7 +978,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
-name = "microraku-rp2350"
+name = "microraku-rp2"
 version = "0.1.0"
 dependencies = [
  "board-runtime",
@@ -996,7 +996,8 @@ dependencies = [
  "embedded-alloc",
  "hal",
  "port-common",
- "rp2350-logic",
+ "portable-atomic",
+ "rp2-logic",
  "static_cell",
  "vm-core",
 ]
@@ -1188,6 +1189,9 @@ name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
+dependencies = [
+ "critical-section",
+]
 
 [[package]]
 name = "precomputed-hash"
@@ -1311,19 +1315,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp2-logic"
+version = "0.1.0"
+dependencies = [
+ "hal",
+ "port-common",
+]
+
+[[package]]
 name = "rp2040-boot2"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7c92f344f63f950ee36cf4080050e4dce850839b9175da38f9d2ffb69b4dbb21"
 dependencies = [
  "crc-any",
-]
-
-[[package]]
-name = "rp2350-logic"
-version = "0.1.0"
-dependencies = [
- "hal",
 ]
 
 [[package]]

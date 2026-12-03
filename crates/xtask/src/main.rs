@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use xtask::cli::Args;
 use xtask::idlist::IdList;
-use xtask::{budgets, difftest, fudge, hwlog, roast, spec, toml, uf2, util};
+use xtask::{board, budgets, difftest, fudge, hwlog, roast, spec, toml, uf2, util};
 
 const USAGE: &str = "usage: cargo run -p xtask -- <command> [options]
 
@@ -27,10 +27,13 @@ commands:
   pkg-fixtures --out DIR
       write the fixture package registry (t/pkg/src as tarballs, plus
       DIR/index.json) for MICRORAKU_PKG_INDEX and MICRORAKU_PKG_MIRROR
-  uf2 ELF [--out OUT.uf2] [--family NAME|ID] | uf2 --info FILE.uf2
+  uf2 ELF [--out OUT.uf2] [--family NAME|ID | --board NAME] | uf2 --info FILE.uf2
       convert a firmware ELF (all loadable segments, e.g. the Pico 2 firmware
       with its prelude) to UF2 for BOOTSEL drag-and-drop (default family
-      rp2350-arm-s), or describe a UF2 file
+      rp2350-arm-s; --board takes the board's chip's), or describe a UF2 file
+  board [NAME [KEY]]
+      the rp2 board definitions (ports/rp2/logic): list the boards, print a
+      board's `KEY VALUE` lines, or one value (for the shell tools)
 
 exit status: 0 ok (or SKIP), 1 failures, 2 usage or setup error";
 
@@ -60,6 +63,11 @@ fn run(args: &[String]) -> Result<i32, String> {
         "difftest" => cmd_difftest(&root, rest),
         "budgets" => cmd_budgets(&root, rest),
         "uf2" => cmd_uf2(rest),
+        "board" => {
+            let args = Args::parse(rest, &[], &[])?;
+            print!("{}", board::run(&args.positional)?);
+            Ok(0)
+        }
         "pkg-fixtures" => cmd_pkg_fixtures(&root, rest),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
@@ -469,7 +477,7 @@ fn cmd_pkg_fixtures(root: &Path, rest: &[String]) -> Result<i32, String> {
 
 /// `uf2 ELF [--out OUT] [--family F]` / `uf2 --info FILE.uf2`.
 fn cmd_uf2(rest: &[String]) -> Result<i32, String> {
-    let args = Args::parse(rest, &["info"], &["out", "family"])?;
+    let args = Args::parse(rest, &["info"], &["out", "family", "board"])?;
     let [input] = args.positional.as_slice() else {
         return Err(
             "usage: uf2 ELF [--out OUT.uf2] [--family NAME|ID] | uf2 --info FILE.uf2".into(),
@@ -495,7 +503,17 @@ fn cmd_uf2(rest: &[String]) -> Result<i32, String> {
         }
         return Ok(0);
     }
-    let family = uf2::family(args.value("family").unwrap_or("rp2350-arm-s"))?;
+    let family = match (args.value("family"), args.value("board")) {
+        (Some(_), Some(_)) => return Err("uf2: --family or --board, not both".into()),
+        (Some(f), None) => uf2::family(f)?,
+        (None, Some(b)) => {
+            rp2_logic::boards::by_name(b)
+                .ok_or_else(|| format!("uf2: no board `{b}`"))?
+                .chip
+                .uf2_family()
+        }
+        (None, None) => uf2::family("rp2350-arm-s")?,
+    };
     let out = args
         .value("out")
         .map(PathBuf::from)
