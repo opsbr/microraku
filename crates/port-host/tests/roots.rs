@@ -139,3 +139,66 @@ fn a_full_root_stack_throws_and_the_vm_goes_on() {
     let (out, err) = w.run("say (1, (2, (3, 4))).flat.elems");
     assert_eq!((out.as_str(), err), ("4\n", None));
 }
+
+// The VM's stack check (ADR 0014 D3.4): a hook that says "low" after a
+// number of polls, standing in for a board's stack floor.
+thread_local! {
+    static POLLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Low after 40 polls since the last reset (a recursion 40 levels deep
+/// within one operation, or 40 shallow ones).
+fn low_after_40() -> bool {
+    POLLS.with(|p| {
+        p.set(p.get() + 1);
+        p.get() > 40
+    })
+}
+
+#[test]
+fn the_stack_check_stops_the_vms_own_recursions() {
+    let mut w = world(BOARD_ROOTS);
+    w.vm.stack_check = Some(low_after_40);
+    let prog = |op: &str| {
+        format!(
+            "sub nest($n) {{ my $a = [1]; $a = [$a, 2] for ^$n; $a }}\n\
+             sub lists($n) {{ $n == 0 ?? (1,) !! (lists($n - 1), 2) }}\n\
+             my $a = nest(50); my $b = nest(50);\n\
+             say 'start';\n\
+             {op};\n\
+             say 'not reached';"
+        )
+    };
+    for op in [
+        "say $a",
+        "say $a.raku",
+        "say $a.Str",
+        "say $a eqv $b",
+        "say $a cmp $b",
+        "say lists(50).flat.elems",
+    ] {
+        POLLS.with(|p| p.set(0));
+        let (out, err) = w.run(&prog(op));
+        // `say 'start'` does not poll (formatting a Str does not recurse).
+        assert_eq!(out, "start\n", "{op}");
+        assert_eq!(
+            err.as_deref(),
+            Some("Nesting too deep for the board's stack"),
+            "{op}"
+        );
+    }
+    // Shallow data stays under the limit; the VM goes on.
+    POLLS.with(|p| p.set(0));
+    let (out, err) = w.run("say [[1, 2], [3, [4]]]; say (1, (2, 3)) eqv (1, (2, 3))");
+    assert_eq!((out.as_str(), err), ("[[1 2] [3 [4]]]\nTrue\n", None));
+    // A thrown check is an exception the program can catch.
+    POLLS.with(|p| p.set(0));
+    let (out, err) = w.run(
+        "sub nest($n) { my $a = [1]; $a = [$a, 2] for ^$n; $a }\n\
+         say (try nest(50).raku) // $!.message",
+    );
+    assert_eq!(
+        (out.as_str(), err),
+        ("Nesting too deep for the board's stack\n", None)
+    );
+}

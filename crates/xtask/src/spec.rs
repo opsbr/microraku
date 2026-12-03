@@ -55,6 +55,40 @@ pub fn file_args(path: &Path) -> Vec<String> {
     args
 }
 
+/// Why the host cannot run a test file, from its `# requires:` tags (ADR
+/// 0014 D8; among its leading comment lines): the host is an RP2350's
+/// register map (hal-fake) and compiles 48 levels deep; its GC heap fits
+/// every program. `None` when it can.
+pub fn host_unmet(path: &Path) -> Option<String> {
+    let src = std::fs::read_to_string(path).ok()?;
+    for line in src.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some(c) = line.strip_prefix('#') else {
+            break;
+        };
+        let Some(tags) = c.trim_start().strip_prefix("requires:") else {
+            continue;
+        };
+        for tag in tags.split(',') {
+            let mut w = tag.split_whitespace();
+            match (w.next(), w.next()) {
+                (Some("chip"), Some(chip)) if chip != "rp2350" => {
+                    return Some(format!("needs chip {chip}, the host is rp2350"))
+                }
+                (Some("max-depth"), Some(d)) if d != "48" => {
+                    return Some(format!("needs max-depth {d}, the host has 48"))
+                }
+                (Some("chip" | "max-depth" | "gc-free"), Some(_)) => {}
+                _ => return Some(format!("bad requirement '{}'", tag.trim())),
+            }
+        }
+    }
+    None
+}
+
 /// Runs every file (in parallel) and parses its TAP. `ids` gives each
 /// file's id, in the same order as `files`.
 pub fn run_files(cfg: &RunConfig, files: &[PathBuf], ids: &[String]) -> Vec<FileRun> {
@@ -410,6 +444,21 @@ pub fn run_spec(opts: &SpecOptions) -> (String, i32) {
         Ok(f) => f,
         Err(e) => return (format!("error: {e}\n"), 2),
     };
+    // Files the host does not meet the requirements of are skipped.
+    let mut skips = String::new();
+    let files: Vec<PathBuf> = files
+        .into_iter()
+        .filter(|f| match host_unmet(f) {
+            Some(why) => {
+                skips.push_str(&format!(
+                    "# SKIP spec:{}: {why}\n",
+                    util::display_rel(&opts.root, f)
+                ));
+                false
+            }
+            None => true,
+        })
+        .collect();
     let ids: Vec<String> = files
         .iter()
         .map(|f| util::display_rel(&opts.root, f))
@@ -426,9 +475,11 @@ pub fn run_spec(opts: &SpecOptions) -> (String, i32) {
     let report = if opts.json {
         render_json("spec", &results)
     } else {
-        render_text("spec", &results)
+        skips + &render_text("spec", &results)
     };
-    (report, i32::from(failed))
+    // A malformed tag is a failure, not a skip.
+    let bad = !opts.json && report.contains(": bad requirement '");
+    (report, i32::from(failed || bad))
 }
 
 #[cfg(all(test, unix))]
@@ -590,6 +641,29 @@ exit $code"#,
         let args = file_args(&f);
         assert_eq!(args[..3], ["--heap-limit", "4096", "--events"]);
         assert!(args[3].ends_with("t/spec/r.events"));
+    }
+
+    #[test]
+    fn requirement_tags_skip_files_the_host_cannot_run() {
+        let t = TempDir::new("spec-requires");
+        let f = |name: &str, text: &str| {
+            let p = t.path().join(name);
+            std::fs::write(&p, text).unwrap();
+            host_unmet(&p)
+        };
+        assert_eq!(f("a.raku", "# requires: chip rp2350\nsay 1\n"), None);
+        assert_eq!(f("b.raku", "# x\n\n# requires: gc-free 120000\nsay 1\n"), None);
+        assert_eq!(
+            f("c.raku", "# requires: chip rp2040\nsay 1\n").as_deref(),
+            Some("needs chip rp2040, the host is rp2350")
+        );
+        assert_eq!(
+            f("d.raku", "# requires: max-depth 20\n").as_deref(),
+            Some("needs max-depth 20, the host has 48")
+        );
+        // Tags after the leading comments are not read.
+        assert_eq!(f("e.raku", "say 1;\n# requires: chip rp2040\n"), None);
+        assert!(f("g.raku", "# requires: colour red\n").unwrap().starts_with("bad requirement"));
     }
 
     #[test]

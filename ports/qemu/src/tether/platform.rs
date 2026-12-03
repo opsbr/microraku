@@ -32,7 +32,11 @@ use crate::uart::{self, Uart0};
 pub const BOARD_NAME: &str = "qemu-an505";
 
 /// The QEMU board.
-pub struct Qemu;
+pub struct Qemu {
+    /// Its name for `HELLO`, the banner and `INFO`: [`BOARD_NAME`], with
+    /// safe boot's note after a crash (`crate::safeboot::board_name`).
+    pub name: &'static str,
+}
 
 /// The VM-facing HAL: the simulated board of `crate::board`.
 pub struct TetherHal {
@@ -191,12 +195,12 @@ impl Platform for Qemu {
     }
 
     fn reset(&mut self) {
-        cortex_m::peripheral::SCB::sys_reset();
+        crate::safeboot::reset_with(rp2_logic::safeboot::Cause::Requested);
     }
 
     fn info(&self) -> BoardInfo {
         BoardInfo {
-            name: BOARD_NAME,
+            name: self.name,
             firmware: env!("CARGO_PKG_VERSION"),
         }
     }
@@ -205,11 +209,12 @@ impl Platform for Qemu {
         Some(heap::rust_heap())
     }
 
-    /// `SP − MSPLIM`: the standalone REPL's stack guard (ADR 0012).
+    /// `SP − floor`, the floor a linker symbol (ADR 0014 D1): the main
+    /// stack's bottom (`_stack_end`, where `MSPLIM` is set), or on the v6m
+    /// lane the thread stack's (`__microraku_thread_stack_bottom`, where
+    /// `PSPLIM` is set). The standalone REPL's stack guard (ADR 0012).
     fn stack_free(&self) -> Option<usize> {
-        let sp = cortex_m::register::msp::read() as usize;
-        let limit = cortex_m::register::msplim::read() as usize;
-        Some(sp.saturating_sub(limit))
+        Some(stackmeter::sp().saturating_sub(stackmeter::floor()))
     }
 
     fn stack_size(&self) -> Option<usize> {
@@ -237,7 +242,7 @@ impl Platform for Qemu {
         board::quiesce();
         if hal.trace_mem {
             let h = heap::rust_heap();
-            Line::new()
+            let line = Line::new()
                 .str("# mem: stack-peak=")
                 .dec(stackmeter::peak() as u64)
                 .str("/")
@@ -245,8 +250,16 @@ impl Platform for Qemu {
                 .str(" rust-heap-peak=")
                 .dec(h.peak as u64)
                 .str("/")
-                .dec(h.size as u64)
-                .send();
+                .dec(h.size as u64);
+            let line = if stackmeter::split() {
+                line.str(" handler-stack-peak=")
+                    .dec(stackmeter::handler_peak() as u64)
+                    .str("/")
+                    .dec(stackmeter::handler_size() as u64)
+            } else {
+                line
+            };
+            line.send();
         }
     }
 }

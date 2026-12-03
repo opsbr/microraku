@@ -223,6 +223,9 @@ fn main() -> ExitCode {
                 break;
             }
             "--reset" => board_action = Some(tether::session::Action::Reset),
+            // Test tool (tools/test-qemu-tether): a `test-commands`
+            // firmware overflows its stack on purpose.
+            "--test-overflow" => board_action = Some(tether::session::Action::TestOverflow),
             "-o" => {
                 let Some(v) = value(&mut i) else {
                     return usage();

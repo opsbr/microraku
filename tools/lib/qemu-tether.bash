@@ -28,7 +28,11 @@
 # real time, so the host's timeouts hold.
 
 tether_port_dir="$root/ports/qemu"
-tether_triple=thumbv8m.main-none-eabihf
+# The lane (MICRORAKU_QEMU_TARGET, tools/lib/runner.bash qemu_target): on
+# thumbv6m-none-eabi the firmware runs ARMv6-M code with the Pico's RAM
+# split and board settings (ADR 0014 D8).
+tether_triple="$(qemu_target)"
+tether_lane="$(qemu_lane "$tether_triple")"
 # QEMU's AN505 needs exactly its 16 MiB of PSRAM as the machine's RAM.
 tether_flash_bytes=16777216
 

@@ -153,6 +153,8 @@ impl Session {
         // The runtime takes standard error after every slice; one `note`
         // of a large string must not fill the Rust heap meanwhile.
         vm.stderr_max = STDERR_MAX;
+        // The VM's own recursions stop above the board's stack floor.
+        vm.stack_check = Some(crate::stackfloor::vm_stack_low);
         builtins::install(&mut vm);
         Ok(Session {
             vm: ManuallyDrop::new(vm),

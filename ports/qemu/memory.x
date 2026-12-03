@@ -49,6 +49,13 @@ MEMORY
   QFLASH  : ORIGIN = 0x80000000, LENGTH = 4M
 }
 
+/* The stack the firmware's thread code runs on (src/stackmeter.rs, the
+ * standalone REPL's stack floor): the main stack, unless the v6m tether
+ * firmware's split layout (build.rs, tether-v6m.x) defines a thread stack
+ * of its own. */
+PROVIDE(__microraku_thread_stack_bottom = _stack_end);
+PROVIDE(__microraku_thread_stack_top = _stack_start);
+
 /* Bounds of the program partition, for the firmware (`src/suite.rs`). */
 __program_start = ORIGIN(PROGRAM);
 __program_end = ORIGIN(PROGRAM) + LENGTH(PROGRAM);

@@ -109,6 +109,7 @@ dependencies = [
  "pkg",
  "port-common",
  "prelude",
+ "rp2-logic",
  "tether",
  "vm-core",
 ]

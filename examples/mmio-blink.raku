@@ -1,3 +1,4 @@
+# requires: chip rp2350
 # Blink through the registers: the Pico 2's LED (GPIO 25) toggled by
 # writing SIO's GPIO_OUT_XOR register, described as a repr('MMIO') class
 # (ADR 0011). `Pin.new` gives the pin to SIO and enables its output; every

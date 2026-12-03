@@ -76,11 +76,16 @@ difftest:
 # Tier 1: VM core on Cortex-M33 under QEMU mps2-an505, then the runner's
 # self-test (checks that broken programs and suites are caught), then the
 # M2 workflow (`microraku --board`: REPL, run, install, power cuts) against
-# the shared board runtime on the QEMU tether board.
+# the shared board runtime on the QEMU tether board; then the thumbv6m
+# lane (ADR 0014 D8): the same suite and workflow as ARMv6-M code (the
+# RP2040's) with unaligned accesses trapped, the tether board with the
+# Pico's RAM split and settings.
 test-qemu:
     tools/run-qemu
     tools/test-run-qemu
     tools/test-qemu-tether
+    MICRORAKU_QEMU_TARGET=thumbv6m-none-eabi tools/run-qemu
+    MICRORAKU_QEMU_TARGET=thumbv6m-none-eabi tools/test-qemu-tether
 
 # Tier 2: real hardware, one board at a time.
 test-hw:

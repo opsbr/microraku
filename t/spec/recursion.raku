@@ -1,3 +1,4 @@
+# requires: gc-free 247000
 # Recursion: deep Raku recursion grows heap frames, not the Rust stack.
 use Test;
 plan 6;

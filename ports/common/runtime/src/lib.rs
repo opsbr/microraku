@@ -52,6 +52,7 @@ mod platform;
 mod rthal;
 mod runtime;
 mod session;
+pub mod stackfloor;
 #[cfg(feature = "sim")]
 pub mod sim;
 

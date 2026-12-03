@@ -1,0 +1,84 @@
+# One of the four 50-line programs ADR 0014 measured the on-board
+# compiler with (memory report 3.1: 1.3-1.5 KB, wrapped in a block,
+# typed line by line; each compile peaks at 36-41 KB of Rust heap above
+# idle), verbatim; the dense class is programs-dense.txt. Each runs in a
+# session of its own (it was one programs.txt until M6 step 3: on the
+# Pico's 64 KiB Rust heap, measured on the v6m QEMU lane, a session that
+# holds one program's image and caches has no room left to compile the
+# next). The Pico (RP2040) must run them in its standalone REPL (ADR 0014
+# D3, acceptance); tools/run-hw runs programs-*.txt apart from the other
+# transcripts, so the [hw] REPL budgets stay the short lines'.
+# targets: host board tethered
+> {
+* # Loops, arrays and hashes: the container code paths (allocation, growth,
+* # iteration, slot writes) running on the 400 KB GC heap.
+* 
+* my @a = 1 .. 5;
+* @a.push(6);
+* @a.unshift(0);
+* say @a, ' ', @a.elems, ' ', @a[*-1], ' ', @a[2 .. 4];
+* say @a.map(* * 2), ' ', @a.grep(* %% 2), ' ', @a.reverse;
+* say @a.first(* > 3), ' ', @a.sum, ' ', @a.sort({ $^b <=> $^a })[^3];
+* 
+* my @matrix = [1, 2, 3], [4, 5, 6];
+* for @matrix -> @row {
+*     say @row.join(' ');
+* }
+* say @matrix[1][2], ' ', @matrix.elems;
+* 
+* my %h = one => 1, two => 2, three => 3;
+* %h<four> = 4;
+* for %h.keys.sort -> $k {
+*     say "$k => %h{$k}";
+* }
+* say %h.elems, ' ', %h<two>, ' ', (%h<five>:exists), ' ', %h.values.sum;
+* %h<one>:delete;
+* say %h.keys.sort.join(',');
+* 
+* my %count;
+* %count{$_}++ for <a b a c b a>;
+* say %count.keys.sort.map({ "$_=%count{$_}" }).join(" ");
+* 
+* my $total = 0;
+* for 1 .. 100 -> $i {
+*     next if $i %% 2;
+*     last if $i > 50;
+*     $total += $i;
+* }
+* say $total;
+* 
+* my $n = 0;
+* while $n < 5 { $n++ }
+* repeat { $n-- } until $n <= 2;
+* say $n;
+* 
+* loop (my $i = 0; $i < 3; $i++) { print $i }
+* say '';
+* 
+* my @squares = (1 .. 10).map: -> $x { $x * $x };
+* say @squares.grep(* > 20).elems, ' ', @squares[*-1];
+* for @squares.kv -> $i, $v { print "$i:$v " if $i < 3 }
+* say '';
+* say (1, 2, 3) Z (4, 5, 6);
+* say [+] (1, 2, 3) X* (1, 10);
+* }
+[0 1 2 3 4 5 6] 7 6 (2 3 4)
+(0 2 4 6 8 10 12) (0 2 4 6) (6 5 4 3 2 1 0)
+4 21 (6 5 4)
+1 2 3
+4 5 6
+6 2
+four => 4
+one => 1
+three => 3
+two => 2
+4 2 False 10
+four,three,two
+a=3 b=2 c=1
+625
+2
+012
+6 100
+0:1 1:4 2:9 
+((1 4) (2 5) (3 6))
+66

@@ -18,6 +18,10 @@ standalone-repl = ["dep:parser", "dep:compiler"]
 # host tests and by `crates/tether`'s tests; never by firmware.
 sim = ["std", "port-common/sim", "dep:hal-fake"]
 std = []
+# Test-only tether requests (`proto::cmd::TEST`: a deliberate stack
+# overflow, ADR 0014 D8). The QEMU tether firmware turns it on; release
+# firmware never does.
+test-commands = []
 
 [dependencies]
 port-common = { path = ".." }

@@ -308,7 +308,12 @@ const _: () = PICO2.validate();
 /// the one after the boot-RAM cuts (M6 step 4): a 64 KiB Rust heap in both
 /// profiles, the GC heap the rest; every figure is an ESTIMATE until a
 /// Pico 1 reports its static RAM. Not built yet: the RP2040 chip support
-/// is M6 step 5.
+/// is M6 step 5. The QEMU v6m tether firmware runs with this definition
+/// (`ports/qemu/build.rs`, M6 step 3), which measured on ARMv6-M code:
+/// the deepest compile at `max_depth` 20 takes 27.9 KB of the 32 KiB
+/// thread stack; compile-time code needs up to 11.2 KB of stack once it
+/// starts (`eval_stack` = that + 4 KiB); 79,296 B of GC heap are free
+/// after boot (with the QEMU board's statics).
 pub const PICO: BoardDef = BoardDef {
     name: "pico",
     feature: "board-pico",
@@ -340,7 +345,7 @@ pub const PICO: BoardDef = BoardDef {
         repl: ReplLimits {
             max_depth: 20,
             stack_margin: 2 * 1024,
-            eval_stack: 16 * 1024,
+            eval_stack: 15 * 1024,
             heap_reserve: 40 * 1024,
         },
         images: ImageLimits {
@@ -633,7 +638,7 @@ mod tests {
         assert_eq!(thread, 20 * 1024);
         assert_eq!(b.run.repl.max_depth, 20);
         assert_eq!(b.run.repl.stack_margin, 2 * 1024);
-        assert_eq!(b.run.repl.eval_stack, 16 * 1024);
+        assert_eq!(b.run.repl.eval_stack, 15 * 1024);
         assert_eq!(b.run.repl.heap_reserve, 40 * 1024);
         assert_eq!(b.run.images.max_ram_image, 16 * 1024);
         assert_eq!(b.run.usb.product, "microraku-pico");

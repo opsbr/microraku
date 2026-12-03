@@ -121,6 +121,23 @@ pub struct Stats {
     pub max_pause_ticks: u64,
 }
 
+/// The stack check a port gives the VM ([`Vm::stack_check`]; ADR 0014
+/// D3.4): `true` when the Rust stack is about to run out. The VM's own
+/// recursions (the structural operations `cmp`, `eqv` and flattening, and
+/// formatting: `say`, `.Str`, `.gist`, `.raku`, at most
+/// [`ops::MAX_NEST`](crate::ops::MAX_NEST) levels each) poll it at every
+/// level and throw "Nesting too deep for the board's stack" instead of
+/// recursing further (from the second level on: the first runs on
+/// whatever stack its caller left, which the port's margin covers, and
+/// most calls never recurse, so they pay no call). A plain function
+/// pointer, like the parser's and
+/// the compiler's abort hook: target-neutral, it compares the address of
+/// a local with whatever floor the port keeps.
+pub type StackCheck = fn() -> bool;
+
+/// The message of the [`StackCheck`] error.
+pub const OUT_OF_STACK: &str = "Nesting too deep for the board's stack";
+
 /// The clock a port gives the VM for timing collection pauses
 /// ([`Vm::pause_clock`]): any monotonic tick counter, with its rate, so
 /// [`Stats::max_pause_us`] stays in microseconds while
@@ -213,6 +230,9 @@ pub struct Vm {
     pub(crate) wk: WellKnown,
     /// Clock for GC pause measurement (none: pauses are not timed).
     pub pause_clock: Option<PauseClock>,
+    /// The stack check of the VM's own recursions (none: unchecked; see
+    /// [`StackCheck`]).
+    pub stack_check: Option<StackCheck>,
     /// Longest collection pause so far, in `pause_clock` ticks.
     max_pause_ticks: u64,
     /// Random-number state (xorshift64*), seeded by the port or `srand`.
@@ -339,6 +359,7 @@ impl Vm {
             trace: Vec::new(),
             stderr: Vec::new(),
             stderr_max: usize::MAX,
+            stack_check: None,
             stderr_cut: false,
             wk: WellKnown {
                 less: Value::EMPTY,

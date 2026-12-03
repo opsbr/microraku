@@ -1,6 +1,6 @@
 # The dense 645-byte class ADR 0014 measured the on-board compiler with
 # (memory report 3.1: 28 KB of Rust heap above idle for its compile, 57 ms
-# on a Pico 2), verbatim, and one line using it. With programs.txt, the
+# on a Pico 2), verbatim, and one line using it. With programs-*.txt, the
 # inputs the Pico (RP2040) must compile in its standalone REPL (ADR 0014
 # D3); tools/run-hw runs both apart from the other transcripts.
 # targets: host board tethered

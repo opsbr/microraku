@@ -54,9 +54,17 @@ vm-core = { path = "../../crates/vm-core" }
 builtins = { path = "../../crates/builtins" }
 # The shared board runtime (tether protocol, program store, VM life cycle),
 # for the tether firmware only; the suite firmware does not link it.
-board-runtime = { path = "../common/runtime" }
+board-runtime = { path = "../common/runtime", features = ["test-commands"] }
+# The Pico's board definition (ADR 0014 D6): the v6m tether firmware runs
+# with its RAM split and its REPL and image limits (D8).
+rp2-logic = { path = "../rp2/logic" }
 # The prelude is not a dependency: the firmware runs it as precompiled
 # images from the program partition, like any other program.
+
+[build-dependencies]
+# build.rs writes the v6m tether firmware's linker script from the Pico's
+# RAM split.
+rp2-logic = { path = "../rp2/logic" }
 
 [profile.dev]
 opt-level = 1

@@ -55,7 +55,10 @@ pub use class::Bt;
 pub use interp::{run_loop, Status};
 pub use native::{Args, CallReq, ContFn, Ctl, Native, NativeFn};
 pub use value::Value;
-pub use vm::{BootError, LoadError, PauseClock, Stats, Vm, VmConfig, VmResult, MIN_ROOT_CAPACITY};
+pub use vm::{
+    BootError, LoadError, PauseClock, StackCheck, Stats, Vm, VmConfig, VmResult,
+    MIN_ROOT_CAPACITY,
+};
 
 #[cfg(test)]
 mod tests;

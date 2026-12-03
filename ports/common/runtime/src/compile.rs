@@ -415,12 +415,7 @@ impl<P: Platform> Runtime<P> {
         stack_guard::set_tripped(false);
         stack_guard::set_low(usize::MAX);
         let here = heap::stack_here();
-        let floor = match self.plat.stack_free() {
-            Some(f) => here
-                .saturating_sub(f)
-                .saturating_add(self.config.stack_margin),
-            None => 0,
-        };
+        let floor = crate::stackfloor::floor_of(&self.plat, self.config.stack_margin);
         stack_guard::set_floor(floor);
         let r = self.compile_text(&text);
         stack_guard::set_floor(0);

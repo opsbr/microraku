@@ -1,3 +1,4 @@
+# requires: gc-free 88000
 # gather/take: lazy Seqs produced by a coroutine (ADR 0008).
 use Test;
 plan 62;

@@ -107,6 +107,18 @@ pub mod cmd {
     pub const UNINSTALL: u8 = 0x20;
     /// Run the installed program in a fresh VM. Reply `job:u16`.
     pub const RUN_INSTALLED: u8 = 0x21;
+    /// A test request: `code:u8` ([`super::test`]). Only firmware built
+    /// with board-runtime's `test-commands` feature (the QEMU tether
+    /// board, never a release firmware) knows it; others reply
+    /// [`super::status::UNKNOWN`].
+    pub const TEST: u8 = 0x7F;
+}
+
+/// The codes of a [`cmd::TEST`] request.
+pub mod test {
+    /// Overflow the stack on purpose (the reply is sent first): the
+    /// board must fault, reset and say so (ADR 0014 D8).
+    pub const STACK_OVERFLOW: u8 = 1;
 }
 
 /// The first payload byte of a [`kind::RESP`] frame.

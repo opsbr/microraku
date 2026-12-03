@@ -945,6 +945,9 @@ impl Vm {
         if depth > MAX_NEST {
             return Err(self.too_deep());
         }
+        if depth > 0 && self.stack_low() {
+            return Err(self.too_deep_for_stack());
+        }
         if self.is_real(a) && self.is_real(b) {
             return Ok(self.num_cmp(a, b)?.unwrap_or(Ordering::Equal));
         }
@@ -1012,6 +1015,19 @@ impl Vm {
         self.die_str("Data structure nested too deeply (more than 64 levels) for this operation")
     }
 
+    /// Whether the port's [`StackCheck`](crate::StackCheck) says the
+    /// stack is about to run out (never without one).
+    #[inline]
+    pub(crate) fn stack_low(&self) -> bool {
+        self.stack_check.is_some_and(|low| low())
+    }
+
+    /// The error of a recursion stopped by the stack check.
+    #[inline(never)]
+    pub fn too_deep_for_stack(&mut self) -> Ctl {
+        self.die_str(crate::vm::OUT_OF_STACK)
+    }
+
     /// `eqv`: same type and equal structure.
     pub fn eqv(&mut self, a: Value, b: Value) -> VmResult<bool> {
         self.eqv_depth(a, b, 0)
@@ -1023,6 +1039,9 @@ impl Vm {
         }
         if depth > MAX_NEST {
             return Err(self.too_deep());
+        }
+        if depth > 0 && self.stack_low() {
+            return Err(self.too_deep_for_stack());
         }
         if a.same(b) {
             return Ok(true);

@@ -1,3 +1,4 @@
+# requires: gc-free 261000
 # String natives keep big strings on the GC heap. A board's Rust heap
 # leaves only tens of KB for temporaries once a VM has booted
 # (ports/qemu/src/heap.rs), and `just spec` / tools/run-qemu run with a

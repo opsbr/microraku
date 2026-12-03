@@ -1,3 +1,4 @@
+# requires: chip rp2350
 # Tier 2: repr('MMIO') on the Pico 2's real registers (ADR 0011), through
 # the firmware's allow-list (rp2_logic::mmio). Board-only: what it
 # checks is what only silicon has (the pad and function bits the chip

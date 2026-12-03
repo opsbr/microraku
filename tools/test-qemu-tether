@@ -68,6 +68,19 @@
 #      and a 100 KB `say` streams (none of them resets the board);
 #  19. Ctrl-C stops the installed program and the REPL continues in its VM
 #      (its variables, `use Board`), then framed mode still works.
+#  20. a deliberate stack overflow (`--test-overflow`, the firmware's
+#      test-commands) ends in a recorded fault and a reset whose banner
+#      says so (safe boot, ADR 0014 D8).
+#
+# Lanes (MICRORAKU_QEMU_TARGET, ADR 0014 D8): the M33's own code with the
+# Pico 2's RAM split and settings (default), or ARMv6-M code with the
+# Pico's (`xtask board pico`): a 32 KiB thread stack, 64 KiB of Rust heap,
+# the GC heap the rest, `max_depth` 20. Checks read their expectations
+# from the board: check 1 the Rust-heap contract from the boot figures,
+# check 4 and 16 skip what `# requires:` tags exclude (with counts), check
+# 17 asks for the board's stack margin to spare (8 KiB on the M33 lane),
+# check 18 sizes its huge values to the board's heaps. The v6m lane's
+# metric keys end in `-v6m` (budgets.toml [qemu]).
 #
 # Exit status: 0 when every check passed, 1 when one failed, 2 when it
 # could not run (Bail out!).
@@ -80,7 +93,7 @@
 #   MICRORAKU_QEMU_TETHER_PROGRAMS  `all`: check 4 also runs every t/spec and
 #                           examples program (about 16 s more)
 #   MICRORAKU_QEMU_TETHER_GROUPS  run only these groups (of board install
-#                           large noprelude repl), e.g. `repl` for the
+#                           large noprelude repl overflow), e.g. `repl` for the
 #                           standalone REPL's checks and counts
 #   MICRORAKU_QEMU_TETHER_KEEP  set: keep the work directory (flash images,
 #                           every boot's debug log) and print its path
@@ -147,9 +160,29 @@ echo "# build: $((SECONDS - started)) s"
 
 # ---- TAP helpers ----------------------------------------------------------------
 
+# ---- the lane's board ------------------------------------------------------------
+
+# The board definition whose settings the firmware runs with, and the
+# values the checks expect (`xtask board`, ADR 0014 D6).
+if [[ $tether_lane == -v6m ]]; then
+    board_def=pico
+else
+    board_def=pico2
+fi
+declare -A def=()
+while read -r k v; do
+    def[$k]=$v
+done < <(cd "$root" && cargo run --quiet -p xtask -- board "$board_def") ||
+    die "xtask board $board_def failed"
+[[ -n ${def[stack_margin]:-} ]] || die "xtask board $board_def printed no stack_margin"
+# The QEMU tether firmware's RAM images: the Pico 2's 32 KiB on the M33
+# lane (ports/qemu/src/tether/main.rs), the board's on the v6m lane.
+[[ $tether_lane == -v6m ]] || def[max_ram_image]=32768
+echo "# lane: $tether_triple (board definition $board_def)"
+
 n=0
 failed=0
-plan=19
+plan=20
 echo "1..$plan"
 
 # ok STATUS NAME: one TAP line, passing when STATUS is 0.
@@ -260,6 +293,7 @@ boot() {
 #   large      14    programs larger than RAM
 #   noprelude  15    a board without a prelude
 #   repl       16-19 the standalone REPL (-icount shift=0)
+#   overflow   20    a deliberate stack overflow
 # Each group's TAP lines go to a file; they are printed in check order.
 top="$work"
 
@@ -307,12 +341,29 @@ group_board() {
         # The host warns when the board's prelude is not the one it compiles
         # against.
         [[ ! -s $work/err ]] || { note "warnings:"; show "$work/err" 5; r=1; }
+        # The Rust-heap contract (ADR 0014 D3) from the boot figures: a
+        # program the host accepts may take rust_heap_limit for natives'
+        # temporaries while its RAM image sits in the same heap, and the
+        # standalone REPL keeps its reserve.
+        local size idle
+        size=$(info_value rust-heap-bytes)
+        idle=$(info_value rust-heap-used)
+        echo "# rust-heap-idle$tether_lane: ${idle:-?} of ${size:-?}"
+        echo "# heap-free-boot$tether_lane: $(info_value heap-free-boot)"
+        if [[ -z $size || -z $idle ]]; then
+            note "no rust-heap figures"; r=1
+        else
+            ((size - idle - def[max_ram_image] >= def[rust_heap_limit])) ||
+                { note "Rust heap $size - idle $idle - images ${def[max_ram_image]} < ${def[rust_heap_limit]}"; r=1; }
+            ((size - idle >= def[repl_heap_reserve])) ||
+                { note "Rust heap $size - idle $idle < the REPL reserve ${def[repl_heap_reserve]}"; r=1; }
+        fi
     else
         note "--info failed:"
         show "$work/err"
         r=1
     fi
-    ok $r "handshake and INFO (protocol, bytecode, build id, prelude in flash)"
+    ok $r "handshake and INFO (protocol, bytecode, build id, prelude in flash; the Rust-heap contract)"
 
     # 2. The plain console.
     r=0
@@ -352,10 +403,21 @@ group_board() {
         programs+=("$root"/t/spec/*.raku "$root"/examples/*.raku)
     r=0
     count=0
+    skips=0
+    on_board --info
+    local gc_free
+    gc_free=$(info_value heap-free-boot)
     for f in "${programs[@]}"; do
         rel="${f#"$root"/}"
         [[ -f ${f%.raku}.events ]] && continue
         grep -q '# microraku-args:' "$f" && continue
+        # The simulated board is an RP2350's register map on both lanes.
+        local why
+        why="$(unmet "$f" rp2350 "$gc_free" "")"
+        case $? in
+            1) echo "# skip $rel: $why"; skips=$((skips + 1)); continue ;;
+            2) note "$rel: $why"; r=1; continue ;;
+        esac
         count=$((count + 1))
         (cd "$root" && "$mr" "$rel") >"$work/p.host.out" 2>"$work/p.host.err"
         host_status=$?
@@ -379,7 +441,7 @@ group_board() {
     on_board -e "$code" || { note "the long output failed"; show "$work/err" 5; r=1; }
     same "long output stdout" "$work/p.host.out" "$work/out" || r=1
     same "long output stderr" "$work/p.host.err" "$work/err" || r=1
-    ok $r "$count programs and a 3000-line output: stdout, stderr and exit status as on the host"
+    ok $r "$count programs ($skips skipped by requirement tags) and a 3000-line output: stdout, stderr and exit status as on the host"
 
     # 5. Ctrl-C.
     r=0
@@ -434,6 +496,13 @@ group_board() {
     # The memory peaks of checks 1-7 (the last job end before the reset).
     mem="$(grep '^# mem: ' "$log" | tail -1)"
     echo "# tether-mem: ${mem#\# mem: }"
+    # The run path's stack (checks 1-7: programs, the tethered REPL) on the
+    # v6m lane's 32 KiB thread stack: budgets.toml [qemu] stack-peak-v6m.
+    if [[ $tether_lane == -v6m ]]; then
+        local sp
+        sp=$(sed -n 's/^# mem: stack-peak=\([0-9]*\)\/.*/\1/p' <<<"$mem")
+        echo "# icount stack-peak$tether_lane ${sp:-0}"
+    fi
     ok $r "RESET reboots the board"
     echo "# board checks: $((SECONDS - t0)) s"
 
@@ -789,16 +858,18 @@ group_repl() {
     (cd "$root" && "$mr" --board "$board" --repl-transcripts --typed "${counted[@]}") >"$work/tr.tap" 2>"$work/tr.err" || r=1
     on_board --info || r=1
     insns=$(info_value repl-compile-ns)
-    echo "# icount repl-compile ${insns:-0}"
+    echo "# icount repl-compile$tether_lane ${insns:-0}"
     (cd "$root" && "$mr" --board "$board" --repl-transcripts "${files[@]#"$root"/}") >>"$work/tr.tap" 2>>"$work/tr.err" || r=1
     runs=$(grep -cE '^(not )?ok ' "$work/tr.tap")
+    skips=$(grep -cE '^ok .*# SKIP' "$work/tr.tap")
+    grep -E '^ok .*# SKIP' "$work/tr.tap" | sed 's/^ok [0-9]* - /# skip /'
     if [[ $r != 0 ]]; then
         grep -E '^not ok|^#' "$work/tr.tap" | head -20 | sed 's/^/#     /'
         show "$work/tr.err" 5
     fi
     on_board --info || r=1
     echo "# repl transcripts: $((SECONDS - t0)) s"
-    ok $r "$runs REPL transcript runs on the plain console, typed and pasted, as on the host"
+    ok $r "$runs REPL transcript runs ($skips skipped: requirement tags, installed program) on the plain console, typed and pasted, as on the host"
 
     # 17. Nesting: no fault, stack to spare.
     r=0
@@ -808,11 +879,16 @@ group_repl() {
         r=1
     fi
     peak=$(info_value repl-stack-peak)
-    size=$(grep '^# mem: ' "$log" | tail -1 | sed 's/.*stack-peak=[0-9]*\/\([0-9]*\).*/\1/')
-    echo "# icount repl-stack-peak ${peak:-0}"
+    size=$(grep '^# mem: ' "$log" | tail -1 | sed 's/^# mem: stack-peak=[0-9]*\/\([0-9]*\).*/\1/')
+    echo "# icount repl-stack-peak$tether_lane ${peak:-0}"
     echo "# repl-stack-peak: ${peak:-?} of ${size:-?} bytes"
-    [[ -n $peak && -n $size && $peak -lt $((size - 8192)) ]] || { note "stack peak ${peak:-?} of ${size:-?}"; r=1; }
-    ok $r "nesting at the board's max_depth and past it: no fault, at least 8 KiB of stack to spare"
+    # The deepest compile at the board's max_depth must leave the stack
+    # check's margin unused (it never had to stop a legal input): the
+    # board's margin; 8 KiB on the M33 lane, as since M4 (ADR 0012).
+    local spare=${def[stack_margin]}
+    [[ $tether_lane == -v6m ]] || spare=8192
+    [[ -n $peak && -n $size && $peak -le $((size - spare)) ]] || { note "stack peak ${peak:-?} of ${size:-?}, $spare to spare"; r=1; }
+    ok $r "nesting at the board's max_depth (${def[max_depth]}) and past it: no fault, at least $spare bytes of stack to spare"
 
     # 18. Out of memory while compiling.
     t0=$SECONDS
@@ -881,11 +957,16 @@ group_repl() {
     # Values far larger than the Rust heap, from the GC heap: a constant
     # is refused (it used to panic in its copy to the Rust heap), `note`
     # is cut, `say` streams. (In a new session: this one is nearly full.)
+    # Sizes by lane: far larger than the Rust heap but within the GC heap
+    # (on the Pico's split the GC heap has ~77 KB free, the Rust heap is
+    # 64 KiB).
+    local big=200000 note_big=100000
+    [[ $tether_lane == -v6m ]] && { big=70000; note_big=60000; }
     : >"$work/term"
     term_send ':new\r'
     wait_log "$work/term" '^\[new session\]' 10 || { note "no new session"; r=1; }
-    term_send 'constant BIG = "a" x 200000; say BIG.chars\r'
-    wait_log "$work/term" "too large for the board's RAM" 30 || { note "a 200 KB constant was not refused"; r=1; }
+    term_send "constant BIG = \"a\" x $big; say BIG.chars\r"
+    wait_log "$work/term" "too large for the board's RAM" 30 || { note "a $big-byte constant was not refused"; r=1; }
     term_send 'constant BL = (^6000).list; say BL.elems\r'
     # Every size from fitting to refused: a string or a list constant is
     # either compiled or refused, never a failed allocation (a Pico 2 reset
@@ -893,11 +974,13 @@ group_repl() {
     for ((k = 1000; k <= 20000; k += 1500)); do
         term_send "constant S$k = \"s\" x $k; constant L$k = (^($k div 8)).list; say S$k.chars + L$k.elems\r"
     done
-    term_send 'my $big = "a" x 100000; note $big; say $big.chars\r'
-    wait_log "$work/term" '^100000' 30 || { note "a 100 KB note failed"; r=1; }
+    # In a new session: the constants above hold much of the Pico's GC heap.
+    term_send ':new\r'
+    term_send "my \$big = \"a\" x $note_big; note \$big; say \$big.chars\r"
+    wait_log "$work/term" "^$note_big" 30 || { note "a $note_big-byte note failed"; r=1; }
     grep -q 'standard error cut' "$work/term" || { note "the note was not cut"; r=1; }
     term_send 'say $big; say "alive after big values"\r'
-    wait_log "$work/term" '^alive after big values' 30 || { note "a 100 KB say failed"; r=1; }
+    wait_log "$work/term" '^alive after big values' 30 || { note "a $note_big-byte say failed"; r=1; }
     reader_stop
     if grep -Eq 'Bail out|panic' "$log"; then
         note "the firmware crashed"
@@ -937,9 +1020,62 @@ RAKU
     group_end
 }
 
+# ---- 20: a deliberate stack overflow -------------------------------------------------
+
+# up_count: how often the board has booted (its `up` lines in the log).
+up_count() {
+    grep -c '^# microraku-qemu-tether: up' "$log"
+}
+
+# wait_up N: waits until the board has booted more than N times.
+wait_up() {
+    local i
+    for ((i = 0; i < 200; i++)); do
+        [[ $(up_count) -gt $1 ]] && return 0
+        sleep 0.05
+    done
+    return 1
+}
+
+group_overflow() {
+    group_setup overflow 20
+
+    # The firmware's test command recurses with 1 KiB frames: the stack
+    # limit (MSPLIM on the M33 lane; PSPLIM below the thread stack on the
+    # v6m lane, standing in for the RP2040's MPU guard) must fault, the
+    # fault handler record it and reset, and the next boot say so (safe
+    # boot, as on the Pico). A Pico 1 locks up instead and the watchdog
+    # resets it (ADR 0014 D1); that only tier 2 shows.
+    r=0
+    boot
+    local ups
+    ups=$(up_count)
+    on_board --test-overflow || { note "--test-overflow failed:"; show "$work/err" 5; r=1; }
+    wait_up "$ups" || { note "no reboot after the overflow"; r=1; }
+    grep -q '^Bail out! HardFault: stack overflow$' "$log" ||
+        { note "no stack overflow in the log:"; grep -E 'Bail out|panic' "$log" | head -3 | sed 's/^/#     /'; r=1; }
+    if on_board --info; then
+        [[ $(info_value board) == 'qemu-an505 (restarted after a fault)' ]] ||
+            { note "board after the overflow: $(info_value board)"; r=1; }
+    else
+        note "no handshake after the overflow"; r=1
+    fi
+    on_board -e 'say 6 * 7' && grep -qx 42 "$work/out" || { note "the board does not run code after the overflow"; r=1; }
+    # A requested reset is not a crash: the next banner is plain again.
+    ups=$(up_count)
+    on_board --reset || r=1
+    wait_up "$ups" || { note "no reboot after --reset"; r=1; }
+    on_board --info && [[ $(info_value board) == qemu-an505 ]] ||
+        { note "board after --reset: $(info_value board)"; r=1; }
+    qemu_kill
+    ok $r "a deliberate stack overflow faults, resets and says so at boot; a requested reset clears it"
+
+    group_end
+}
+
 # ---- run ------------------------------------------------------------------------
 
-groups=(board install large noprelude repl)
+groups=(board install large noprelude repl overflow)
 if [[ -n ${MICRORAKU_QEMU_TETHER_GROUPS:-} ]]; then
     read -ra groups <<<"$MICRORAKU_QEMU_TETHER_GROUPS"
 fi

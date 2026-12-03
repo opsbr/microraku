@@ -220,7 +220,7 @@ Testing has three tiers. More than 90% of agent iterations run on tier 0 (host);
 | Tier | Runs on | Typical time | What it guarantees | When |
 | --- | --- | --- | --- | --- |
 | 0: Host | `port-host` + `hal-fake` (x86\_64) | Milliseconds to seconds | Semantics, roast subset, GC, react behaviour | After every edit (just gate) |
-| 1: QEMU | VM core only on `qemu-system-arm -M mps2-an505` (Cortex-M33), heap sized like the RP2350 | Seconds | Thumb build, code size, stack depth, instruction counts | Before each commit |
+| 1: QEMU | VM core only on `qemu-system-arm -M mps2-an505` (Cortex-M33), heap sized like the RP2350; then the same as ARMv6-M code (the RP2040's, unaligned accesses trapped), the tether board with the Pico's RAM split and settings (ADR 0014 D8) | Seconds | Thumb build, code size, stack depth, instruction counts, both lanes | Before each commit |
 | 2: Hardware | Pico 2 + Raspberry Pi Debug Probe + `probe-rs run` | Tens of seconds | Interrupts, timing, USB CDC, XIP speed | Through a queue; before merge and nightly |
 
 **Roast with fudging**

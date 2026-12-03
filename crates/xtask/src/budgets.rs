@@ -13,6 +13,7 @@
 //! | `heap.peak_bytes_max` | max `"peak_bytes"` of `microraku --stats` over `t/bench/*.raku` |
 //! | `gc.max_pause_us`, `hw.*` | tier 2: the `# metric` lines of a `tools/run-hw` log passed as `--hw-log` (`crate::hwlog`) |
 //! | `qemu.<bench>` | `# icount <bench> <n>` lines printed by `tools/run-qemu`, and by the `repl` group of `tools/test-qemu-tether` (`repl-compile`, `repl-stack-peak`) |
+//! | `flash.vm_bytes_v6m_max`, `flash.vm_compiler_bytes_v6m_max`, `qemu.<bench>-v6m` | the same on the thumbv6m lane (ADR 0014 D8): `MICRORAKU_QEMU_TARGET=thumbv6m-none-eabi` runs of both tools (the tether's `board` group adds `stack-peak-v6m`); ELFs under a `thumbv6m-none-eabi` target directory |
 
 //! | `cycle.incremental_test_seconds_max` | rebuild of `port-host` after dropping the compiled `vm-core` (dedicated target dir) + the spec suite |
 
@@ -308,6 +309,23 @@ pub fn flash_key(name: &str) -> String {
     }
 }
 
+/// The budget key of a QEMU firmware ELF built for the thumbv6m lane
+/// (`thumbv6m-none-eabi`, ADR 0014 D8), or `None` for other ELFs there:
+/// the suite and prelude ELFs hold the same chip-neutral images on both
+/// lanes, and a board's ELF (`microraku-pico.elf`) keeps its own key.
+pub fn flash_key_v6m(name: &str) -> Option<String> {
+    match name {
+        "microraku-qemu" => Some("flash.vm_bytes_v6m_max".to_string()),
+        "microraku-qemu-tether" => Some("flash.vm_compiler_bytes_v6m_max".to_string()),
+        _ => None,
+    }
+}
+
+/// Whether a firmware path is the thumbv6m lane's.
+fn is_v6m(path: &str) -> bool {
+    path.contains("thumbv6m-none-eabi")
+}
+
 /// Measures flash usage from firmware ELFs: the newest per budget key among
 /// `ports/*/target/<triple>/{size,release}/` and, when `CARGO_TARGET_DIR`
 /// is set (as AGENTS.md asks agents to do), `$CARGO_TARGET_DIR/<triple>/
@@ -346,6 +364,9 @@ pub fn measure_flash_in(root: &Path, target_dir: Option<&Path>) -> Vec<Measureme
         let mut triples: Vec<PathBuf> = triples.filter_map(|e| e.ok().map(|e| e.path())).collect();
         triples.sort();
         for triple in triples {
+            let v6m = triple
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("thumbv6m-"));
             // Prefer the `size` profile over `release`.
             for profile in ["size", "release"] {
                 let dir = triple.join(profile);
@@ -377,7 +398,14 @@ pub fn measure_flash_in(root: &Path, target_dir: Option<&Path>) -> Vec<Measureme
                         .and_then(|n| n.to_str())
                         .unwrap_or("")
                         .to_string();
-                    let key = flash_key(&name);
+                    let key = if v6m && name.starts_with("microraku-qemu") {
+                        match flash_key_v6m(&name) {
+                            Some(k) => k,
+                            None => continue,
+                        }
+                    } else {
+                        flash_key(&name)
+                    };
                     let src = util::display_rel(root, &f);
                     match best.iter_mut().find(|(k, ..)| *k == key) {
                         Some(b) if b.3 >= modified => {}
@@ -423,25 +451,36 @@ pub fn measure_flash_in(root: &Path, target_dir: Option<&Path>) -> Vec<Measureme
     out
 }
 
-/// Parses the `# flash-bytes: N` line `tools/run-qemu` prints for the
+/// Parses the `# flash-bytes: N` lines `tools/run-qemu` prints for the
 /// firmware it built and ran (the tier-1 VM alone) into
-/// `flash.vm_bytes_max`, naming the ELF from its `# firmware: PATH` line.
-pub fn parse_run_qemu_flash(output: &str) -> Option<Measurement> {
+/// `flash.vm_bytes_max`, or `flash.vm_bytes_v6m_max` when the ELF (its
+/// `# firmware: PATH` line before) is the thumbv6m lane's; one per lane,
+/// the last of each.
+pub fn parse_run_qemu_flash(output: &str) -> Vec<Measurement> {
     let mut firmware = "";
-    let mut bytes = None;
+    let mut out: Vec<Measurement> = Vec::new();
     for line in output.lines() {
         if let Some(p) = line.strip_prefix("# firmware: ") {
             firmware = p.trim();
         } else if let Some(n) = line.strip_prefix("# flash-bytes: ") {
-            bytes = n.trim().parse::<u64>().ok();
+            let Ok(b) = n.trim().parse::<u64>() else {
+                continue;
+            };
+            let key = if is_v6m(firmware) {
+                "flash.vm_bytes_v6m_max"
+            } else {
+                "flash.vm_bytes_max"
+            };
+            let note = if firmware.is_empty() {
+                "tools/run-qemu".to_string()
+            } else {
+                format!("tools/run-qemu: {firmware}")
+            };
+            out.retain(|m| m.key != key);
+            out.push(Measurement::value(key, b as f64, note));
         }
     }
-    let note = if firmware.is_empty() {
-        "tools/run-qemu".to_string()
-    } else {
-        format!("tools/run-qemu: {firmware}")
-    };
-    bytes.map(|b| Measurement::value("flash.vm_bytes_max", b as f64, note))
+    out
 }
 
 /// Adds `newer` to `measurements`, replacing earlier measurements of the
@@ -491,6 +530,9 @@ pub fn measure_heap(root: &Path, binary: Option<&Path>) -> Measurement {
     Measurement::value(KEY, v, format!("worst: {name}"))
 }
 
+/// The thumbv6m lane's target (ADR 0014 D8).
+const V6M_TARGET: &str = "thumbv6m-none-eabi";
+
 /// Runs `tools/run-qemu` (if present) and collects instruction counts, plus
 /// the firmware's `flash.vm_bytes_max` from the same run
 /// ([`parse_run_qemu_flash`]).
@@ -520,17 +562,36 @@ pub fn measure_qemu(root: &Path, log: Option<&Path>) -> Vec<Measurement> {
             )];
         }
         let mut text = out.stdout;
+        // The thumbv6m lane (ADR 0014 D8): the same suite as ARMv6-M code.
+        let mut cmd = Command::new(&runner_path);
+        cmd.current_dir(root)
+            .env("MICRORAKU_QEMU_TARGET", V6M_TARGET);
+        let out = runner::run_merged(cmd, Duration::from_secs(900));
+        if out.success() {
+            text.push_str(&out.stdout);
+        } else {
+            text.push_str(&format!(
+                "# tools/run-qemu (v6m) failed: {}\n",
+                out.describe_exit()
+            ));
+        }
         // The standalone REPL's counts and the firmware with the compiler:
-        // the `repl` group of tools/test-qemu-tether (ADR 0012).
+        // the `repl` group of tools/test-qemu-tether (ADR 0012), on both
+        // lanes; the v6m lane's `board` group adds the run path's stack.
         let tether = root.join("tools/test-qemu-tether");
         if util::is_executable(&tether) {
-            let mut cmd = Command::new(&tether);
-            cmd.current_dir(root).env("MICRORAKU_QEMU_TETHER_GROUPS", "repl");
-            let out = runner::run_merged(cmd, Duration::from_secs(600));
-            if out.success() {
-                text.push_str(&out.stdout);
-            } else {
-                text.push_str("# tools/test-qemu-tether failed: no repl counts\n");
+            for (target, groups) in [(None, "repl"), (Some(V6M_TARGET), "repl board")] {
+                let mut cmd = Command::new(&tether);
+                cmd.current_dir(root).env("MICRORAKU_QEMU_TETHER_GROUPS", groups);
+                if let Some(t) = target {
+                    cmd.env("MICRORAKU_QEMU_TARGET", t);
+                }
+                let out = runner::run_merged(cmd, Duration::from_secs(600));
+                if out.success() {
+                    text.push_str(&out.stdout);
+                } else {
+                    text.push_str("# tools/test-qemu-tether failed: no repl counts\n");
+                }
             }
         }
         text
@@ -541,23 +602,30 @@ pub fn measure_qemu(root: &Path, log: Option<&Path>) -> Vec<Measurement> {
 /// `flash.vm_compiler_bytes_max` from tools/test-qemu-tether's
 /// `# tether-flash-bytes: N` (the tether firmware it built: VM, builtins,
 /// board runtime, parser and compiler; ADR 0012).
-pub fn parse_tether_flash(output: &str) -> Option<Measurement> {
+pub fn parse_tether_flash(output: &str) -> Vec<Measurement> {
     let mut firmware = "";
-    let mut bytes = None;
+    let mut out: Vec<Measurement> = Vec::new();
     for line in output.lines() {
         if let Some(p) = line.strip_prefix("# tether-firmware: ") {
             firmware = p.trim();
         } else if let Some(n) = line.strip_prefix("# tether-flash-bytes: ") {
-            bytes = n.trim().parse::<u64>().ok();
+            let Ok(b) = n.trim().parse::<u64>() else {
+                continue;
+            };
+            let key = if is_v6m(firmware) {
+                "flash.vm_compiler_bytes_v6m_max"
+            } else {
+                "flash.vm_compiler_bytes_max"
+            };
+            out.retain(|m| m.key != key);
+            out.push(Measurement::value(
+                key,
+                b as f64,
+                format!("tools/test-qemu-tether: {firmware}"),
+            ));
         }
     }
-    bytes.map(|b| {
-        Measurement::value(
-            "flash.vm_compiler_bytes_max",
-            b as f64,
-            format!("tools/test-qemu-tether: {firmware}"),
-        )
-    })
+    out
 }
 
 /// The measurements in `tools/run-qemu` output: `qemu.*` instruction counts
@@ -875,6 +943,24 @@ mod tests {
     }
 
     #[test]
+    fn both_lanes_have_their_own_keys() {
+        let out = "# firmware: t/thumbv8m.main-none-eabihf/release/microraku-qemu\n# flash-bytes: 300\n# icount hello 5\n\
+                   # firmware: t/thumbv6m-none-eabi/release/microraku-qemu\n# flash-bytes: 310\n# icount hello-v6m 6\n\
+                   # tether-firmware: t/thumbv8m.main-none-eabihf/release/microraku-qemu-tether\n# tether-flash-bytes: 600\n\
+                   # tether-firmware: t/thumbv6m-none-eabi/release/microraku-qemu-tether\n# tether-flash-bytes: 620\n# icount stack-peak-v6m 12000\n";
+        let m = measure_qemu_text(out);
+        let get = |k: &str| m.iter().find(|m| m.key == k).and_then(|m| m.value);
+        assert_eq!(get("flash.vm_bytes_max"), Some(300.0));
+        assert_eq!(get("flash.vm_bytes_v6m_max"), Some(310.0));
+        assert_eq!(get("flash.vm_compiler_bytes_max"), Some(600.0));
+        assert_eq!(get("flash.vm_compiler_bytes_v6m_max"), Some(620.0));
+        assert_eq!(get("qemu.hello"), Some(5.0));
+        assert_eq!(get("qemu.hello-v6m"), Some(6.0));
+        assert_eq!(get("qemu.stack-peak-v6m"), Some(12000.0));
+        assert_eq!(flash_key_v6m("microraku-qemu-suite"), None);
+    }
+
+    #[test]
     fn run_qemu_flash_supersedes_the_scan() {
         let out = "# firmware: target/x/microraku-qemu\n# flash-bytes: 249636\n# ram-static-bytes: 1\n1..1\nok 1 - boot\n# icount vm-boot 10\n";
         let m = measure_qemu_text(out);
@@ -884,7 +970,7 @@ mod tests {
             249636.0,
             "tools/run-qemu: target/x/microraku-qemu"
         )));
-        assert_eq!(parse_run_qemu_flash("1..0\n"), None);
+        assert!(parse_run_qemu_flash("1..0\n").is_empty());
 
         // A stale scan result is replaced by run-qemu's; a missing
         // newer entry never hides a measured one.

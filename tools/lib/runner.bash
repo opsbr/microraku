@@ -409,3 +409,66 @@ tap_verdict() {
             else                     print "ok"
         }' "$1"
 }
+
+# qemu_target: the tier-1 lane's target triple, from MICRORAKU_QEMU_TARGET
+# (default: the M33's thumbv8m.main-none-eabihf; thumbv6m-none-eabi runs
+# the RP2040's instruction set on the same machine, ADR 0014 D8).
+qemu_target() {
+    local t="${MICRORAKU_QEMU_TARGET:-thumbv8m.main-none-eabihf}"
+    case $t in
+        thumbv8m.main-none-eabihf | thumbv6m-none-eabi) echo "$t" ;;
+        *) die "MICRORAKU_QEMU_TARGET must be thumbv8m.main-none-eabihf or thumbv6m-none-eabi, got '$t'" ;;
+    esac
+}
+
+# qemu_lane TRIPLE: the lane's suffix for metric keys and file names:
+# empty for the M33, `-v6m` for ARMv6-M code.
+qemu_lane() {
+    [[ $1 == thumbv6m-* ]] && echo "-v6m"
+    return 0
+}
+
+# requirements FILE: the device requirements a program or transcript
+# declares among its leading comment lines (ADR 0014 D8), one `KEY VALUE`
+# per line: `# requires: chip rp2350`, `# requires: gc-free 120000`,
+# `# requires: max-depth 32` (several may share a line, comma-separated).
+requirements() {
+    awk '
+        /^[[:space:]]*$/ { next }
+        !/^#/ { exit }
+        match($0, /^#[[:space:]]*requires:/) {
+            s = substr($0, RLENGTH + 1)
+            n = split(s, parts, ",")
+            for (i = 1; i <= n; i++) {
+                p = parts[i]
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", p)
+                gsub(/[[:space:]]+/, " ", p)
+                if (p != "") print p
+            }
+        }' "$1"
+}
+
+# unmet FILE CHIP GC_FREE MAX_DEPTH: whether the device (its chip, GC
+# heap free after boot in bytes, the max_depth its compiler accepts; an
+# empty value is unknown and satisfies everything) meets FILE's
+# requirements. Status 0: it does (no output); 1: it does not, and the
+# TAP skip reason is printed (`needs chip rp2040, this board is rp2350`);
+# 2: a tag is malformed (the message is printed). `max-depth` must match
+# exactly: the transcripts print the board's limit.
+unmet() {
+    local f="$1" chip="$2" gc="$3" depth="$4" key val
+    while read -r key val; do
+        case $key in
+            chip) [[ -z $chip || $val == "$chip" ]] ||
+                { echo "needs chip $val, this board is $chip"; return 1; } ;;
+            gc-free) [[ $val =~ ^[0-9]+$ ]] || { echo "bad requirement 'gc-free $val'"; return 2; }
+                [[ -z $gc || $gc -ge $val ]] ||
+                { echo "needs gc-free $val, this board has $gc"; return 1; } ;;
+            max-depth) [[ $val =~ ^[0-9]+$ ]] || { echo "bad requirement 'max-depth $val'"; return 2; }
+                [[ -z $depth || $val == "$depth" ]] ||
+                { echo "needs max-depth $val, this board has $depth"; return 1; } ;;
+            *) echo "unknown requirement '$key $val' (chip, gc-free, max-depth)"; return 2 ;;
+        esac
+    done < <(requirements "$f")
+    return 0
+}

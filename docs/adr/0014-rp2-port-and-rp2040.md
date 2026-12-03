@@ -93,7 +93,7 @@ not regress.
 | Flash, v8m → v6m | suite firmware 313,204 → 325,392 B (+3.9%); tether firmware (with compiler) 616,228 → 633,936 B (+2.9%); `.rodata` unchanged; RAM-placed loop 13,488 → 15,368 B | measured (worktree paths inflate absolutes; deltas exact) |
 | Stack, v8m → v6m | VM run path 14,008 → 15,648 B (+11.7%); REPL compile at `max_depth` 32: 35,701 → 39,944 B (+11.9%); parser alone ×1.02–1.36, compiler ×1.03–1.15 | measured on QEMU, thumbv6m and memory reports |
 | Instructions, v8m → v6m | whole tier-1 suite +20.5% (312.2M → 376.3M); with a hardware-divide stand-in +20.0%; `repl-compile` +12.8%; GC +8–11% | measured (QEMU `-icount`); cycles on an M0+ UNVERIFIED |
-| Unaligned accesses | none: 82/82 tier-1 programs and 18/19 tether checks pass on v6m code with CCR.UNALIGN_TRP set, **with the M33 lane's RAM split**; a positive control faults (`CFSR` UNALIGNED) | measured, thumbv6m report Q3 (the 19th check is the stack-headroom check 17, below); the Pico's split on v6m is unvalidated |
+| Unaligned accesses | none: 82/82 tier-1 programs and 18/19 tether checks pass on v6m code with CCR.UNALIGN_TRP set, **with the M33 lane's RAM split**; a positive control faults (`CFSR` UNALIGNED) | measured, thumbv6m report Q3 (the 19th check is the stack-headroom check 17, below); with the Pico's split too: 83/83 programs and 20/20 tether checks (measured in M6 step 3) |
 | Static RAM, Pico 2 | 22,976 B: `.data` 13,684 (13,128 of it the RAM loop), `.bss` 9,292 (Embassy task storage 4,080, USB rings and descriptors 3,711) | measured; RP2040 value UNVERIFIED (+~1.9 KB for the larger v6m loop, ESTIMATE) |
 | Rust heap after VM boot | 47,129 B: root stack 16,384 (4,096 roots; at most 7 ever used over 70 programs and 622 REPL inputs), global-name map 12,757 (359 names), natives table 8,192, inline caches 6,384, globals 2,048; 0 B belong to the compiler | measured on the QEMU tether, memory report 1.2 |
 | Rust heap a program may use | the host enforces `rust_heap_limit` = 32,768 B of Rust heap for native temporaries (`justfile` `spec`, `runners.toml [qemu]`, `tools/run-qemu`); on a board, RAM images (`Config::max_ram_image`, 32 KiB by default) also sit in the Rust heap; running out there is a panic (ADR 0010) | read from the repo |
@@ -395,11 +395,13 @@ Pico's default, subject to item 5), with:
    | static (Pico 2 figure) | 22,976 B | 22,976 B |
    | Rust heap | 96 KiB | 64 KiB |
    | GC heap (the rest) | 111,168 B | 143,936 B |
-   | **free for programs** | **≈ 51.2 KB** (≈ 49.3 KB with the v6m `.data`) | **≈ 84.0 KB** (≈ 82.1 KB) |
+   | **free for programs** | **≈ 51.2 KB** (≈ 49.3 KB with the v6m `.data`) | **≈ 84.0 KB** (≈ 82.1 KB); **79,296 B** on the v6m QEMU lane with this split (measured in M6 step 3: its GC heap 141,488 B, of which the booted VM uses 62,000 B, not 59,984) |
 
    The thread stack: the worst shape at the Pico's `max_depth` 20 needs
    25,100 B on the M33, ×1.12 (the measured whole-compile ratio) to ×1.20
-   on v6m = 28.1–30.1 KB, plus the 2 KiB margin: 32 KiB. The Rust heap:
+   on v6m = 28.1–30.1 KB, plus the 2 KiB margin: 32 KiB. Measured in M6
+   step 3 on v6m code: 27,924 B painted (27,836 B by the stack check's
+   polls), `nesting-d20.txt`'s anonymous class, leaving 4.8 KB. The Rust heap:
    before the cuts 47,129 + 16,384 (image) + 32,768 = 96,281 ≤ 98,304,
    and the REPL's measured peak 90,768; after them ~10.7 KB idle +
    16,384 + 32,768 ≈ 59.9 KB ≤ 65,536.
@@ -429,8 +431,8 @@ Pico's default, subject to item 5), with:
    | Value | Pico 2 (unchanged) | Pico |
    | --- | --- | --- |
    | `max_depth` (the language limit, with its message) | 32 | **20** (the 50-line programs need 18–20, transcripts ≤ 15) |
-   | stack margin below the floor | 6 KiB | 2 KiB: the measured poll gap (≤ 1,223 B on the M33, ×1.12 ≈ 1.4 KB) with no interrupt term, since handlers have their own stack (D1); re-measured on the v6m lane |
-   | `EVAL_STACK` (stack free before compile-time code runs) | 20 KiB | 16 KiB until the v6m lane measures the VM-in-compile path (~10 KB on the M33, ×1.12 ≈ 11.2 KB); then measured + 4 KiB, as ADR 0012 did |
+   | stack margin below the floor | 6 KiB | 2 KiB: the measured poll gap (≤ 1,223 B on the M33, ×1.12 ≈ 1.4 KB) with no interrupt term, since handlers have their own stack (D1); re-measured on the v6m lane (M6 step 3): 88 B past the last poll at the deepest compile, ~860 B past the floor when formatting recursion trips the VM's check |
+   | `EVAL_STACK` (stack free before compile-time code runs) | 20 KiB | 16 KiB until the v6m lane measures the VM-in-compile path (~10 KB on the M33, ×1.12 ≈ 11.2 KB); then measured + 4 KiB, as ADR 0012 did: **15 KiB** (measured in M6 step 3: compile-time code starts 9.5 KB deep and needs up to 11.2 KB more: recursion, a class, 64-deep `cmp` and flattening) |
    | `repl_heap_reserve` | 48 KiB | 40 KiB (the 50-line programs peak at 36–41 KB) |
    | `max_ram_image` / `repl_budget` / `install_headroom` | 32 / 16 / 16 KiB | 16 / 16 / 16 KiB |
 
@@ -452,6 +454,13 @@ Pico's default, subject to item 5), with:
    too deep for the board's stack" instead of recursing. The 64 limits
    stay the language limit. The v6m lane measures the painted peak of a
    64-deep `say`, `.raku`, `eqv` and `cmp`, also inside `BEGIN`.
+   Measured in M6 step 3 (Pico split, tethered run path, painted, of
+   32,768): 64-deep `eqv` 14,388 B, `cmp` 17,556 B, flattening 15,112 B;
+   inside `BEGIN` 18,796 / 20,716 / 20,580 B. Formatting costs ~368 B per
+   level (`.raku` of 20/40/50 levels: 15,820 / 23,180 / 26,860 B), so a
+   64-deep `say`, `.raku` or `.Str` does not fit: the check stops it at
+   about 55 levels with "Nesting too deep for the board's stack" (painted
+   31,584 B, ~860 B past the floor), as decided; see "M6 status notes".
 5. **Acceptance on the Pico 1, and the fallback.** The Pico's default
    stays "full" only if, on a Pico 1 running the M6 firmware (after the
    cuts):
@@ -459,8 +468,10 @@ Pico's default, subject to item 5), with:
      heap satisfying the contract;
    * every `t/repl` transcript passes on its console except the expected
      skips (D8), including the d20 depth variants and
-     `t/repl/programs.txt` (the four 50-line programs and the dense
-     class, committed in step 2);
+     `t/repl/programs-*.txt` (the four 50-line programs and the dense
+     class, committed in step 2 as `programs.txt` and
+     `programs-dense.txt`; one session per program since step 3, see
+     "M6 status notes");
    * `t/hw/gc-40k.raku` (a program holding 40 KB live) runs;
    * the deliberate-overflow check ends in a reset that safe boot reports
      (D8).
@@ -851,7 +862,9 @@ today's two transcripts at depth 20, the deep inputs one level past it),
 `t/repl/input-limit.txt` (the 2 KiB-input refusal moved out of
 `limits.txt`, every board), `t/repl/programs.txt` (the memory report's
 four 50-line programs and the dense class, `# targets: host board
-tethered`), `t/repl/tethered-only.txt` (D3).
+tethered`; `programs-subs.txt`, `-collections`, `-classes`,
+`-exceptions` and `-dense` since M6 step 3), `t/repl/tethered-only.txt`
+(D3).
 
 **The expected skip set on a Pico 1** is exactly the 18 files of the
 table above (7 + 9 + 2). Any other skip fails the M6 exit criterion, so
@@ -887,7 +900,14 @@ table above (7 + 9 + 2). Any other skip fails the M6 exit criterion, so
   `msr MSPLIM`, `ldr`/`bx` instead of `b`); the tether firmware links
   with a patched copy of cortex-m-rt's `link.x` without the 32-vector
   assertion (UART0 RX is IRQ 32 on AN505; the RP2040 has 26 IRQs);
-  **CCR.UNALIGN_TRP set**, so v6-M's alignment rule is enforced.
+  **CCR.UNALIGN_TRP set**, so v6-M's alignment rule is enforced. As built
+  in M6 step 3: `MICRORAKU_QEMU_TARGET=thumbv6m-none-eabi`; a build
+  script `cfg(v6m)` instead of the atomics `cfg`; the M33's limit
+  registers written as `.inst.w` encodings (the v6-M assembler rejects
+  their names), so the suite firmware keeps `MSPLIM`; and instead of a
+  patched `link.x`, the flash vector table stops at 32 lines and the
+  firmware copies it to RAM with line 32 added (VTOR), which keeps
+  cortex-m-rt's script unpatched.
 * **What each lane runs.** The v6m suite firmware (`tools/run-qemu`)
   keeps the M33 suite firmware's heap, so its icounts compare with the
   M33's and measure code, not RAM. The v6m tether firmware gets the
@@ -900,11 +920,27 @@ table above (7 + 9 + 2). Any other skip fails the M6 exit criterion, so
   17 asks for the board's margin plus `EVAL_STACK` spare at the board's
   `max_depth` instead of "8 KiB at depth 32"; the `gc-free`,
   `max-depth 32` and chip-tagged files are skipped by tag, with counts
-  printed; the Rust-heap contract is checked from the boot figures.
+  printed; the Rust-heap contract is checked from the boot figures. As
+  built in M6 step 3, check 17 asks for the board's stack margin (2 KiB)
+  to spare at `max_depth` 20, the M33 lane keeping its 8 KiB: margin plus
+  `EVAL_STACK` cannot be spare at the deepest compile on either board
+  (27.9 KB + 17 KiB > 32 KiB; 35.8 KB + 26 KiB > 48.5 KiB), and
+  compile-time code at that depth is refused by the `EVAL_STACK` check,
+  which is its purpose.
 * **Measured there in step 3:** the worst D20 shapes, the 64-deep
   structural operations (D3.4), the VM inside a compile (`EVAL_STACK`),
   the poll gap, the `gc-free` values of the tagged programs, and the
-  handler frames' size from the ELF.
+  handler frames' size from the ELF. Results in D3 (measured in M6 step
+  3); the handler stack (the QEMU board's alarm and UART interrupts,
+  painted) peaks at 336 of 4,096 B, the Pico's Embassy executor frames
+  are step 5's; the `gc-free` values, each program's need on the host
+  (the smallest `--heap-limit` with the same output, less the host VM's
+  59,984 B at boot) rounded up to a thousand: `t/qemu/gc-churn.raku`
+  177000, `t/qemu/react-blink.raku` 142000, `t/spec/big-strings.raku`
+  261000, `t/spec/gather-take.raku` 88000, `t/spec/gc-alloc.raku` 148000,
+  `t/spec/limits.raku` 146000, `t/spec/recursion.raku` 247000,
+  `t/hw/gc.raku` 134000, `t/hw/latency-gc.raku` 140000 (the Pico 2 has
+  ~265 KB free, the Pico split on QEMU 79,296 B).
 * **A deliberate overflow** (a `test-commands` firmware feature, never
   in release builds: a tether request that recurses with large frames
   until it faults) on the v6m lane must end in a recorded fault and a
@@ -926,7 +962,8 @@ table above (7 + 9 + 2). Any other skip fails the M6 exit criterion, so
   tether run path); `[flash]` `vm_bytes_v6m_max` /
   `vm_compiler_bytes_v6m_max`, first recorded from the main checkout
   (the report's absolutes carry worktree paths: ESTIMATE 322.8 KB and
-  625.3 KB).
+  625.3 KB; recorded in M6 step 3: 336,704 and 649,228 B, after step 4's
+  boot-RAM cuts added ~11-13 KB to both lanes).
 
 ### Tier 2 (a Pico 1 on the runner)
 
@@ -1037,6 +1074,60 @@ sections, the tier table's QEMU and hardware rows, "Several Pico 2
 boards serve parallel agents"), `docs/testing.md` (`rp2350-logic`, the
 requirement tags, `[ram]`), `docs/board.md` (the per-board table, the
 Num divergence, `?abi` messages), README (`ports/rp2`).
+
+## M6 status notes
+
+**Step 3** (2026-12-03, the tier-1 thumbv6m lane; QEMU only, no RP2040
+was connected, so every figure is from ARMv6-M code on the AN505's
+Cortex-M33 and UNVERIFIED on an RP2040):
+
+* Landed as decided: the lane in `just test-qemu` (both firmwares, the
+  tether board with the Pico's split from `rp2_logic::boards::PICO`,
+  `PSPLIM`/`MSPLIM` for the MPU guards, unaligned accesses trapped), the
+  VM's stack check (`vm_core::StackCheck`, set by the board runtime from
+  its floor), the requirement tags honoured by `xtask spec`,
+  `tools/run-qemu`, `tools/test-qemu-tether`, `--repl-transcripts` and
+  `tools/run-hw`, the `-d20` transcripts and `input-limit.txt`, the
+  deliberate overflow (check 20), the `-v6m` budgets.
+* Pulled forward from step 6: the `INFO` key `heap-free-boot`, which the
+  `gc-free` tags read.
+* **Decided by measurement:** `EVAL_STACK` 15 KiB (was 16 KiB until
+  measured); the 2 KiB margin and the 32 KiB thread stack at `max_depth`
+  20 hold (D3).
+* **Found and fixed:** the stack floor (compile and VM) was computed
+  from the stack pointer (`stack_free`) and the address of a local in a
+  large frame, which put it up to the frame's size (kilobytes in
+  `Runtime::new`) above the bottom plus margin; it is now taken in a
+  small frame of its own (`stackfloor::floor_of`), on every board.
+* **Contradicts a decision, for step 7 to settle:** (1) D3.4's 64 levels
+  of formatting do not fit the Pico's 32 KiB thread stack on the run
+  path (~368 B per level on v6m, stopped at about 55 levels by the
+  check), so `t/spec/deep-data.raku` (60 levels) fails on the Pico split
+  and is not in D8's expected skip set: a 40 KiB thread stack (8 KiB
+  less GC heap), a smaller formatting frame, or a test at 50 levels.
+  (2) D3.3's `repl_heap_reserve` of 40 KiB does not cover one 50-line
+  program's compile (up to 41 KB) plus the compile guard's 8 KiB in a
+  session that already holds another program: on the v6m lane the third
+  program of `programs.txt` ran out of Rust heap while compiling (a clean
+  error). The transcript became one file per program (each compiles in
+  a fresh session, as the memory report measured them); a larger
+  reserve would only make the session "full" earlier. (3) D8's check 17
+  ("margin plus `EVAL_STACK` spare at `max_depth`") cannot hold on
+  either board; it asks for the margin (see Tier 1).
+* Deviations: no patched `link.x`; a RAM copy of the vector table adds
+  UART0's line 32 (Tier 1). The VM's recursions poll the stack check
+  from their second level on, not at the first: the first level runs on
+  the stack its caller left, which the margin covers, and most calls
+  (flattening a flat argument list) never recurse; polling every level
+  cost ~1% of the CPU in `t/hw/latency-gc.raku` on the Pico 2.
+* **The Pico 2's `latency-gc` budgets moved:** `edge_gc_latency_median_us`
+  2,140 → 3,950 and `edge_gc_idle_pct_min` 8 → 5.9 (`budgets.toml` has
+  the A/B bisection: the ~200 B of boot-time code for `heap-free-boot`
+  takes the median from ~1.73 to ~2.95 ms with unchanged instruction
+  counts, the XIP layout effect recorded there before; the phase keeps
+  the CPU ~90% busy). Every other `[hw]` figure stayed within budget.
+* Expected skips on the M33 lane and the Pico 2: `limits-d20.txt` and
+  `nesting-d20.txt` (`max-depth 20`).
 
 ## Rejected
 

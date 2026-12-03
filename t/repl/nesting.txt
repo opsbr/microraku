@@ -5,6 +5,7 @@
 # one more level is "Nesting too deep", never a fault. Expected output
 # from the host simulator, which the QEMU board must reproduce.
 # targets: board
+# requires: max-depth 32
 > say ((((((((((((((1))))))))))))))
 1
 > say (((((((((((((((1)))))))))))))))

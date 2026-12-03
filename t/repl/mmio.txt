@@ -2,6 +2,7 @@
 # off through SIO's registers and through its Pin, each seeing the other:
 # hal-fake's simulated RP2350 on the host, the chip itself on a Pico 2.
 # targets: host board tethered
+# requires: chip rp2350
 > use Board; my $led = Pin.new(25, :out)
 Pin(25, :out)
 > class SIO is repr('MMIO') is address(0xD000_0000) {

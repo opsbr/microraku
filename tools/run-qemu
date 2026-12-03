@@ -64,6 +64,10 @@
 #                           not the shared MICRORAKU_RUST_HEAP_LIMIT, which
 #                           `just spec` exports for tier 0)
 #   MICRORAKU_QEMU_SPEC_LIST  spec selection list instead of t/qemu/spec-list.txt
+#   MICRORAKU_QEMU_TARGET   the lane: thumbv8m.main-none-eabihf (default, the
+#                           M33) or thumbv6m-none-eabi (ARMv6-M code, the
+#                           RP2040's, with unaligned accesses trapped; metric
+#                           keys `<key>-v6m`; ADR 0014 D8)
 #   MICRORAKU_BIN           host microraku to use instead of building port-host
 #   CARGO_TARGET_DIR        where the builds go (default: each workspace's target/)
 #
@@ -89,12 +93,26 @@ rust_heap_limit="${MICRORAKU_QEMU_RUST_HEAP_LIMIT:-$(setting rust_heap_limit 0)}
     die "rust_heap_limit must be a byte count, got '$rust_heap_limit'"
 
 port_dir="$root/ports/qemu"
-triple=thumbv8m.main-none-eabihf
-allow_file="$port_dir/ram-func-allow.txt"
+# The lane (ADR 0014 D8): the M33's own code, or ARMv6-M code (the
+# RP2040's instruction set) on the same machine. The v6m lane's metric
+# keys get a `-v6m` suffix (budgets.toml [qemu]). Its RAM-placed loop may
+# call other helpers (Thumb-1 libcalls): ram-func-allow-v6m.txt, if it
+# exists, is its allow-list; today both lanes' loops call the same set.
+triple="$(qemu_target)"
+lane="$(qemu_lane "$triple")"
+allow_file="$port_dir/ram-func-allow$lane.txt"
+[[ -f $allow_file ]] || allow_file="$port_dir/ram-func-allow.txt"
 spec_list="${MICRORAKU_QEMU_SPEC_LIST:-$root/t/qemu/spec-list.txt}"
 
 # Programs packed into the suite (all of them must report).
 staged=()
+
+# Programs left out by their `# requires:` tags (ADR 0014 D8), with the
+# reason. Both lanes are an RP2350's register map (the simulated board)
+# with the M33 suite firmware's 320 KiB GC heap, so only `chip rp2040`
+# programs are left out; `max-depth` is the board compiler's limit, and
+# these programs are compiled on the host.
+skipped=()
 
 # Failures of the runner's own checks (host runs, RAM calls); the run still
 # goes ahead so the TAP shows everything, but the verdict is FAILED.
@@ -264,12 +282,18 @@ stage_suite() {
     local -a limit_env=()
     [[ $rust_heap_limit -gt 0 ]] && limit_env=("MICRORAKU_RUST_HEAP_LIMIT=$rust_heap_limit")
 
-    local rel key flags src_status img_status want oom failed events queue a
+    local rel key why rc flags src_status img_status want oom failed events queue a
     local -a args
     mkdir -p "$stage/ev"
     for rel in "${programs[@]}"; do
         [[ -f $root/$rel ]] || die "no such program: $rel (from ${spec_list#"$root"/}?)"
         key="$(key_of "$rel")"
+        rc=0
+        why="$(unmet "$root/$rel" rp2350 "" "")" || rc=$?
+        case $rc in
+            1) skipped+=("$rel # SKIP $why"); continue ;;
+            2) runner_failures+=("$rel: $why"); continue ;;
+        esac
         flags=-
         [[ $rel == t/qemu/* ]] && flags=echo,icount
         a="$(qemu_flags "$root/$rel")"
@@ -409,6 +433,7 @@ if [[ -n $suite_elf ]]; then
                 $1 == "LOAD" { total += hex($5) }
                 END { print total + 0 }')"
     fi
+    echo "# lane: $triple"
     echo "# suite: ${suite_elf#"$root"/}"
     echo "# suite-flash-bytes: $suite_flash"
     if [[ -n ${stage:-} ]]; then
@@ -459,9 +484,16 @@ qemu_args+=(-kernel "$firmware_elf")
 
 # Semihosting stdout is QEMU's stdout: stream it and keep a copy to check.
 set +e
-timeout --foreground -k 5 "$timeout_s" qemu-system-arm "${qemu_args[@]}" </dev/null | tee "$log"
+# On the v6m lane every `# icount KEY N` becomes `# icount KEY-v6m N`
+# (budgets.toml [qemu]).
+timeout --foreground -k 5 "$timeout_s" qemu-system-arm "${qemu_args[@]}" </dev/null |
+    sed -u "s/^# icount \([^ ]*\) /# icount \1$lane /" | tee "$log"
 status=${PIPESTATUS[0]}
 set -e
+for s in "${skipped[@]}"; do
+    echo "# skip: $s"
+done
+echo "# skipped by requirement tags: ${#skipped[@]}"
 
 if [[ $status -eq 124 || $status -eq 137 ]]; then
     echo "Bail out! run-qemu: timed out after ${timeout_s}s"

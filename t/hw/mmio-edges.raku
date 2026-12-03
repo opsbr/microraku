@@ -1,3 +1,4 @@
+# requires: chip rp2350
 # Tier 2, the M3 demo: `whenever` on real pin edges that repr('MMIO')
 # makes, with no wires. GPIO 2 must be unconnected (as for edges.raku); the
 # LED (GPIO 25) blinks through SIO's GPIO_OUT_XOR while it runs.

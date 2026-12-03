@@ -1,3 +1,4 @@
+# requires: chip rp2350
 # repr('MMIO') on the board's registers (ADR 0011). Runs unchanged on the
 # host (hal-fake's simulated RP2350 blocks), on QEMU (the suite board's
 # copy of them) and on a Pico 2 (tools/run-hw), and the three must print

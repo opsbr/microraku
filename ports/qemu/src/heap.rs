@@ -69,7 +69,16 @@ unsafe impl GlobalAlloc for Tracking {
         // SAFETY: forwarded with the caller's guarantees.
         let p = unsafe { self.heap.alloc(layout) };
         if !p.is_null() {
-            self.peak.fetch_max(self.heap.used(), Ordering::Relaxed);
+            let used = self.heap.used();
+            // ARMv6-M has no atomic read-modify-write (the v6m lane); a
+            // plain load and store is enough, since only thread mode
+            // allocates.
+            #[cfg(not(v6m))]
+            self.peak.fetch_max(used, Ordering::Relaxed);
+            #[cfg(v6m)]
+            if used > self.peak.load(Ordering::Relaxed) {
+                self.peak.store(used, Ordering::Relaxed);
+            }
         }
         p
     }
@@ -102,12 +111,25 @@ static INITIALISED: AtomicBool = AtomicBool::new(false);
 /// True while a `gc::Heap` owns the GC region.
 static GC_TAKEN: AtomicBool = AtomicBool::new(false);
 
+/// Sets `flag` and returns its old value: `swap(true)`, or the same in a
+/// critical section on the v6m lane (ARMv6-M has no atomic swap).
+pub(crate) fn take(flag: &AtomicBool) -> bool {
+    #[cfg(not(v6m))]
+    return flag.swap(true, Ordering::AcqRel);
+    #[cfg(v6m)]
+    critical_section::with(|_| {
+        let was = flag.load(Ordering::Acquire);
+        flag.store(true, Ordering::Release);
+        was
+    })
+}
+
 /// Hands the Rust heap region to the allocator. Call first thing in `main`,
 /// before anything allocates. Only the first call has an effect: a later
 /// one returns without touching the allocator, because re-initialising it
 /// would hand out memory that live allocations still use.
 pub fn init() {
-    if INITIALISED.swap(true, Ordering::AcqRel) {
+    if take(&INITIALISED) {
         return;
     }
     // SAFETY: the flag above makes this the only call that reaches here, and
@@ -147,7 +169,7 @@ pub fn reset_peak() {
 /// Give the region back with [`release_gc_heap`] once the heap is dropped;
 /// [`crate::vm::Session`] pairs the two.
 pub fn take_gc_heap() -> Option<gc::Heap> {
-    if GC_TAKEN.swap(true, Ordering::AcqRel) {
+    if take(&GC_TAKEN) {
         return None;
     }
     let base = addr_of_mut!(GC_HEAP).cast::<u8>();

@@ -17,7 +17,7 @@ language scope lives in `PROFILE.md`.
 ```
 just check        # cargo check: host + every core crate for the embedded targets
 just test-host    # tier 0: unit tests + spec tests + fudged roast subset + difftests
-just test-qemu    # tier 1: VM core on Cortex-M33 (QEMU mps2-an505), size and icount
+just test-qemu    # tier 1: VM core on Cortex-M33 (QEMU mps2-an505), size and icount; then as thumbv6m code with the Pico's split
 just test-hw      # tier 2: real Pico 2 (takes a per-board lock, runs serially)
 just budgets      # measure ratchet metrics and print the diff against budgets.toml
 just gate         # check + test-host; what every harness hook calls

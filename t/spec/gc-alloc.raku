@@ -1,3 +1,4 @@
+# requires: gc-free 148000
 # Allocation-heavy code (meant for gc-stress runs too).
 use Test;
 plan 6;

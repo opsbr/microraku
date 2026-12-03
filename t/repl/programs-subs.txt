@@ -1,0 +1,73 @@
+# One of the four 50-line programs ADR 0014 measured the on-board
+# compiler with (memory report 3.1: 1.3-1.5 KB, wrapped in a block,
+# typed line by line; each compile peaks at 36-41 KB of Rust heap above
+# idle), verbatim; the dense class is programs-dense.txt. Each runs in a
+# session of its own (it was one programs.txt until M6 step 3: on the
+# Pico's 64 KiB Rust heap, measured on the v6m QEMU lane, a session that
+# holds one program's image and caches has no room left to compile the
+# next). The Pico (RP2040) must run them in its standalone REPL (ADR 0014
+# D3, acceptance); tools/run-hw runs programs-*.txt apart from the other
+# transcripts, so the [hw] REPL budgets stay the short lines'.
+# targets: host board tethered
+> {
+* # Subs, closures and recursion. Raku frames live on the GC heap, so deep
+* # recursion grows the heap, not the M33's 37 KB Rust stack.
+* 
+* sub fib($n) { $n < 2 ?? $n !! fib($n - 1) + fib($n - 2) }
+* say fib(20);
+* 
+* sub fact(Int $n --> Int) { $n <= 1 ?? 1 !! $n * fact($n - 1) }
+* say fact(12);
+* 
+* sub depth($n) { $n == 0 ?? 0 !! 1 + depth($n - 1) }
+* say depth(2000);
+* 
+* sub make-counter($start = 0) {
+*     my $count = $start;
+*     return { $count++ };
+* }
+* my &c1 = make-counter();
+* my &c2 = make-counter(10);
+* c1() for ^3;
+* say c1(), ' ', c2(), ' ', c2();
+* 
+* sub adder($x) { -> $y { $x + $y } }
+* my @adders = (1, 10, 100).map({ adder($_) });
+* say @adders.map({ $_(5) });
+* 
+* sub apply(&f, *@xs) { @xs.map(&f) }
+* say apply(* + 1, 1, 2, 3);
+* 
+* sub named(:$greeting = 'Hello', :$name!) { "$greeting, $name!" }
+* say named(name => 'M33'), ' ', named(:greeting<Hi>, :name<Pico>);
+* 
+* sub swap($a, $b) { $b, $a }
+* my ($x, $y) = swap(1, 2);
+* say "$x $y";
+* 
+* my $compose = -> $s { $s.flip.uc };
+* say $compose('abc');
+* 
+* sub ackermann($m, $n) {
+*     $m == 0 ?? $n + 1
+*             !! $n == 0 ?? ackermann($m - 1, 1)
+*                        !! ackermann($m - 1, ackermann($m, $n - 1));
+* }
+* say ackermann(2, 3);
+* 
+* multi sub kind(Int $) { 'Int' }
+* multi sub kind(Str $) { 'Str' }
+* multi sub kind($)     { 'other' }
+* say kind(1), ' ', kind('a'), ' ', kind(1.5);
+* }
+6765
+479001600
+2000
+3 10 11
+(6 15 105)
+(2 3 4)
+Hello, M33! Hi, Pico!
+2 1
+CBA
+9
+Int Str other

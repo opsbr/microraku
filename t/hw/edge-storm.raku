@@ -1,3 +1,4 @@
+# requires: chip rp2350
 # Tier 2: a listened pin driven far faster than the event path can take
 # must not starve the board. GPIO 2 must be unconnected: PWM slice 1 drives
 # it at 1 MHz (repr('MMIO'), no wires) while a react listens to its rising

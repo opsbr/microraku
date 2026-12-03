@@ -325,6 +325,12 @@ impl<T: HostTransport> Board<T> {
         self.call(cmd::RESET, &[]).map(|_| ())
     }
 
+    /// A test request ([`proto::cmd::TEST`]): `code` is one of
+    /// [`proto::test`]. Only a `test-commands` firmware knows it.
+    pub fn test_command(&mut self, code: u8) -> Result<(), Error> {
+        self.call(cmd::TEST, &[code]).map(|_| ())
+    }
+
     /// Returns the board to its plain console.
     pub fn bye(&mut self) -> Result<(), Error> {
         self.call(cmd::BYE, &[]).map(|_| ())

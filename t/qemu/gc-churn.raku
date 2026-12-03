@@ -1,3 +1,4 @@
+# requires: gc-free 177000
 # Allocation churn: far more garbage than the 400 KB GC heap holds, so the
 # collector runs repeatedly on the M33 (see `gc-runs` in the stats line).
 

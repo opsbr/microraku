@@ -1,3 +1,4 @@
+# requires: chip rp2350
 # repr('MMIO') (ADR 0011): register maps reached through the board's HAL.
 # On the host, hal-fake simulates the RP2350 blocks with the Pico 2's
 # access rules (SIO GPIO registers, IO_BANK0, PADS_BANK0, TIMER0); on

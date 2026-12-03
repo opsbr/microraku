@@ -198,7 +198,6 @@ impl SwapOrStore for AtomicBool {
 
 /// An approximation of the stack pointer: the address of a local.
 #[inline(always)]
-#[cfg_attr(not(feature = "standalone-repl"), allow(dead_code))]
 pub(crate) fn stack_here() -> usize {
     let marker = 0u8;
     core::hint::black_box(&marker) as *const u8 as usize

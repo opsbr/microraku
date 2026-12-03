@@ -159,6 +159,9 @@ impl Vm {
             out.push_str("...");
             return Ok(());
         }
+        if depth > 0 && self.stack_low() {
+            return Err(FmtErr::Ctl(self.too_deep_for_stack()));
+        }
         // An unset element (array hole) reads as Any.
         let v = if v.is_empty() {
             self.type_object(crate::class::Bt::Any)

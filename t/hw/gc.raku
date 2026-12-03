@@ -1,3 +1,4 @@
+# requires: gc-free 134000
 # Tier 2: the longest garbage-collection pause on the board with 100 KB
 # of live data (a 25,000-slot array) in the 320 KiB GC heap (384 KiB before M4), while a loop
 # drops 1.6 KB arrays (about ten collections). The pause is the VM's own

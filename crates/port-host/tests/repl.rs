@@ -9,6 +9,11 @@
 //! * tethered: `microraku --board` against the simulator (compiled here,
 //!   run there).
 //!
+//! `# requires:` tags (ADR 0014 D8) select by device: the host and the
+//! simulator are an RP2350's register map, the host compiles 48 levels
+//! deep, the simulated board as the Pico 2 (32) and, in a second run of
+//! the board transcripts, as the Pico (20: the `-d20` transcripts).
+//!
 //! `MICRORAKU_REPL_SHOW=1` prints what each REPL printed (to write a new
 //! transcript).
 
@@ -19,11 +24,29 @@ use std::time::Duration;
 
 use board_runtime::sim::{self, HostEnd, SimBoard, SimTransport};
 use board_runtime::Config;
-use tether::transcript::{diff, run_board, Key, Transcript};
+use tether::transcript::{diff, run_board, Device, Key, Transcript};
 use tether::{session, FrontEnd, HostTransport, LinkConfig, Output};
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// A device for the requirement tags: the simulated RP2350 register map,
+/// compiling `max_depth` levels deep.
+fn device(max_depth: u32) -> Device {
+    Device {
+        chip: Some(String::from("rp2350")),
+        gc_free: None,
+        max_depth: Some(max_depth),
+    }
+}
+
+/// The transcripts for `target` that `dev` meets the requirements of.
+fn transcripts_for(target: &str, dev: &Device) -> Vec<Transcript> {
+    transcripts(target)
+        .into_iter()
+        .filter(|t| t.unmet(dev).is_none())
+        .collect()
 }
 
 fn transcripts(target: &str) -> Vec<Transcript> {
@@ -66,7 +89,7 @@ fn assert_all(failures: Vec<String>) {
 fn host_repl_prints_the_transcripts() {
     let exe = env!("CARGO_BIN_EXE_microraku");
     let mut failures = Vec::new();
-    for t in transcripts("host") {
+    for t in transcripts_for("host", &device(48)) {
         assert!(
             t.keys.iter().all(|k| matches!(k, Key::Line(_))),
             "{}: control keys are board-only",
@@ -117,31 +140,62 @@ impl HostTransport for Loop {
 }
 
 fn board(front: &FrontEnd) -> (SimBoard, HostEnd) {
+    board_with(front, Config::default())
+}
+
+fn board_with(front: &FrontEnd, config: Config) -> (SimBoard, HostEnd) {
     let (b, h) = sim::loopback();
     let flash = sim::flash_with_prelude(Some(&front.prelude_blob()));
-    (
-        SimBoard::spawn(flash, SimTransport::Loop(b), Config::default()),
-        h,
-    )
+    (SimBoard::spawn(flash, SimTransport::Loop(b), config), h)
 }
 
 #[test]
 fn board_repl_prints_the_transcripts_typed_and_pasted() {
+    board_transcripts(Config::default(), "board");
+}
+
+/// The board transcripts on a simulated board with the Pico's REPL and
+/// image limits (`rp2_logic::boards::PICO`: `max_depth` 20, a 40 KiB REPL
+/// reserve, 16 KiB RAM images; ADR 0014 D3): the `-d20` variants instead
+/// of the transcripts written for `max_depth` 32.
+#[test]
+fn board_repl_with_the_picos_limits_prints_the_transcripts() {
+    let run = rp2_logic::boards::PICO.run;
+    let config = Config {
+        max_ram_image: run.images.max_ram_image as usize,
+        repl_budget: run.images.repl_budget as usize,
+        install_headroom: run.images.install_headroom as usize,
+        max_depth: run.repl.max_depth,
+        stack_margin: run.repl.stack_margin as usize,
+        eval_stack: run.repl.eval_stack as usize,
+        repl_heap_reserve: run.repl.heap_reserve as usize,
+        ..Config::default()
+    };
+    board_transcripts(config, "pico");
+}
+
+fn board_transcripts(config: Config, what: &str) {
     let front = FrontEnd::new().expect("front end");
-    let (sim, h) = board(&front);
+    let dev = device(config.max_depth);
+    let (sim, h) = board_with(&front, config);
     let mut t = Loop(h);
     let mut failures = Vec::new();
+    let typed = format!("{what} (typed)");
+    let pasted = format!("{what} (pasted)");
     // The simulated board has no installed program.
-    for tr in transcripts("board").into_iter().filter(|t| t.fits_installed(None)) {
+    for tr in transcripts_for("board", &dev)
+        .into_iter()
+        .filter(|t| t.fits_installed(None))
+    {
         let step = Duration::from_secs(20);
         match run_board(&mut t, &tr, false, step) {
-            Ok(got) => failures.extend(check("board (typed)", &tr, &got)),
-            Err(m) => failures.push(format!("board (typed) {}: {m}", tr.name)),
+            Ok(got) => failures.extend(check(&typed, &tr, &got)),
+            Err(m) => failures.push(format!("{typed} {}: {m}", tr.name)),
         }
         if tether::transcript::pastable(&tr) {
             match run_board(&mut t, &tr, true, step) {
-                Ok(got) => failures.extend(check("board (pasted)", &tr, &got)),
-                Err(m) => failures.push(format!("board (pasted) {}: {m}", tr.name)),
+                Ok(got) => failures.extend(check(&pasted, &tr, &got)),
+                Err(m) => failures.push(format!("{pasted} {}: {m}", tr.name)),
             }
         }
     }
@@ -176,7 +230,7 @@ fn tethered_repl_prints_the_transcripts() {
     let mut failures = Vec::new();
     {
         let mut b = tether::Board::connect(Loop(h), &front, config).expect("connect");
-        for t in transcripts("tethered") {
+        for t in transcripts_for("tethered", &device(48)) {
             let mut out = Merged::default();
             let mut input = Cursor::new(t.stdin().into_bytes());
             let code = session::repl_with(&mut b, &mut front, &mut input, &mut out, false, true)

@@ -1,0 +1,7 @@
+# The Pico's nesting limit is an error, never a crash: nesting deeper
+# than its max_depth (20, ADR 0014 D3); limits.txt at depth 20.
+# targets: board
+# requires: max-depth 20
+> say ((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))
+===SORRY!=== 1:14: Nesting too deep
+(the board compiles at most 20 levels of nesting; `microraku --board` compiles up to 48)

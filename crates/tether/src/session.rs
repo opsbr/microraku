@@ -41,6 +41,10 @@ pub enum Action {
     Info,
     /// Reboot the board.
     Reset,
+    /// Overflow the board's stack on purpose (`--test-overflow`; a
+    /// `test-commands` firmware only, ADR 0014 D8): it must fault and
+    /// reset.
+    TestOverflow,
     /// Run REPL transcripts (`t/repl/*.txt`) on the board's plain console
     /// (the standalone REPL) and report TAP: a test tool for tiers 1 and 2.
     Transcripts {
@@ -161,6 +165,12 @@ pub fn main_with(
             Ok(()) => 0,
             Err(e) => fail(&e),
         },
+        (Action::TestOverflow, _) => {
+            match board.test_command(port_common::proto::test::STACK_OVERFLOW) {
+                Ok(()) => 0,
+                Err(e) => fail(&e),
+            }
+        }
         (Action::Repl { echo }, _) => {
             let stdin = std::io::stdin();
             let interactive = stdin.is_terminal();
@@ -179,7 +189,7 @@ pub fn main_with(
         }
         _ => 2,
     };
-    if action != Action::Reset {
+    if action != Action::Reset && action != Action::TestOverflow {
         let _ = board.bye();
     }
     code
@@ -193,7 +203,8 @@ fn transcripts(port: &str, files: &[String]) -> u8 {
     let typed_only = files.first().is_some_and(|f| f == "--typed");
     let files = if typed_only { &files[1..] } else { files };
     use crate::transcript::{
-        board_info, installed_program, new_session, run_board_timed, LineTime, Transcript,
+        board_info, device_of, installed_program, new_session, run_board_timed, Device,
+        LineTime, Transcript,
     };
     let step = Duration::from_secs(20);
     let mut t = match transport::open(port) {
@@ -218,11 +229,19 @@ fn transcripts(port: &str, files: &[String]) -> u8 {
             }
         }
     }
-    // The board's installed program, when a transcript depends on it.
+    // The board's installed program, when a transcript depends on it, and
+    // its properties, when one has requirement tags.
     let mut installed = None;
-    if cases.iter().any(|c| c.installed.is_some()) {
+    let mut device = Device::default();
+    if cases
+        .iter()
+        .any(|c| c.installed.is_some() || !c.requires.is_empty())
+    {
         match new_session(&mut t, step).and_then(|()| board_info(&mut t, step)) {
-            Ok(info) => installed = installed_program(&info),
+            Ok(info) => {
+                installed = installed_program(&info);
+                device = device_of(&info);
+            }
             Err(m) => {
                 eprintln!("microraku: {port}: no `:info` from the plain console: {m}");
                 return 2;
@@ -238,9 +257,15 @@ fn transcripts(port: &str, files: &[String]) -> u8 {
     }
     println!("1..{}", runs.len());
     let mut failed = 0;
+    let mut skipped = 0;
     let mut times: Vec<LineTime> = Vec::new();
     for (i, (tr, paste)) in runs.iter().enumerate() {
         let how = if *paste { "pasted" } else { "typed" };
+        if let Some(why) = tr.unmet(&device) {
+            skipped += 1;
+            println!("ok {} - {} ({how}) # SKIP {why}", i + 1, tr.name);
+            continue;
+        }
         if !tr.fits_installed(installed.as_deref()) {
             println!(
                 "ok {} - {} ({how}) # SKIP needs installed: {}; the board has {}",
@@ -269,6 +294,7 @@ fn transcripts(port: &str, files: &[String]) -> u8 {
             }
         }
     }
+    println!("# skipped by requirement tags: {skipped}");
     report_line_times(&mut times);
     // The board's own REPL statistics (since its boot), for budgets.
     match new_session(&mut t, step).and_then(|()| board_info(&mut t, step)) {

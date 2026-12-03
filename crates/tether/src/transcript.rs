@@ -26,7 +26,12 @@
 //! lists where the transcript applies (default: `host board`); control
 //! keys and colon commands are board-only. `# installed: NAME` (or
 //! `none`) makes a board transcript depend on the board's installed
-//! program (`:run`); a board with another one skips it.
+//! program (`:run`); a board with another one skips it. `# requires:`
+//! names what the device must have (ADR 0014 D8; [`Device`]): `chip
+//! rp2350`, `gc-free N` (GC heap bytes free after boot), `max-depth N`
+//! (the board compiler's nesting limit, matched exactly: the transcript
+//! prints it); several may share a line, comma-separated. A device that
+//! lacks one skips the transcript with the reason.
 //!
 //! [`run_board`] drives a board's plain console: it starts a new session
 //! (`:new`), sends one input line at a time and waits for the next prompt
@@ -39,6 +44,71 @@
 use std::time::{Duration, Instant};
 
 use crate::transport::HostTransport;
+
+/// The `KEY VALUE` pairs of a `# requires:` line (comma-separated).
+pub fn parse_requires(line: &str) -> Vec<(String, String)> {
+    line.split(',')
+        .filter_map(|p| {
+            let mut w = p.split_whitespace();
+            let k = w.next()?;
+            Some((String::from(k), w.collect::<Vec<_>>().join(" ")))
+        })
+        .collect()
+}
+
+/// What a device has, for `# requires:` tags (ADR 0014 D8). `None` is
+/// unknown, and an unknown property meets every requirement (an older
+/// firmware that does not report it runs everything, as before tags).
+#[derive(Clone, Debug, Default)]
+pub struct Device {
+    /// The register map (`rp2350`, `rp2040`); the host and QEMU are
+    /// `rp2350` (their simulated board).
+    pub chip: Option<String>,
+    /// GC heap bytes free after boot.
+    pub gc_free: Option<u64>,
+    /// The board compiler's `max_depth`.
+    pub max_depth: Option<u32>,
+}
+
+impl Device {
+    /// Why the device does not meet `requires`, or `None`. An unknown key
+    /// or a malformed number is a reason too (the tag is wrong).
+    pub fn unmet(&self, requires: &[(String, String)]) -> Option<String> {
+        for (k, v) in requires {
+            match k.as_str() {
+                "chip" => {
+                    if let Some(c) = &self.chip {
+                        if c != v {
+                            return Some(format!("needs chip {v}, this board is {c}"));
+                        }
+                    }
+                }
+                "gc-free" => {
+                    let Ok(n) = v.parse::<u64>() else {
+                        return Some(format!("bad requirement 'gc-free {v}'"));
+                    };
+                    if let Some(free) = self.gc_free {
+                        if free < n {
+                            return Some(format!("needs gc-free {n}, this board has {free}"));
+                        }
+                    }
+                }
+                "max-depth" => {
+                    let Ok(n) = v.parse::<u32>() else {
+                        return Some(format!("bad requirement 'max-depth {v}'"));
+                    };
+                    if let Some(d) = self.max_depth {
+                        if d != n {
+                            return Some(format!("needs max-depth {n}, this board has {d}"));
+                        }
+                    }
+                }
+                _ => return Some(format!("unknown requirement '{k} {v}'")),
+            }
+        }
+        None
+    }
+}
 
 /// One input step.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,6 +133,8 @@ pub struct Transcript {
     /// The installed program a board must have (`none`: no program), from
     /// `# installed:`; `None` when the transcript does not depend on it.
     pub installed: Option<String>,
+    /// What the device must have, from `# requires:` (`(key, value)`).
+    pub requires: Vec<(String, String)>,
     /// The expected session output (the file after its header).
     pub expected: String,
     /// The input.
@@ -74,6 +146,7 @@ impl Transcript {
     pub fn parse(name: &str, text: &str) -> Transcript {
         let mut targets: Vec<String> = vec![String::from("host"), String::from("board")];
         let mut installed = None;
+        let mut requires = Vec::new();
         let mut body_start = 0;
         for line in text.split_inclusive('\n') {
             if !line.starts_with('#') {
@@ -84,6 +157,9 @@ impl Transcript {
             }
             if let Some(t) = line.strip_prefix("# installed:") {
                 installed = Some(String::from(t.trim()));
+            }
+            if let Some(t) = line.strip_prefix("# requires:") {
+                requires.extend(parse_requires(t));
             }
             body_start += line.len();
         }
@@ -110,9 +186,16 @@ impl Transcript {
             name: String::from(name),
             targets,
             installed,
+            requires,
             expected,
             keys,
         }
+    }
+
+    /// Why `dev` cannot run the transcript (a TAP skip reason: `needs
+    /// max-depth 32, this board has 20`), or `None` when it can.
+    pub fn unmet(&self, dev: &Device) -> Option<String> {
+        dev.unmet(&self.requires)
     }
 
     /// True when the transcript applies to `target`.
@@ -223,6 +306,18 @@ pub fn board_info<T: HostTransport + ?Sized>(
             (!k.is_empty() && !k.contains(' ')).then(|| (String::from(k), String::from(v)))
         })
         .collect())
+}
+
+/// The device properties a board's `:info` reports, for `# requires:`:
+/// `chip`, `heap-free-boot` and `repl-max-depth` (absent keys stay
+/// unknown).
+pub fn device_of(info: &[(String, String)]) -> Device {
+    let get = |key: &str| info.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+    Device {
+        chip: get("chip").map(String::from),
+        gc_free: get("heap-free-boot").and_then(|v| v.parse().ok()),
+        max_depth: get("repl-max-depth").and_then(|v| v.parse().ok()),
+    }
 }
 
 /// The board's installed program, from [`board_info`] (`None`: none).
@@ -373,6 +468,46 @@ pub fn diff(expected: &str, got: &str) -> String {
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn requirement_tags_select_by_device() {
+        let t = Transcript::parse(
+            "d.txt",
+            "# targets: board\n# requires: chip rp2350, max-depth 20\n# requires: gc-free 1000\n> 1\n1\n",
+        );
+        assert_eq!(t.requires.len(), 3);
+        let pico = Device {
+            chip: Some("rp2040".into()),
+            gc_free: Some(80_000),
+            max_depth: Some(20),
+        };
+        assert_eq!(
+            t.unmet(&pico).as_deref(),
+            Some("needs chip rp2350, this board is rp2040")
+        );
+        let pico2 = Device {
+            chip: Some("rp2350".into()),
+            gc_free: Some(265_000),
+            max_depth: Some(32),
+        };
+        assert_eq!(
+            t.unmet(&pico2).as_deref(),
+            Some("needs max-depth 20, this board has 32")
+        );
+        let small = Device {
+            chip: None,
+            gc_free: Some(999),
+            max_depth: Some(20),
+        };
+        assert_eq!(
+            t.unmet(&small).as_deref(),
+            Some("needs gc-free 1000, this board has 999")
+        );
+        // Unknown properties meet everything; a bad tag never does.
+        assert_eq!(t.unmet(&Device::default()), None);
+        let bad = Transcript::parse("b.txt", "# requires: colour red\n> 1\n1\n");
+        assert!(bad.unmet(&Device::default()).unwrap().starts_with("unknown requirement"));
+    }
 
     #[test]
     fn parses_header_keys_and_body() {

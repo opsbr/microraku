@@ -226,6 +226,9 @@ pub struct Runtime<P: Platform> {
     /// use it as is (saves booting the prelude twice at power-up).
     fresh: bool,
     booted_us: u64,
+    /// GC heap bytes free once a VM has booted with the prelude (`INFO`
+    /// `heap-free-boot`; the `gc-free` requirement tags, ADR 0014 D8).
+    heap_free_boot: Option<u32>,
     /// The standalone REPL's input so far (lines joined with `\n`).
     input: String,
     /// `input` waits to be parsed (by the main loop: [`Runtime::step`]).
@@ -271,6 +274,7 @@ impl<P: Platform> Runtime<P> {
         } = parts;
         let store = ProgramStore::open(&mut flash, plan, &mut verify);
         let booted_us = platform.now_us();
+        crate::stackfloor::set(crate::stackfloor::floor_of(&platform, config.stack_margin));
         let mut rt = Runtime {
             con: Console::new(transport.connected()),
             plat: platform,
@@ -290,6 +294,7 @@ impl<P: Platform> Runtime<P> {
             banner_due: None,
             fresh: false,
             booted_us,
+            heap_free_boot: None,
             input: String::new(),
             input_ready: false,
             repl_stats: repl::ReplStats::default(),
@@ -444,6 +449,7 @@ impl<P: Platform> Runtime<P> {
                 match r {
                     Ok(()) => {
                         self.prelude = Prelude::Ok { images, crc, names };
+                        self.note_boot_heap(&s);
                         self.session = Some(s);
                         self.fresh = true;
                     }
@@ -458,6 +464,13 @@ impl<P: Platform> Runtime<P> {
                 self.prelude = Prelude::Bad(m);
             }
         }
+    }
+
+    /// Records the GC heap a VM that just booted with the prelude leaves
+    /// free (`INFO` `heap-free-boot`).
+    fn note_boot_heap(&mut self, s: &Session) {
+        let st = s.vm_ref().stats();
+        self.heap_free_boot = Some(st.capacity.saturating_sub(st.used_bytes) as u32);
     }
 
     #[allow(clippy::type_complexity)]
@@ -632,6 +645,7 @@ impl<P: Platform> Runtime<P> {
             Session::open(&mut self.region, self.plat.pause_clock()).map_err(String::from)?;
         match self.run_prelude(&mut s, &images, names) {
             Ok(()) => {
+                self.note_boot_heap(&s);
                 self.session = Some(s);
                 self.fresh = true;
                 Ok(())
@@ -1212,6 +1226,9 @@ impl<P: Platform> Runtime<P> {
             _ => v.push(("prelude", InfoValue::Text(self.prelude_message()))),
         }
         v.push(("heap-bytes", InfoValue::Num(self.region.len() as u32)));
+        if let Some(free) = self.heap_free_boot {
+            v.push(("heap-free-boot", InfoValue::Num(free)));
+        }
         if let Some(s) = self.session.as_ref() {
             let st = s.vm_ref().stats();
             v.push(("heap-used", InfoValue::Num(st.used_bytes as u32)));
@@ -1321,7 +1338,22 @@ impl<P: Platform> Runtime<P> {
                 Ok(id) => self.con.ok(seq, &id.to_le_bytes()),
                 Err(m) => self.con.error(seq, &m),
             },
+            #[cfg(feature = "test-commands")]
+            cmd::TEST => self.test_command(seq, p),
             _ => self.con.reply(seq, status::UNKNOWN, &[]),
+        }
+    }
+
+    /// A test request (`test-commands` firmware only).
+    #[cfg(feature = "test-commands")]
+    fn test_command(&mut self, seq: u8, p: &[u8]) {
+        match p {
+            [proto::test::STACK_OVERFLOW] => {
+                self.con.ok(seq, &[]);
+                self.drain_tx();
+                overflow_stack(0);
+            }
+            _ => self.con.reply(seq, status::BAD_REQUEST, &[]),
         }
     }
 
@@ -1583,4 +1615,17 @@ fn store_message<E>(e: &StoreError<E>, size: u32) -> String {
         m.push(')');
     }
     m
+}
+
+/// Recurses with 1 KiB frames until the stack overflows: the deliberate
+/// overflow of `proto::test::STACK_OVERFLOW` (ADR 0014 D8). The port's
+/// stack guard must stop it (a fault, then a reset).
+#[cfg(feature = "test-commands")]
+#[inline(never)]
+#[allow(unconditional_recursion)]
+fn overflow_stack(depth: u32) -> u32 {
+    let mut frame = [0u8; 1024];
+    frame[0] = depth as u8;
+    core::hint::black_box(&mut frame);
+    overflow_stack(depth + 1).wrapping_add(u32::from(frame[1023]))
 }

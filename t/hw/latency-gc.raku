@@ -1,3 +1,4 @@
+# requires: gc-free 140000
 # Tier 2: edge latency (as latency-idle.raku) while the collector runs.
 # GPIO 2 must be unconnected. A timer body flips its pull every 10 ms (200
 # edges); a second timer drops a 400-slot array (1.6 KB) every 4.7 ms next

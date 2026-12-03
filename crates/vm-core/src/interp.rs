@@ -2785,6 +2785,9 @@ impl Vm {
         if depth > crate::ops::MAX_NEST {
             return Err(self.too_deep());
         }
+        if depth > 0 && self.stack_low() {
+            return Err(self.too_deep_for_stack());
+        }
         if v.is_itemized() {
             return self.list_push(l, v);
         }

@@ -757,8 +757,19 @@ case $installed in
 esac
 
 # ---- programs ------------------------------------------------------------------
+# `# requires:` tags (ADR 0014 D8): the board's chip from its definition,
+# its GC heap free after boot from `--info` (programs are compiled on the
+# host, so `max-depth` does not apply to them).
+req_chip="$(board_value chip)"
+req_gc_free="$(info_field "$work/info" heap-free-boot)"
 for rel in "${programs[@]}"; do
     n=$((n + 1))
+    rc=0
+    why="$(unmet "$root/$rel" "$req_chip" "$req_gc_free" "")" || rc=$?
+    case $rc in
+        1) echo "ok $n - $rel # SKIP $why"; continue ;;
+        2) echo "not ok $n - $rel"; echo "#     $why"; failed=$((failed + 1)); continue ;;
+    esac
     if needs_args "$rel"; then
         echo "ok $n - $rel # SKIP needs an event script or arguments"
         continue

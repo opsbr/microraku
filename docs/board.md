@@ -39,7 +39,7 @@ definition in `ports/rp2/logic/src/boards.rs` (ADR 0014 D6), printed by
 | Board | Chip | Flash | RAM split (full profile) | REPL `max_depth` | Standalone REPL |
 | --- | --- | --- | --- | --- | --- |
 | `pico2`: Raspberry Pi Pico 2 | RP2350A (Cortex-M33, 150 MHz) | 4 MiB | GC heap 320 KiB, Rust heap 128 KiB, the stack the rest (~49.6 KiB) | 32 | yes |
-| `pico`: Raspberry Pi Pico (not built yet: M6 step 5) | RP2040 (Cortex-M0+, 125 MHz) | 2 MiB | thread stack 32 KiB, handler stack 4 KiB + 1 KiB guard, Rust heap 64 KiB, the GC heap the rest (ESTIMATE) | 20 | yes, if a Pico 1 meets ADR 0014's acceptance |
+| `pico`: Raspberry Pi Pico (not built yet: M6 step 5) | RP2040 (Cortex-M0+, 125 MHz) | 2 MiB | thread stack 32 KiB, handler stack 4 KiB + 1 KiB guard, Rust heap 64 KiB, the GC heap the rest (ESTIMATE; ~79 KB free after boot on the QEMU v6m lane with this split) | 20 | yes, if a Pico 1 meets ADR 0014's acceptance |
 
 Either can be built without the compiler (`--no-default-features`, the
 tethered profile): programs and REPL lines then come from `microraku
@@ -694,7 +694,11 @@ real time) and simulated flash, reachable over TCP or a Unix socket.
 The QEMU tether board runs the same board runtime on an emulated
 Cortex-M33 with emulated NOR flash kept in a file, so installs survive
 restarts; `just test-qemu` drives it through the whole workflow, power
-cuts included. To try it by hand:
+cuts included, once with the Pico 2's settings and once as ARMv6-M code
+with the Pico's RAM split and settings (`MICRORAKU_QEMU_TARGET=
+thumbv6m-none-eabi`, also for `tools/qemu-board`; docs/testing.md, "Tier
+1: two lanes"). A fault on the QEMU board resets it as on a Pico, and
+the next banner says `(restarted after a fault)`. To try it by hand:
 
 ```sh
 tools/qemu-board --port 4555 trace-pins   # prints the LED's pin writes

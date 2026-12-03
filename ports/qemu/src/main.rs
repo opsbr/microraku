@@ -64,6 +64,12 @@ const CASES: &[Case] = &[
     Case::new("ram-func", vm::ram_func_ok),
 ];
 
+/// The end of the firmware after a fault or a panic (`fault`): the suite
+/// fails at once, QEMU exits with status 1.
+fn crashed(_: fault::Crash) -> ! {
+    console::exit(false)
+}
+
 fn u32_of(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }

@@ -81,7 +81,18 @@ passing_min = 0            # never decreases
 # on a 256-root board instead of panicking. `Numeric::f()`'s Int branch
 # is out of line too (no more `__aeabi_l2d` in arith/num_cmp). Lowering
 # it: fewer `?` exits (rooting by scope where the depth is bounded).
-vm_bytes_max = 321996  # [293716]
+# Raised on 2026-12-03 by +244 B to 322,240 (M6 step 3, ADR 0014 D3.4):
+# the VM's stack check (`Vm::stack_check`, polled at every level of `cmp`,
+# `eqv`, flattening and formatting, with its "Nesting too deep for the
+# board's stack" exit); the suite firmware sets none.
+vm_bytes_max = 322240  # [293716]
+# The same firmware built for thumbv6m-none-eabi (the tier-1 v6m lane,
+# ADR 0014 D8: ARMv6-M code, the RP2040's instruction set), first
+# recorded 2026-12-03 (M6 step 3) from `just budgets`: +14,460 B (+4.5%)
+# over the M33 build (Thumb-1 code; the RAM-placed loop 15.2 KB instead of
+# 13.5 KB). The ADR estimated 322.8 KB from an M5-era build, before step
+# 4's boot-RAM cuts added ~11 KB to both lanes.
+vm_bytes_v6m_max = 336700
 # VM + builtins + board runtime + parser + compiler: the QEMU tether
 # firmware (`microraku-qemu-tether`), which carries the on-board compiler
 # since M4 (ADR 0012). Measured by `xtask budgets` from tools/test-qemu-tether's
@@ -146,7 +157,22 @@ vm_bytes_max = 321996  # [293716]
 # D4): the boot-RAM cuts of vm_bytes_max (+11,432) plus the board
 # runtime registering the prelude blob's name table before every prelude
 # load and checking it (PreludeBlob format 2).
-vm_compiler_bytes_max = 620936  # [307200 provisional]
+# Raised on 2026-12-03 by +1,632 B to 622,568 (M6 step 3, ADR 0014 D3.4,
+# D8): the board runtime's VM stack floor (`stackfloor`, the hook every
+# session's VM polls) and the floor computed in a frame of its own, the
+# `heap-free-boot` INFO key (the `gc-free` requirement tags), the test
+# request `TEST` (board-runtime's `test-commands` feature, on in the QEMU
+# firmware only: the deliberate overflow), the QEMU board's safe boot
+# (rp2_logic::safeboot over a RAM scratch word: a fault is recorded and
+# resets, the next banner says so), and vm_bytes_max's stack check.
+vm_compiler_bytes_max = 622568  # [307200 provisional]
+# The tether firmware built for thumbv6m-none-eabi with the Pico's RAM
+# split (ADR 0014 D8), first recorded 2026-12-03 (M6 step 3): +26,656 B
+# (+4.3%) over the M33 build; besides Thumb-1 code, the v6m build adds
+# the RAM vector table (UART0 RX is line 32, past ARMv6-M's 32) and the
+# PSP switch. The ADR estimated 625.3 KB from an M5-era build (before
+# step 4's +13.3 KB on both lanes).
+vm_compiler_bytes_v6m_max = 649224
 # Per-ELF flash, first recorded 2026-12-03 (M2). pico2 (was rp2350) and
 # tether are the board firmwares (VM + board runtime + tether server + chip
 # HAL); pico2 includes the 60,048-byte prelude blob linked at the prelude partition,
@@ -214,7 +240,10 @@ microraku_qemu_prelude_bytes = 63440  # [60048]
 # steps 1-2).
 # Raised on 2026-12-03 by +13,304 B to 620,936 with vm_compiler_bytes_max
 # (M6 step 4: the boot-RAM cuts).
-microraku_qemu_tether_bytes = 620936  # [310616]
+# Raised on 2026-12-03 by +1,632 B to 622,568 with vm_compiler_bytes_max
+# (M6 step 3: the VM's stack floor, the TEST request, the QEMU board's
+# safe boot).
+microraku_qemu_tether_bytes = 622568  # [310616]
 # Raised on 2026-12-03 to 359,856 (M3 hw-events): HEAD 578d4a4 measured
 # 358,384 (+1,384 over the M2 value); M3 adds +1,472: `Pin.pull`
 # (prelude +400 B), the edge task's lost-edge check, the faster XIP setup
@@ -263,7 +292,11 @@ microraku_qemu_tether_bytes = 620936  # [310616]
 # table check), the prelude blob +2,224 (its name table), .data -312
 # (the RAM-placed loop got smaller). It buys ~35.5 KB of Rust heap at
 # boot: `--info` rust-heap-used after boot 47,704 -> 12,235 on the Pico 2.
-microraku_pico2_bytes = 655108  # [357000]
+# Raised on 2026-12-03 by +520 B to 655,628 (M6 step 3; release build by
+# tools/run-hw): the VM's stack check and the board runtime's VM floor,
+# and the `heap-free-boot` INFO figure (the TEST request and the QEMU
+# board's safe boot are not in this firmware).
+microraku_pico2_bytes = 655628  # [357000]
 
 [heap]
 peak_bytes_max = 0         # 0 = not measured yet
@@ -314,7 +347,20 @@ edge_idle_lag_max_us = 820
 # Measured (five runs): median 1,700-1,708, max 24,779-24,806, lag max
 # 845-895. The m3-hw firmware's 4.4-8.0 ms and ADR 0011's 9.9-11.3 ms
 # medians were that saturation, not the event path.
-edge_gc_latency_median_us = 2140
+# Raised on 2026-12-03 from 2,140 (M6 step 3, ADR 0014 D8): the step's
+# firmware measured 2,934-3,154 in eight runs (HEAD 58b6bc3: 1,671), and
+# the same program's idle share fell from 10.8-11.8% to 7.4-8.6%, with
+# the VM's instruction counts unchanged on the M33 (`[qemu]`: +0.01%).
+# Bisected on the Pico 2, one A/B build per step: the vm-core stack check
+# and the board runtime's VM floor leave it at 1,725-1,739; adding the
+# `heap-free-boot` INFO figure (one `stats()` call when a VM boots, ~200 B
+# of code that runs once per program) takes it to 2,951, also with the
+# figure kept outside `Runtime`; the stack check, polled from the second
+# level of a recursion, costs ~1% of idle on top. The phase keeps the CPU
+# ~90% busy, so its median is mostly a queue, and moving code in XIP flash
+# (the effect recorded for edge_gc_idle_pct_min) shifts it by that much.
+# Worst + 25%.
+edge_gc_latency_median_us = 3950
 edge_gc_latency_max_us = 31000
 edge_gc_lag_max_us = 1120
 # The share of latency-gc.raku's run the CPU slept (`# hw-info-metric`,
@@ -332,7 +378,11 @@ edge_gc_lag_max_us = 1120
 # collections, same pauses) although the VM's instruction counts are
 # unchanged: +235 KB of code moves what runs from XIP flash (the same
 # effect as m3-fix's above), not profiled further.
-edge_gc_idle_pct_min = 8
+# Lowered on 2026-12-03 from 8 (M6 step 3): 7.4-7.8% in five runs of the
+# step's firmware (one 15.7%), 10.8-11.8% with HEAD 58b6bc3; the cause is
+# the code move bisected under edge_gc_latency_median_us. The measurement
+# / 1.25, as above.
+edge_gc_idle_pct_min = 5.9
 # repr('MMIO') edges (t/hw/mmio-edges.raku, first measured 2026-12-03,
 # five runs). `mmio_lag`: `now` before one register write (the XOR
 # alias of PADS_BANK0 GPIO2, swapping its pulls; an instance, so the
@@ -575,22 +625,32 @@ repl_stack_peak_bytes = 42544
 # `Vm::root`'s fast path was measured and rejected: gc-churn -251k only,
 # mmio-sio +2.3k, +484 B of flash. The event latencies +42 and the GC
 # pauses +15/+30 instructions follow from the same code.
-vm-boot = 5566523  # [5498039]
-arith-strings = 808989  # [791074]
-blink = 541189  # [528377]
-classes = 6968453  # [6977557]
-collections = 1370200  # [1348420]
-exceptions = 569725  # [566375]
+# Re-measured 2026-12-03 by M6 step 3 (ADR 0014 D3.4): the VM's own
+# recursions poll the port's stack check from their second level on
+# (`cmp`, `eqv`, flattening, formatting: a compare, and a load and a
+# branch when there is no check, as here). Raised: vm-boot +577,
+# collections +111, test-module +50, classes +29, mmio-sio +28,
+# subs-closures +21, int64 +18, blink +14, arith-strings +8, natives +5,
+# exceptions +3, modules +3: the polls and the layout of the larger VM
+# (the long-branch thunks of the RAM-placed loop; vm-boot measured -81
+# with polls at every level, +658 against that build with this one).
+# Ratcheted: gc-churn -30,000.
+vm-boot = 5567100  # [5498039]
+arith-strings = 808997  # [791074]
+blink = 541203  # [528377]
+classes = 6968482  # [6977557]
+collections = 1370311  # [1348420]
+exceptions = 569728  # [566375]
 exit-status = 28081  # [28278]
-gc-churn = 237042132  # [245108210]
+gc-churn = 237012132  # [245108210]
 hello = 28152  # [27536]
-subs-closures = 45730902  # [45612873]
-test-module = 816722  # [835158]
+subs-closures = 45730923  # [45612873]
+test-module = 816772  # [835158]
 uncaught = 43473  # [43222]
-int64 = 3186379
-mmio-sio = 1601545
-natives = 4122296
-modules = 222987
+int64 = 3186397
+mmio-sio = 1601573
+natives = 4122301
+modules = 222990
 
 # The tier-1 event path (ports/qemu/src/board.rs; ADR 0006, "The board's
 # event path"), first measured 2026-12-02 and recorded as ratchets:
@@ -679,8 +739,58 @@ gc-churn-gc-max-pause = 3217024  # [3575732]
 #   on the deepest compile grew with the step's VM and runtime changes
 #   (the step-4 worktree measured the same +56 on its own; the frame that
 #   grew is not pinned down). Deterministic.
-repl-compile = 20591000
-repl-stack-peak = 35761
+# repl-compile lowered on 2026-12-03 to 20,534,000 (M6 step 3: measured
+#   20,512,450, 20,510,950 and 20,513,250, the worst plus 0.1%).
+# repl-stack-peak raised by +40 to 35,801 on 2026-12-03 (M6 step 3): the
+#   QEMU firmware's `main` frame, below every compile, holds safe boot's
+#   decision and the board's name, and the Runtime the heap-free-boot
+#   figure (the same +40 with the compile path's old floor code put
+#   back). Deterministic.
+repl-compile = 20534000
+repl-stack-peak = 35801
+
+# The thumbv6m lane (ADR 0014 D8), first recorded 2026-12-03 (M6 step 3)
+# by `just budgets`: the same programs as ARMv6-M code on the same
+# machine (`MICRORAKU_QEMU_TARGET=thumbv6m-none-eabi`), with unaligned
+# accesses trapped. The suite firmware keeps the M33's heaps, so these
+# compare with the keys above and measure code: +20% instructions on the
+# whole suite (Thumb-1: r0-r7, no IT/CBZ/LDRD, 64-bit multiply and 32-bit
+# division as library calls), the GC +8-11%. Exact, like the M33's.
+vm-boot-v6m = 6420460
+arith-strings-v6m = 1298516
+blink-v6m = 653938
+classes-v6m = 9144457
+collections-v6m = 1669338
+exceptions-v6m = 680875
+exit-status-v6m = 33673
+gc-churn-v6m = 281613084
+hello-v6m = 34384
+subs-closures-v6m = 56568076
+test-module-v6m = 973302
+uncaught-v6m = 52962
+int64-v6m = 4358596
+mmio-sio-v6m = 2037247
+natives-v6m = 5708943
+modules-v6m = 270059
+react-blink-event-poll-max-v6m = 3355
+react-idle-event-poll-max-v6m = 3341
+react-idle-event-latency-max-v6m = 25187
+react-blink-event-latency-max-v6m = 35649
+react-blink-gc-max-pause-v6m = 2158820
+gc-churn-gc-max-pause-v6m = 3557719
+# The v6m tether board, with the Pico's RAM split and settings
+# (`max_depth` 20, a 32 KiB thread stack):
+# - repl-compile-v6m: as repl-compile (the transcripts that apply at
+#   `max_depth` 20: the -d20 variants instead of limits/nesting),
+#   measured 19,830,000, 19,830,150 and 19,831,650; the worst plus 0.1%.
+# - repl-stack-peak-v6m: the deepest compile (nesting-d20.txt, the
+#   anonymous class at depth 20) on the 32,768-byte thread stack (painted
+#   27,924; ADR 0014 estimated 28.1-30.1 KB). Deterministic.
+# - stack-peak-v6m: the tethered run path (checks 1-7: the t/qemu
+#   programs, the tethered REPL), painted. Deterministic.
+repl-compile-v6m = 19852000
+repl-stack-peak-v6m = 27836
+stack-peak-v6m = 12380
 
 [cycle]
 incremental_test_seconds_max = 10
