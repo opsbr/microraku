@@ -43,16 +43,32 @@ Exit status: 0 success (or SKIP), 1 failures, 2 usage or setup errors.
 crates for every embedded target (`thumbv6m-none-eabi` included), the
 shared board code for `thumbv6m-none-eabi` (`board-runtime` with and
 without `standalone-repl`, the tethered profile of ADR 0014), and the rp2
-firmware (`ports/rp2`) for the Pico 2 in both size profiles (built
+firmware (`ports/rp2`) for the Pico 2 (`thumbv8m.main-none-eabihf`) and
+the Pico (`thumbv6m-none-eabi`), each in both size profiles (built
 without a prelude), and `just unit` also runs the port workspaces' host
 tests: `cargo test` in `ports/common` (including both rp2 flash plans,
 `layout::PICO` and `layout::RP2350`), once more for `board-runtime`
 without `standalone-repl` (`tests/console.rs`, the tethered-only
 console) and `cargo test -p rp2-logic --target
 <host>` in `ports/rp2`, which checks both chips' tables (MMIO allow-lists,
-watchdog reset selection and load) and both board definitions (`pico`,
-`pico2`: their `const` checks, the Rust-heap contract, the board selection
-`build.rs` makes from the Cargo features) in one run.
+watchdog reset selection and load with RP2040-E1, the pin function) and
+both board definitions (`pico`, `pico2`: their `const` checks, the
+Rust-heap contract, the board selection `build.rs` makes from the Cargo
+features, the Pico's split-stack addresses and GC heap arithmetic) in one
+run, plus what the RP2040 firmware decides without the chip: its MPU
+guard registers (`mpu`), which double operations its boot ROM may do and
+the ROM version check (`romfloat`), and how a stack paint turns a
+watchdog reset into a likely stack overflow (`stackpaint`, `safeboot`).
+
+`just firmware BOARD [full|tethered]` (`tools/build-rp2`) builds one rp2
+firmware without a board: the ELF as `microraku-<board>[-tethered].elf`
+(what `xtask budgets` measures as `flash.microraku_<board>_bytes`), its
+UF2, the size report and the RAM-placed loop's flash calls checked
+against `ports/rp2/ram-func-allow.txt`, as `tools/run-hw` does. Nothing
+runs RP2040 firmware in a tier yet: the Pico 1 is tier 2 (ADR 0014 D8,
+M6 step 7), and rp2040js stays later work as a tier-1 smoke test (it has
+no flash writes, and its USB model needed fixes to run embassy-usb;
+ADR 0014 "M6 status notes").
 
 **Speed.** The gate takes about 10 s on a warm build (16 cores); keep it
 there. With `cargo-nextest` on `PATH` (the flake has it), `just unit` runs

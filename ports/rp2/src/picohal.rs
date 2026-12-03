@@ -5,9 +5,9 @@
 //! | --- | --- |
 //! | `Clock` | microseconds since the program started (`crate::clock`) |
 //! | `Pins` | GPIO 0..29 (`rp2_logic::pins::PinBank` over `crate::pins::RegIo`); the LED is GPIO 25 |
-//! | `Timers` | 16 HAL timers (`crate::timers`), firing through the TIMER0 alarm |
+//! | `Timers` | 16 HAL timers (`crate::timers`), firing through the system timer's alarm (`TIMER0` on the RP2350, `TIMER` on the RP2040) |
 //! | `Events` | the ring the timer and edge tasks fill (`crate::events`); sleep in WFI (`crate::timers::sleep`) |
-//! | `Mmio` | 32-bit access to an allow-list of SIO, `IO_BANK0`, `PADS_BANK0`, `TIMER0` and `PWM` registers (`rp2_logic::mmio`, the board's chip's table) |
+//! | `Mmio` | 32-bit access to an allow-list of SIO, `IO_BANK0`, `PADS_BANK0`, timer and `PWM` registers (`rp2_logic::mmio`, the board's chip's table: `RP2350` or `RP2040`) |
 //! | `Console` | unused: the board runtime routes program output itself (`board_runtime::RtHal`) |
 //! | `Uart` | unsupported (the trait defaults) |
 
@@ -23,7 +23,7 @@ use crate::pins::{RegIo, BANK};
 use crate::timers::{self, TIMER_SLOTS};
 use crate::CHIP;
 
-/// The Pico 2's HAL.
+/// The board's HAL.
 pub struct PicoHal {
     io: RegIo,
 }

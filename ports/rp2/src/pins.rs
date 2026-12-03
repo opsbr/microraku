@@ -1,4 +1,4 @@
-//! GPIO: the `hal::Pins` side over the RP2350's registers, and pin edges
+//! GPIO: the `hal::Pins` side over the chip's registers (RP2040 or RP2350), and pin edges
 //! from the GPIO interrupt into the event ring.
 //!
 //! The semantics (which call is valid when, what an output starts at, which
@@ -58,6 +58,7 @@ use rp2_logic::pins::{decode_edges, edges_since, PinBank, PinIo, PIN_COUNT};
 
 use crate::clock;
 use crate::events::EVENTS;
+use crate::CHIP;
 
 const PINS: usize = PIN_COUNT as usize;
 
@@ -102,11 +103,14 @@ impl PinIo for RegIo {
             // the QEMU board do. The `CTRL` overrides and the pad's drive,
             // slew and Schmitt bits are left alone, as there.
             let n = usize::from(pin);
+            // SIO: `SIO_0` on the RP2040, `SIOB_PROC_0` on the RP2350.
             pac::IO_BANK0
                 .gpio(n)
                 .ctrl()
-                .modify(|w| w.set_funcsel(pac::io::vals::Gpio0ctrlFuncsel::SIOB_PROC_0 as _));
+                .modify(|w| w.set_funcsel(CHIP.funcsel_sio()));
             pac::PADS_BANK0.gpio(n).modify(|w| {
+                // Only the RP2350's pads have the isolation latch.
+                #[cfg(feature = "rp235xa")]
                 w.set_iso(false);
                 w.set_od(false);
                 w.set_ie(true);
@@ -188,7 +192,7 @@ fn disable_interrupts(pin: u8) {
         .wrapping_add(0x3000)
         .cast::<u32>();
     // SAFETY: `clear` is the CLR alias of PROC0_INTEx, a valid, aligned
-    // device register on every RP2350; writing ones only clears this pin's
+    // device register on both chips; writing ones only clears this pin's
     // enable bits.
     unsafe { clear.write_volatile(0xF << (4 * (n % 8))) };
 }

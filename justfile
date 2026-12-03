@@ -22,10 +22,9 @@ default:
 # the shared board code (port-common, board-runtime) for the RP2040's
 # thumbv6m (no atomic read-modify-write), board-runtime also without the
 # standalone REPL (the tethered profile, ADR 0014); then the rp2 firmware
-# for the Pico 2, in both size profiles (built without a prelude, so no
-# host tool is needed; a board-runtime API change or a cfg break in the
-# tethered profile fails here). The Pico (RP2040) joins with its chip
-# support (ADR 0014, M6 step 5).
+# for the Pico 2 and the Pico (RP2040), each in both size profiles (built
+# without a prelude, so no host tool is needed; a board-runtime API change
+# or a cfg break in a chip or the tethered profile fails here).
 check:
     cargo check --workspace --all-targets --quiet
     for t in {{embedded_targets}}; do RUSTFLAGS= cargo check {{core}} --target $t --quiet; done
@@ -33,6 +32,8 @@ check:
     cd ports/common && RUSTFLAGS= cargo check -p board-runtime --no-default-features --target thumbv6m-none-eabi --quiet
     cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv8m.main-none-eabihf --features board-pico2 --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
     cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv8m.main-none-eabihf --no-default-features --features board-pico2 --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
+    cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv6m-none-eabi --features board-pico --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
+    cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv6m-none-eabi --no-default-features --features board-pico --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
 
 # Tier 0: unit tests + spec tests + fudged roast subset + differential tests.
 test-host: unit spec roast difftest
@@ -93,6 +94,12 @@ test-qemu:
 # Tier 2: real hardware, one board at a time.
 test-hw:
     tools/run-hw
+
+# An rp2 firmware without a board: ELF, UF2 and size report for a board
+# definition (pico2, pico) and size profile (full, tethered; default: the
+# board's), e.g. `just firmware pico tethered`.
+firmware board profile="":
+    tools/build-rp2 {{board}} {{profile}}
 
 # Measure ratchet metrics and diff against budgets.toml.
 budgets:

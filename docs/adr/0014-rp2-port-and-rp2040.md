@@ -1129,6 +1129,88 @@ Cortex-M33 and UNVERIFIED on an RP2040):
 * Expected skips on the M33 lane and the Pico 2: `limits-d20.txt` and
   `nesting-d20.txt` (`max-depth 20`).
 
+**Step 5** (2026-12-03, the RP2040 chip support; no RP2040 was
+connected, so nothing here ran on silicon: every behaviour on a Pico 1
+is UNVERIFIED):
+
+* Landed as decided: `board-pico` builds (`cargo pico`, and the
+  tethered profile with `--no-default-features`) with boot2 at
+  `0x1000_0000` (a linker check that it is 256 bytes), the vector table
+  at `0x1000_0100`; `memory.x` from the board definition
+  (`BoardDef::split_map`): thread stack `0x2000_0000`-`0x2000_8000`
+  (`0x2000_5000` tethered) on PSP, entered through a `global_asm!`
+  trampoline from cortex-m-rt's `main` on MSP, handlers on MSP
+  `0x2004_1000`-`0x2004_2000`, `.data`/`.bss`/Rust heap from the thread
+  stack's top, the GC heap the rest up to the 1 KiB guard at
+  `0x2004_0C00`; the PMSAv6 guards (8 KiB at `0x1FFF_E000`, 1 KiB at
+  `0x2004_0C00`, `PRIVDEFENA`); the paint of the lowest 1 KiB of the
+  thread stack and 256 B of the handler stack, read before it is
+  repainted; the floor `__microraku_thread_stack_bottom`; safe boot with
+  the RP2040's `PSM_WDSEL` mask and `LOAD` = 2 × the period (E1); the
+  RP2040 MMIO table and pins (`FUNCSEL` 5, no `ISO`); clock and time on
+  `TIMER` through embassy-time; strong `__aeabi_dadd`/`dsub`/`drsub`/
+  `dmul`/`ddiv` calling the ROM's routines (pointers read once at boot,
+  the SIO divider saved around `_ddiv` when dirty) only for operands
+  `rp2_logic::romfloat` admits, compiler-builtins otherwise; ROM v1
+  answers every console connection with "this RP2040 has boot ROM v1 (B0
+  silicon); MicroRaku needs B1 or later" and starts no VM; the USB serial
+  from the flash's unique ID; `layout::PICO`. Host tests in `rp2-logic`
+  (13 more): the MPU register values (`mpu`), the ROM operand
+  classification and version check (`romfloat`), the paint and the
+  lockup classification (`stackpaint`, `safeboot`), the split map and the
+  GC heap arithmetic (`boards`). `just check` checks `board-pico` in both
+  profiles. New: `tools/build-rp2` / `just firmware BOARD [PROFILE]`
+  builds any board's ELF and UF2 (`microraku-pico.uf2`,
+  `microraku-pico-tethered.uf2`, family `0xe48bff56`) without a board.
+* **Measured** (`llvm-size`, release, this checkout): firmware with the
+  compiler 619,332 B (ESTIMATE was ≈ 596 KB; the step-4 cuts added
+  ~11-13 KB on every lane since), tethered 349,372 B (ESTIMATE ≈ 355 KB),
+  plus the 63,440 B prelude blob in its own region; static RAM 25,072 B
+  (`.data` 15,744 of which 15,160 the RAM-placed loop, `.bss` 9,316;
+  ESTIMATE 22,976 + ~1.9 KB), so the GC heap is 141,840 B full and
+  154,144 B tethered (D3's table: 143,936 and 156,224 with the Pico 2's
+  statics). The RAM-placed loop calls the same flash functions as the
+  Pico 2's (`ram-func-allow.txt` serves both).
+* **rp2040js boot smoke test** (offline: rp2040js's sources from the
+  research checkout, run by node 26 through TypeScript 5.9.3 from the
+  npm cache; the harness stays in the session scratchpad, not in the
+  repository): the full and the tethered firmware boot from boot2 on the
+  emulated B1 boot ROM, switch to PSP, enumerate USB and print the
+  banner; the full firmware runs the standalone REPL (`fib`, a class,
+  the depth-20 refusal); `:info` reports `heap-bytes` 141,840 and
+  `heap-free-boot` 79,648 B (154,144 and 91,760 tethered), `rust-heap-used`
+  ~12.9 KB; the handler stack peaked at ~1,000 of 4,096 B with USB
+  traffic. The ROM shims are exercised on the emulated ROM's real code:
+  `2.2250738585072014e-308 / 2e0` prints 0 (the ROM's subnormal flush,
+  the documented divergence), `Inf - Inf` NaN and `(-3.7e0).Int` -3
+  (compiler-builtins), `0.1e0 + 0.2e0` 0.30000000000000004. Two
+  emulator gaps needed harness fixes, so this is not yet a tier-1 test:
+  rp2040js has no `XIP_CTRL` (embassy-rp's flash routines wait on
+  `STREAM_CTR`; the harness answers 0), and its USB model clears an OUT
+  buffer's `AVAILABLE` at once, which embassy-usb reads as a zero-length
+  packet in a loop that starves thread mode until the watchdog fires
+  (patched to keep `AVAILABLE` until data arrives, as on silicon); its
+  CDC host sends `SET_CONTROL_LINE_STATE` to the device, not the
+  interface, so DTR was sent again by the harness; some 64-byte IN
+  packets are lost in its USB model (whole chunks of the output
+  missing). No MPU, lockup or watchdog reset is emulated there, so the
+  guards, the paint classification and the deliberate overflow stay
+  UNVERIFIED.
+* Deviations: (1) a subnormal divisor also goes to compiler-builtins
+  (the ROM would read it as zero; D4 said "non-zero"); (2) the paint is
+  read at the start of `main` (on MSP, before the switch), not in
+  `__pre_init`: nothing writes the stack bottoms between reset and
+  `main`; (3) the likely overflow is a banner decision
+  (`safeboot::likely_stack_overflow`), not a new `LastReset` value, so
+  the Pico 2's and the QEMU boards' firmware is unchanged (the Pico 2's
+  differs from step 4's in 5 bytes of `.text`, same size and layout);
+  (4) `MPU_CTRL.HFNMIENA` stays off, so an overflow of the handler stack
+  into its in-SRAM guard may reach the HardFault handler (recorded as a
+  fault) instead of locking up; an overflow of the thread stack below
+  SRAM still locks up (UNVERIFIED either way); (5) the `INFO` key
+  `handler-stack-peak` is step 6's (the handler stack is painted only
+  at its bottom).
+
 **Step 6** (2026-12-03, image versioning, the board's identity, the
 tethered profile's text, the new spec and hw files; no RP2040 was
 connected: `t/hw/num-rom.raku` is written, tagged `chip rp2040`, and

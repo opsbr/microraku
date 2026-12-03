@@ -1,12 +1,13 @@
-//! RAM for the VM: the GC heap and the Rust heap, both static regions in
-//! SRAM, sized by the board definition (`rp2_logic::boards`, ADR 0014 D3,
-//! D6). The Pico 2's are sized like tier 1 (`ports/qemu/src/tether/heap.rs`,
-//! ADR 0006) so out-of-memory behaviour measured under QEMU carries over:
+//! RAM for the VM: the GC heap and the Rust heap, both regions in SRAM,
+//! sized by the board definition (`rp2_logic::boards`, ADR 0014 D3, D6).
+//! The Pico 2's are sized like tier 1 (`ports/qemu/src/tether/heap.rs`,
+//! ADR 0006) so out-of-memory behaviour measured under QEMU carries over;
+//! the Pico's as the QEMU v6m lane's tether board:
 //!
-//! | Region | Size (Pico 2) | Holds |
-//! | --- | --- | --- |
-//! | GC heap | [`GC_HEAP_SIZE`] (320 KiB) | every Raku value (`gc::Heap`, ADR 0003); zeroed by the runtime for each VM |
-//! | Rust heap | [`RUST_HEAP_SIZE`] (128 KiB) | the VM's side tables and the runtime's queues (~48 KB once a VM has booted), RAM images received over USB (at most the board's `max_ram_image`), the standalone REPL's compiles, natives' temporaries |
+//! | Region | Pico 2 | Pico | Holds |
+//! | --- | --- | --- | --- |
+//! | GC heap | 320 KiB, a static | the rest of RAM (141,840 B in the full profile, 154,144 B tethered, with this build's statics) | every Raku value (`gc::Heap`, ADR 0003); zeroed by the runtime for each VM |
+//! | Rust heap | [`RUST_HEAP_SIZE`] 128 KiB | 64 KiB | the VM's side tables and the runtime's queues (~12 KB once a VM has booted), RAM images received over USB (at most the board's `max_ram_image`), the standalone REPL's compiles, natives' temporaries |
 //!
 //! The Pico 2's split since M4 (ADR 0012, 2026-12-03; was 384 + 88 KiB):
 //! the on-board compiler needs Rust heap and stack (the stack gets the
@@ -14,10 +15,12 @@
 //! [`GuardedHeap`]: it counts the heap and makes running out of it while
 //! compiling an error instead of a reset.
 //!
-//! Both live in `.uninit` (not zeroed at reset) directly below the stack;
-//! `main` arms the chip's stack guard (`MSPLIM` at the top of `.uninit` on
-//! the RP2350), so an overflowing stack faults instead of overwriting a
-//! heap.
+//! Both live in `.uninit` (not zeroed at reset). On the Pico 2 they lie
+//! directly below the stack, and `main` arms `MSPLIM` at the top of
+//! `.uninit`, so an overflowing stack faults instead of overwriting a
+//! heap; on the Pico the GC heap is what the linker leaves between the
+//! end of `.uninit` and the handler stack's MPU guard (`build.rs`), and
+//! the thread stack lies below all of it (`crate::chip`).
 
 use core::cell::Cell;
 use core::mem::MaybeUninit;
@@ -29,11 +32,21 @@ use embedded_alloc::LlffHeap;
 
 use crate::{BOARD, PROFILE};
 
-/// GC heap size in bytes: the board's (Pico 2: 320 KiB, as on tier 1).
-pub const GC_HEAP_SIZE: usize = match BOARD.gc_heap(PROFILE) {
+/// The GC heap's size in bytes when the board fixes it (Pico 2: 320 KiB,
+/// as on tier 1), else 0: the Pico's GC heap is the rest of RAM, between
+/// the end of `.uninit` and the handler stack's guard (`build.rs`'s
+/// `memory.x`: `__microraku_gc_start` .. `__microraku_gc_end`).
+const GC_STATIC_SIZE: usize = match BOARD.gc_heap(PROFILE) {
     Some(n) => n as usize,
-    None => panic!("a GC heap that takes the rest of RAM is M6 step 5 (the RP2040)"),
+    None => 0,
 };
+
+extern "C" {
+    /// The GC heap of a board whose GC heap is the rest of RAM (16-byte
+    /// aligned start; both 0 on a board with a fixed size).
+    static mut __microraku_gc_start: u8;
+    static __microraku_gc_end: u8;
+}
 
 /// Rust heap size in bytes: the board's (Pico 2: 128 KiB, as on the tier-1
 /// tether board, `ports/qemu/src/tether/heap.rs`, where the runtime's use
@@ -55,7 +68,18 @@ struct Region<const N: usize>([MaybeUninit<u8>; N]);
 static mut RUST_HEAP: Region<RUST_HEAP_SIZE> = Region([MaybeUninit::uninit(); RUST_HEAP_SIZE]);
 
 #[link_section = ".uninit.microraku.gc_heap"]
-static mut GC_HEAP: Region<GC_HEAP_SIZE> = Region([MaybeUninit::uninit(); GC_HEAP_SIZE]);
+static mut GC_HEAP: Region<GC_STATIC_SIZE> = Region([MaybeUninit::uninit(); GC_STATIC_SIZE]);
+
+/// The GC heap region: its start and size.
+fn gc_bounds() -> (*mut u8, usize) {
+    if let Some(size) = BOARD.gc_heap(PROFILE) {
+        return (addr_of_mut!(GC_HEAP).cast::<u8>(), size as usize);
+    }
+    // Linker symbols: only their addresses are meaningful.
+    let start = addr_of_mut!(__microraku_gc_start);
+    let end = core::ptr::addr_of!(__microraku_gc_end) as usize;
+    (start, end.saturating_sub(start as usize))
+}
 
 /// Set by the first [`init`].
 static INITIALISED: Mutex<Cell<bool>> = Mutex::new(Cell::new(false));
@@ -92,14 +116,15 @@ pub fn gc_region() -> Option<&'static mut [u8]> {
     if take(&GC_GIVEN) {
         return None;
     }
-    let base = addr_of_mut!(GC_HEAP).cast::<u8>();
+    let (base, size) = gc_bounds();
     // SAFETY: the flag makes this the only reference ever created to the
-    // region. It is GC_HEAP_SIZE writable bytes; after `write_bytes` every
-    // byte is initialised, so the `&mut [u8]` view is sound, and `'static`
-    // because the static is.
+    // region: `size` writable bytes of RAM nothing else uses (the static,
+    // or the linker's rest of RAM), 16-byte aligned. After `write_bytes`
+    // every byte is initialised, so the `&mut [u8]` view is sound, and
+    // `'static` because the memory is.
     Some(unsafe {
-        base.write_bytes(0, GC_HEAP_SIZE);
-        core::slice::from_raw_parts_mut(base, GC_HEAP_SIZE)
+        base.write_bytes(0, size);
+        core::slice::from_raw_parts_mut(base, size)
     })
 }
 

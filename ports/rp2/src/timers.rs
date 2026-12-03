@@ -3,7 +3,7 @@
 //! **Timers.** The schedule is an `rp2_logic::timers::TimerTable` (host
 //! tested: absolute periodic schedule, firings stamped with their scheduled
 //! time, ties in id order) in a `critical_section::Mutex`. One Embassy task,
-//! [`timer_task`], sleeps with `embassy_time::Timer::at` (the TIMER0 alarm
+//! [`timer_task`], sleeps with `embassy_time::Timer::at` (the system timer's alarm
 //! interrupt of embassy-rp's time driver) until the earliest firing, then
 //! pushes every due `TimerFired` into the event ring, in interrupt context:
 //! no allocation, no Raku. `timer_start`/`timer_cancel` change the table and

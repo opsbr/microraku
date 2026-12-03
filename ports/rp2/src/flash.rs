@@ -5,8 +5,10 @@
 //!   `blocking_write`, which execute from RAM with interrupts disabled
 //!   (core 1 is never started, so nothing else touches flash), call the
 //!   boot ROM's flash routines, then `flash_flush_cache` (invalidating the
-//!   XIP cache) and re-enter XIP with the boot ROM's saved setup (which
-//!   [`crate::chip::speed_up_flash`] then makes fast again). So the
+//!   XIP cache) and re-enter XIP: the RP2350 with the boot ROM's saved
+//!   setup (which
+//!   [`crate::chip::speed_up_flash`] then makes fast again), the RP2040 by
+//!   re-running the boot2 copied from the start of flash. So the
 //!   XIP view ([`Flash::mapped`]) shows the new bytes right after a write.
 //!   A sector erase takes tens of milliseconds, during which USB is NAKed
 //!   and interrupts wait; the tether protocol's 1 s timeout covers it.
@@ -22,10 +24,12 @@ use embassy_rp::Peri;
 use port_common::flash::{Flash, FlashError};
 use port_common::layout::FlashPlan;
 
-/// The Pico 2's flash: 4 MiB.
-pub const FLASH_SIZE: usize = 4 * 1024 * 1024;
-/// Start of the XIP-mapped window (cached, Secure alias).
-pub const XIP_BASE: u32 = 0x1000_0000;
+use crate::{BOARD, CHIP};
+
+/// The board's flash: 4 MiB on the Pico 2, 2 MiB on the Pico.
+pub const FLASH_SIZE: usize = BOARD.link.flash.flash_size as usize;
+/// Start of the XIP-mapped window (cached; the Secure alias on the RP2350).
+pub const XIP_BASE: u32 = CHIP.xip_base();
 
 /// The board's flash.
 pub struct PicoFlash {
@@ -40,6 +44,16 @@ impl PicoFlash {
             flash: RpFlash::new_blocking(flash),
             plan,
         }
+    }
+
+    /// The flash chip's 64-bit unique ID (the RP2040's USB serial number),
+    /// read with interrupts off, from RAM, outside XIP (embassy-rp; the
+    /// RP2350's serial is its chip ID instead).
+    #[cfg(feature = "rp2040")]
+    pub fn unique_id(&mut self) -> Option<[u8; 8]> {
+        let mut id = [0u8; 8];
+        self.flash.blocking_unique_id(&mut id).ok()?;
+        Some(id)
     }
 
     /// Writes must stay inside the program slots and header copies.

@@ -3,7 +3,7 @@
 # a build names the target and the board, as the aliases do.
 #
 #   cargo pico2                 # Pico 2 (RP2350A), release
-#   cargo pico                  # Pico (RP2040), release (M6 step 5)
+#   cargo pico                  # Pico (RP2040), release
 #   cargo pico2 --no-default-features   # the tethered profile
 #
 # `cargo run --release --target ... --features board-...` flashes over SWD

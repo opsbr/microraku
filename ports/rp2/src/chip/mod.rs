@@ -7,13 +7,20 @@
 //!
 //! | Item | Does |
 //! | --- | --- |
-//! | `init_stack_guard()` | arms the hardware stack guard (first thing in `main`) |
+//! | `start(firmware)` | first thing in `main`: arms the stack guards and runs the firmware on the runtime's stack (the RP2040 switches thread mode to its own stack) |
 //! | `stack_top()` | the top of the runtime's stack |
 //! | `stack_floor()` | the lowest address the runtime's stack may reach: a linker symbol, the stack check's floor (ADR 0012 R3) |
 //! | `stack_pointer()` | the current stack pointer |
+//! | `init_float()` | the boot ROM's double routines, or why the firmware cannot run (RP2040 ROM v1) |
 //! | `speed_up_flash()` | faster XIP reads where the chip needs it (at boot, after flash writes) |
-//! | `serial_number()` | the USB serial number (`rp2_logic::boards::Serial`) |
+//! | `serial_number(flash)` | the USB serial number (`rp2_logic::boards::Serial`) |
 //! | `HardFault` | the fault handler's entry, which moves to a safe stack first |
+//!
+//! The RP2040's module also has `stack_paint_disturbed()` (whether the
+//! previous boot left a stack's painted bottom disturbed: its lockup
+//! classification, which the RP2350 does not need since `MSPLIM` makes an
+//! overflow a recorded fault) and defines the `__aeabi_d*` libcalls
+//! (doubles through the boot ROM, ADR 0014 D4).
 
 #[cfg(feature = "rp235xa")]
 mod rp235x;

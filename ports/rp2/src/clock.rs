@@ -1,5 +1,5 @@
-//! Time: embassy-time's 1 MHz clock (the RP2350's 64-bit TIMER0), in two
-//! bases.
+//! Time: embassy-time's 1 MHz clock (the 64-bit system timer: `TIMER0` on the
+//! RP2350, `TIMER` on the RP2040), in two bases.
 //!
 //! - [`raw_us`]: microseconds since boot. The board runtime's own timeouts
 //!   (`Platform::now_us`), GC pause timing, and embassy-time deadlines use

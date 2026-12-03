@@ -3,10 +3,16 @@
 //! has the policy and the scratch register format; `rp2_logic::chip` the
 //! chips' watchdog tables).
 //!
-//! - **Stack guard**: the chip's (`crate::chip::init_stack_guard`; on the
-//!   RP2350 `MSPLIM` at the bottom of the stack), so an overflow faults
-//!   instead of overwriting a heap; the chip's `HardFault` entry moves to
-//!   a safe stack and calls [`hard_fault`].
+//! - **Stack guard**: the chip's (`crate::chip::start`; on the RP2350
+//!   `MSPLIM` at the bottom of the stack, on the RP2040 MPU no-access
+//!   regions below both stacks), so an overflow faults instead of
+//!   overwriting a heap; the chip's `HardFault` entry moves to a safe
+//!   stack and calls [`hard_fault`]. On the RP2040 an overflow locks the
+//!   core up instead (the fault's own stacking faults) until the watchdog
+//!   resets it; the next boot tells it from a hang by the stack paint
+//!   ([`board_name`]: "restarted after a stack overflow (likely)").
+//! - **Watchdog LOAD**: the chip's (`rp2_logic::chip::Chip::watchdog_load`:
+//!   twice the period on the RP2040, erratum RP2040-E1).
 //! - **Watchdog**: started at boot with [`WATCHDOG_US`]; [`feed`] reloads
 //!   it from thread mode only: before every interpreter slice and at least
 //!   every second while the board sleeps (`crate::timers::sleep`). A hang
@@ -80,6 +86,16 @@ pub fn boot() -> Decision {
 /// follows a crash or skips autorun.
 pub fn board_name(d: &Decision) -> &'static str {
     const _: () = assert!(CRASH_LIMIT == 3, "update the safe-boot banner");
+    // The RP2040 locks up on a stack overflow and only the watchdog ends
+    // it: a disturbed stack paint tells it from a hang (the RP2350's
+    // MSPLIM makes an overflow a recorded fault).
+    #[cfg(feature = "rp2040")]
+    if d.autorun && safeboot::likely_stack_overflow(d, chip::stack_paint_disturbed()) {
+        return concat!(
+            board_name!(),
+            " (restarted after a stack overflow (likely))"
+        );
+    }
     match (d.autorun, d.last) {
         (false, _) => concat!(
             board_name!(),
@@ -157,7 +173,7 @@ pub fn requested_reset() -> ! {
     reset_with(Cause::Requested)
 }
 
-/// Reboots into the boot ROM's USB bootloader (BOOTSEL: the RP2350 drive
+/// Reboots into the boot ROM's USB bootloader (BOOTSEL: the USB drive
 /// and PICOBOOT for picotool), on request (console `bootsel`): not a crash,
 /// so the crash count is cleared first.
 pub fn reboot_to_bootsel() -> ! {

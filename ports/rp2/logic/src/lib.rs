@@ -24,6 +24,11 @@
 //!   one table per chip.
 //! - [`safeboot`]: the crash counter in a watchdog scratch register that
 //!   skips autorun after repeated crashes.
+//! - [`stackpaint`]: the painted stack bottoms that tell an RP2040 stack
+//!   overflow (a lockup the watchdog ends) from a hang.
+//! - [`mpu`]: the RP2040's stack guards as PMSAv6 MPU regions.
+//! - [`romfloat`]: which double operations the RP2040's boot ROM may do
+//!   (finite operands, a normal divisor) and its version check.
 //! - [`xip`]: the flash read speed the firmware asks the RP2350's boot ROM
 //!   for.
 //! - [`bytering`]: the fixed-size byte queues between the USB tasks and
@@ -41,7 +46,10 @@ pub mod bytering;
 pub mod chip;
 pub mod edgebudget;
 pub mod mmio;
+pub mod mpu;
 pub mod pins;
+pub mod romfloat;
 pub mod safeboot;
+pub mod stackpaint;
 pub mod timers;
 pub mod xip;
