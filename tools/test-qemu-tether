@@ -20,7 +20,8 @@
 #      that does not end the session; output equal to the host REPL's;
 #   4. every t/qemu program (no event script), and a 3000-line output that
 #      fills the board's output queue: stdout, stderr and exit status equal
-#      to `microraku FILE` on the host;
+#      to `microraku FILE` on the host (except the warning of a program
+#      whose constant tables exceed max_ram_image, ADR 0016 D8);
 #   5. Ctrl-C (SIGINT to the host tool) stops `loop { }` and a sleeping
 #      `react`: exit 130, "Interrupted", and the board keeps working;
 #   6. a host claiming another bytecode format is refused cleanly
@@ -51,7 +52,11 @@
 #  13. UNINSTALL, and a reboot starts nothing;
 #  14. programs larger than RAM: a 3000-line program installs and autoruns
 #      in place; one whose load would not fit in the Rust heap is refused
-#      at install time and the old program stays;
+#      at install time and the old program stays; a 4096-entry constant
+#      table is computed on the host and installed as image data (no table
+#      code in `--disasm`), and run from RAM it fits the M33 lane's 32 KiB
+#      images, while over the Pico's 16 KiB the host leaves the table to
+#      the board with a warning naming `--install` (ADR 0016 D8);
 #  15. a board without a prelude explains itself and refuses to run code.
 #  The standalone REPL (ADR 0012) on the plain console, no host compiler:
 #  16. every t/repl transcript for the board, typed line by line and pasted
@@ -435,6 +440,7 @@ group_board() {
     r=0
     count=0
     skips=0
+    fallbacks=0
     on_board --info
     local gc_free
     gc_free=$(info_value heap-free-boot)
@@ -455,7 +461,15 @@ group_board() {
         on_board "$rel"
         status=$?
         cp "$work/out" "$work/p.out"
-        cp "$work/err" "$work/p.err"
+        # A program whose constant tables make its RAM image larger than
+        # the board's max_ram_image computes them on the board instead, and
+        # the host says so (ADR 0016 D8): the one line it adds to stderr.
+        local fallback='^microraku: warning: .* with its constant tables is a [0-9]+-byte image, more than the [0-9]+ bytes the board runs from RAM'
+        if grep -Eq "$fallback" "$work/err"; then
+            echo "# ram-fallback $rel"
+            fallbacks=$((fallbacks + 1))
+        fi
+        grep -Ev "$fallback" "$work/err" >"$work/p.err"
         if [[ $status != "$host_status" ]]; then
             note "$rel: exit $status on the board, $host_status on the host"
             show "$work/p.err" 5
@@ -472,7 +486,7 @@ group_board() {
     on_board -e "$code" || { note "the long output failed"; show "$work/err" 5; r=1; }
     same "long output stdout" "$work/p.host.out" "$work/out" || r=1
     same "long output stderr" "$work/p.host.err" "$work/err" || r=1
-    ok $r "$count programs ($skips skipped by requirement tags) and a 3000-line output: stdout, stderr and exit status as on the host"
+    ok $r "$count programs ($skips skipped by requirement tags, $fallbacks with their constant tables computed on the board for max_ram_image) and a 3000-line output: stdout, stderr and exit status as on the host"
 
     # 5. Ctrl-C.
     r=0
@@ -823,8 +837,40 @@ group_large() {
         r=1
     fi
     on_board --uninstall || r=1
+
+    # Constant tables (ADR 0016 D8): computed here, sent as data.
+    printf 'constant @W = (^4096).map(* * 2);\nsay @W.elems, " ", @W[4095], " ", @W.sum;\n' >"$work/table.raku"
+    if on_board --disasm --install "$work/table.raku"; then
+        grep -q 'List(4096)' "$work/err" || { note "--install --disasm: no List(4096)"; show "$work/err" 5; r=1; }
+        if grep -qw 'map' "$work/err"; then
+            note "--install --disasm: the table's code is in the image:"
+            grep -w 'map' "$work/err" | head -3 | sed 's/^/#     /'
+            r=1
+        fi
+    else
+        note "--install of the 4096 table failed:"
+        show "$work/err" 5
+        r=1
+    fi
+    on_board --uninstall || r=1
+    if on_board "$work/table.raku"; then
+        [[ $(cat "$work/out") == "4096 8190 16773120" ]] || { note "the table printed:"; show "$work/out" 3; r=1; }
+        # The image with the table is 16.6 KB.
+        if ((${def[max_ram_image]} < 17000)); then
+            grep -q 'warning: .*/table.raku with its constant tables is a .*-byte image, more than the '"${def[max_ram_image]}"' bytes the board runs from RAM: its constants are computed on the board instead (`--install` keeps them in flash)' "$work/err" ||
+                { note "no RAM fallback warning (max_ram_image ${def[max_ram_image]}):"; show "$work/err" 5; r=1; }
+        elif [[ -s $work/err ]]; then
+            note "a RAM run of the table within max_ram_image ${def[max_ram_image]} said:"
+            show "$work/err" 5
+            r=1
+        fi
+    else
+        note "a RAM run of the 4096 table failed:"
+        show "$work/err" 5
+        r=1
+    fi
     qemu_kill
-    ok $r "a 190 KB program installs and runs in place; one too large for the Rust heap is refused at install"
+    ok $r "a 190 KB program installs and runs in place; one too large for the Rust heap is refused at install; a 4096-entry constant table installs as data and runs from RAM (max_ram_image ${def[max_ram_image]})"
 
     group_end
 }

@@ -6,7 +6,10 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use bytecode::Image;
-use compiler::{CompileError, CompileOptions, ConstVal, Env, Evaluator, UnitKind};
+use bytecode::image::ImageBuilder;
+use compiler::{CompileError, CompileOptions, ConstVal, Env, EvalError, Evaluator, UnitKind};
+use tether::ceval::const_of;
+use vm_core::constw::Mirror;
 use hal::{Events, Wake};
 use hal_fake::{ConsoleMode, FakeConfig, FakeHal};
 use vm_core::{BoardIdentity, PauseClock, Status, Value, Vm, VmConfig};
@@ -84,6 +87,11 @@ pub struct Host {
     pub track_line_start: bool,
     /// The last byte written to standard output ended a line.
     pub at_line_start: bool,
+    /// Why constants of the last compile run at run time (ADR 0016 D6),
+    /// for `--disasm`.
+    pub notes: Vec<String>,
+    /// Why the last evaluation's value could not be stored.
+    unstorable: Option<String>,
 }
 
 /// The result of running code to completion.
@@ -145,6 +153,8 @@ impl Host {
             written: 0,
             track_line_start: false,
             at_line_start: true,
+            notes: Vec::new(),
+            unstorable: None,
         };
         if !host.opts.no_prelude {
             host.load_prelude()?;
@@ -479,8 +489,21 @@ impl Host {
         src: &str,
         opts: &CompileOptions,
     ) -> Result<Vec<u8>, String> {
+        // The image-object stress mode (ADR 0016 D10): literal Lists, Pairs
+        // and Maps become image constants.
+        let stress;
+        let opts = if image_lists_mode() && !opts.image_lists {
+            stress = CompileOptions {
+                image_lists: true,
+                ..opts.clone()
+            };
+            &stress
+        } else {
+            opts
+        };
         let env = self.env.clone();
         let cfg = self.search_config(Some(name));
+        self.notes.clear();
         let mut ev = HostEval { host: self };
         modules::compile_program(cfg, name, src, &env, opts, Some(&mut ev)).map(|l| l.image)
     }
@@ -521,6 +544,9 @@ impl Host {
             }
         };
         if self.opts.disasm {
+            for n in &self.notes {
+                eprintln!("; {n}");
+            }
             if let Ok(view) = Image::from_bytes(&img) {
                 eprint!("{}", bytecode::disasm::disassemble(&view));
             }
@@ -785,22 +811,76 @@ struct HostEval<'h> {
 }
 
 impl Evaluator for HostEval<'_> {
-    fn eval(&mut self, image: Vec<u8>) -> Result<ConstVal, String> {
-        // Compile-time code never reaches MMIO: a register value read here
-        // would be baked into the program (ADR 0011).
+    fn eval(
+        &mut self,
+        image: Vec<u8>,
+        out: &mut ImageBuilder,
+        mirror: &[(u32, u32)],
+    ) -> Result<ConstVal, EvalError> {
+        // Compile-time code never reaches MMIO or any device: a register
+        // value or a pin read here would be baked into the program (ADR
+        // 0011, ADR 0016 D6). `Board::chip()` and `name()` answer for the
+        // target (`--compile --chip`), else the simulated board.
         self.host.hal.set_mmio_enabled(false);
-        let r = self.eval_inner(image);
+        self.host.vm.compile_time = true;
+        let board = self.host.vm.board;
+        self.host.vm.board = target_board(self.host.opts.chip.as_deref());
+        self.host.unstorable = None;
+        let r = self.eval_inner(image, out, mirror);
+        self.host.vm.board = board;
+        self.host.vm.compile_time = false;
         self.host.hal.set_mmio_enabled(true);
         r
     }
+
+    fn unstorable(&mut self) -> Option<String> {
+        self.host.unstorable.take()
+    }
+
+    fn note(&mut self, note: &str) {
+        self.host.notes.push(String::from(note));
+    }
+}
+
+/// The board compile-time code sees (ADR 0016 D6): a chip named by
+/// `--compile --chip` (no board name, no named pins: devices are refused
+/// anyway), else the simulated board.
+fn target_board(chip: Option<&str>) -> &'static BoardIdentity {
+    use std::sync::OnceLock;
+    static TARGETS: OnceLock<Vec<BoardIdentity>> = OnceLock::new();
+    fn no_pin(_: &str) -> Option<hal::PinId> {
+        None
+    }
+    let Some(chip) = chip.filter(|c| *c != SIM_BOARD.chip) else {
+        return &SIM_BOARD;
+    };
+    let targets = TARGETS.get_or_init(|| {
+        rp2_logic::chip::Chip::ALL
+            .iter()
+            .map(|c| BoardIdentity {
+                name: "",
+                chip: c.name(),
+                pin: no_pin,
+            })
+            .collect()
+    });
+    targets.iter().find(|t| t.chip == chip).unwrap_or(&SIM_BOARD)
 }
 
 impl HostEval<'_> {
-    fn eval_inner(&mut self, image: Vec<u8>) -> Result<ConstVal, String> {
+    fn eval_inner(
+        &mut self,
+        image: Vec<u8>,
+        out: &mut ImageBuilder,
+        mirror: &[(u32, u32)],
+    ) -> Result<ConstVal, EvalError> {
         let h = &mut *self.host;
         let bytes: &'static [u8] = Box::leak(image.into_boxed_slice());
-        let idx = h.vm.load_image(bytes).map_err(|e| e.render())?;
-        h.vm.start_main(idx)?;
+        let idx = h
+            .vm
+            .load_image(bytes)
+            .map_err(|e| EvalError::Unavailable(e.render()))?;
+        h.vm.start_main(idx).map_err(EvalError::Died)?;
         loop {
             let st = h.vm.run(&mut h.hal, SLICE);
             h.drain();
@@ -808,49 +888,34 @@ impl HostEval<'_> {
                 Status::Yielded => continue,
                 Status::NeedsEvent => {
                     if !h.wait_for_event() {
-                        return Err(String::from("deadlock in compile-time code"));
+                        return Err(EvalError::Died(String::from(
+                            "deadlock in compile-time code",
+                        )));
                     }
                 }
-                Status::Done(v) => return to_const(&h.vm, v, 0),
+                Status::Done(v) => {
+                    let mirror = Mirror { image: idx, map: mirror };
+                    return match const_of(&h.vm, v, out, mirror) {
+                        Ok(Err(why)) => {
+                            h.unstorable = Some(why);
+                            Ok(ConstVal::Runtime)
+                        }
+                        Ok(Ok(c)) => Ok(c),
+                        Err(m) => Err(EvalError::Died(m)),
+                    };
+                }
                 Status::Error(e) => {
                     let m = h.exception_message(e);
                     h.vm.reset();
-                    return Err(m);
+                    return Err(EvalError::Died(m));
                 }
             }
         }
     }
 }
 
-fn to_const(vm: &Vm, v: Value, depth: u32) -> Result<ConstVal, String> {
-    if depth > 16 {
-        return Err(String::from("constant nested too deeply"));
-    }
-    if let Some(i) = vm.int_of(v) {
-        return Ok(ConstVal::Int(i));
-    }
-    if let Some(f) = vm.num_of(v) {
-        return Ok(ConstVal::Num(f));
-    }
-    if vm.is_str(v) {
-        return Ok(ConstVal::Str(String::from(vm.str_of(v))));
-    }
-    match v {
-        Value::TRUE => return Ok(ConstVal::Bool(true)),
-        Value::FALSE => return Ok(ConstVal::Bool(false)),
-        Value::NIL => return Ok(ConstVal::Nil),
-        _ => {}
-    }
-    if vm.is_list(v) {
-        let mut items = Vec::new();
-        for i in 0..vm.list_len(v) {
-            match to_const(vm, vm.list_get(v, i), depth + 1)? {
-                ConstVal::Runtime => return Ok(ConstVal::Runtime),
-                c => items.push(c),
-            }
-        }
-        return Ok(ConstVal::List(items));
-    }
-    // Pairs, hashes, objects ...: evaluated again at run time.
-    Ok(ConstVal::Runtime)
+/// `MICRORAKU_IMAGE_LISTS=1`: compile programs in the image-object stress
+/// mode (ADR 0016 D10, `CompileOptions::image_lists`).
+fn image_lists_mode() -> bool {
+    std::env::var("MICRORAKU_IMAGE_LISTS").is_ok_and(|v| v == "1")
 }

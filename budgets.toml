@@ -126,7 +126,42 @@ passing_min = 0            # never decreases
 # below boot_top out of line -4.8 KB but gc-churn +0.15%; `set_field` not
 # forced inline as well -9.9 KB but gc-churn +1.8% and a flash call per
 # attribute store from the loop (ADR 0015 step 3's notes).
-vm_bytes_max = 356056  # [293716]
+# Raised on 2026-12-03 by +2,728 B to 327,008 (M7 step 2, ADR 0016 D3,
+# D4; `just budgets`): the immutable Map (`HF_MAP`: `is_map`/`set_map`,
+# `.Map`, `.clone` keeping it, the formatter's `fmt_map` for
+# `Map.new((...))`), Rakudo's mutation messages (`immutable_error` with
+# the gist cut at 20 characters, "Cannot call 'push' on an immutable
+# 'List'", the Map key messages, `.push`/`.append` split to name the
+# method) and `.cache` returning a List. A symbol diff of the tether ELF
+# against step 1: about +1.4 KB of these functions, the rest their
+# message strings and layout.
+# Raised on 2026-12-03 by +8,952 B to 335,960 (M7 steps 3-5, ADR 0016 D2,
+# D3; `just budgets`): image containers in the VM. Measured on the Pico's
+# build against step 3 (`tools/build-rp2 pico`): `kind_of`'s image branch,
+# inlined at every call site, +2,456 B (with `heap_kind` for kinds an image
+# value never has; using `kind_of` there too cost 1.6 KB more); the
+# release assert in `set_field` +860 B and `set_field` `#[inline(always)]`
+# (otherwise a flash call from the RAM-placed loop; -0.6% to -2.5% of the
+# [qemu] counts) +1.4 KB; `list_len` kept inline for the INDEX path; the
+# cold image paths of the list, hash and pair accessors; the verifier's
+# 1.3 rules. ADR 0016 estimated +1.5-3 KB.
+# Raised on 2026-12-03 by +2,024 B to 337,984 (M7 step 6, ADR 0016 D5,
+# D6; `just budgets`): the natives `&__const-prep` (reifies the pending
+# lazy lists of a compile-time value, 542 B on the Pico 2) and
+# `&__const-copy` (the one heap copy of an Array or Hash constant, with
+# its `mutable` test, 1,044 B), and `Vm::image_raw_flags`. The image
+# writer itself (`Vm::write_const`) is only in builds with the compiler
+# (vm_compiler_bytes_max).
+# Raised on 2026-12-03 by +120 B to 338,104 (v6m +128 to 354,296; M7
+# step 7, ADR 0016 D6): `Vm::compile_time` and the pin natives' refusal
+# while compile-time code runs ("compile-time code cannot use pins").
+# Re-based on 2026-12-04 at the merge of ADR 0015's GC track and ADR 0016's constants track (M7, 2026-12-04): 369,788 B (`just test-qemu`), 92 B below
+# the sum of the two tracks' raises since their common base (356,056 here,
+# +13,824 the constants track's, each with its reason above); measured
+# with ADR 0016 step 9's `INDEX` path for image tables (one cold
+# `Vm::image_index` call instead of three). The flash budgets below are
+# re-based the same way, each within 0.3% of that sum.
+vm_bytes_max = 369788  # [293716]
 # The same firmware built for thumbv6m-none-eabi (the tier-1 v6m lane,
 # ADR 0014 D8: ARMv6-M code, the RP2040's instruction set), first
 # recorded 2026-12-03 (M6 step 3) from `just budgets`: +14,460 B (+4.5%)
@@ -144,7 +179,13 @@ vm_bytes_max = 356056  # [293716]
 # vm_bytes_max.
 # Raised on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark): +15,532 B to 370,676: as
 # vm_bytes_max.
-vm_bytes_v6m_max = 370676
+# Raised on 2026-12-03 by +3,152 B to 342,176 (M7 step 2): as
+# vm_bytes_max.
+# Raised on 2026-12-03 by +9,796 B to 351,972 (M7 steps 3-5): as
+# vm_bytes_max.
+# Re-based on 2026-12-04 at the M7 tracks' merge: 385,984 B, 36 B above the
+# sum of both tracks' raises (see vm_bytes_max).
+vm_bytes_v6m_max = 385984
 # VM + builtins + board runtime + parser + compiler: the QEMU tether
 # firmware (`microraku-qemu-tether`), which carries the on-board compiler
 # since M4 (ADR 0012). Measured by `xtask budgets` from tools/test-qemu-tether's
@@ -237,7 +278,53 @@ vm_bytes_v6m_max = 370676
 # Raised on 2026-12-03 by ADR 0015 step 2: +6,232 B to 641,344: as vm_bytes_max.
 # Raised on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark): +14,136 B to 655,480: as
 # vm_bytes_max.
-vm_compiler_bytes_max = 655480  # [307200 provisional]
+# Raised on 2026-12-03 by +7,608 B to 634,560 (M7 steps 1-2, ADR 0016
+# F6, F3, F9, F10, D4; `just budgets`): vm_bytes_max's growth, plus the
+# compiler's constant semantics (the sigil coercions' calls, the
+# once-guarded hidden globals of constants in blocks, `$` constants
+# never itemized, REPL lines' constants as globals with their SymInfo,
+# folding an earlier line's scalar), long lists in chunks, the aliased
+# `for` loop's List check, `compile_with_info`, and the board REPL's list
+# of earlier lines' constants (`View::info`).
+# Raised on 2026-12-03 by +12,720 B to 647,280 (M7 steps 3-5, ADR 0016):
+# vm_bytes_max's growth, which the board runtime and the compiler inline
+# more of, and the image builder's `MAP` index at `finish` (its sort). The
+# stress mode's literal writer (`compiler::imagelit`) is behind the
+# compiler's `image-lists` feature, which only the host tools enable (in
+# the firmware it cost 3,284 B on the Pico's build).
+# Raised on 2026-12-03 by +10,900 B to 658,180 (M7 step 6, ADR 0016 D7;
+# v6m +11,464 to 687,544; the tether firmware and the Pico 2's and Pico's
+# firmware the same way): the image writer `Vm::write_const` (measure and
+# write passes with their explicit stacks, the dedup and parent-first
+# order of shared containers: a `[u32]` sort, binary searches), inlined
+# into `BoardEval::eval` (5,320 B on the Pico 2, with the scalar path),
+# the compiler's container constants (`mutable_constant`,
+# `emit_const_copy`, the `Word` paths of `load_constval`,
+# `constant_globals`, `evaluate`), and the two natives above. ADR 0016
+# estimated +3-5 KB for the writer and the dependency walk (step 7).
+# Raised on 2026-12-03 by +10,352 B to 668,532 (v6m +10,776 to 698,320;
+# the tether firmware the same; the Pico 2's +9,424, the Pico's +9,960; M7
+# step 7, ADR 0016 D6): what compile-time code sees of the unit. A symbol
+# diff of the Pico 2 firmware against step 6: `Compiler::evaluate` with
+# the dependency walk inlined +4,472 B (free names looked up in the
+# unit's scopes, the reasons, the mirror copies, the `do` block of subs),
+# the AST walker's free-name visitor (~0.8 KB), cloning the unit's
+# top-level subs into the evaluation unit (`Stmt`, `RoutineDecl`,
+# `Signature`, `VarDecl` clones, ~2 KB), `ImageBuilder::copy_from_mirrored`
+# (now linked: ~1 KB with its leaf copies), `declare_block_decls` +420 B.
+# Two cuts kept it 2.9 KB smaller: a vector instead of a BTreeSet for the
+# walk's names and an ordered insert instead of a stable sort. With step
+# 6, the writer and the dependency walk cost about 21 KB with the
+# compiler; ADR 0016 estimated +3-5 KB.
+# Raised on 2026-12-03 by +560 B to 669,092 (M7 step 8, ADR 0016 D8): the
+# compiler's side of the tethered evaluator, linked into every compiler
+# although only the host's tethered compiles use it (`Evaluator::env` and
+# `detached` through the vtable, the in-place `BEGIN` and defined-global
+# checks, the earlier-line name check of the dependency walk), and the
+# `HELLO` reply's `max_ram_image`.
+# Re-based on 2026-12-04 at the M7 tracks' merge: 695,648 B, 1,972 B below
+# the sum of both tracks' raises (see vm_bytes_max).
+vm_compiler_bytes_max = 695648  # [307200 provisional]
 # The tether firmware built for thumbv6m-none-eabi with the Pico's RAM
 # split (ADR 0014 D8), first recorded 2026-12-03 (M6 step 3): +26,656 B
 # (+4.3%) over the M33 build; besides Thumb-1 code, the v6m build adds
@@ -260,7 +347,15 @@ vm_compiler_bytes_max = 655480  # [307200 provisional]
 # GC root list became a macro shared with it, expanded as before); the other seven firmwares measure
 # exactly their budgets, this one 8 B more: LTO and the machine outliner placing the same code
 # differently in the ARMv6-M tether build.
-vm_compiler_bytes_v6m_max = 682636
+# Raised on 2026-12-03 by +7,728 B to 662,268 (M7 steps 1-2): as
+# vm_compiler_bytes_max.
+# Raised on 2026-12-03 by +13,812 B to 676,080 (M7 steps 3-5): as
+# vm_compiler_bytes_max.
+# Raised on 2026-12-03 by +652 B to 698,972 (M7 step 8): as
+# vm_compiler_bytes_max.
+# Re-based on 2026-12-04 at the M7 tracks' merge: 725,052 B, 2,016 B below
+# the sum of both tracks' raises (see vm_bytes_max).
+vm_compiler_bytes_v6m_max = 725052
 # Per-ELF flash, first recorded 2026-12-03 (M2). pico2 (was rp2350) and
 # tether are the board firmwares (VM + board runtime + tether server + chip
 # HAL); pico2 includes the 60,048-byte prelude blob linked at the prelude partition,
@@ -320,7 +415,23 @@ vm_compiler_bytes_v6m_max = 682636
 # partition, and the runner's allocation-timing and idle figures.
 # Raised on 2026-12-03 by ADR 0015 step 3: +240 B to 473,424: t/spec/gc.raku's
 # new test (the prelude's objects are sealed).
-microraku_qemu_suite_bytes = 473424  # [66272]
+# Raised on 2026-12-03 by +41,680 B to 503,328 (M7 steps 1-2, ADR 0016):
+# the suite holds the new t/spec/constants.raku and the 1,000-element
+# literal lists of t/spec/long-literals.raku and long-literals-bare.raku
+# (two files so each image fits the Pico's 16 KiB RAM image).
+# Raised on 2026-12-03 by +28,192 B to 531,520 (M7 step 6, ADR 0016):
+# t/spec/constant-tables.raku and t/qemu/const-table.raku, whose tables
+# the host now writes into the images as data (the 4096-entry table alone
+# is 16,392 B) instead of the code that computed them.
+# Raised on 2026-12-03 by +1,728 B to 533,248 (M7 step 7): the D6 cases
+# of t/spec/constant-tables.raku.
+# Re-based on 2026-12-04 at the M7 tracks' merge: 552,528 B (`# suite-flash-
+# bytes` of `just test-qemu`): both tracks' programs (+545,024 summed),
+# their images compiled by the merged compiler (+5,696: the GC track's
+# programs with the constants track's code generation), and step 9's
+# t/qemu/const-table-heap.raku with the 10,000-read const-table.raku
+# (+1,808).
+microraku_qemu_suite_bytes = 552528  # [66272]
 # Raised on 2026-12-03 by +688 B (M5 phase 1, ADR 0013): the prelude's
 # Test and Board export their symbols as `&Test::EXPORT::DEFAULT::ok`,
 # `Board::EXPORT::DEFAULT::Pin` (+ `?mod Test`, `?mod Board`), and their
@@ -339,7 +450,12 @@ microraku_qemu_suite_bytes = 473424  # [66272]
 # microraku_qemu_suite_bytes.
 # Raised on 2026-12-03 by ADR 0015 step 2: +464 B to 65,568: `GC::threshold`
 # and `GC::idle` in GC.raku.
-microraku_qemu_prelude_bytes = 65568  # [60048]
+# Raised on 2026-12-03 by +768 B to 64,624 (M7 step 2, ADR 0016 D4): the
+# prelude's `&__const-positional`, `&__const-associative`, `Map.new` and
+# `&__fmt-slow` printing Maps.
+# Re-based on 2026-12-04 at the M7 tracks' merge: 66,320 B, 16 B below the
+# sum of both tracks' raises.
+microraku_qemu_prelude_bytes = 66320  # [60048]
 # Raised on 2026-12-03 by +1,696 B (m3-fix): the tether firmware's VM, as
 # vm_bytes_max (+1,496), and its emulated flash (+200): a torn page
 # program now always leaves the torn byte different from the programmed
@@ -375,7 +491,14 @@ microraku_qemu_prelude_bytes = 65568  # [60048]
 # Raised on 2026-12-03 by ADR 0015 step 2: +6,232 B to 641,344: as vm_bytes_max.
 # Raised on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark): +14,136 B to 655,480: as
 # vm_compiler_bytes_max.
-microraku_qemu_tether_bytes = 655480  # [310616]
+# Raised on 2026-12-03 by +7,608 B to 634,560 (M7 steps 1-2): as
+# vm_compiler_bytes_max.
+# Raised on 2026-12-03 by +12,720 B to 647,280 (M7 steps 3-5): as
+# vm_compiler_bytes_max.
+# Raised on 2026-12-03 by +560 B to 669,092 (M7 step 8): as
+# vm_compiler_bytes_max.
+# Re-based on 2026-12-04 at the M7 tracks' merge: as vm_compiler_bytes_max.
+microraku_qemu_tether_bytes = 695648  # [310616]
 # Raised on 2026-12-03 to 359,856 (M3 hw-events): HEAD 578d4a4 measured
 # 358,384 (+1,384 over the M2 value); M3 adds +1,472: `Pin.pull`
 # (prelude +400 B), the edge task's lost-edge check, the faster XIP setup
@@ -448,7 +571,16 @@ microraku_qemu_tether_bytes = 655480  # [310616]
 # Raised on 2026-12-03 by ADR 0015 step 2: +6,488 B to 675,580: as vm_bytes_max.
 # Raised on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark): +12,760 B to 688,340: as
 # vm_bytes_max.
-microraku_pico2_bytes = 688340  # [357000]
+# Raised on 2026-12-03 by +6,136 B to 666,276 (M7 steps 1-2, ADR 0016;
+# `just budgets`): the VM and compiler growth of vm_compiler_bytes_max and
+# the prelude blob's +768.
+# Raised on 2026-12-03 by +12,160 B to 678,436 (M7 steps 3-5, ADR 0016): as
+# vm_compiler_bytes_max.
+# Raised on 2026-12-03 by +464 B to 699,160 (M7 step 8, ADR 0016 D8): as
+# vm_compiler_bytes_max.
+# Re-based on 2026-12-04 at the M7 tracks' merge: 727,064 B, 296 B below the
+# sum of both tracks' raises (see vm_bytes_max).
+microraku_pico2_bytes = 727064  # [357000]
 # The Pico (RP2040, ADR 0014 D5: a 768 KiB firmware region), first
 # recorded 2026-12-03 (M6 step 7) from the main checkout's `tools/build-rp2
 # pico` and `tools/build-rp2 pico tethered` (release, thumbv6m): firmware
@@ -462,11 +594,32 @@ microraku_pico2_bytes = 688340  # [357000]
 # Raised on 2026-12-03 by ADR 0015 step 2: +7,064 B to 702,704: as vm_bytes_max.
 # Raised on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark): +14,440 B to 717,144: as
 # vm_bytes_max (the 768 KiB slot, 786,432 B, holds it).
-microraku_pico_bytes = 717144
+# Raised on 2026-12-03 by +6,212 B to 695,144 and the tethered by +2,944
+# B to 423,640 (M7 steps 1-2, ADR 0016): as microraku_pico2_bytes (the
+# tethered profile: the VM's growth and the prelude only). Built, not run
+# on a Pico 1.
+# Raised on 2026-12-03 by +13,336 B to 708,480 and the tethered by +9,568 B
+# to 433,208 (M7 steps 3-5, ADR 0016): as microraku_pico2_bytes (the
+# tethered profile: vm_bytes_max's growth). The RAM-placed loop in it:
+# 15,160 -> 15,788 B. Built, not run on a Pico 1.
+# Raised on 2026-12-03 by +684 B to 730,144 and the tethered by +104 B to
+# 435,532 (M7 step 8, ADR 0016 D8): as microraku_pico2_bytes (the
+# tethered profile: only the `HELLO` reply's `max_ram_image`). Built, not
+# run on a Pico 1.
+# Re-based on 2026-12-04 at the M7 tracks' merge: 758,696 B, 340 B above the
+# sum of both tracks' raises (see vm_bytes_max); the 768 KiB slot
+# (786,432 B) still holds it, 27,736 B to spare. Built, not run on a Pico 1.
+microraku_pico_bytes = 758696
 # Raised on 2026-12-03 by ADR 0015 step 2: +7,268 B to 435,172: as vm_bytes_max.
 # Raised on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark): +14,192 B to 449,364: as
 # vm_bytes_max.
-microraku_pico_tethered_bytes = 449364
+# Raised on 2026-12-03 by +2,092 B to 435,300 (M7 step 6): the two
+# constant natives (vm_bytes_max); the writer is not in this profile.
+# Built, not run on a Pico 1.
+# Re-based on 2026-12-04 at the M7 tracks' merge: 464,032 B, 168 B below the
+# sum of both tracks' raises. Its RAM-placed loop now calls
+# `Vec::remove`'s index-check panic (ports/rp2/ram-func-allow.txt).
+microraku_pico_tethered_bytes = 464032
 
 [heap]
 peak_bytes_max = 0         # 0 = not measured yet
@@ -669,7 +822,10 @@ edge_gc_idle_pct_min = 20.5
 # and 175 µs for these, below what one badly placed USB interrupt and a
 # few flash-cache misses add, so they are 250: still two orders of
 # magnitude below a collection, which is what they guard against.
-edge_mmio_lag_median_us = 285
+# Raised on 2026-12-04 at the merge of ADR 0015's and ADR 0016's tracks (M7, four `just test-hw` runs of one firmware on a Pico 2):
+# 288-293 us (the GC track's 282; the constants track's own firmware 222):
+# see edge_gc_40k_latency_max_us. Worst + 25%.
+edge_mmio_lag_median_us = 370
 edge_mmio_lag_max_us = 430
 # Re-based on 2026-12-03 (ADR 0015 step 1, "cheap stop-the-world fixes", four runs of t/hw/mmio-edges.raku,
 # unchanged): PWM `.rising` idle median 767-782, max 1,247-1,334; under GC
@@ -704,7 +860,10 @@ edge_pwm_gc_latency_median_us = 1090
 # budgets; ADR 0012 "What the RAM split cost on the board" records it.
 # Re-based by ADR 0015 step 3 (2026-12-03, four runs): 3,692-3,804 us (step
 # 2: 4,817). Worst + 25%.
-edge_pwm_gc_latency_max_us = 4760
+# Raised on 2026-12-04 at the merge of ADR 0015's and ADR 0016's tracks (M7, four `just test-hw` runs of one firmware on a Pico 2):
+# 4,859-5,222 us (the GC track's 4,180): see edge_gc_40k_latency_max_us.
+# Worst + 25%.
+edge_pwm_gc_latency_max_us = 6530
 edge_pwm_gc_stamp_jitter_us = 250
 # An edge storm (t/hw/edge-storm.raku, first measured 2026-12-03, m3-fix):
 # PWM drives a listened GPIO 2 at 1 MHz during a 0.5 s react. Before the
@@ -783,7 +942,12 @@ repl_line_us_max = 72100
 # cache counters). Kept at opt-level 3, which ADR 0015 D2 decided and
 # which saves 3-12% of tier 1's program instructions (gc-churn 216.8M ->
 # 199.3M, subs-closures 45.8M -> 40.2M). Worst + 25%.
-repl_compile_us_max = 23410
+# Raised on 2026-12-04 at the merge of ADR 0015's and ADR 0016's tracks (M7, four `just test-hw` runs of one firmware on a Pico 2):
+# 40,758-40,921 us, the board REPL's evaluation of t/repl/constants.txt's
+# `constant @W = (^256).map(* * 2)` (ADR 0016 D7: the board computes a
+# REPL line's constants while it compiles the line; the constants track
+# never ran on a board). Worst + 25%.
+repl_compile_us_max = 51160
 repl_heap_peak_bytes = 15630
 repl_rust_heap_peak_bytes = 43300
 repl_stack_peak_bytes = 42544
@@ -865,9 +1029,44 @@ edge_gc_40k_latency_median_us = 1410
 # runs (was 6,734-6,955 at step 1). Worst + 25%.
 # Re-based by ADR 0015 step 3 (2026-12-03, four runs): 4,642-4,657.
 # Worst + 25%.
-edge_gc_40k_latency_max_us = 5830
+# Raised on 2026-12-04 at the merge of ADR 0015's and ADR 0016's tracks (M7, four `just test-hw` runs of one firmware on a Pico 2):
+# 6,821-6,906 us (the GC track's own four runs: 4,603-4,664). The GC
+# pauses did not move (max_pause_40k 1,612 against 1,617), the event path
+# did: every `.edges` figure is 10-20% slower than the GC track's (idle
+# median 1,085 -> 1,205, under GC 1,127 -> 1,350). A/B on the same Pico 2:
+# the constants track's own firmware (94fc5df, M6's GC) reads the idle
+# median 1,683 against M6's 1,566-1,575 (+7%), so the slowdown comes with
+# ADR 0016's image branches (the `kind_of`, `list_len` and `set_field`
+# tests inlined at every call site, +9-14 KB of flash; tier 1 counts only
+# +0.85% for react-idle) and where the code lands in XIP flash, not with
+# the merge itself. Not fixed here. Worst + 25%.
+edge_gc_40k_latency_max_us = 8640
 edge_gc_40k_lag_max_us = 810
 edge_gc_40k_idle_pct_min = 21.8
+# Constant tables installed (ADR 0016 D10, first recorded 2026-12-04, four
+# runs; tools/run-hw's test "constant tables installed",
+# t/hw/install/const-table.raku). 10,000 reads of the 4096-entry table at
+# scattered indices, microseconds per iteration of the loop: from flash
+# 11.62-11.63, from the same image in RAM 11.64-11.65 (XIP costs nothing
+# measurable here: the table fills the 16 KiB XIP cache, and the
+# interpreter loop runs from SRAM), from a heap copy 10.31-10.32 (the image
+# path costs ~1.3 us a read more: `Vm::image_index` is a flash function).
+# Built at run time instead, the table takes 343.7-343.9 ms. The program's
+# GC heap at its start equals the 2-entry table's (0 B; ADR 0016 asks
+# within 16 B: a budget of 16). The time to its first line (`now` at its
+# first statement, with `:run`): 577-597 us for both table sizes (at the
+# reset, 2.6 ms with a 2-entry table and 8.9 ms with the 4096 one: USB's
+# enumeration meanwhile). Ten REPL lines declaring a 256-entry table keep
+# 18,667 B of Rust heap (1,867 B a line: its image with the table and its
+# evaluation image), the same in every run. Worst + 25%, the Rust heap
+# exact.
+const_read_flash_us = 14.54
+const_read_ram_us = 14.56
+const_read_heap_us = 12.9
+const_table_runtime_build_us = 429820
+const_table_gc_heap_delta_bytes = 16
+const_table_first_line_us = 750
+repl_const_tables_rust_heap_bytes = 18667
 
 [gc.pico]
 # The Pico (RP2040, ADR 0014 D8): not measured yet. No Pico 1 was on the
@@ -938,6 +1137,18 @@ repl_rust_heap_peak_bytes = 0
 repl_stack_peak_bytes = 0
 programs_stack_peak_bytes = 0
 handler_stack_peak_bytes = 0
+# ADR 0016 D10 (2026-12-04): t/hw/install/const-table.raku's figures, not
+# measured (no Pico 1). const_read_ram_us cannot be measured there: the
+# program's image (18.7 KB) is over the Pico's 16 KiB max_ram_image. On
+# the v6m QEMU lane (the Pico's split, 2026-12-04): the GC heap at the
+# start 0 B apart, and the standalone REPL holds seven 256-entry table lines
+# (1,825 B each), the eighth fills its session (ADR 0016's status notes).
+const_read_flash_us = 0
+const_read_heap_us = 0
+const_table_runtime_build_us = 0
+const_table_gc_heap_delta_bytes = 0
+const_table_first_line_us = 0
+repl_const_tables_rust_heap_bytes = 0
 
 [ram]
 # The boards' RAM (ADR 0014 D8), deterministic, so exact: a budget is the
@@ -981,20 +1192,45 @@ handler_stack_peak_bytes = 0
 # bitmaps, as RUST_HEAP_IDLE); pico2_gc_free_after_boot_min unchanged
 # (the seal sweeps nothing). The Pico's statics +252 (the same loop as
 # ARMv6-M code, `tools/build-rp2 pico`).
-pico2_static_bytes = 22956
-pico2_thread_stack_min = 50768
+# Changed on 2026-12-03 by M7 steps 4-5 (ADR 0016 D3; `just budgets`):
+# pico2_static_bytes +940 to 23,620 and so pico2_thread_stack_min -944 to
+# 50,096 (the statics come out of the stack), pico_static_bytes and
+# pico_tethered_static_bytes +628 to 25,688 and 25,672: .data holds the
+# RAM-placed interpreter loop, which grew with the image branches of
+# `kind_of` (+332 B on the Pico), `list_len` and `hash_len`/`hash_slot`,
+# and the inlined `set_field` with its release assert (+80 B for the
+# assert, +228 B for inlining it; see vm_bytes_max). The Pico's loop
+# 15,160 -> 15,788 B (ADR 0016 estimated +0.1-0.3 KB).
+# Raised on 2026-12-03 by +4 B (pico2 23,624, pico 25,692; M7 step 6):
+# `bytecode`'s builder-id counter (ADR 0016 D7: `ConstVal::Word` names its
+# builder), a static `AtomicU32` in .data; not in the tethered profile.
+# Re-based on 2026-12-04 at the M7 tracks' merge (`tools/build-rp2`):
+# pico2_static_bytes 23,900 and pico2_thread_stack_min 49,824, exactly the
+# sum of both tracks' changes; pico_static_bytes 25,900 and
+# pico_tethered_static_bytes 25,880, 36 B below it (the RAM-placed loop as
+# ARMv6-M code: step 9's `image_index` took 84 B out of it, see
+# pico_ram_code_bytes).
+pico2_static_bytes = 23900
+pico2_thread_stack_min = 49824
 # Raised on 2026-12-03 by ADR 0015 step 2: lowered by 32 to 261,552: the two new
 # subs of GC.raku in the boot heap.
-pico2_gc_free_after_boot_min = 261552
+# Lowered on 2026-12-04 by 32 to 261,520 at the M7 tracks' merge (four
+# `just test-hw` runs, exact): the constants track's two natives in the
+# boot heap (the v6m lane's -32 at its step 6).
+pico2_gc_free_after_boot_min = 261520
 # Raised on 2026-12-03 by ADR 0015 step 2: +20 to 11,244: the two new `GC`
 # subs and natives (RUST_HEAP_IDLE 11,981, the tether lanes' figure).
-pico2_rust_heap_idle_bytes = 12196
+# Raised on 2026-12-04 by 36 to 12,232 at the M7 tracks' merge (exact): the
+# constants track's prelude subs, their globals and inline-cache slots
+# (+36, RUST_HEAP_IDLE's step-2 figure; the `HELLO` field's +4 is not in
+# the REPL's idle figure).
+pico2_rust_heap_idle_bytes = 12232
 # pico_static_bytes and pico_tethered_static_bytes raised on 2026-12-03 by
 # +8 B (ADR 0015 "metrics first"): the RAM-placed interpreter loop in
 # .data, ARMv6-M code (the Pico 2's statics did not move).
 # Raised on 2026-12-03 by ADR 0015 step 2: +8 B (the RAM-placed loop on ARMv6-M:
 # the allocation fast path it inlines grew).
-pico_static_bytes = 25304
+pico_static_bytes = 25900
 pico_thread_stack_min = 32768
 # The Pico's tethered size profile (ADR 0014 D3's fallback), its own split:
 # first recorded 2026-12-03 (M6 review) from `tools/build-rp2 pico
@@ -1002,8 +1238,20 @@ pico_thread_stack_min = 32768
 # thread stack 0x2000_0000-0x2000_5000). Its `--info` figures need a
 # Pico 1, as the full profile's.
 # Raised on 2026-12-03 by ADR 0015 step 2: +8 B, as pico_static_bytes.
-pico_tethered_static_bytes = 25288
+pico_tethered_static_bytes = 25880
 pico_tethered_thread_stack_min = 20480
+# The RAM-placed interpreter loop (`<board>_ram_code_bytes`: the functions
+# between `__sdata` and `__edata`, `vm::run_slice` with what is inlined
+# into it and its long-branch thunks to flash; elf_report's ram-code-bytes):
+# ADR 0016 D10's ratchet, first recorded 2026-12-04 at the M7 tracks'
+# merge (`tools/build-rp2`), the Pico 2's as v8m code and the Pico's as
+# v6m. It lives in .data, so it is part of <board>_static_bytes; exact.
+# Step 9's `INDEX` path for image tables (one cold call) took 84 B out of
+# the loop as v6m code (tier 1's v6m lane: 16,108 -> 16,024 B) and added 8 B
+# as v8m (14,296 -> 14,304).
+pico2_ram_code_bytes = 14002
+pico_ram_code_bytes = 15996
+pico_tethered_ram_code_bytes = 15996
 # Not measured: needs a Pico 1 (rp2040js, an emulator, read 79,616 and
 # 11,176 on M6 step 7's firmware; not a budget).
 pico_gc_free_after_boot_min = 0
@@ -1208,9 +1456,65 @@ pico_rust_heap_idle_bytes = 0
 # -2.2%); ratcheted to the measured values. The suite's total -4.4% on
 # this lane, -2.5% on v6m; no program above +0.75% (D10 asks <= +2%,
 # none above +6%).
-vm-boot = 5837440  # [5498039]
-arith-strings = 789104  # [791074]
-blink = 510123  # [528377]
+# Raised on 2026-12-03 (M7 step 2, ADR 0016 D4): vm-boot +0.70% (+39,469)
+# for the prelude's two constant subs, `Map.new` and the longer
+# `&__fmt-slow`; hello +50, exit-status +25, uncaught +93 (the
+# formatter's Map arm and the store paths' Map checks; not pinned down
+# further). Not tightened here: the improvements this run also measured
+# (gc-churn -507,030, arith-strings -11,092 and smaller), which the GC
+# track (ADR 0015) re-bases.
+# Raised on 2026-12-03 (M7 steps 4-5, ADR 0016 D3; `just budgets`): the VM
+# reads image containers through the same accessors as heap ones, so
+# every `kind_of` of a value that is not a heap reference tests the C
+# bit, `list_len`, `hash_len` and `hash_slot` test the image tag, and
+# `set_field` tests the tag bits (the release assert): vm-boot +1.02%
+# (+57,419), classes +1.12%, subs-closures +0.67%, natives +0.70%, int64
+# +0.67%, blink +0.67%, exceptions +1.0%, test-module +0.58%, modules
+# +0.71%, collections +0.21%, hello +503, exit-status +583, uncaught
+# +625. With `set_field` a call instead of inlined (its first form) the
+# counts were 0.6-2.5% higher. Not tightened: gc-churn -1,293,872,
+# arith-strings -5,578, mmio-sio -2,218 and the event latencies -11
+# (layout; left to the GC track to re-base).
+# Raised on 2026-12-03 (M7 step 6, ADR 0016 D5-D7; `just budgets` from
+# one `just test-qemu` log): vm-boot +0.13% (+7,499), the two constant
+# natives registered at boot (after every other native, as the board
+# natives are, so the boot heap's earlier layout stays); natives +2,091,
+# subs-closures +11,797 (+0.03%), blink +592, int64 +283, mmio-sio +144,
+# modules +83, exit-status +170, uncaught +74, the event latency +43 and
+# GC pauses +36 and +129 (the boot heap's two new objects to mark).
+# const-table and const-table-heap-added are new (t/qemu/const-table.raku,
+# `# qemu-flags: heap`): a 256-entry constant table read 256 times; the
+# image holds the table, so the program leaves 0 B of GC heap in use
+# above the booted VM (the same program with `my @w`: +5,328 B on the
+# host). Not tightened: gc-churn -1,194,807, classes -6,257,
+# arith-strings -5,699 and smaller (layout; left to the GC track).
+# Raised on 2026-12-03 (M7 step 7, ADR 0016 D6): vm-boot +1, mmio-sio +12,
+# modules +12, react-blink-event-latency-max +2 (layout: the pin natives'
+# compile-time check). repl-compile below.
+# Re-based on 2026-12-04 at the merge of ADR 0015's GC track and ADR 0016's
+# constants track (M7; `just test-qemu`, both lanes): every count against
+# the sum of both tracks' changes since their common base (the GC track's
+# ratchets here plus the constants track's raises): within -0.4% ..
+# +1.4% on this lane, -0.1% .. +1.1% on v6m; vm-boot +0.52% (+31,010: the
+# seal marks the constant natives' boot objects too, gc-boot-seal +644),
+# collections +1.1%, test-module +1.4%, gc-churn +1.19%, classes +0.35%,
+# arith-strings +0.87%, modules +0.79% (code layout of the merged loop: the
+# store check and the image tests share the inlined `set_field`; the
+# constants track left its own improvements untightened, e.g. gc-churn
+# -1.19M at its steps 4-6, so its side of the sum is overstated for
+# gc-churn and arith-strings). Ratcheted to the measured values; the
+# improvements (mmio-sio, uncaught, int64, natives) too. The event and GC
+# keys below likewise.
+# const-table rewritten on 2026-12-04 for ADR 0016 D10's benchmark (step
+# 9): 10,000 reads of the 256-entry image table at scattered indices, so
+# its count is the reads' (const-table-heap is the same on a heap copy;
+# their difference is what an image read costs over a heap read). Measured
+# with `INDEX`'s one cold call for image tables: a read costs 269
+# instructions on this lane, a heap read 187 (with three cold calls, before
+# step 9: 438 and 196); the loop around it 1,526.
+vm-boot = 5972838  # [5498039]
+arith-strings = 795945  # [791074]
+blink = 517051  # [528377]
 # Raised on 2026-12-03 by ADR 0015 step 2: the programs that allocate and free
 # frames without collecting: classes +2.2% (6,732,322 -> 6,882,702),
 # exceptions +2.5%, collections +0.02%, hello and exit-status +53/+163;
@@ -1233,22 +1537,26 @@ blink = 510123  # [528377]
 # in several frames. heap-free-boot-v6m_min -32 and rust-heap-idle-v6m
 # +20: `GC::threshold` and `GC::idle`. repl-compile-v6m 19,865,150, the
 # worst + 0.1%.
-classes = 6729009  # [6977557]
-collections = 1278868  # [1348420]
-exceptions = 549701  # [566375]
-exit-status = 30756  # [28278]
-gc-churn = 185385373  # [245108210]
-hello = 30778  # [27536]
-subs-closures = 38263990  # [45612873]
-test-module = 751615  # [835158]
-uncaught = 43148  # [43222]
-int64 = 3072709
+classes = 6831305  # [6977557]
+collections = 1295746  # [1348420]
+exceptions = 557337  # [566375]
+exit-status = 31481  # [28278]
+gc-churn = 187589278  # [245108210]
+hello = 31342  # [27536]
+subs-closures = 38575999  # [45612873]
+test-module = 766695  # [835158]
+uncaught = 43791  # [43222]
+int64 = 3093916
+const-table = 18004535
+const-table-heap-added = 0
+const-table-heap = 17350532
+const-table-heap-heap-added = 2112
 # mmio-sio +7 (to 1,604,685) and gc-churn-v6m +2 (to 282,487,415) between
 # two runs of M6 step 6 that differ only in t/spec/board-names.raku: the
 # suite's image layout.
-mmio-sio = 1554215
-natives = 3911852
-modules = 219703
+mmio-sio = 1553595
+natives = 3939507
+modules = 223175
 
 # The tier-1 event path (ports/qemu/src/board.rs; ADR 0006, "The board's
 # event path"), first measured 2026-12-02 and recorded as ratchets:
@@ -1288,10 +1596,13 @@ react-idle-event-poll-max = 1788
 # Ratcheted on 2026-12-03 by ADR 0015 step 1, "cheap stop-the-world fixes": react-idle-event-latency-max -1,764
 # and react-blink -5,649 (the pump allocates only the Instant, ADR 0015
 # D3); the GC pauses -70% (see the D9 keys below).
-react-idle-event-latency-max = 15723  # [19044]
-react-blink-event-latency-max = 18705  # [24567]
-react-blink-gc-max-pause = 328190  # [2237052]
-gc-churn-gc-max-pause = 647103  # [3575732]
+# Raised on 2026-12-03 by M7 step 2 (see vm-boot): +2 and +2
+# instructions, GC pauses +138 and +138 (the prelude's new subs and
+# method to mark).
+react-idle-event-latency-max = 15857  # [19044]
+react-blink-event-latency-max = 18814  # [24567]
+react-blink-gc-max-pause = 328403  # [2237052]
+gc-churn-gc-max-pause = 647220  # [3575732]
 
 # The standalone REPL (ADR 0012), first measured 2026-12-03 by the `repl`
 # group of tools/test-qemu-tether on the QEMU tether board under
@@ -1384,8 +1695,48 @@ gc-churn-gc-max-pause = 647103  # [3575732]
 # not store into sealed objects); repl-stack-peak +24 to 35,669: the `Vm`
 # in the main frame grew (`gc::Heap`'s `check_top`, seal box and frame
 # kind, `GcTimes::seal_ticks`). Deterministic.
-repl-compile = 20550030
-repl-stack-peak = 35669
+# repl-compile raised on 2026-12-03 by +6.4% to 21,887,000 (M7 step 2,
+#   ADR 0016: measured 21,864,900 and 21,864,950, the worst plus 0.1%):
+#   mostly input, the new t/repl/constants.txt (REPL constants on later
+#   lines, F9) and its constants evaluated at compile time; without it
+#   the set measured 20,641,650 (+0.4%: REPL constants become globals
+#   with their SymInfo, `is_constant` on `$` variables, the coercion
+#   wrappers).
+# repl-stack-peak lowered by 160 to 35,701 on 2026-12-03 (M7 step 2):
+#   `compiler::compile_with_info` is not inlined into the board's
+#   `repl_step` (inlined, the compiler's state sat in that frame and the
+#   peak rose by 636). Deterministic.
+# repl-compile raised on 2026-12-03 by +0.16% to 21,922,100 (M7 steps 3-5,
+#   ADR 0016: measured 21,897,350, 21,897,100 and 21,900,200, the worst
+#   plus 0.1%): the VM's image branches (see vm-boot) on the board
+#   compiler's path and the builder's `finish`; repl-stack-peak unchanged.
+# repl-compile raised on 2026-12-03 by +9.1% to 23,925,800 (M7 step 6,
+#   ADR 0016: measured 23,901,700, 23,901,750 and 23,901,900, the worst
+#   plus 0.1%): t/repl/constants.txt's new lines, a 256-Int table the
+#   board evaluates and writes into the line's image (`&__const-prep`
+#   over 256 elements, `Vm::write_const`) and an Array constant copied by
+#   `&__const-copy`; the board REPL accepts the table within its budget
+#   (ADR 0016 step 6's exit).
+# repl-compile raised on 2026-12-03 by +1.7% to 24,331,700 (M7 step 7,
+#   ADR 0016 D6: measured 24,268,200 (before the cuts below), 24,307,350
+#   and 24,307,100, the worst plus 0.1%): every line with a `constant` or
+#   a `BEGIN` walks the code for the names it needs from the unit and
+#   records the line's top-level subs; t/repl/constants.txt has 16 such
+#   lines. A line without either only checks for them.
+# repl-compile raised on 2026-12-03 by +3.6% to 25,202,200 (M7 step 8,
+#   ADR 0016 D8: measured 25,176,400, 25,176,950 and 25,176,100, the
+#   worst plus 0.1%): t/repl/constants.txt's five new lines (an earlier
+#   line's sub in a constant, a `note` in an initialiser, a used `BEGIN`
+#   value), typed and pasted. The compiler change itself is neutral: the
+#   step-7 transcript measured 24,308,250 with it (24,307,350 before).
+# Raised on 2026-12-04 at the M7 tracks' merge to 25,058,900 (worst of
+# 25,033,850 and 25,032,450 + 0.1%): the constants track's transcripts and
+# compiler (its own budget was 25,202,200), with t/repl/constants.txt split
+# in two (constants-eval.txt: the Pico's REPL session filled up, see
+# docs/adr/0016-constant-tables.md's status notes) and the GC track's
+# cheaper allocations. repl-stack-peak -160 (measured, exact).
+repl-compile = 25058900
+repl-stack-peak = 35509
 
 # The thumbv6m lane (ADR 0014 D8), first recorded 2026-12-03 (M6 step 3)
 # by `just budgets`: the same programs as ARMv6-M code on the same
@@ -1429,28 +1780,56 @@ repl-stack-peak = 35669
 # the rest ratcheted (the GC pauses 0.20x and 0.25x their "metrics
 # first" values: react-blink 2,149,016 -> 429,324, gc-churn 3,547,160 ->
 # 883,675; ADR 0015 D10's Pico 1 column asks <= 0.25x).
-vm-boot-v6m = 6882492
-arith-strings-v6m = 1277856
-blink-v6m = 624769
-classes-v6m = 9018328
-collections-v6m = 1583994
-exceptions-v6m = 668689
-exit-status-v6m = 37281
-gc-churn-v6m = 227557802
-hello-v6m = 37861
-subs-closures-v6m = 49585663
-test-module-v6m = 915028
-uncaught-v6m = 52880
-int64-v6m = 4233084
-mmio-sio-v6m = 1996504
-natives-v6m = 5503451
-modules-v6m = 267395
-react-blink-event-poll-max-v6m = 3369
-react-idle-event-poll-max-v6m = 3351
-react-idle-event-latency-max-v6m = 20846
-react-blink-event-latency-max-v6m = 25675
-react-blink-gc-max-pause-v6m = 429324
-gc-churn-gc-max-pause-v6m = 883675
+# Raised on 2026-12-03 (M7 step 2), as the M33's keys: vm-boot-v6m
+# +42,841, hello-v6m +66, natives-v6m +72, event latencies +13 and +13,
+# GC pauses +153 and +156.
+# Raised on 2026-12-03 (M7 steps 4-5, ADR 0016 D3), as the M33's keys:
+# vm-boot-v6m +1.41% (+91,752), classes-v6m +1.00%, exceptions-v6m
+# +0.89%, blink-v6m +0.72%, test-module-v6m +0.62%, modules-v6m +0.84%,
+# collections-v6m +0.24%, natives-v6m +0.12%, int64-v6m +0.14%,
+# hello-v6m +637, exit-status-v6m +740, uncaught-v6m +633; event
+# latencies +51 and +56, react-idle-event-poll-max-v6m +1 (interrupt
+# phase), react-blink-gc-max-pause-v6m +14. Not tightened: gc-churn-v6m
+# -888,160, subs-closures-v6m -91,799, mmio-sio-v6m -6,319,
+# arith-strings-v6m -5,670, react-blink-event-poll-max-v6m -1.
+# Raised on 2026-12-03 (M7 step 6, ADR 0016 D5-D7), as the M33's keys:
+# vm-boot-v6m +7,710 (+0.12%), natives-v6m +2,312, blink-v6m +663,
+# int64-v6m +428, modules-v6m +97, exit-status-v6m +183, uncaught-v6m
+# +81, event poll +1 and +1, event latency +28, GC pauses +74 and +194;
+# const-table-v6m and const-table-heap-added-v6m new (0 B, as on the
+# M33). Not tightened: gc-churn-v6m -794,598, subs-closures-v6m -77,182,
+# arith-strings-v6m -5,783, classes-v6m -4,306 and smaller.
+# Re-based on 2026-12-04 at the M7 tracks' merge: as the M33 lane (see
+# vm-boot); natives-v6m +1.08%, int64-v6m +1.02%, test-module-v6m +1.02%
+# against the sum of both tracks' changes. const-table-v6m: a read of the
+# image table 365 instructions, of the heap copy 249 (before step 9's
+# `INDEX` path: 570 and 254).
+vm-boot-v6m = 7056255
+arith-strings-v6m = 1287539
+blink-v6m = 633959
+classes-v6m = 9149841
+collections-v6m = 1604651
+exceptions-v6m = 677410
+exit-status-v6m = 38188
+gc-churn-v6m = 229561570
+hello-v6m = 38600
+subs-closures-v6m = 49732625
+test-module-v6m = 930486
+uncaught-v6m = 53541
+int64-v6m = 4282788
+mmio-sio-v6m = 2004151
+natives-v6m = 5572400
+modules-v6m = 272024
+const-table-v6m = 25349167
+const-table-heap-added-v6m = 0
+const-table-heap-v6m = 24368576
+const-table-heap-heap-added-v6m = 2112
+react-blink-event-poll-max-v6m = 3367
+react-idle-event-poll-max-v6m = 3352
+react-idle-event-latency-max-v6m = 21091
+react-blink-event-latency-max-v6m = 25867
+react-blink-gc-max-pause-v6m = 429552
+gc-churn-gc-max-pause-v6m = 883773
 # The v6m tether board, with the Pico's RAM split and settings
 # (`max_depth` 20, a 32 KiB thread stack):
 # - repl-compile-v6m: as repl-compile (the transcripts that apply at
@@ -1503,7 +1882,43 @@ gc-churn-gc-max-pause-v6m = 883675
 # now in the GC heap's region (the price of the smaller stack frames) and
 # the three new natives (ADR 0014 D3's 48 KB floor holds);
 # rust-heap-idle-v6m 11,961 (-4; RUST_HEAP_IDLE stays 11,965).
-repl-compile-v6m = 19885000
+# Changed on 2026-12-03 by M7 step 2 (ADR 0016): repl-compile-v6m raised
+# by +8.1% to 21,460,000 (measured 21,438,300 and 21,438,250, the worst
+# plus 0.1%; as repl-compile, mostly t/repl/constants.txt);
+# repl-stack-peak-v6m lowered to 27,736 (as repl-stack-peak);
+# stack-peak-v6m lowered to 22,544 (measured 22,508, plus 36 B): the
+# formatter prints a Map out of line (`fmt_map`), and the Hash path no
+# longer inlines into the recursive `fmt_into`, which shrank deep-data's
+# 64 levels; rust-heap-idle-v6m raised by +36 to 11,949 (both lanes; the
+# prelude's two constant subs and `Map.new`: their globals and
+# inline-cache slots) with rp2_logic::boards::RUST_HEAP_IDLE.
+# heap-free-boot-v6m_min lowered on 2026-12-03 by -496 to 78,768 (M7 steps
+# 4-5, ADR 0016 D3): the Pico split's GC heap is what its statics leave,
+# and .data holds the RAM-placed loop, which grew (see [ram]
+# pico_static_bytes). Still above every `gc-free` tag the lane runs
+# (74,000 is the largest below it). stack-peak-v6m measured 22,500 and
+# 22,492 (the formatter's frame back to its step-3 size, see ADR 0016's
+# status notes); not tightened (the 36 B interrupt margin).
+# Changed on 2026-12-03 by M7 step 6 (ADR 0016 D7): repl-compile-v6m
+# raised by +11.1% to 23,852,500 (measured 23,828,700, plus 0.1%; as
+# repl-compile, t/repl/constants.txt's table lines); heap-free-boot-v6m_min
+# lowered by -32 to 78,736: the boot heap holds the two constant natives
+# (16 B each), the GC heap the Pico's split has after boot. Still above
+# every `gc-free` tag the lane runs. RUST_HEAP_IDLE unchanged (11,949 on
+# both lanes).
+# repl-compile-v6m raised on 2026-12-03 by +1.8% to 24,273,600 (M7 step
+# 7; measured 24,248,950 and 24,249,350, the worst plus 0.1%; as
+# repl-compile); modules-v6m +37, react-blink-event-latency-max-v6m +4
+# (layout).
+# rust-heap-idle-v6m raised on 2026-12-03 by +4 to 11,953 (M7 step 8, ADR
+# 0016 D8; both lanes): the `HELLO` reply the runtime keeps encoded gained
+# the `max_ram_image` field; with rp2_logic::boards::RUST_HEAP_IDLE.
+# repl-compile-v6m raised on 2026-12-03 by +4.1% to 25,269,300 (M7 step
+# 8; measured 25,243,250, 25,243,100 and 25,244,050, the worst plus 0.1%;
+# as repl-compile: the transcript's new lines).
+# Raised on 2026-12-04 at the M7 tracks' merge to 25,101,400 (worst of
+# 25,076,300 and 25,064,550 + 0.1%), as repl-compile.
+repl-compile-v6m = 25101400
 # Re-measured on 2026-12-03 by ADR 0015 step 3 (D7): repl-stack-peak-v6m
 # +16 and stack-peak-v6m 24,764 + 36 (the `Vm` grew, as repl-stack-peak);
 # heap-free-boot-v6m_min -512 to 77,712: the GC heap region of the Pico
@@ -1515,10 +1930,18 @@ repl-compile-v6m = 19885000
 # and ADR 0014 D3's 48 KB floor holds. rust-heap-idle-v6m +952 to 12,933:
 # the seal's two bitmaps (3,790 blocks below boot_top; RUST_HEAP_IDLE
 # with it).
-repl-stack-peak-v6m = 27680
-stack-peak-v6m = 24800
-heap-free-boot-v6m_min = 77712
-rust-heap-idle-v6m = 12933
+# Re-based on 2026-12-04 at the M7 tracks' merge (`just test-qemu`):
+# repl-stack-peak-v6m 27,536 (-144), stack-peak-v6m 22,308 + 36 (the
+# constants track's -2.4 KB: the formatter's Map arm out of line),
+# heap-free-boot-v6m_min 77,440 (-272: the constants track's two natives
+# in the boot heap and its RAM-placed loop growth, 256 B less than the two
+# tracks' changes summed, as step 9's `image_index` took 84 B out of the
+# v6m loop), rust-heap-idle-v6m 12,973 (+40: the constants track's prelude
+# subs and `HELLO` field, as `RUST_HEAP_IDLE`).
+repl-stack-peak-v6m = 27536
+stack-peak-v6m = 22344
+heap-free-boot-v6m_min = 77440
+rust-heap-idle-v6m = 12973
 
 # ADR 0015 D9 (the GC's metrics, step "metrics first"), first recorded
 # 2026-12-03 on both lanes (the v6m lane is the Pico 1's column: ARMv6-M
@@ -1556,21 +1979,21 @@ rust-heap-idle-v6m = 12933
 # the window). Targets met: react-blink <= 0.85M, gc-churn <= 1.3M.
 # The overflow keys' 0 is a ceiling: `xtask budgets` reads a maximum of 0
 # as "not measured yet" except for `*-gc-overflows`.
-gc-boot = 87065
-gc-boot-gc-max-pause = 64876
-gc-boot-gc-max-mark = 32541
+gc-boot = 87648
+gc-boot-gc-max-pause = 65008
+gc-boot-gc-max-mark = 32673
 gc-boot-gc-overflows = 0
-gc-churn-gc-max-mark = 647036
+gc-churn-gc-max-mark = 647153
 gc-churn-gc-overflows = 0
-react-blink-gc-max-mark = 328123
+react-blink-gc-max-mark = 328336
 react-blink-gc-overflows = 0
-gc-boot-v6m = 108930
-gc-boot-gc-max-pause-v6m = 81361
-gc-boot-gc-max-mark-v6m = 30418
+gc-boot-v6m = 109639
+gc-boot-gc-max-pause-v6m = 81488
+gc-boot-gc-max-mark-v6m = 30545
 gc-boot-gc-overflows-v6m = 0
-gc-churn-gc-max-mark-v6m = 883585
+gc-churn-gc-max-mark-v6m = 883683
 gc-churn-gc-overflows-v6m = 0
-react-blink-gc-max-mark-v6m = 429234
+react-blink-gc-max-mark-v6m = 429462
 react-blink-gc-overflows-v6m = 0
 gc-churn-mmu-1m_min = 352
 react-blink-mmu-1m_min = 654
@@ -1593,22 +2016,22 @@ gc-churn-mmu-1m-v6m_min = 116
 #   (`xtask budgets` from its GC log; D10 asked >= 900): 3 of 3 on both
 #   lanes. Its event-poll key as react-blink's.
 react-blink-mmu-1m-v6m_min = 547
-gc-churn-alloc-max = 38361
-gc-churn-alloc-sweep-max = 44630
+gc-churn-alloc-max = 34679
+gc-churn-alloc-sweep-max = 42205
 gc-idle-event-poll-max = 1788
-gc-idle-gc-max-pause = 325749
-gc-idle-gc-max-mark = 325682
+gc-idle-gc-max-pause = 325764
+gc-idle-gc-max-mark = 325697
 gc-idle-gc-overflows = 0
-react-blink-alloc-max = 17317
-react-blink-alloc-sweep-max = 36300
-gc-churn-alloc-max-v6m = 79166
-gc-churn-alloc-sweep-max-v6m = 73184
-gc-idle-event-poll-max-v6m = 3371
-gc-idle-gc-max-pause-v6m = 426104
-gc-idle-gc-max-mark-v6m = 426014
+react-blink-alloc-max = 17309
+react-blink-alloc-sweep-max = 36361
+gc-churn-alloc-max-v6m = 73797
+gc-churn-alloc-sweep-max-v6m = 69199
+gc-idle-event-poll-max-v6m = 3370
+gc-idle-gc-max-pause-v6m = 426113
+gc-idle-gc-max-mark-v6m = 426023
 gc-idle-gc-overflows-v6m = 0
-react-blink-alloc-max-v6m = 29813
-react-blink-alloc-sweep-max-v6m = 54666
+react-blink-alloc-max-v6m = 29818
+react-blink-alloc-sweep-max-v6m = 54768
 gc-idle-idle-share_min = 1000
 gc-idle-idle-share-v6m_min = 1000
 # ADR 0015 step 3 (D7, boot objects out of the mark; 2026-12-03, both
@@ -1628,8 +2051,11 @@ gc-idle-idle-share-v6m_min = 1000
 # New: gc-boot-seal, the seal's marking at the end of boot (part of
 # vm-boot; D10 ESTIMATE ~0.45M with a sweep, which the seal no longer
 # does).
-gc-boot-seal = 433460
-gc-boot-seal-v6m = 560075
+# Raised on 2026-12-04 at the M7 tracks' merge: gc-boot-seal +644 (v6m
+# +768): the seal also marks the constants track's two natives and its
+# prelude subs; gc-boot +583, its pause and mark +132 likewise.
+gc-boot-seal = 434104
+gc-boot-seal-v6m = 560843
 
 [cycle]
 incremental_test_seconds_max = 10

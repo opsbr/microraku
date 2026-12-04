@@ -412,7 +412,7 @@ impl Vm {
     /// True for a Promise.
     #[inline]
     pub fn is_promise(&self, v: Value) -> bool {
-        self.kind_of(v) == kind::PROMISE
+        self.heap_kind(v) == kind::PROMISE
     }
 
     /// The status of a Promise ([`PLANNED`], [`KEPT`], [`BROKEN`]).
@@ -673,7 +673,7 @@ impl Vm {
             return false;
         }
         let g = self.lazy_gen(l);
-        self.kind_of(g) == kind::CORO && !self.field(g, cw::TARGET).same(l)
+        self.heap_kind(g) == kind::CORO && !self.field(g, cw::TARGET).same(l)
     }
 
     /// Single-pass consumption of a lazy Seq (`for`, sink context): when
@@ -693,7 +693,7 @@ impl Vm {
             return Ok(None);
         }
         let g = self.lazy_gen(v);
-        if self.kind_of(g) != kind::CORO
+        if self.heap_kind(g) != kind::CORO
             || !self.field(g, cw::TARGET).same(v)
             || self.coro_state(g) != state::SUSPENDED
             || self.coro_flag(g, CF_DIED | CF_STALE | CF_CANCELLED)
@@ -723,7 +723,7 @@ impl Vm {
     pub fn unlazy(&mut self, l: Value) {
         if self.lazy_pending(l) {
             let g = self.lazy_gen(l);
-            if self.kind_of(g) == kind::CORO && self.field(g, cw::TARGET).same(l) {
+            if self.heap_kind(g) == kind::CORO && self.field(g, cw::TARGET).same(l) {
                 self.set_field(g, cw::TARGET, Value::EMPTY);
                 match self.coro_state(g) {
                     state::SUSPENDED | state::NEW => self.set_coro_state(g, state::DONE),
@@ -757,7 +757,7 @@ impl Vm {
         let lf = self.heap.header(l.heap_ref()).flags();
         if lf & LF_SINK != 0 {
             // Sink context: the values are not kept.
-            if self.kind_of(v) == kind::SLIP {
+            if self.heap_kind(v) == kind::SLIP {
                 self.need_all(self.field(v, 0))?;
             }
             return Ok(v);

@@ -71,6 +71,11 @@ pub const FLAG_ICOUNT: u32 = 2;
 /// ([`crate::timeline::Punctuality`]). Added 2026-12-02 without a format
 /// version change: older readers ignore unknown flag bits.
 pub const FLAG_LATE_ALARM: u32 = 4;
+/// [`Entry::flags`]: report the GC heap the program left in use above the
+/// booted VM's as a `# icount <key>-heap-added <n>` ratchet metric (a
+/// table that lives in the image adds 0 B, ADR 0016 D10). Added
+/// 2026-12-03, as `FLAG_LATE_ALARM`: older readers ignore it.
+pub const FLAG_HEAP: u32 = 8;
 
 /// What an entry holds.
 #[derive(Clone, Copy, PartialEq, Eq)]

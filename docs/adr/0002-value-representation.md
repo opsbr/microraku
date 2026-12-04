@@ -4,6 +4,8 @@ Status: accepted (2026-12-02); the Int range amended by ADR 0011
 (2026-12-03): an Int outside the small range is a boxed 64-bit Int (a heap
 or image `INT` object), never a small Int's word, and past 64 bits
 arithmetic throws `X::Numeric::Overflow`. The tag scheme is unchanged.
+Amended by ADR 0016 (2026-12-03): image references gain the C and I flag
+bits (below, "Image-reference flags").
 
 ## Context
 
@@ -20,7 +22,7 @@ A `Value` is a `u32`. The low bits select the kind:
 | --- | --- | --- |
 | `...1` | small Int | `(word as i32) >> 1`: a signed 31-bit integer (−2^30 … 2^30−1) |
 | `..00` | heap reference | `word & !0xF` is the byte offset of the object's head block from the heap base (16-byte blocks, so the low 4 bits are free) |
-| `.010` | image reference | image id = `word >> 29` (0–7); byte offset = `(word >> 3) & 0x03FF_FFFF` (64 MiB per image) |
+| `.010` | image reference | image id = `word >> 29` (0–7); byte offset = `(word >> 3) & 0x03FF_FFFC` (64 MiB per image; objects are 4-aligned, so offset bits 0-1, word bits 3-4, are the I and C flags, ADR 0016) |
 | `.110` | immediate | `word >> 3`: 0 = Nil, 1 = False, 2 = True, 3 = Empty (empty Slip), other values reserved |
 
 Heap-reference flag bits (only meaningful when the low two bits are `00`):
@@ -30,6 +32,15 @@ Heap-reference flag bits (only meaningful when the low two bits are `00`):
   seen by the meta layer. Instances never carry U.
 - bit 3 (`0x8`), **I**: itemized (`$@a`, `$(...)`). Containers with I set do not
   flatten.
+
+Image-reference flag bits (ADR 0016 D3; every 1.2 image already satisfies them):
+
+- bit 4 (`0x10`), **C**: the object is a `LIST`, `MAP` or `PAIR` (format
+  1.3), so `kind_of` tells an image container from an image string with
+  one mask-and-compare.
+- bit 3 (`0x8`), **I**: an itemized container, as on heap references; only
+  together with C. I=1 with C=0 is reserved (the verifier refuses it, the
+  VM never makes it).
 
 The word `0` (heap offset 0, which the heap never hands out) is `EMPTY`: an
 internal "no value / uninitialised slot" sentinel that Raku code never sees.

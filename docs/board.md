@@ -386,9 +386,9 @@ the board's firmware: update microraku" the other way round; for
 different builtins, which have no order, "the board's firmware and this
 microraku come from different builds ...: use the microraku of the
 board's release, or flash the firmware built from this checkout". An
-older host still talks to a newer board of the same protocol (the chip
-and REPL kind a board appends to its `HELLO` are ignored by it), and a
-newer host to an older board.
+older host still talks to a newer board of the same protocol (the chip,
+REPL kind and RAM image limit a board appends to its `HELLO` are ignored
+by it), and a newer host to an older board.
 
 Every program `microraku` compiles for a board, or with `--compile -o`,
 records the board's builtins and prelude (the `?abi` metadata global:
@@ -446,6 +446,59 @@ per method-call site). Before switching to the new program, `--install`
 loads it into a fresh VM, as the board does at power-up, and refuses it
 (`the program is too large for this board`, keeping the old one) when
 that does not leave enough RAM to run it.
+
+## Constant tables: computed here, stored on the board
+
+`constant` initialisers, and `BEGIN` blocks whose value is used (`my @t =
+BEGIN ...`), run on your computer when `microraku` compiles for a board
+(`--board FILE`, `--install`, the tethered REPL), and the board gets the
+values (ADR 0016 D8):
+
+```raku
+constant @SQUARES = (^256).map(* ** 2);      # 256 Ints, computed here
+constant %PINS = led => 25, button => 15;    # a Map
+```
+
+* An installed program's tables are part of its image in flash and are
+  read in place: they take no GC heap at all, and the board never runs
+  the code that made them (a 4096-entry table frees 16 KB of a Pico's
+  heap, and 49 KB at start-up, against computing it there). Measured on a
+  Pico 2 (ADR 0016, 2026-12-04): the 4096-entry table installed leaves the
+  program's GC heap exactly as a 2-entry one does, its first line comes
+  after 0.6 ms either way (computing the table on the board takes 344 ms),
+  and a read of it in a loop costs 11.6 us an iteration from flash or from
+  a RAM image alike (no XIP cost: 16 KB fit the RP2350's XIP cache) and
+  10.3 us from a heap copy.
+* A program run from RAM (`--board FILE`) carries its tables in its RAM
+  image, in the Rust heap. When they make the image larger than the board
+  runs from RAM (`max_ram_image`, from the board's `HELLO`: 32 KiB on the
+  Pico 2, 16 KiB on the Pico), `microraku` compiles it again with the
+  constants left to the board and says so: `microraku: warning: table.raku
+  with its constant tables is a 16756-byte image, more than the 16384
+  bytes the board runs from RAM: its constants are computed on the board
+  instead (`--install` keeps them in flash)`.
+* The code runs in `microraku`'s own VM, with the prelude your checkout
+  built: its output (`note`) appears on your computer before the program
+  runs, it cannot use pins (`compile-time code cannot use pins`), and
+  `Board::name()` and `Board::chip()` answer for the connected board.
+  When the board's prelude differs from yours (the handshake warns),
+  nothing is computed here. Num tables are computed in f64 on your
+  computer: subnormal results are not flushed to zero as the Pico's
+  boot-ROM arithmetic would at run time (`known-divergences.txt`).
+* What needs the board runs there, in program order, as before: a `BEGIN`
+  in statement position (`BEGIN { ... }` on its own), code that declares
+  a global (`our $x`), names the program's variables, or (in the tethered
+  REPL) names something an earlier line defined (the computer never ran
+  that line). Values that an image cannot hold (objects, Ranges, lazy
+  lists) are computed once more on the board. `--disasm` says which and
+  why, and prints the image sent:
+
+  ```console
+  $ microraku --board auto --disasm --install table.raku
+  ; constant @OFF at run time: uses $base
+  ...
+    0	[1]	LOADK r1 K0 ; List(4096)
+  ```
 
 ## Programs with modules
 
@@ -599,11 +652,17 @@ starts in a fresh VM), and the modules it `use`d are imported.
   48 KiB of the Rust heap: after about 55 lines like `my @f1 = 1..20; sub
   f1 { @f1.sum }`, or about 100 one-line subs. `:info` shows
   `rust-heap-used` against `rust-heap-bytes`.
-* Values built at compile time (`constant`, `BEGIN`) are copied into the
-  Rust heap several times while the line compiles: one larger than a
-  tenth of the free heap (about 7 KB in a fresh session) is refused
-  (`the value is too large for the board's RAM`); build it with `my` at
-  run time instead.
+* Values built at compile time (`constant`, `BEGIN`) live in the line's
+  compiled code, in the Rust heap, for the session (the tethered REPL
+  computes them on your computer instead: "Constant tables" above). A string is copied
+  several times while the line compiles: one larger than a tenth of the
+  free heap (about 7 KB in a fresh session) is refused (`the value is too
+  large for the board's RAM`). A List, Map or Pair (a table) is written
+  straight into the line's code, at 4 bytes per element, and peaks at
+  about three times that while the line compiles: one larger than a fifth
+  of the free heap (about 14 KB, a table of some 3,500 Ints, in a fresh
+  session) is refused the same way (ADR 0016). Build such a value with
+  `my` at run time instead, or install the program.
 * Standard error (`note`, warnings) is cut at 4 KiB per call
   (`[standard error cut: too long for this board]`); standard output is
   not limited. One exception to "never a reset": an exception whose

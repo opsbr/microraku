@@ -125,6 +125,7 @@ cargo run -p xtask -- spec ...                 # same thing
 just spec [files]                              # builds port-host first
 just spec-stress [files]                       # MICRORAKU_GC_STRESS=1
 just spec-incremental [files]                  # the same on ADR 0015 D8's prototype
+just image-lists                               # MICRORAKU_IMAGE_LISTS=1: spec and difftests
 ```
 
 - Runs every `.raku` (also `.rakutest`, `.t`) file under `PATHS` (default
@@ -333,13 +334,13 @@ timing. Groups for `--skip`: `cycle roast heap flash qemu`.
 | `flash.vm_compiler_bytes_max` | the `# tether-flash-bytes` line of `tools/test-qemu-tether` (the tether firmware: VM, board runtime, parser, compiler); otherwise the newest `microraku-qemu-tether`, `vm-compiler` or `*-vm-compiler` ELF, as above |
 | `flash.vm_bytes_v6m_max`, `flash.vm_compiler_bytes_v6m_max` | the same two firmwares on the thumbv6m lane (ADR 0014 D8; see "Tier 1: two lanes" below): the lines of runs with `MICRORAKU_QEMU_TARGET=thumbv6m-none-eabi`, or the ELFs under a `thumbv6m-none-eabi` target directory |
 | `flash.<name>_bytes` | other firmware ELFs, reported without a budget |
-| `qemu.<bench>` | `# icount <bench> <n>` TAP comments printed by `tools/run-qemu` (or read from `--qemu-log`): exact instruction counts of the `t/qemu` programs and `vm-boot`, and of the tier-1 event path, `<program>-event-poll-max` (alarm interrupt to the scheduler's drain), `<program>-event-latency-max` (alarm interrupt to the first pin write of a `whenever` body) and `<program>-gc-max-pause` (ADR 0006, "The board's event path"), with `<program>-gc-max-mark` and `<program>-gc-overflows` (ADR 0015 D9); `repl-compile` and `repl-stack-peak` from the `repl` group of `tools/test-qemu-tether`. The thumbv6m lane's keys end in `-v6m`, plus `stack-peak-v6m` (the tethered run path of every t/qemu, t/spec and examples program on the Pico's split, the tether's `board` group), `heap-free-boot-v6m_min` (the GC heap free after boot on the Pico's split: D3's floor and the `gc-free` tags) and `rust-heap-idle-v6m` (the Rust heap in use after boot; tether check 1 also fails when it exceeds `rp2_logic::boards::RUST_HEAP_IDLE`, the figure the boards' Rust-heap contracts are validated with); `xtask budgets` runs both lanes |
+| `qemu.<bench>` | `# icount <bench> <n>` TAP comments printed by `tools/run-qemu` (or read from `--qemu-log`): exact instruction counts of the `t/qemu` programs and `vm-boot`, and of the tier-1 event path, `<program>-event-poll-max` (alarm interrupt to the scheduler's drain), `<program>-event-latency-max` (alarm interrupt to the first pin write of a `whenever` body) and `<program>-gc-max-pause` (ADR 0006, "The board's event path"), with `<program>-gc-max-mark` and `<program>-gc-overflows` (ADR 0015 D9), and `<program>-heap-added` for a program with `# qemu-flags: heap` (the GC heap it left in use above the booted VM's: `const-table`, a constant table in the image, ADR 0016; `const-table` and `const-table-heap` are D10's benchmark, 10,000 reads from the image table and from a heap copy); `repl-compile` and `repl-stack-peak` from the `repl` group of `tools/test-qemu-tether`. The thumbv6m lane's keys end in `-v6m`, plus `stack-peak-v6m` (the tethered run path of every t/qemu, t/spec and examples program on the Pico's split, the tether's `board` group), `heap-free-boot-v6m_min` (the GC heap free after boot on the Pico's split: D3's floor and the `gc-free` tags) and `rust-heap-idle-v6m` (the Rust heap in use after boot; tether check 1 also fails when it exceeds `rp2_logic::boards::RUST_HEAP_IDLE`, the figure the boards' Rust-heap contracts are validated with); `xtask budgets` runs both lanes |
 | `qemu.<bench>-mmu-1m_min` | MMU at 1M instructions of virtual time, permille (a minimum), computed by `xtask budgets` (`crates/xtask/src/mmu.rs`) from the `# gc-trace` and `# gc-interval` lines `tools/run-qemu` prints for every t/qemu program that collected (ADR 0015 D9); `-mmu-1m-v6m_min` on the thumbv6m lane. `xtask mmu FILE` prints the MMU and BMU curve of a log |
 | `qemu.<bench>-alloc-max`, `-alloc-sweep-max` | react-blink and gc-churn: the longest allocation search off the fast path and the most lazy sweeping inside one allocation, in instructions, timed by the heap while the suite traces them (ADR 0015 D9) |
 | `qemu.gc-idle-idle-share_min` | permille of `t/qemu/gc-idle.raku`'s collections made at idle (`GC::idle` on), from its GC log (`-idle-share-v6m_min` on the v6m lane) |
 | `hw.<board>.*`, `gc.<board>.*` | tier 2: the `# metric TABLE.<board>.KEY VALUE` lines of a saved `tools/run-hw` log, passed as `--hw-log FILE` (`crates/xtask/src/hwlog.rs`); one table per board definition (`[hw.pico2]`, `[hw.pico]`; ADR 0014 D8); never ratcheted, board timings are noisy. A key of a board the log has no lines for reports `not measured: no pico board in LOG`: the Pico's tables are declared with 0 (not set) until a Pico 1 is on the runner |
 | `flash.microraku_<board>[_tethered]_bytes` | the rp2 firmware ELFs, which the flash group first builds without a board (`tools/build-rp2`: the Pico 2's, and the Pico's in both size profiles) |
-| `ram.<board>[_tethered]_static_bytes`, `ram.<board>[_tethered]_thread_stack_min` | the newest `microraku-<board>[-tethered].elf` (written by `tools/build-rp2` and `tools/run-hw`) under `ports/*/target` or `$CARGO_TARGET_DIR`: `.data` + `.bss`, and the thread stack from its linker symbols (`__microraku_thread_stack_bottom`/`_top`, else `_stack_end`/`_stack_start`); a `--hw-log`'s lines for them win |
+| `ram.<board>[_tethered]_static_bytes`, `ram.<board>[_tethered]_thread_stack_min`, `ram.<board>[_tethered]_ram_code_bytes` | the newest `microraku-<board>[-tethered].elf` (written by `tools/build-rp2` and `tools/run-hw`) under `ports/*/target` or `$CARGO_TARGET_DIR`: `.data` + `.bss`, the thread stack from its linker symbols (`__microraku_thread_stack_bottom`/`_top`, else `_stack_end`/`_stack_start`), and the RAM-placed interpreter loop (the functions between `__sdata` and `__edata`: `vm::run_slice`, what is inlined into it, its long-branch thunks; `elf_report`'s `ram-code-bytes`; ADR 0016 D10's ratchet, the Pico 2's v8m and the Pico's v6m code); a `--hw-log`'s lines for them win |
 | `ram.<board>_gc_free_after_boot_min`, `ram.<board>_rust_heap_idle_bytes` | a `--hw-log`: `--info`'s `heap-free-boot` and `rust-heap-idle` right after the flash (`tools/run-hw` test 2). `[ram]` figures are deterministic, so their budgets are the measured values and `--ratchet` writes them |
 
 Tier 2 (`just test-hw`, `tools/run-hw`) runs once per board definition
@@ -379,6 +380,26 @@ continues in its VM must call the program's import, `use` a module linked
 into the program, and refuse a module that is not linked, an adverb, and
 after `:new` the program's module. The board's previous program
 (`blink.raku`, or none) is restored; another program skips the install.
+
+Then constant tables (ADR 0016 D10, about 30 s): the program
+`t/hw/install/const-table.raku` runs from RAM twice, with its 4096-entry
+table in the RAM image and with a 2-entry one; then it is installed (its
+table computed here and stored in the image, read in place from flash),
+the board reset (the program waits 5 s for the console) and the program
+run once more with `:run` (at the reset, USB's enumeration holds up its
+first line). The `:run`'s `# metric` lines are read on the console:
+`hw.<board>.const_table_first_line_us` (`now` at its first statement),
+`const_read_flash_us` and `const_read_heap_us` (10,000 reads at scattered
+indices from the table in flash and from a heap copy, microseconds per
+iteration), `const_table_runtime_build_us` (the same table built at run
+time, for the record) and `const_table_gc_heap_delta_bytes` (the GC heap
+it holds at its start, after a collection, against the 2-entry run's: at
+most 16 B); the RAM run's reads are `const_read_ram_us` (the same image
+path without XIP: flash minus RAM is the XIP cost, RAM minus heap the
+image path's). In the standalone REPL after it, ten lines that each
+declare a 256-entry table: the Rust heap they keep,
+`repl_const_tables_rust_heap_bytes` (their line images and evaluation
+images, ADR 0016 D7). The previous program is restored, as above.
 
 `budgets.toml` is parsed by a small TOML subset parser (tables, `key = value`
 with integers, floats, booleans and strings, comments).
@@ -426,6 +447,14 @@ The tools are written against this `microraku` CLI (crate `port-host`):
 - Exit 0 on success, 1 on an uncaught exception (message on stderr).
 - `MICRORAKU_GC_STRESS=1` collects before every allocation, and (in debug builds such as `just spec`'s, or with `vm-core`'s `gc-stress` feature) checks every heap invariant after every collection with `Heap::verify`, including the exact remembered set of the sealed boot objects (ADR 0015 D7): a store into a sealed object that bypassed the store check fails the run at the next collection.
 - `MICRORAKU_GC_INCREMENTAL=1`, in a `microraku` built with the `incremental` feature (ADR 0015 D8's prototype; `just spec-incremental` builds one under `target/incremental`), collects incrementally after the seal; with `MICRORAKU_GC_STRESS=1` every allocation runs one small increment instead of a collection, and every end of marking checks that each root is marked and the marked set is closed (so everything reachable is marked), then every heap invariant. `tools/run-qemu` builds the tier-1 suite with `MICRORAKU_QEMU_FEATURES=incremental` (the barrier compiled in, off: the gate's fast-path cost), `incremental-run` (on for every program: `# inc KEY ...` lines, slices, fallbacks, and the GC interval log for the MMU) and `heap-pico` (the GC heap limited to the Pico's usable bytes); none is a budget, and the flash calls of those builds' RAM loop may include `ports/qemu/ram-func-allow-incremental.txt`.
+- `MICRORAKU_IMAGE_LISTS=1` compiles literal Lists, Pairs and `.Map`s of
+  literal Pairs as image constants (ADR 0016 D10, `CompileOptions::image_lists`):
+  `just test-host` runs the spec suite and the difftests in this mode too.
+  The two modes combine (`MICRORAKU_GC_STRESS=1 MICRORAKU_IMAGE_LISTS=1
+  just spec`): `t/spec/constant-gc.raku` stores image constants and the
+  heap copies of Array and Hash constants into objects sealed at boot (the
+  Test module's variables), and `crates/port-host/tests/cli.rs` checks its
+  output in each mode and in both.
 - `--heap-limit BYTES`, `--events FILE` (hal-fake event script),
   `--event-queue N` (hal-fake's event queue capacity, default 32: a spec
   file that provokes overflow uses `# microraku-args: --event-queue 8`),
@@ -520,6 +549,22 @@ and a **fuzzed link** (bit flips, dropped bytes, duplicated frames and
 garbage in both directions, six seeds) that must give exactly the clean
 results.
 
+**Tethered compile-time evaluation** (`crates/tether/tests/consteval.rs`,
+ADR 0016 D8): after the handshake a constant table is computed on the
+host and sent as image data (no `map` in the listing); a RAM run whose
+tables exceed the board's `max_ram_image` (`HELLO`) is compiled again
+with them left to the board, with the warning, and gives the same
+output; a `BEGIN` in statement position and code that defines a global
+run on the board, a used `BEGIN` value on the host, compile-time output
+appears once; `Board::chip()`/`name()` answer for the `HELLO` board and
+pins are refused; a prelude mismatch evaluates nothing; a tethered REPL
+line naming an earlier line's sub runs on the board. `tools/test-qemu-tether`
+check 14 does the table end to end on both lanes (`--install --disasm`,
+then a RAM run: within the M33 lane's 32 KiB, over the v6m lane's 16 KiB
+with the warning); check 4 drops that warning line before comparing a
+program's stderr with the host's (`t/spec/constant-tables.raku` falls back
+on the v6m lane).
+
 **CLI tests** (`crates/port-host/tests/board.rs`): every program in
 `t/qemu`, `t/spec` and `examples` without an event script or
 `# microraku-args:` runs through `microraku --board tcp:...` and must print
@@ -613,7 +658,7 @@ with `CompileOptions::abi`, `?mmio` only with MMIO and a known chip),
 `vm-core` (a failed link's note names both halves, `LoadError::render_for`;
 an image without `?abi`, or compiled for this VM, gets none; `?mmio` refused
 on another chip), `port_common::proto` (`HELLO` with and without the
-appended `chip` and `repl`, in both directions), `tether` (mismatch
+appended `chip` and `repl`, and M7's `max_ram_image`, in both directions), `tether` (mismatch
 messages by direction; `crates/tether/tests/e2e.rs`
 `abi_and_mmio_metadata_on_a_board`: a program compiled for other builtins
 installs, autoruns and gets the banner line and `installed-abi`, a failed

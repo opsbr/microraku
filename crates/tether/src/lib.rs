@@ -14,6 +14,8 @@
 //!   program or a REPL line with streamed output, install, uninstall,
 //!   info, interrupt, reset).
 //! * [`front`]: the compiler front end with the board's environment.
+//! * [`ceval`]: the compile-time VM of tethered compiles (`constant`
+//!   tables computed here, ADR 0016 D8).
 //! * [`session`]: the tethered REPL and the CLI actions.
 //! * [`sigint`]: Ctrl-C while a program runs.
 //! * [`transcript`]: the shared REPL transcripts (`t/repl`) and their
@@ -22,6 +24,7 @@
 //! The wire format itself lives in `port_common::proto`, shared with the
 //! board runtime (`ports/common/runtime`).
 
+pub mod ceval;
 pub mod client;
 pub mod front;
 pub mod link;

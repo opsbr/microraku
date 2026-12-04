@@ -44,7 +44,7 @@ pub(crate) fn install(vm: &mut Vm) {
         Native::new("__push-slip", push_slip),
         Native::new("Hash", to_hash),
         Native::new("hash", to_hash),
-        Native::new("Map", to_hash),
+        Native::new("Map", to_map),
         Native::new("item", item),
         Native::new("Capture", list),
         Native::new("clone", clone),
@@ -72,7 +72,7 @@ pub(crate) fn install(vm: &mut Vm) {
         Native::new("EXISTS-KEY", exists_key),
         Native::new("DELETE-KEY", delete_key),
         Native::new("push", hash_push),
-        Native::new("append", hash_push),
+        Native::new("append", hash_append),
     ];
     vm.register_methods(Bt::Map, HASH);
     static ANY2: &[Native] = &[
@@ -186,7 +186,7 @@ fn one_arg(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 /// infinite Range), which list methods must not reify.
 fn lazy_inv(vm: &Vm, v: Value) -> bool {
     vm.is_lazy_list(v)
-        || (vm.kind_of(v) == kind::RANGE && matches!(vm.range_bounds_inf(v), Some((_, _, true))))
+        || (vm.heap_kind(v) == kind::RANGE && matches!(vm.range_bounds_inf(v), Some((_, _, true))))
 }
 
 /// Reifies the pending lazy positional arguments of a lazy-ok native that
@@ -610,7 +610,7 @@ fn sum_of(vm: &mut Vm, l: Value) -> VmResult<Value> {
 
 fn sum(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let v = a.pos(vm, 0).decont();
-    if vm.kind_of(v) == kind::RANGE {
+    if vm.heap_kind(v) == kind::RANGE {
         if let Some(r) = range_sum_fast(vm, v)? {
             return Ok(r);
         }
@@ -725,7 +725,7 @@ fn head(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
         };
         vm.need_elems(r, k)?;
     }
-    if vm.kind_of(r) == kind::RANGE {
+    if vm.heap_kind(r) == kind::RANGE {
         if let Some((lo, hi, true)) = vm.range_bounds_inf(r) {
             // `hi < lo`: even the first value is past i64::MAX (`MAX^..*`,
             // see `range_bounds_inf`). Otherwise the last value taken must
@@ -1028,19 +1028,30 @@ fn list_antipairs(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     with_list(vm, a, |vm, l| pairs_of(vm, l, true))
 }
 
-/// The Array a mutating method operates on.
-fn array_inv(vm: &mut Vm, a: &Args) -> VmResult<Value> {
+/// The Array a mutating method `name` operates on; anything else is
+/// Rakudo's "Cannot call 'push' on an immutable 'List'" (ADR 0016 D3).
+fn array_inv(vm: &mut Vm, a: &Args, name: &str) -> VmResult<Value> {
     let v = a.pos(vm, 0).decont();
     if is_array(vm, v) {
         return Ok(v);
     }
-    let mut m = String::from("Cannot modify an immutable ");
+    Err(immutable_call(vm, v, name))
+}
+
+/// "Cannot call 'NAME' on an immutable 'TYPE'".
+#[cold]
+#[inline(never)]
+fn immutable_call(vm: &mut Vm, v: Value, name: &str) -> Ctl {
+    let mut m = String::from("Cannot call '");
+    m.push_str(name);
+    m.push_str("' on an immutable '");
     m.push_str(vm.class_name(vm.class_of(v)));
-    Err(vm.die_str(&m))
+    m.push('\'');
+    vm.die_str(&m)
 }
 
 fn push(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
-    let arr = array_inv(vm, a)?;
+    let arr = array_inv(vm, a, "push")?;
     for i in 1..a.len(vm) {
         let v = a.pos(vm, i);
         vm.list_push(arr, v.itemized())?;
@@ -1079,7 +1090,7 @@ fn appended(vm: &mut Vm, a: &Args) -> VmResult<Value> {
 }
 
 fn append(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
-    let arr = array_inv(vm, a)?;
+    let arr = array_inv(vm, a, "append")?;
     let l = appended(vm, a)?;
     let mark = vm.heap.save();
     vm.root(l.0)?;
@@ -1112,14 +1123,14 @@ fn insert_front(vm: &mut Vm, arr: Value, items: &[Value]) -> VmResult<()> {
 }
 
 fn unshift(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
-    let arr = array_inv(vm, a)?;
+    let arr = array_inv(vm, a, "unshift")?;
     let items = crate::rest(vm, a, 1);
     insert_front(vm, arr, &items)?;
     Ok(arr)
 }
 
 fn prepend(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
-    let arr = array_inv(vm, a)?;
+    let arr = array_inv(vm, a, "prepend")?;
     let l = appended(vm, a)?;
     let mark = vm.heap.save();
     vm.root(l.0)?;
@@ -1137,7 +1148,7 @@ fn empty_error(vm: &mut Vm, what: &str) -> Ctl {
 }
 
 fn pop(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
-    let arr = array_inv(vm, a)?;
+    let arr = array_inv(vm, a, "pop")?;
     let n = vm.list_len(arr);
     if n == 0 {
         let e = empty_error(vm, "pop");
@@ -1152,7 +1163,7 @@ fn pop(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 }
 
 fn shift(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
-    let arr = array_inv(vm, a)?;
+    let arr = array_inv(vm, a, "shift")?;
     let n = vm.list_len(arr);
     if n == 0 {
         let e = empty_error(vm, "shift");
@@ -1172,7 +1183,7 @@ fn shift(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 
 /// `splice(@a, start, count?, *@replacement)`.
 fn splice(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
-    let arr = array_inv(vm, a)?;
+    let arr = array_inv(vm, a, "splice")?;
     let n = vm.list_len(arr);
     let s = a.pos(vm, 1);
     let start = if s.is_empty() {
@@ -1274,7 +1285,12 @@ fn exists_pos1(vm: &mut Vm, l: Value, i: Value) -> VmResult<Value> {
 }
 
 fn delete_pos(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
-    array_inv(vm, a)?;
+    let v = a.pos(vm, 0).decont();
+    if !is_array(vm, v) {
+        let mut m = String::from("Can not remove elements from a ");
+        m.push_str(vm.class_name(vm.class_of(v)));
+        return Err(vm.die_str(&m));
+    }
     per_key(vm, a, delete_pos1)
 }
 
@@ -1318,15 +1334,37 @@ fn rest_from(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 
 fn to_hash(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let v = a.pos(vm, 0).decont();
-    if vm.is_hash(v) {
+    if vm.is_hash(v) && !vm.is_map(v) {
         return Ok(v);
     }
+    new_hash_of(vm, v)
+}
+
+/// A new Hash from `v`'s items (pairs, or keys and values).
+fn new_hash_of(vm: &mut Vm, v: Value) -> VmResult<Value> {
     let h = vm.new_hash(4)?;
     let mark = vm.heap.save();
     vm.root(h.0)?;
     let r = vm.store(h, v);
     vm.heap.restore(mark);
     r.map(|_| h)
+}
+
+/// `.Map`: an immutable Map (ADR 0016 D4); a Map is returned as it is.
+/// Its values are bound, not itemized (`for $m<a>` iterates a List).
+fn to_map(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    let v = a.pos(vm, 0).decont();
+    if vm.is_map(v) {
+        return Ok(v);
+    }
+    let h = new_hash_of(vm, v)?;
+    let e = vm.field(h, 0);
+    for s in 0..vm.hash_used(h) {
+        let x = vm.field(e, 2 * s + 1);
+        vm.set_field(e, 2 * s + 1, x.decont());
+    }
+    vm.set_map(h);
+    Ok(h)
 }
 
 // ---- hash ----------------------------------------------------------------------
@@ -1415,14 +1453,28 @@ fn delete_key1(vm: &mut Vm, h: Value, k: Value) -> VmResult<Value> {
     if !vm.is_hash(h) {
         return Ok(any);
     }
+    if vm.is_map(h) {
+        return Err(vm.die_str("Can not remove values from a Map"));
+    }
     let ks = text(vm, k)?;
     Ok(vm.hash_delete(h, ks.as_bytes()).unwrap_or(any))
 }
 
 fn hash_push(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    hash_push_as(vm, a, "push")
+}
+
+fn hash_append(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    hash_push_as(vm, a, "append")
+}
+
+fn hash_push_as(vm: &mut Vm, a: &Args, name: &str) -> VmResult<Value> {
     let h = a.pos(vm, 0).decont();
     if !vm.is_hash(h) {
         return Err(vm.die_str("Cannot push to a non-Hash"));
+    }
+    if vm.is_map(h) {
+        return Err(immutable_call(vm, h, name));
     }
     let items = crate::rest(vm, a, 1);
     let args = vm.new_list_from(0, &items)?;
@@ -1447,7 +1499,7 @@ fn hash_push_items(vm: &mut Vm, h: Value, l: Value) -> VmResult<()> {
         let x = vm.list_get(l, i).decont();
         match vm.kind_of(x) {
             kind::PAIR => {
-                let (k, v) = (vm.field(x, 0), vm.field(x, 1));
+                let (k, v) = (vm.pair_key(x), vm.pair_value(x));
                 hash_push_one(vm, h, k, v)?;
                 i += 1;
             }
@@ -1509,35 +1561,35 @@ fn pair_inv(vm: &mut Vm, a: &Args) -> VmResult<Value> {
 
 fn pair_key(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let p = pair_inv(vm, a)?;
-    Ok(vm.field(p, 0))
+    Ok(vm.pair_key(p))
 }
 
 fn pair_value(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let p = pair_inv(vm, a)?;
-    Ok(vm.field(p, 1))
+    Ok(vm.pair_value(p))
 }
 
 fn pair_kv(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let p = pair_inv(vm, a)?;
-    let (k, v) = (vm.field(p, 0), vm.field(p, 1));
+    let (k, v) = (vm.pair_key(p), vm.pair_value(p));
     seq_from(vm, &[k, v])
 }
 
 fn pair_keys(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let p = pair_inv(vm, a)?;
-    let k = vm.field(p, 0);
+    let k = vm.pair_key(p);
     seq_from(vm, &[k])
 }
 
 fn pair_values(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let p = pair_inv(vm, a)?;
-    let v = vm.field(p, 1);
+    let v = vm.pair_value(p);
     seq_from(vm, &[v])
 }
 
 fn pair_antipair(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let p = pair_inv(vm, a)?;
-    let (k, v) = (vm.field(p, 0), vm.field(p, 1));
+    let (k, v) = (vm.pair_key(p), vm.pair_value(p));
     vm.new_pair(v, k)
 }
 
@@ -1550,7 +1602,7 @@ fn pair_pairs(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 
 fn range_inv(vm: &mut Vm, a: &Args) -> VmResult<Value> {
     let r = a.pos(vm, 0).decont();
-    if vm.kind_of(r) != kind::RANGE {
+    if vm.heap_kind(r) != kind::RANGE {
         return Err(vm.die_str("not a Range"));
     }
     Ok(r)
@@ -1713,6 +1765,9 @@ fn clone(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
                 }
             }
             vm.heap.restore(mark);
+            if vm.is_map(v) {
+                vm.set_map(h);
+            }
             r.map(|_| h)
         }
         kind::INSTANCE => {

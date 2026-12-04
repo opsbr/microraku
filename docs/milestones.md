@@ -252,3 +252,18 @@ was not included in the exported draft; this list is the working version.)
   lane's fast path (5.8%, react-blink +15%), and no application needing
   it is named. Real time stays soft, with the measured numbers in
   `docs/design.md`.
+  ADR 0016's constant tables (steps 1-8 on their own branch, 2026-12-03)
+  were merged with the GC half on 2026-12-04, and its step 9 landed:
+  `[qemu]` `const-table`/`const-table-heap` (10,000 reads, image and heap;
+  an image read 269 instructions on the M33 after `INDEX` got one cold
+  call, a heap read 187) with the 256-table program's GC heap ratchet at
+  0 B, `[ram] <board>_ram_code_bytes` for the RAM-placed loop, and
+  `[hw.pico2]` from `t/hw/install/const-table.raku` installed: GC heap
+  unchanged by the 4096-entry table (0 B), first line in 0.6 ms, reads
+  11.6 us from flash and RAM alike (XIP cost nil at this size) against
+  10.3 us from a heap copy, ten REPL table lines keeping 18.7 KB of Rust
+  heap. The Pico column is the v6m tier-1 lane only (UNVERIFIED on an
+  RP2040). Not met or found: `.edges` latencies 10-20% above the GC
+  half's alone (the image branches' cost in XIP layout; ADR 0015's 10 ms
+  bound holds), and the Pico's REPL session holding seven 256-entry
+  table lines (ADR 0016's notes).

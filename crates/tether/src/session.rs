@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use port_common::proto::outcome;
 
+use crate::ceval::Printed;
 use crate::client::{format_info, Board, Error, Output, StdOutput};
 use crate::front::{FrontEnd, ReplStep};
 use crate::link::LinkConfig;
@@ -79,15 +80,28 @@ fn program_name(path: &str) -> &str {
 /// Runs an action; returns the process exit status: the program's own for
 /// a run, 1 for a compile error, 2 when the board cannot be used.
 pub fn main(port: &str, action: Action, config: LinkConfig) -> u8 {
-    main_with(port, action, config, Vec::new())
+    main_with(port, action, config, Vec::new(), false)
 }
 
-/// [`main`] with `-I` module search directories (ADR 0013).
+/// Writes what compile-time code printed (ADR 0016 D8), in order.
+fn print_compile_time(front: &mut FrontEnd, out: &mut dyn Output) {
+    for p in front.take_printed() {
+        match p {
+            Printed::Out(b) => out.stdout(&b),
+            Printed::Err(b) => out.stderr(&b),
+        }
+    }
+}
+
+/// [`main`] with `-I` module search directories (ADR 0013); `disasm`
+/// (`--disasm`): print why constants run on the board and the image sent,
+/// on standard error, as `microraku --disasm` does on the host.
 pub fn main_with(
     port: &str,
     action: Action,
     config: LinkConfig,
     include: Vec<std::path::PathBuf>,
+    disasm: bool,
 ) -> u8 {
     if let Action::Transcripts { files } = &action {
         return transcripts(port, files);
@@ -121,12 +135,26 @@ pub fn main_with(
         }
     };
     // Compiled again for this board: the image records what it links
-    // against and the chip of its registers (ADR 0014 D7).
+    // against and the chip of its registers (ADR 0014 D7), and its
+    // constants are evaluated here (ADR 0016 D8).
     front.set_board(board.hello());
     let image = match (&action, image) {
         (Action::Run { name, src } | Action::Install { name, src }, Some(_)) => {
-            match front.compile_program(name, src) {
-                Ok(i) => Some(i),
+            let ram = matches!(action, Action::Run { .. });
+            let r = front.compile_for_board(name, src, ram);
+            print_compile_time(&mut front, &mut StdOutput);
+            match r {
+                Ok(i) => {
+                    if disasm {
+                        for n in front.take_notes() {
+                            eprintln!("; {n}");
+                        }
+                        if let Ok(view) = bytecode::Image::from_bytes(&i) {
+                            eprint!("{}", bytecode::disasm::disassemble(&view));
+                        }
+                    }
+                    Some(i)
+                }
                 Err(m) => {
                     eprintln!("{m}");
                     let _ = board.bye();
@@ -527,6 +555,7 @@ pub fn repl_with<T: HostTransport>(
         }
         buf.push_str(line);
         let mut step = front.repl_feed(&buf);
+        print_compile_time(front, out);
         if let ReplStep::Modules(name, img) = step {
             // The modules the line loaded run first; the line compiles
             // after them, or is dropped when one of their mainlines died.
@@ -543,6 +572,7 @@ pub fn repl_with<T: HostTransport>(
                 }
                 Err(e) => return Err(e),
             };
+            print_compile_time(front, out);
             buf.clear();
         }
         match step {

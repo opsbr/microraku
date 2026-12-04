@@ -37,9 +37,12 @@ extern crate std;
 
 mod call;
 mod decl;
+mod deps;
 mod expr;
 mod fold;
 mod func;
+#[cfg(feature = "image-lists")]
+mod imagelit;
 mod mmio;
 mod module;
 mod native;
@@ -115,6 +118,16 @@ pub struct CompileOptions {
     /// accesses registers gets `?mmio <chip>`, and a VM on another chip
     /// refuses it at load (ADR 0014 D7). `None`: chip-neutral.
     pub chip: Option<&'static str>,
+    /// Image-object stress mode (ADR 0016 D10, `MICRORAKU_IMAGE_LISTS=1`):
+    /// in rvalue positions every list literal whose elements are all
+    /// literals (`(1, 2, 3)`, `<a b c>`, nested, `$(...)` of one), every
+    /// literal Pair and every `.Map` of a literal list of Pairs becomes an
+    /// image `LIST`, `PAIR` or `MAP` constant, so the spec suite and the
+    /// difftests exercise the VM's image paths. A test aid: a literal
+    /// evaluated twice is then the same object for `===`.
+    /// Only with the `image-lists` feature (the host tools); without it
+    /// the flag does nothing.
+    pub image_lists: bool,
 }
 
 impl Default for CompileOptions {
@@ -127,6 +140,7 @@ impl Default for CompileOptions {
             abort: None,
             abi: None,
             chip: None,
+            image_lists: false,
         }
     }
 }
@@ -199,6 +213,9 @@ pub enum SymInfo {
     Const(ConstVal),
     /// A class (with its register map when it is `repr('MMIO')`).
     Class(ClassInfo),
+    /// Nothing to know: a REPL line redeclared the global (what an
+    /// earlier line recorded about it, a constant's value, is stale).
+    Plain,
 }
 
 /// A class's compile-time facts ([`SymInfo::Class`]).
@@ -300,20 +317,96 @@ pub enum ConstVal {
     Num(f64),
     /// A Str.
     Str(String),
-    /// A List of constants.
-    List(Vec<ConstVal>),
-    /// The code ran, but its value (a Pair, a Hash, an object ...) cannot be
-    /// stored in an image: the compiler evaluates the expression at run
-    /// time instead.
+    /// A container (List, Seq, Map, Pair; an Array or a Hash as content)
+    /// already written into an image being compiled (ADR 0016 D7): its
+    /// constant-table word there. Valid only in that image's builder.
+    Word {
+        /// The constant-table word (C set, I clear).
+        word: u32,
+        /// It is or holds an Array or a Hash: the program copies it into
+        /// the heap once, into a global (ADR 0016 D5).
+        mutable: bool,
+        /// The [`ImageBuilder::id`](bytecode::image::ImageBuilder::id) of
+        /// the builder the word belongs to.
+        builder: u32,
+    },
+    /// The code ran, but its value (an object, a Range, a lazy list ...)
+    /// cannot be stored in an image: the compiler evaluates the expression
+    /// at run time instead.
     Runtime,
+}
+
+impl ConstVal {
+    /// True for a value with a constant-table word of its own in any
+    /// image (not a container [`Word`](ConstVal::Word), not `Runtime`):
+    /// what another unit may fold.
+    pub fn is_scalar(&self) -> bool {
+        !matches!(self, ConstVal::Word { .. } | ConstVal::Runtime)
+    }
+
+    /// True for a container holding an Array or a Hash (ADR 0016 D5).
+    pub fn is_mutable(&self) -> bool {
+        matches!(self, ConstVal::Word { mutable: true, .. })
+    }
+}
+
+/// Why an [`Evaluator`] returned no value.
+#[derive(Clone)]
+#[cfg_attr(test, derive(Debug))]
+pub enum EvalError {
+    /// The evaluator could not load or link the image (a name it does not
+    /// have): the constant runs at run time, with this reason.
+    Unavailable(String),
+    /// The evaluation died: a compile error.
+    Died(String),
 }
 
 /// Runs code at compile time (`BEGIN`, `constant`).
 pub trait Evaluator {
-    /// Loads and runs an image compiled in the same [`Env`]; returns the
-    /// value of its main code, or an error message.
-    fn eval(&mut self, image: Vec<u8>) -> Result<ConstVal, String>;
+    /// Loads and runs `image` (compiled in the same [`Env`]) and returns
+    /// the value of its main code: scalars as [`ConstVal`]s, containers
+    /// written into `out` (the image being compiled) as
+    /// [`ConstVal::Word`]. `mirror` maps containers of `image` that were
+    /// copied from `out` to their words in `out`, sorted by offset
+    /// (ADR 0016 D6, D7).
+    fn eval(
+        &mut self,
+        image: Vec<u8>,
+        out: &mut bytecode::image::ImageBuilder,
+        mirror: &[(u32, u32)],
+    ) -> Result<ConstVal, EvalError>;
+
+    /// Why the last [`eval`](Self::eval) returned [`ConstVal::Runtime`]
+    /// (`value is a Point (unstorable)`), if the evaluator knows.
+    fn unstorable(&mut self) -> Option<String> {
+        None
+    }
+
+    /// A note for `microraku --disasm`: why a constant runs at run time
+    /// (`constant @T at run time: uses $v`, ADR 0016 D6). Dropped by
+    /// default.
+    fn note(&mut self, _note: &str) {}
+
+    /// The globals of the evaluator's VM, when they are not the unit's
+    /// environment: a tethered compile evaluates on the computer, whose VM
+    /// has the prelude but never ran the session's earlier lines (ADR 0016
+    /// D8). Evaluation images are then compiled against these, and code
+    /// that names a global only the unit's environment has (or one an
+    /// earlier REPL line redefined) runs in place. `None`: the unit's.
+    fn env(&self) -> Option<&dyn Globals> {
+        None
+    }
+
+    /// The evaluator's VM is not the one that runs the program (a tethered
+    /// compile, ADR 0016 D8): a `BEGIN` in statement position, and code
+    /// whose evaluation image defines globals, run in place, where their
+    /// effects must exist; only values are computed here.
+    fn detached(&self) -> bool {
+        false
+    }
 }
+
+pub use deps::unstorable_reason;
 
 /// A compile error with its location.
 #[derive(Clone)]
@@ -360,6 +453,21 @@ pub fn compile<'a>(
     eval: Option<&'a mut dyn Evaluator>,
 ) -> Result<Vec<u8>, CompileError> {
     Compiler::new(env, opts, eval).compile_unit(unit)
+}
+
+/// Like [`compile`], also returning what the compiler knows about the
+/// globals the image defines ([`Linked::info`]): a REPL keeps it for later
+/// lines (a constant's value or that the name is a constant, ADR 0016 D9).
+/// Not inlined: the compiler's state stays in this frame, not in the
+/// caller's (a board's REPL loop).
+#[inline(never)]
+pub fn compile_with_info<'a>(
+    unit: &CompUnit,
+    env: &'a dyn Globals,
+    opts: &'a CompileOptions,
+    eval: Option<&'a mut dyn Evaluator>,
+) -> Result<Linked, CompileError> {
+    Compiler::new(env, opts, eval).compile_unit_linked(unit)
 }
 
 /// The modules a unit `use`s, `need`s or `import`s at its top level, in

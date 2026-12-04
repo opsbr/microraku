@@ -98,6 +98,11 @@ pub struct ReplState {
     /// the compile environment does not see them, as on the host, whose
     /// environment never learns the evaluator's definitions.
     pub hidden: Vec<String>,
+    /// Globals earlier lines declared as constants (ADR 0016 D9): later
+    /// lines read them (the board keeps no values) and never itemize a
+    /// `$` one.
+    #[cfg(feature = "standalone-repl")]
+    pub constants: Vec<String>,
     /// Global slots after the builtins and the prelude: a global in a
     /// later slot was defined by a REPL line (or the program the REPL
     /// continues in), and a REPL line redeclaring it reuses the slot.

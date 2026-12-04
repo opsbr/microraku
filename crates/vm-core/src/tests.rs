@@ -1141,7 +1141,9 @@ fn abi_note_and_mmio_chip_at_load() {
     let img = |meta: &[&str]| {
         image(|b| {
             for m in meta {
-                b.add_global(m, bytecode::image::global::DEFINE).ok().unwrap();
+                b.add_global(m, bytecode::image::global::DEFINE)
+                    .ok()
+                    .unwrap();
             }
             let g = b.add_global("&nope", 0).ok().unwrap();
             main_desc(1, vec![abx(Op::GetGlobal, 0, g), abc(Op::Ret, 0, 0, 0)])
@@ -1149,7 +1151,10 @@ fn abi_note_and_mmio_chip_at_load() {
     };
     let mut vm = new_vm(false);
     let plain = vm.load_image(leak(img(&[]))).err().unwrap().render();
-    assert!(plain.ends_with("which no loaded image or builtin provides"), "{plain}");
+    assert!(
+        plain.ends_with("which no loaded image or builtin provides"),
+        "{plain}"
+    );
     let tagged = leak(img(&["?abi 5c491a8e 77aa0e13"]));
     let m = vm.load_image(tagged).err().unwrap().render();
     assert!(
@@ -1183,7 +1188,9 @@ fn abi_note_and_mmio_chip_at_load() {
     let chip = |c: &str| {
         let t = alloc::format!("?mmio {c}");
         leak(image(|b| {
-            b.add_global(&t, bytecode::image::global::DEFINE).ok().unwrap();
+            b.add_global(&t, bytecode::image::global::DEFINE)
+                .ok()
+                .unwrap();
             main_desc(1, vec![abc(Op::Ret, 0, 0, 0)])
         }))
     };
@@ -1524,4 +1531,417 @@ fn never_opcodes_run_with_the_heap_locked() {
         }
     }
     vm.heap.verify().ok().unwrap();
+}
+
+// ---- image containers (ADR 0016 D3) -----------------------------------------
+
+/// An image whose constants are: 0 `(1, $(2, 3), "x", 2.5e0, 2**40, Nil)`,
+/// 1 `(7, 8).Seq`, 2 a Map with keys inserted `b, a, c` (`a` a Pair `0 =>
+/// $()`), 3 the Pair `led => 25`, 4 an Array-flagged list `[1, <hole>]`.
+fn container_image() -> Vec<u8> {
+    use bytecode::image::{imm, list, small_int, REF_I};
+    image(|b| {
+        let outer = b.begin_list(6, 0).ok().unwrap();
+        let inner = b.begin_list(2, 0).ok().unwrap();
+        b.set_slot(inner, 0, small_int(2)).ok().unwrap();
+        b.set_slot(inner, 1, small_int(3)).ok().unwrap();
+        let x = b.add_str("x");
+        let n = b.add_num(2.5);
+        let big = b.add_int(1 << 40);
+        for (i, w) in [small_int(1), inner | REF_I, x, n, big, imm::NIL]
+            .into_iter()
+            .enumerate()
+        {
+            b.set_slot(outer, i, w).ok().unwrap();
+        }
+        let seq = b.begin_list(2, list::SEQ).ok().unwrap();
+        b.set_slot(seq, 0, small_int(7)).ok().unwrap();
+        b.set_slot(seq, 1, small_int(8)).ok().unwrap();
+        let m = b.begin_map(3, 0).ok().unwrap();
+        let p0 = b.add_pair(small_int(0), imm::NIL).ok().unwrap();
+        let empty = b.begin_list(0, 0).ok().unwrap();
+        b.set_slot(p0, 1, empty | REF_I).ok().unwrap();
+        for (i, (k, v)) in [("b", small_int(1)), ("a", p0), ("c", imm::FALSE)]
+            .into_iter()
+            .enumerate()
+        {
+            let k = b.add_str(k);
+            b.set_slot(m, 2 * i, k).ok().unwrap();
+            b.set_slot(m, 2 * i + 1, v).ok().unwrap();
+        }
+        let led = b.add_str("led");
+        let p = b.add_pair(led, small_int(25)).ok().unwrap();
+        let arr = b.begin_list(2, list::ARRAY).ok().unwrap();
+        b.set_slot(arr, 0, small_int(1)).ok().unwrap();
+        for w in [outer, seq, m, p, arr] {
+            b.add_const(w).ok().unwrap();
+        }
+        main_desc(1, vec![abc(Op::LoadNil, 0, 0, 0), abc(Op::Ret, 0, 0, 0)])
+    })
+}
+
+/// A VM with a plain first image (segment 0 refuses containers) and the
+/// container image loaded at `seg_images` more images in (7 or more puts it
+/// in the shared segment 7, at a virtual base).
+fn vm_with_containers(extra: usize) -> (Vm, usize) {
+    let mut vm = new_vm(false);
+    for _ in 0..1 + extra {
+        let plain = image(|b| {
+            let s = b.add_str("plain");
+            let k = b.add_const(s).ok().unwrap();
+            main_desc(1, vec![abx(Op::LoadK, 0, k), abc(Op::Ret, 0, 0, 0)])
+        });
+        vm.load_image(leak(plain)).ok().unwrap();
+    }
+    let idx = vm.load_image(leak(container_image())).ok().unwrap();
+    (vm, idx)
+}
+
+fn gist(vm: &mut Vm, v: Value) -> String {
+    vm.format(v, crate::fmt::Mode::Gist).ok().unwrap()
+}
+
+fn raku(vm: &mut Vm, v: Value) -> String {
+    vm.format(v, crate::fmt::Mode::Raku).ok().unwrap()
+}
+
+#[test]
+fn image_containers_read_in_place() {
+    use crate::object::{kind, LF_SEQ};
+    for extra in [0, 8] {
+        let (mut vm, idx) = vm_with_containers(extra);
+        let outer = vm.image_const(idx, 0);
+        let seq = vm.image_const(idx, 1);
+        let m = vm.image_const(idx, 2);
+        let p = vm.image_const(idx, 3);
+        let arr = vm.image_const(idx, 4);
+        assert!(outer.is_image_container() && !outer.is_heap());
+        assert_eq!(outer.image_seg(), if extra == 0 { 1 } else { 7 });
+        // kind_of answers the heap kinds.
+        assert_eq!(vm.kind_of(outer), kind::LIST);
+        assert_eq!(vm.kind_of(m), kind::HASH);
+        assert_eq!(vm.kind_of(p), kind::PAIR);
+        assert!(vm.is_list(outer) && vm.is_hash(m) && vm.is_map(m));
+        assert!(!vm.is_array(outer) && !vm.is_array(arr));
+        assert!(!vm.lazy_pending(outer) && !vm.is_lazy_list(outer));
+        // An image string is not a container.
+        let x = vm.list_get(outer, 2);
+        assert!(x.is_image() && !x.is_image_container());
+        assert_eq!(vm.kind_of(x), 0);
+        assert_eq!(vm.str_of(x), "x");
+        // Elements: rebased, itemized where stored so.
+        assert_eq!(vm.list_len(outer), 6);
+        assert_eq!(vm.list_cap(outer), 6);
+        assert_eq!(vm.list_get(outer, 0), Value::int(1));
+        let inner = vm.list_get(outer, 1);
+        assert!(inner.is_itemized() && inner.is_image_container());
+        assert!(!inner.decont().is_itemized());
+        assert_eq!(
+            vm.list_items(inner.decont()),
+            vec![Value::int(2), Value::int(3)]
+        );
+        assert_eq!(vm.num_of(vm.list_get(outer, 3)), Some(2.5));
+        assert_eq!(vm.int_of(vm.list_get(outer, 4)), Some(1 << 40));
+        assert_eq!(vm.list_get(outer, 5), Value::NIL);
+        assert_eq!(vm.list_get(outer, 6), Value::EMPTY);
+        // Flags: SEQ, never ARRAY.
+        assert_eq!(vm.list_flags(seq), LF_SEQ);
+        assert_eq!(vm.list_flags(outer), 0);
+        assert_eq!(vm.list_flags(arr), 0);
+        assert_eq!(vm.list_get(arr, 1), Value::EMPTY);
+        // Classes.
+        let cls = |vm: &Vm, v: Value| String::from(vm.class_name(vm.class_of(v)));
+        assert_eq!(cls(&vm, outer), "List");
+        assert_eq!(cls(&vm, inner), "List");
+        assert_eq!(cls(&vm, seq), "Seq");
+        assert_eq!(cls(&vm, m), "Map");
+        assert_eq!(cls(&vm, p), "Pair");
+        assert_eq!(cls(&vm, arr), "List");
+        // Itemizing: containers take I, strings do not.
+        assert!(outer.itemized().is_itemized());
+        assert!(outer.itemized().same(outer));
+        assert_eq!(outer.itemized().decont(), outer);
+        assert_eq!(x.itemized(), x);
+        assert_eq!(x.decont(), x);
+        // Maps: insertion order, lookup through the index.
+        assert_eq!(vm.hash_len(m), 3);
+        assert_eq!(vm.hash_used(m), 3);
+        let keys: Vec<String> = (0..3)
+            .map(|i| String::from(vm.str_of(vm.hash_slot(m, i).0)))
+            .collect();
+        assert_eq!(keys, ["b", "a", "c"]);
+        assert_eq!(vm.hash_get(m, b"b"), Some(Value::int(1)));
+        assert_eq!(vm.hash_get(m, b"c"), Some(Value::FALSE));
+        assert!(vm.hash_exists(m, b"a") && !vm.hash_exists(m, b"z"));
+        let pa = vm.hash_get(m, b"a").unwrap();
+        assert_eq!(vm.kind_of(pa), kind::PAIR);
+        assert_eq!(vm.pair_key(pa), Value::int(0));
+        assert!(vm.pair_value(pa).is_itemized());
+        // Pairs.
+        assert_eq!(vm.str_of(vm.pair_key(p)), "led");
+        assert_eq!(vm.pair_value(p), Value::int(25));
+        // Printing as the heap forms do.
+        assert_eq!(gist(&mut vm, outer), "(1 (2 3) x 2.5 1099511627776 Nil)");
+        assert_eq!(raku(&mut vm, seq), "(7, 8).Seq");
+        assert_eq!(gist(&mut vm, p), "led => 25");
+        assert_eq!(
+            gist(&mut vm, m),
+            "Map.new((a => 0 => (), b => 1, c => False))"
+        );
+        // The heap List with the same elements is eqv, not ===.
+        let items = vm.list_items(outer);
+        let heap = vm.new_list_from(0, &items).ok().unwrap();
+        vm.req_roots.push(heap);
+        assert_eq!(gist(&mut vm, heap), gist(&mut vm, outer));
+        assert!(vm.eqv(heap, outer).ok().unwrap());
+        assert!(!heap.same(outer));
+        assert!(vm.eqv(outer, vm.image_const(idx, 0)).ok().unwrap());
+        // Collections leave image values alone.
+        vm.collect_garbage();
+        vm.heap.verify().ok().unwrap();
+        vm.req_roots.pop();
+    }
+}
+
+#[test]
+fn image_containers_refuse_writes() {
+    let (mut vm, idx) = vm_with_containers(0);
+    let outer = vm.image_const(idx, 0);
+    let m = vm.image_const(idx, 2);
+    let msg = |vm: &mut Vm, c: crate::Ctl| match c {
+        crate::Ctl::Throw(e) => vm.builtin_message(e),
+        _ => String::from("<not a throw>"),
+    };
+    let e = vm.list_push(outer, Value::int(9)).err().unwrap();
+    assert_eq!(
+        msg(&mut vm, e),
+        "Cannot modify an immutable List ((1 (2 3) x 2.5 10995...)"
+    );
+    let e = vm.list_reserve(outer, 100).err().unwrap();
+    assert!(msg(&mut vm, e).starts_with("Cannot modify an immutable List"));
+    let e = vm.list_set_len(outer, 1, Value::NIL).err().unwrap();
+    assert!(msg(&mut vm, e).starts_with("Cannot modify an immutable List"));
+    let k = vm.new_str("d").ok().unwrap();
+    let e = vm.hash_set(m, k, Value::int(1)).err().unwrap();
+    assert_eq!(msg(&mut vm, e), "Cannot add key 'd' to an immutable Map");
+    let k = vm.new_str("a").ok().unwrap();
+    let e = vm.hash_set(m, k, Value::int(1)).err().unwrap();
+    assert_eq!(msg(&mut vm, e), "Cannot change key 'a' in an immutable Map");
+}
+
+#[test]
+#[should_panic(expected = "not a heap object")]
+fn image_containers_assert_in_infallible_writers() {
+    let (mut vm, idx) = vm_with_containers(0);
+    let outer = vm.image_const(idx, 0);
+    vm.list_set_raw(outer, 0, Value::int(5));
+}
+
+#[test]
+#[should_panic(expected = "not a heap object")]
+fn image_maps_assert_in_delete() {
+    let (mut vm, idx) = vm_with_containers(0);
+    let m = vm.image_const(idx, 2);
+    vm.hash_delete(m, b"a");
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "is_heap")]
+fn heap_ref_asserts_on_image_values() {
+    let (vm, idx) = vm_with_containers(0);
+    let outer = vm.image_const(idx, 0);
+    let _ = vm.field(outer, 1);
+}
+
+#[test]
+fn segment_zero_refuses_containers() {
+    let mut vm = new_vm(false);
+    let e = vm.load_image(leak(container_image())).err().unwrap();
+    assert!(
+        e.render().contains("must not hold container constants"),
+        "{}",
+        e.render()
+    );
+}
+
+// ---- the compile-time value writer (ADR 0016 D7) ------------------------------
+
+/// Finishes `b` with the constant `word` (and a main that returns Nil) and
+/// loads it into `vm`; returns the loaded constant.
+fn load_written(vm: &mut Vm, mut b: ImageBuilder, word: u32) -> Value {
+    b.add_const(word).ok().unwrap();
+    let m = b
+        .add_code(&main_desc(1, vec![abc(Op::LoadNil, 0, 0, 0), abc(Op::Ret, 0, 0, 0)]))
+        .ok()
+        .unwrap();
+    b.set_main(m);
+    let bytes = b.finish().ok().unwrap();
+    let idx = vm.load_image(leak(bytes)).ok().unwrap();
+    vm.image_const(idx, 0)
+}
+
+#[test]
+fn write_const_copies_image_containers() {
+    use crate::constw::ConstError;
+    let (mut vm, idx) = vm_with_containers(0);
+    for i in 0..5 {
+        let v = vm.image_const(idx, i);
+        let mut b = ImageBuilder::new();
+        let w = match vm.write_const(v, &mut b, None, usize::MAX) {
+            Ok(w) => w,
+            _ => panic!("constant {i} not written"),
+        };
+        // Only the Array-flagged list (constant 4) is mutable.
+        assert_eq!(w.mutable, i == 4, "constant {i}");
+        let copy = load_written(&mut vm, b, w.word);
+        assert!(copy.is_image_container() && !copy.same(v));
+        assert_eq!(gist(&mut vm, copy), gist(&mut vm, v));
+        assert_eq!(raku(&mut vm, copy), raku(&mut vm, v));
+        assert_eq!(vm.image_raw_flags(copy), vm.image_raw_flags(v));
+    }
+    // A budget smaller than the value.
+    let v = vm.image_const(idx, 0);
+    let mut b = ImageBuilder::new();
+    match vm.write_const(v, &mut b, None, 40) {
+        Err(ConstError::TooLarge(n)) => assert!(n > 40),
+        _ => panic!("not refused"),
+    }
+    // A mirror: the evaluation image's container is the builder's word.
+    let mut b = ImageBuilder::new();
+    let mine = b.begin_list(0, 0).ok().unwrap();
+    let off = v.image_off() as u32;
+    let map = [(off, mine)];
+    let mirror = crate::constw::Mirror {
+        image: idx,
+        map: &map,
+    };
+    let w = vm.write_const(v, &mut b, Some(mirror), usize::MAX);
+    assert!(matches!(w, Ok(w) if w.word == mine && !w.mutable));
+}
+
+#[test]
+fn write_const_writes_heap_values() {
+    use crate::constw::ConstError;
+    use crate::object::{LF_ARRAY, LF_SEQ};
+    let mut vm = new_vm(false);
+    vm.load_image(leak(image(|_| {
+        main_desc(1, vec![abc(Op::LoadNil, 0, 0, 0), abc(Op::Ret, 0, 0, 0)])
+    })))
+    .ok()
+    .unwrap();
+    // (s, s, [1, <hole>, "str"], {a => 2.5}, Map(b => x), z => s.Seq) with
+    // one shared list s = (7, 8).
+    let s = vm.new_list_from(0, &[Value::int(7), Value::int(8)]).ok().unwrap();
+    vm.req_roots.push(s);
+    let txt = vm.new_str("str").ok().unwrap();
+    vm.req_roots.push(txt);
+    let arr = vm.new_list_from(LF_ARRAY, &[Value::int(1), Value::EMPTY, txt]).ok().unwrap();
+    vm.req_roots.push(arr);
+    let h = vm.new_hash(4).ok().unwrap();
+    vm.req_roots.push(h);
+    let ka = vm.new_str("a").ok().unwrap();
+    vm.req_roots.push(ka);
+    let n = vm.new_num(2.5).ok().unwrap();
+    vm.req_roots.push(n);
+    vm.hash_set(h, ka, n).ok().unwrap();
+    let m = vm.new_hash(4).ok().unwrap();
+    vm.req_roots.push(m);
+    let kb = vm.new_str("b").ok().unwrap();
+    vm.req_roots.push(kb);
+    vm.hash_set(m, kb, Value::int(9)).ok().unwrap();
+    vm.set_map(m);
+    let sq = vm.new_list_from(LF_SEQ, &[Value::int(1)]).ok().unwrap();
+    vm.req_roots.push(sq);
+    let kz = vm.new_str("z").ok().unwrap();
+    vm.req_roots.push(kz);
+    let p = vm.new_pair(kz, sq).ok().unwrap();
+    vm.req_roots.push(p);
+    let top = vm
+        .new_list_from(0, &[s, s.itemized(), arr.itemized(), h.itemized(), m, p])
+        .ok()
+        .unwrap();
+    vm.req_roots.push(top);
+    let mut b = ImageBuilder::new();
+    let w = vm.write_const(top, &mut b, None, usize::MAX).ok().unwrap();
+    assert!(w.mutable, "holds an Array and a Hash");
+    let c = load_written(&mut vm, b, w.word);
+    // Read in place, the Array and the Hash are a List and a Map (their
+    // heap copies are `&__const-copy`'s, in builtins).
+    assert_eq!(
+        gist(&mut vm, c),
+        "((7 8) (7 8) (1 (Any) str) Map.new((a => 2.5)) Map.new((b => 9)) z => (1))"
+    );
+    // The shared list is one object, itemized where it was.
+    let (c0, c1) = (vm.list_get(c, 0), vm.list_get(c, 1));
+    assert!(c0.same(c1) && !c0.is_itemized() && c1.is_itemized());
+    // Flags: ARRAY with its hole, HASH, a plain MAP, SEQ.
+    use bytecode::image::{list, map};
+    let ca = vm.list_get(c, 2);
+    assert_eq!(vm.image_raw_flags(ca), list::ARRAY);
+    assert_eq!(vm.list_get(ca, 1), Value::EMPTY);
+    assert_eq!(vm.image_raw_flags(vm.list_get(c, 3)), map::HASH);
+    assert_eq!(vm.image_raw_flags(vm.list_get(c, 4)), 0);
+    let cp = vm.list_get(c, 5);
+    assert_eq!(vm.image_raw_flags(vm.pair_value(cp)), list::SEQ);
+    // Unstorable: a Range, a type object, a hole outside an Array.
+    let r = vm.new_range(Value::int(1), Value::int(3), 0).ok().unwrap();
+    vm.req_roots.push(r);
+    let any = vm.type_object(crate::Bt::Any);
+    for e in [r, any, Value::EMPTY] {
+        let l = vm.new_list_from(0, &[Value::int(1), e]).ok().unwrap();
+        let mut b = ImageBuilder::new();
+        assert!(matches!(
+            vm.write_const(l, &mut b, None, usize::MAX),
+            Err(ConstError::Unstorable(x)) if x == e || e.is_empty()
+        ));
+        assert!(matches!(
+            vm.write_const(r, &mut b, None, usize::MAX),
+            Err(ConstError::Unstorable(x)) if x == r
+        ));
+    }
+    // Too deep: 17 nested lists, and an Array holding itself.
+    let mut l = vm.new_list_from(0, &[]).ok().unwrap();
+    for _ in 0..16 {
+        vm.req_roots.push(l);
+        l = vm.new_list_from(0, &[l]).ok().unwrap();
+    }
+    let mut b = ImageBuilder::new();
+    assert!(matches!(
+        vm.write_const(l, &mut b, None, usize::MAX),
+        Err(ConstError::TooDeep)
+    ));
+    let mut b = ImageBuilder::new();
+    let inner = vm.list_get(l, 0);
+    assert!(vm.write_const(inner, &mut b, None, usize::MAX).is_ok());
+    let cyc = vm.new_list_from(LF_ARRAY, &[Value::int(0)]).ok().unwrap();
+    vm.list_set_raw(cyc, 0, cyc.itemized());
+    let mut b = ImageBuilder::new();
+    assert!(matches!(
+        vm.write_const(cyc, &mut b, None, usize::MAX),
+        Err(ConstError::TooDeep)
+    ));
+}
+
+#[test]
+fn index_reads_image_lists_in_one_call() {
+    // ADR 0016 step 9: `INDEX`'s image path (`Vm::image_index`) answers as
+    // `list_get` does, and leaves what it cannot answer to `index_value`.
+    let (vm, idx) = vm_with_containers(0);
+    let outer = vm.image_const(idx, 0);
+    let m = vm.image_const(idx, 2);
+    let arr = vm.image_const(idx, 4);
+    for n in 0..6 {
+        let want = vm.list_get(outer, n);
+        assert_eq!(vm.image_index(outer, Value::int(n as i32)), Some(want));
+    }
+    // Itemized, as `$(@T)[0]`: the same element.
+    assert_eq!(vm.image_index(outer.itemized(), Value::int(0)), Some(Value::int(1)));
+    // A hole reads as Any, as on the heap path.
+    assert_eq!(vm.image_index(arr, Value::int(1)), Some(vm.type_object(crate::Bt::Any)));
+    // Past the end, a negative or non-Int index, a Map: the slow path's.
+    assert_eq!(vm.image_index(outer, Value::int(6)), None);
+    assert_eq!(vm.image_index(outer, Value::int(-1)), None);
+    assert_eq!(vm.image_index(outer, Value::NIL), None);
+    assert_eq!(vm.image_index(m, Value::int(0)), None);
 }

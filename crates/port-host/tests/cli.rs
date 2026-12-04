@@ -527,11 +527,13 @@ fn compiling_for_another_chip() {
             chip,
         ]);
         assert!(o.status.success(), "{chip}: {}", stderr(&o));
-        // `Board::chip()` in a constant is not folded by the compiler: it
-        // runs where the image runs (here the host's simulated RP2350),
-        // so it is the board's chip there.
+        // `Board::chip()` in a constant runs while the program is
+        // compiled and answers for the target (ADR 0016 D6); at run time
+        // it is the chip the image runs on (here the host's simulated
+        // RP2350).
         let o = run(&["--run-image", img.to_str().unwrap()]);
-        assert_eq!(stdout(&o), "42 rp2350 rp2350\n", "{}", stderr(&o));
+        let want = format!("42 {chip} rp2350\n");
+        assert_eq!(stdout(&o), want, "{}", stderr(&o));
     }
     // An unknown chip is refused, and --chip needs --compile.
     let o = run(&[
@@ -638,4 +640,144 @@ fn print_allocs_runs_on_every_spec_file() {
         n += 1;
     }
     assert!(n > 50);
+}
+
+/// `--disasm` of `src`: (its `; ...` note lines, the whole listing).
+fn disasm_notes(name: &str, src: &str) -> (Vec<String>, String) {
+    let f = tmp(name);
+    std::fs::write(&f, src).unwrap();
+    let o = run(&["--disasm", f.to_str().unwrap()]);
+    let err = stderr(&o);
+    let notes = err
+        .lines()
+        .filter(|l| l.starts_with("; "))
+        .map(String::from)
+        .collect();
+    (notes, err)
+}
+
+#[test]
+fn disasm_says_why_a_constant_runs_at_run_time() {
+    // ADR 0016 D6: one program per reason, each constant's note.
+    let cases: &[(&str, &str)] = &[
+        ("my $v = 3;\nconstant @T = (^3).map({ $_ * $v });\n", "constant @T at run time: uses $v"),
+        ("constant Q = sq(4);\nsub sq($x) { $x * $x }\n", "constant Q at run time: uses &sq (declared later)"),
+        ("constant A = B + 1;\nconstant B = 2;\n", "constant A at run time: uses B (declared later)"),
+        ("constant @a = [1];\nconstant @b = @a.map(* + 1);\n", "constant @b at run time: uses @a (an Array constant)"),
+        ("constant %h = {a => 1};\nconstant @k = %h.keys;\n", "constant @k at run time: uses %h (a Hash constant)"),
+        ("class P { }\nconstant R = P.new;\nconstant S = (R, 1);\n", "constant S at run time: uses R (computed at run time)"),
+        ("multi m(Int $x) { $x }\nconstant M = m(1);\n", "constant M at run time: uses &m (a multi sub)"),
+        ("class Point { has $.x }\nconstant $o = Point.new(x => 1);\n", "constant $o at run time: uses Point"),
+        ("constant @R = 1..3;\n", "constant @R at run time: value is a Range (unstorable)"),
+        ("constant L = (1..*).map(* * 2);\n", "constant L at run time: value is a lazy Seq (unstorable)"),
+        ("constant x = $(1, 2);\n", "constant x at run time: value is an item, `$(...)` (unstorable)"),
+        ("class Pt { }\nconstant C = do { my Pt $p; 1 };\n", "constant C at run time: cannot be compiled alone: Undeclared name: Pt"),
+    ];
+    for (i, (src, want)) in cases.iter().enumerate() {
+        let (notes, err) = disasm_notes(&format!("why-{i}.raku"), src);
+        assert!(
+            notes.iter().any(|n| n.starts_with(&format!("; {want}"))),
+            "{i}: {src:?}: notes {notes:?}\n{err}"
+        );
+    }
+    // A file module's sub: not loaded while the program compiles (ADR 0013).
+    let lib = tmp("why-lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(lib.join("WhyM.rakumod"), "unit module WhyM;\nsub f is export { 1 }\n").unwrap();
+    let f = tmp("why-mod.raku");
+    std::fs::write(&f, "use WhyM;\nconstant X = f();\nsay X;\n").unwrap();
+    let o = run(&["-I", lib.to_str().unwrap(), "--disasm", f.to_str().unwrap()]);
+    assert!(
+        stderr(&o).contains("; constant X at run time: uses &f (from a module)"),
+        "{}",
+        stderr(&o)
+    );
+    assert_eq!(stdout(&o), "1\n");
+    // Earlier constants and subs are seen: no note, and the tables are
+    // image data (no `map` call in the program).
+    let (notes, err) = disasm_notes(
+        "why-none.raku",
+        "sub sq($x) { $x * $x }\nconstant N = 3;\nconstant @A = (^N).map({ sq($_) });\n\
+         constant @B = @A.map(* + 1);\nsay @B;\n",
+    );
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(err.contains("List(3)") && !err.contains("\"map\""), "{err}");
+}
+
+#[test]
+fn compile_time_code_cannot_use_pins() {
+    // ADR 0016 D6: on the host as on a board.
+    let f = tmp("pins-const.raku");
+    std::fs::write(&f, "use Board;\nconstant P = Pin.new(25, :out);\nsay 1;\n").unwrap();
+    let o = run(&[f.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        stderr(&o).contains("compile-time code cannot use pins: BEGIN and constant run while the program is compiled"),
+        "{}",
+        stderr(&o)
+    );
+    assert_eq!(stdout(&o), "");
+    // At run time, and after a constant ran, pins work.
+    let o = run(&["-e", "use Board; constant N = 25; my $p = Pin.new(N, :out); $p.high; say 'ok'"]);
+    assert_eq!(stdout(&o), "ok\n", "{}", stderr(&o));
+}
+
+#[test]
+fn recorded_compile_time_divergences() {
+    // ADR 0016 D6, known-divergences.txt (the cc0 probes o6, o2, o1, s2).
+    let cases: &[(&str, &str)] = &[
+        // A sub compiled into the evaluation image has its own `state`
+        // (Rakudo: 4).
+        (
+            "sub g() { state $n = 0; ++$n }\nconstant @A = (^3).map({ g() });\n\
+             constant @B = @A.map(* * 10);\nsay @A; say @B; say g();\n",
+            "(1 2 3)\n(10 20 30)\n1\n",
+        ),
+        // A sub closing over a unit variable: the constant runs at run
+        // time (Rakudo: 0, the uninitialised value, with a warning).
+        ("my $k = 3;\nsub f($x) { $x * $k }\nconstant C = f(2);\nsay C;\n", "6\n"),
+        // Later subs and constants: run time (Rakudo: a compile error).
+        ("constant Q = sq(4);\nsub sq($x) { $x * $x }\nsay Q;\n", "16\n"),
+        ("constant A = B + 1;\nconstant B = 2;\nsay A;\n", "3\n"),
+    ];
+    for (i, (src, want)) in cases.iter().enumerate() {
+        let f = tmp(&format!("diverge-{i}.raku"));
+        std::fs::write(&f, src).unwrap();
+        let o = run(&[f.to_str().unwrap()]);
+        assert_eq!(stdout(&o), *want, "{src}\n{}", stderr(&o));
+    }
+}
+
+#[test]
+fn sealed_boot_objects_hold_constant_tables() {
+    // ADR 0016 with ADR 0015 D7: image constants and the heap copies of
+    // Array and Hash constants stored into Test's sealed variables, then
+    // collections. The TODO lines print what the sealed box holds, so a
+    // store that missed the remembered set shows here (and `subtest`'s
+    // saved state, a young Array in a sealed one, would be lost): checked
+    // as it runs, with a collection before every allocation, in the image
+    // stress mode and with both.
+    let root = repo_root();
+    let want = "1..9\n\
+ok 1 - a sealed box holds image constants and heap copies # TODO $($(5, 10), (1, 2, 3), :led((25, 26)), [[1, [2, 3], $(4, 5)], {:x($[1, 2])}], [1, [2, 3], $(4, 5)], {:x($[1, 2])})\n\
+ok 2 - the Array constant grew\n\
+ok 3 - the Hash constant grew\n\
+# Subtest: inside a subtest\n    1..3\n    ok 1 - the image table\n    ok 2 - the heap copy\n    ok 3 - the Hash copy\n\
+ok 4 - inside a subtest\n\
+ok 5 - the box after the subtest # TODO $($(1, 2), 2, (25, 26), [$(1, [2, 3], $(4, 5)), [1, 2]])\n\
+ok 6 - the Array constant after collections\n\
+ok 7 - an image Map read after collections\n\
+ok 8 - an image Pair read after collections\n\
+ok 9 - the boot objects are sealed\n";
+    let (gc, img) = (("MICRORAKU_GC_STRESS", "1"), ("MICRORAKU_IMAGE_LISTS", "1"));
+    for env in [&[][..], &[gc], &[img], &[gc, img]] {
+        let o = bin()
+            .current_dir(&root)
+            .envs(env.iter().copied())
+            .arg("t/spec/constant-gc.raku")
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(0), "{env:?}: {}", stderr(&o));
+        assert_eq!(stdout(&o), want, "{env:?}");
+    }
 }

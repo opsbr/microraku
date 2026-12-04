@@ -3,7 +3,10 @@
 //!
 //! Direction is taken from the key: `*_min` must not fall below its budget,
 //! everything else (`*_max`, `[qemu]` per-benchmark instruction counts) must
-//! not rise above it. A `*_max` budget of 0 means "not set yet".
+//! not rise above it. A `*_max` budget of 0 means "not set yet", except
+//! for the `[qemu]` `*-heap-added` keys, whose budget is the GC heap a
+//! program may leave in use, 0 for a constant table in the image (ADR 0016
+//! D10).
 //!
 //! | Key | Measured by |
 //! | --- | --- |
@@ -133,10 +136,11 @@ pub fn compare(doc: &toml::Doc, measurements: &[Measurement]) -> Vec<Row> {
 
 /// A maximum of 0 means "not measured yet" (`heap.peak_bytes_max`, a
 /// board's keys before it was on the runner), except for the counts whose
-/// target is zero: mark-stack overflows (`*-gc-overflows`, ADR 0015 D10's
-/// "zero mark-stack overflows"), which a 0 budget must hold at 0.
+/// target is zero, which a 0 budget must hold at 0: mark-stack overflows
+/// (`*-gc-overflows`, ADR 0015 D10's "zero mark-stack overflows") and the
+/// GC heap a constant table adds (`qemu.*-heap-added`, ADR 0016 D10).
 fn zero_is_unset(key: &str) -> bool {
-    !key.contains("-gc-overflows")
+    !key.contains("-gc-overflows") && !(key.starts_with("qemu.") && key.contains("-heap-added"))
 }
 
 fn row(key: &str, budget: Option<f64>, m: Option<&Measurement>) -> Row {
@@ -503,8 +507,10 @@ pub fn measure_flash_in(root: &Path, target_dir: Option<&Path>) -> Vec<Measureme
 }
 
 /// The `[ram]` figures of a board's firmware copy `microraku-<board>.elf`
-/// (ADR 0014 D8): `ram.<board>_static_bytes` and
-/// `ram.<board>_thread_stack_min`, from the ELF (`crate::elf::ram_figures`);
+/// (ADR 0014 D8): `ram.<board>_static_bytes`,
+/// `ram.<board>_thread_stack_min` and `ram.<board>_ram_code_bytes` (the
+/// RAM-placed interpreter loop, ADR 0016 D10), from the ELF
+/// (`crate::elf::ram_figures`);
 /// `ram.<board>_tethered_*` for `microraku-<board>-tethered.elf`; nothing
 /// for other ELFs. The figures `INFO` gives after boot come from a
 /// `tools/run-hw` log (`crate::hwlog`).
@@ -530,6 +536,9 @@ pub fn ram_values(name: &str, bytes: &[u8]) -> Vec<(String, u64)> {
     let mut out = vec![(format!("ram.{board}_static_bytes"), r.static_bytes)];
     if let Some(stack) = r.thread_stack_bytes {
         out.push((format!("ram.{board}_thread_stack_min"), stack));
+    }
+    if r.ram_code_bytes > 0 {
+        out.push((format!("ram.{board}_ram_code_bytes"), r.ram_code_bytes));
     }
     out
 }
@@ -879,6 +888,21 @@ mod tests {
         assert_eq!(rows[1].status, Status::NoBudget);
         let rows = compare(&doc, &[Measurement::value("qemu.react-blink-gc-overflows", 0.0, "")]);
         assert_eq!(rows[0].status, Status::Ok);
+    }
+
+    #[test]
+    fn heap_added_zero_is_a_budget() {
+        let doc = toml::parse("[qemu]\nt-heap-added = 0\nfib = 0\n").unwrap();
+        let rows = compare(
+            &doc,
+            &[
+                Measurement::value("qemu.t-heap-added", 16.0, ""),
+                Measurement::value("qemu.fib", 16.0, ""),
+            ],
+        );
+        let st = |k: &str| rows.iter().find(|r| r.key == k).map(|r| r.status);
+        assert_eq!(st("qemu.t-heap-added"), Some(Status::Regressed));
+        assert_eq!(st("qemu.fib"), Some(Status::NoBudget));
     }
 
     #[test]

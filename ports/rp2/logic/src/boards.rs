@@ -26,21 +26,25 @@ use crate::chip::Chip;
 /// Rust heap in use once a VM has booted, the figure every definition's
 /// contract is checked against: the larger of the QEMU tether firmware's
 /// two lanes (`--info` `rust-heap-used` right after boot, with the
-/// prelude): 11,965 B on the v6m lane (the Pico's split), measured
-/// 2026-12-03 (11,913 after M6, 11,885 at M6 step 4). `tools/test-qemu-tether`
-/// check 1 fails when a lane's booted firmware uses more, and
-/// `budgets.toml [qemu] rust-heap-idle-v6m` holds the v6m figure exactly,
-/// so growth shows before it eats the contract's margins. It was 47,129 B
-/// before the boot-RAM cuts of M6 step 4 (ADR 0014 D3: 256 roots, the
-/// natives and global names as tables in flash). Raised on 2026-12-03 by
-/// +52 B to 11,965 (ADR 0015 step "metrics first"): the prelude's fourth
-/// image, the built-in `GC` module, and `class VM`. Raised on 2026-12-03
-/// by +16 B to 11,981 (ADR 0015 step 2): `GC::threshold` and `GC::idle`
-/// (the M33 lane read 11,981, now the larger). Raised on 2026-12-03 by
-/// +952 B to 12,933 (ADR 0015 step 3, D7): the immortal and dirty bitmaps
-/// of the sealed boot prefix (1 bit each per block below `boot_top`,
-/// 3,790 blocks; the ADR's ESTIMATE was +~940).
-pub const RUST_HEAP_IDLE: u32 = 12_933;
+/// prelude), measured 2026-12-03 (11,913 after M6, 11,885 at M6 step 4).
+/// `tools/test-qemu-tether` check 1 fails when a lane's booted firmware
+/// uses more, and `budgets.toml [qemu] rust-heap-idle-v6m` holds the v6m
+/// figure exactly, so growth shows before it eats the contract's margins.
+/// It was 47,129 B before the boot-RAM cuts of M6 step 4 (ADR 0014 D3: 256
+/// roots, the natives and global names as tables in flash). Raised on
+/// 2026-12-03 by +52 B to 11,965 (ADR 0015 step "metrics first"): the
+/// prelude's fourth image, the built-in `GC` module, and `class VM`.
+/// Raised on 2026-12-03 by +16 B to 11,981 (ADR 0015 step 2):
+/// `GC::threshold` and `GC::idle` (the M33 lane read 11,981, now the
+/// larger). Raised on 2026-12-03 by +952 B to 12,933 (ADR 0015 step 3,
+/// D7): the immortal and dirty bitmaps of the sealed boot prefix (1 bit
+/// each per block below `boot_top`, 3,790 blocks; the ADR's ESTIMATE was
+/// +~940). Raised on 2026-12-03 by the merge of ADR 0016's constants
+/// track: +36 B (step 2: the prelude's `&__const-positional`,
+/// `&__const-associative` and `Map.new`, their globals and inline-cache
+/// slots) and +4 B (step 8: the `HELLO` reply the runtime keeps encoded
+/// gained `max_ram_image`, D8).
+pub const RUST_HEAP_IDLE: u32 = 12_973;
 
 /// Rust heap a program may use for native temporaries: what the host
 /// enforces (`MICRORAKU_RUST_HEAP_LIMIT`, the justfile's `spec`,
@@ -759,12 +763,12 @@ mod tests {
                 assert!(left >= RUST_HEAP_LIMIT, "{} {}: {left}", b.name, p.name());
             }
         }
-        // Pico 2: 131,072 - 12,933 - 32,768 = 85,371 B for natives.
-        assert_eq!(128 * 1024 - RUST_HEAP_IDLE - 32 * 1024, 85_371);
-        // Pico: 65,536 - 12,933 - 16,384 = 36,219 B (3,451 above the 32 KiB
-        // limit); REPL 52,603 >= 40,960.
-        assert_eq!(64 * 1024 - RUST_HEAP_IDLE - 16 * 1024, 36_219);
-        assert_eq!(64 * 1024 - RUST_HEAP_IDLE, 52_603);
+        // Pico 2: 131,072 - 12,973 - 32,768 = 85,331 B for natives.
+        assert_eq!(128 * 1024 - RUST_HEAP_IDLE - 32 * 1024, 85_331);
+        // Pico: 65,536 - 12,973 - 16,384 = 36,179 B (3,411 above the 32 KiB
+        // limit); REPL 52,563 >= 40,960.
+        assert_eq!(64 * 1024 - RUST_HEAP_IDLE - 16 * 1024, 36_179);
+        assert_eq!(64 * 1024 - RUST_HEAP_IDLE, 52_563);
     }
 
     #[test]

@@ -1,0 +1,41 @@
+# Constants on later lines (ADR 0016 D9, F9): a REPL line's constants,
+# scalar or container, are globals that later lines see; `$` constants
+# are never itemized there either. A redeclaration replaces the value.
+# Compile-time code that uses earlier lines: constants-eval.txt.
+# targets: host board tethered
+> constant N = 5
+5
+> say N * 2
+10
+> constant $S = "s"
+s
+> say $S ~ N
+s5
+> constant @T = (^4).map(* * 2)
+(0 2 4 6)
+> say @T, " ", @T.WHAT
+(0 2 4 6) (List)
+> constant %M = b => 1, a => 2
+Map.new((a => 2, b => 1))
+> say %M<a>, " ", %M.WHAT
+2 (Map)
+> constant $l = (1, 2, 3)
+(1 2 3)
+> for $l { .print }; say ""
+123
+> constant N = 7
+7
+> say N
+7
+> my \N = 9
+9
+> say N
+9
+> constant @W = (^256).map(* * 2); say @W.elems, " ", @W[255]
+256 510
+> say @W.sum
+65280
+> constant @A = [1, 2]; @A.push(3); say @A
+[1 2 3]
+> @A.push(4); say @A, " ", @A.WHAT
+[1 2 3 4] (Array)

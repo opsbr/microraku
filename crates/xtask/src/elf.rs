@@ -77,6 +77,11 @@ pub struct RamFigures {
     /// (the RP2040), else cortex-m-rt's `_stack_end` .. `_stack_start`;
     /// `None` without either pair.
     pub thread_stack_bytes: Option<u64>,
+    /// The code copied to SRAM at reset: the sizes of the functions between
+    /// cortex-m-rt's `__sdata` and `__edata` (the RAM-placed interpreter
+    /// loop `vm::run_slice`, what is inlined into it, and the long-branch
+    /// thunks to flash; `elf_report`'s `ram-code-bytes`, ADR 0016 D10).
+    pub ram_code_bytes: u64,
 }
 
 /// Reads [`RamFigures`] from a little-endian ELF32 image.
@@ -121,13 +126,17 @@ pub fn ram_figures(bytes: &[u8]) -> Result<RamFigures, String> {
         Ok(&s[..s.iter().position(|&c| c == 0).unwrap_or(s.len())])
     };
     let mut static_bytes = 0u64;
-    let mut symbols = [None::<u32>; 4];
-    const NAMES: [&[u8]; 4] = [
+    let mut symbols = [None::<u32>; 6];
+    const NAMES: [&[u8]; 6] = [
         b"__microraku_thread_stack_bottom",
         b"__microraku_thread_stack_top",
         b"_stack_end",
         b"_stack_start",
+        b"__sdata",
+        b"__edata",
     ];
+    // (address without the Thumb bit, size) of every FUNC symbol.
+    let mut funcs = Vec::new();
     for &(name, ty, off, size, link) in &sections {
         let n = name_at(shstrndx, name)?;
         if n == b".data" || n == b".bss" {
@@ -138,18 +147,30 @@ pub fn ram_figures(bytes: &[u8]) -> Result<RamFigures, String> {
                 let sym = name_at(link, u32_at(e)? as usize)?;
                 if let Some(k) = NAMES.iter().position(|&w| w == sym) {
                     symbols[k] = Some(u32_at(e + 4)?);
+                } else if bytes.get(e + 12).is_some_and(|i| i & 0xF == STT_FUNC) {
+                    funcs.push((u32_at(e + 4)? & !1, u64::from(u32_at(e + 8)?)));
                 }
             }
         }
     }
     let span = |lo: Option<u32>, hi: Option<u32>| Some(u64::from(hi?.checked_sub(lo?)?));
+    let ram_code_bytes = match (symbols[4], symbols[5]) {
+        (Some(lo), Some(hi)) => funcs
+            .iter()
+            .filter(|&&(a, _)| (lo..hi).contains(&a))
+            .map(|&(_, n)| n)
+            .sum(),
+        _ => 0,
+    };
     Ok(RamFigures {
         static_bytes,
         thread_stack_bytes: span(symbols[0], symbols[1]).or(span(symbols[2], symbols[3])),
+        ram_code_bytes,
     })
 }
 
 const SHT_SYMTAB: u32 = 2;
+const STT_FUNC: u8 = 2;
 
 #[cfg(test)]
 mod tests {
@@ -203,6 +224,15 @@ mod tests {
     /// An ELF32 image with named sections (name, type, size) and, when
     /// `symbols` is not empty, a symbol table holding them (name, value).
     fn named(sections: &[(&str, u32, u32)], symbols: &[(&str, u32)]) -> Vec<u8> {
+        named_funcs(sections, symbols, &[])
+    }
+
+    /// [`named`] with FUNC symbols as well (name, value, size).
+    fn named_funcs(
+        sections: &[(&str, u32, u32)],
+        symbols: &[(&str, u32)],
+        funcs: &[(&str, u32, u32)],
+    ) -> Vec<u8> {
         // Contents: the section names, the symbol names, the symbols.
         let mut shstr = vec![0u8];
         let mut strtab = vec![0u8];
@@ -211,11 +241,17 @@ mod tests {
             .iter()
             .map(|&(n, t, s)| (n.to_string(), t, s))
             .collect();
-        if !symbols.is_empty() {
-            for &(n, v) in symbols {
+        if !symbols.is_empty() || !funcs.is_empty() {
+            let all_syms = symbols
+                .iter()
+                .map(|&(n, v)| (n, v, 0, 0))
+                .chain(funcs.iter().map(|&(n, v, s)| (n, v, s, STT_FUNC)));
+            for (n, v, size, info) in all_syms {
                 let mut e = vec![0u8; 16];
                 e[..4].copy_from_slice(&(strtab.len() as u32).to_le_bytes());
                 e[4..8].copy_from_slice(&v.to_le_bytes());
+                e[8..12].copy_from_slice(&size.to_le_bytes());
+                e[12] = info;
                 syms.extend(e);
                 strtab.extend(n.bytes());
                 strtab.push(0);
@@ -289,7 +325,8 @@ mod tests {
             ram_figures(&one).unwrap(),
             RamFigures {
                 static_bytes: 340,
-                thread_stack_bytes: Some(51_040)
+                thread_stack_bytes: Some(51_040),
+                ram_code_bytes: 0,
             }
         );
         // Split stacks (the RP2040): the thread stack's own symbols win.
@@ -312,9 +349,26 @@ mod tests {
             ram_figures(&none).unwrap(),
             RamFigures {
                 static_bytes: 340,
-                thread_stack_bytes: None
+                thread_stack_bytes: None,
+                ram_code_bytes: 0,
             }
         );
         assert!(ram_figures(b"hello").is_err());
+    }
+
+    #[test]
+    fn ram_code_is_the_functions_in_data() {
+        // `run_slice` (Thumb bit set) and a thunk inside `__sdata..__edata`,
+        // `main` in flash.
+        let img = named_funcs(
+            &[(".text", 1, 1000), (".data", 1, 300)],
+            &[("__sdata", 0x2000_0000), ("__edata", 0x2000_4000)],
+            &[
+                ("run_slice", 0x2000_0001, 15_000),
+                ("__ThumbV6MPILongThunk_alloc", 0x2000_3c01, 12),
+                ("main", 0x1000_0101, 500),
+            ],
+        );
+        assert_eq!(ram_figures(&img).unwrap().ram_code_bytes, 15_012);
     }
 }

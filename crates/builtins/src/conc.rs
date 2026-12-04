@@ -31,7 +31,7 @@ pub(crate) fn install(vm: &mut Vm) {
 
     static ANY: &[Native] = &[
         Native::lazy("list", list),
-        Native::lazy("cache", list),
+        Native::lazy("cache", cache),
         Native::lazy("Seq", seq),
         Native::lazy("iterator", list),
         Native::lazy("__lazy-list", lazy_list),
@@ -119,6 +119,23 @@ fn list(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     as_list(vm, v)
 }
 
+/// `.cache`: as `.list`, but a Seq becomes a List (Rakudo); a pending
+/// lazy list keeps its elements from now on and is returned as it is.
+fn cache(vm: &mut Vm, h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    let l = list(vm, h, a)?;
+    if vm.kind_of(l) == kind::LIST
+        && !vm.lazy_pending(l)
+        && vm.list_flags(l) & vm_core::object::LF_SEQ != 0
+    {
+        let mark = vm.heap.save();
+        vm.root(l.0)?;
+        let r = copy_list(vm, l, 0);
+        vm.heap.restore(mark);
+        return r;
+    }
+    Ok(l)
+}
+
 /// `.Seq`: a lazy list is returned as it is; others are copied into a Seq.
 fn seq(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let v = a.pos(vm, 0).decont();
@@ -135,7 +152,7 @@ fn seq(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 
 /// True for an infinite Range.
 fn infinite_range(vm: &Vm, v: Value) -> bool {
-    vm.kind_of(v) == kind::RANGE && matches!(vm.range_bounds_inf(v), Some((_, _, true)))
+    vm.heap_kind(v) == kind::RANGE && matches!(vm.range_bounds_inf(v), Some((_, _, true)))
 }
 
 /// `.__lazy-list` (prelude): what a `for` loop should iterate without

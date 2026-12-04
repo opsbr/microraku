@@ -52,7 +52,23 @@ impl Compiler<'_> {
                 let y = self.fold_leaf(rhs)?;
                 fold_binop(*b, x, y)
             }
-            ExprKind::Ident(n) => self.consts.get(&**n).cloned(),
+            ExprKind::Ident(n) => self.consts.get(&**n).cloned().or_else(|| self.env_const(n)),
+            _ => None,
+        }
+    }
+
+    /// The value of a scalar constant an earlier REPL line declared
+    /// (ADR 0016 D9), unless a lexical of this unit shadows it. Not
+    /// inlined into `fold`, which every expression calls.
+    #[inline(never)]
+    fn env_const(&self, name: &str) -> Option<ConstVal> {
+        if self.kind != crate::UnitKind::Repl
+            || (0..self.funcs.len()).any(|fi| self.find_in(fi, name).is_some())
+        {
+            return None;
+        }
+        match self.env.info(name) {
+            Some(crate::SymInfo::Const(c)) if c.is_scalar() => Some(c),
             _ => None,
         }
     }

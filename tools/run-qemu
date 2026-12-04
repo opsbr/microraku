@@ -221,16 +221,24 @@ key_of() {
     esac
 }
 
-# qemu_flags FILE: suite flags a runner self-test program asks for with a
-# `# qemu-flags: F[,F...]` line among its leading comment lines (only
-# `late-alarm`, and only under t/qemu/selftest/), else nothing.
+# qemu_flags FILE: suite flags a program asks for with a `# qemu-flags: F`
+# line among its leading comment lines, else nothing: `heap` (a t/qemu
+# program: report the GC heap it adds, `# icount KEY-heap-added N`) and
+# `late-alarm` (only under t/qemu/selftest/).
 qemu_flags() {
-    [[ $1 == */t/qemu/selftest/* ]] || return 0
-    awk '
+    local want
+    case $1 in
+        */t/qemu/selftest/*) want=late-alarm ;;
+        */t/qemu/*) want=heap ;;
+        *) return 0 ;;
+    esac
+    awk -v want="$want" '
         /^[[:space:]]*$/ { next }
         !/^#/ { exit }
-        match($0, /^#[[:space:]]*qemu-flags:[[:space:]]*late-alarm[[:space:]]*$/) {
-            print "late-alarm"
+        match($0, /^#[[:space:]]*qemu-flags:[[:space:]]*[a-z-]+[[:space:]]*$/) {
+            sub(/^#[[:space:]]*qemu-flags:[[:space:]]*/, "")
+            sub(/[[:space:]]*$/, "")
+            if ($0 == want) print want
             exit
         }' "$1"
 }

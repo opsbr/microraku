@@ -288,7 +288,7 @@ impl Compiler<'_> {
                 Ok(())
             }
             PhaserKind::Begin | PhaserKind::Check | PhaserKind::Init => {
-                let r = self.begin_block(body, span)?;
+                let r = self.begin_block(body, true, span)?;
                 if let Some(d) = dest {
                     self.emit_abc(Op::Move, d, r, 0);
                 }
@@ -720,7 +720,10 @@ impl Compiler<'_> {
         Ok(true)
     }
 
-    /// Index-based loop over an Array variable with write-back.
+    /// Index-based loop over an Array variable with write-back. Over a
+    /// List (an `@` constant, ADR 0016 D3) the elements are values: an
+    /// `is rw` parameter fails to bind and the topic's write-back is
+    /// Rakudo's "Cannot assign to an immutable value".
     fn for_alias(
         &mut self,
         list: &Expr,
@@ -732,6 +735,9 @@ impl Compiler<'_> {
         self.push_scope();
         let arr = self.alloc(list.span)?;
         self.expr_to(list, arr)?;
+        let is_array = self.alloc(list.span)?;
+        self.load_global(is_array, "Array", list.span)?;
+        self.emit_abc(Op::Smatch, is_array, arr, is_array);
         let i = self.alloc(list.span)?;
         self.load_int(i, 0, list.span)?;
         let n = self.alloc(list.span)?;
@@ -751,6 +757,13 @@ impl Compiler<'_> {
         self.emit_abc(Op::NumLt, t, i, n);
         let out = self.jump(Op::JmpFalse, t);
         self.emit_abc(Op::Index, p, arr, i);
+        if name != "$_" {
+            let ok = self.jump(Op::JmpTrue, is_array);
+            let k = self.kstr(name, list.span)?;
+            self.emit_abc(Op::RwParam, p, p, 0);
+            self.emit(bytecode::op::ext(k, 0));
+            self.patch_here(ok)?;
+        }
         let body_start = self.pc();
         self.push_loop(labels, body_start);
         self.push_scope();
@@ -771,6 +784,10 @@ impl Compiler<'_> {
         }
         self.pop_scope();
         let cont = self.pc();
+        let ok = self.jump(Op::JmpTrue, is_array);
+        self.load_str(p, "Cannot assign to an immutable value", list.span)?;
+        self.emit_abc(Op::Throw, p, 0, 0);
+        self.patch_here(ok)?;
         self.emit_abc(Op::SetIndex, arr, i, p);
         self.emit_abc(Op::Succ, i, i, 0);
         self.jump_back(Op::Jmp, 0, top)?;

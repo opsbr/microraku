@@ -567,6 +567,7 @@ impl Compiler<'_> {
             }
         }
         self.funcs.push(Func::new(FuncKind::Main, None));
+        self.declare_seeds(span)?;
         scan::analyse_main(&mut self, stmts);
         let dest = self.alloc(span)?;
         let opts = self.opts;
@@ -1226,9 +1227,11 @@ impl Compiler<'_> {
         Ok(Some((g, alloc::vec![n])))
     }
 
-    /// Records [`SymInfo`] for module globals (exported or `our`).
+    /// Records [`SymInfo`] for module globals (exported or `our`), and
+    /// for a REPL line's constants (ADR 0016 D9).
     pub(crate) fn record_info(&mut self, names: &[String], info: SymInfo) {
-        if self.unit_module.is_none() && self.module.is_none() {
+        let repl_const = self.kind == UnitKind::Repl && matches!(info, SymInfo::Const(_));
+        if self.unit_module.is_none() && self.module.is_none() && !repl_const {
             return;
         }
         for n in names {
@@ -1262,7 +1265,9 @@ impl Compiler<'_> {
         tags: Option<&[String]>,
         span: Span,
     ) -> CResult<()> {
-        if tags.is_none() && !(our && self.module.is_some()) {
+        // A REPL line's constants are globals for later lines (ADR 0016
+        // D9), set at the start of the line.
+        if tags.is_none() && !(our && self.module.is_some()) && self.kind != UnitKind::Repl {
             return Ok(());
         }
         let Some((g, names)) = self.sym_globals(name, our, false, tags, false, span)? else {
@@ -1272,7 +1277,13 @@ impl Compiler<'_> {
         self.load_constval(c, Some(r), span)?;
         self.set_global(r, g);
         self.release(r as u16);
-        self.record_info(&names, SymInfo::Const(c.clone()));
+        // Importers and later lines fold scalars; a container's word is
+        // this image's, so they read the global (ADR 0016 D9).
+        let info = match c.is_scalar() {
+            true => c.clone(),
+            false => ConstVal::Runtime,
+        };
+        self.record_info(&names, SymInfo::Const(info));
         Ok(())
     }
 }

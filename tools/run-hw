@@ -100,6 +100,15 @@
 #      autorun output (the package's) read on the console, and `use` in the
 #      standalone REPL that continues after it (linked modules only); the
 #      board's previous program (blink.raku, or none) is restored;
+#   7b. constant tables (ADR 0016 D10, about 30 s):
+#      t/hw/install/const-table.raku run from RAM (with its table and with
+#      a 2-entry one), then `--install`ed (its 4096-entry table is image
+#      data in flash), the board reset and the program run again with
+#      `:run`, whose `# metric` lines are read on the console (time to its
+#      first line; 10,000 reads from flash, from the RAM image and from a
+#      heap copy; its GC heap against the 2-entry run's), then ten
+#      table-constant lines in the standalone REPL and the Rust heap they
+#      keep; the board's previous program is restored;
 #   8. where the board has a handler stack of its own (the RP2040),
 #      `--info`'s handler-stack-peak after everything, as
 #      hw.<board>.handler_stack_peak_bytes;
@@ -382,7 +391,7 @@ if [[ -z ${_MICRORAKU_HW_GROUP:-} ]]; then
     # One TAP stream: each pool's run without its plan, its tests numbered
     # on and prefixed with its definition. A pool that bails out ends the
     # run there (exit 2).
-    per_group=$((9 + ${#programs[@]}))
+    per_group=$((10 + ${#programs[@]}))
     echo "1..$((per_group * ${#groups[@]}))"
     status=0
     off=0
@@ -738,9 +747,9 @@ wait_board() {
 flash_board "$elf"
 wait_board
 
-# Tests 1-6, the programs, the tethered REPL, packages, the overflow (the
-# multi-pool plan above counts the same).
-total=$((6 + ${#programs[@]} + 3))
+# Tests 1-6, the programs, the tethered REPL, packages, constant tables,
+# the overflow (the multi-pool plan above counts the same).
+total=$((6 + ${#programs[@]} + 4))
 echo "1..$total"
 if [[ -z $info_ok ]]; then
     echo "not ok 1 - board info"
@@ -967,7 +976,8 @@ tap_result() {
 }
 
 # 2. The board's RAM (ADR 0014 D8, budgets.toml [ram], deterministic): the
-# statics (.data + .bss) and the thread stack from the ELF's size report,
+# statics (.data + .bss), the thread stack and the RAM-placed interpreter
+# loop (ram-code-bytes, ADR 0016 D10) from the ELF's size report,
 # the GC heap free and the Rust heap in use right after the VM booted from
 # `--info` (heap-free-boot, rust-heap-idle).
 n=$((n + 1))
@@ -975,12 +985,14 @@ problems=()
 : >"$work/hw.diag"
 ram_static="$(sed -n 's/^# ram-data-bss-bytes: //p' "$report")"
 ram_stack="$(sed -n 's/^# ram-thread-stack-bytes: //p' "$report")"
+ram_code="$(sed -n 's/^# ram-code-bytes: //p' "$report")"
 # The tethered size profile has a RAM split of its own (ADR 0014 D3).
 ram_board="$hw_board"
 [[ $size_profile == tethered ]] && ram_board="${hw_board}_tethered"
 {
     echo "ram.${ram_board}_static_bytes $ram_static"
     echo "ram.${ram_board}_thread_stack_min $ram_stack"
+    echo "ram.${ram_board}_ram_code_bytes $ram_code"
     echo "ram.${ram_board}_gc_free_after_boot_min $(info_field "$work/info" heap-free-boot)"
     echo "ram.${ram_board}_rust_heap_idle_bytes $(info_field "$work/info" rust-heap-idle)"
 } >"$work/ram.metrics"
@@ -1439,6 +1451,152 @@ else
         echo "#     $((SECONDS - start))s" >>"$work/hw.diag"
         tap_result "$pkg_desc"
     fi
+fi
+
+# ---- constant tables installed (ADR 0016 D10) --------------------------------------
+# t/hw/install/const-table.raku installed: its 4096-entry table is computed
+# here when it is installed and stored in the image, which the board reads
+# in place from flash. The board is reset, the program's lines read on the
+# console, and it runs once more with `:run` in the REPL that continues
+# after it (the run at the reset waits for USB's enumeration). That run's
+# lines (`# metric hw.KEY VALUE`, checked against budgets.toml
+# [hw.<board>]): the time to its first line, 10,000 reads from the table
+# in flash and from a heap copy, and the GC heap it holds at its start,
+# which must be within 16 bytes of the same program's with a 2-entry table
+# run from RAM (`hw.const_table_gc_heap_delta_bytes`: the table takes no
+# GC heap). Before the install, the program also runs from RAM with its
+# own table, in the RAM image (`hw.const_read_ram_us`: the same image path
+# without XIP; flash minus RAM is the XIP cost). Then, in the same REPL,
+# ten lines that each declare a 256-entry table constant: the Rust heap
+# they keep (`hw.repl_const_tables_rust_heap_bytes`: each line's image with
+# its table, and its evaluation image, ADR 0016 D7). The board ends with
+# the program it had, as in the packages test; a board with another
+# program skips the test. About 30 s.
+n=$((n + 1))
+problems=()
+: >"$work/hw.diag"
+start=$SECONDS
+const_desc="constant tables installed: the 4096-entry table read from flash, the GC heap unchanged, the REPL's table lines"
+const_prog="t/hw/install/const-table.raku"
+installed="$(info_field "$work/info" installed)"
+if [[ $installed != blink.raku && $installed != none ]]; then
+    echo "ok $n - $const_desc # SKIP the board has $installed installed"
+elif [[ ! -c $port ]]; then
+    echo "ok $n - $const_desc # SKIP $port is not a tty"
+else
+    # Two runs from RAM first, under the program's own file name, without
+    # its pause for the console:
+    # the same program with a 2-entry table (the control for the GC heap),
+    # and with its own table (in the RAM image: reads through the same
+    # image path, without XIP, `hw.const_read_ram_us`).
+    mkdir -p "$work/const-ram" "$work/const-control"
+    sed '/^sleep 5;$/d' "$root/$const_prog" >"$work/const-ram/const-table.raku"
+    sed 's/(^4096)/(^2)/' "$work/const-ram/const-table.raku" >"$work/const-control/const-table.raku"
+    for d in const-control const-ram; do
+        status=0
+        (cd "$root" && timeout -k 2 "$program_timeout" "$mr" --board "$port" "$work/$d/const-table.raku") \
+            >"$work/$d.out" 2>"$work/$d.err" </dev/null || status=$?
+        if [[ $d == const-ram ]] && grep -q 'computed on the board instead' "$work/$d.err"; then
+            # Over the board's max_ram_image (the Pico's 16 KiB): the tables
+            # were computed on the board (and may not fit its GC heap).
+            echo "#     the 4096-entry table is over this board's max_ram_image: no RAM-image reads" >>"$work/hw.diag"
+            : >"$work/$d.out"
+        elif [[ $status -ne 0 ]] || ! grep -qx 'done' "$work/$d.out"; then
+            problems+=("the $d run failed (exit status $status): $(head -c 200 "$work/$d.err")")
+        fi
+    done
+    control_live="$(sed -n 's/^# metric hw.const_table_gc_live_bytes //p' "$work/const-control.out")"
+    ram_read="$(sed -n 's/^# metric hw.const_read_flash_us //p' "$work/const-ram.out")"
+    echo "#     time to the first line from RAM: $(sed -n 's/^# metric hw.const_table_first_line_us //p' "$work/const-control.out") us with a 2-entry table, $(sed -n 's/^# metric hw.const_table_first_line_us //p' "$work/const-ram.out") with the 4096-entry one" >>"$work/hw.diag"
+    if ! (cd "$root" && timeout -k 2 30 "$mr" --board "$port" --install "$const_prog") >"$work/inst.out" 2>&1 </dev/null; then
+        problems+=("--install $const_prog: $(head -c 200 "$work/inst.out")")
+    elif grep -q 'warning' "$work/inst.out"; then
+        problems+=("--install $const_prog warned: $(head -c 200 "$work/inst.out")")
+    else
+        timeout -k 2 10 "$mr" --board "$port" --reset >/dev/null 2>&1 </dev/null || problems+=("--reset failed")
+        sleep 0.5
+        opened=""
+        for ((i = 0; i < timeout_s * 10; i++)); do
+            if [[ -c $port ]] && console_open 2>/dev/null; then
+                opened=1
+                break
+            fi
+            sleep 0.1
+        done
+        if [[ -z $opened ]]; then
+            problems+=("no console within ${timeout_s}s of the reset")
+        else
+            # The program runs while the board comes back on USB; its
+            # output waits in the console's buffer until the port opens.
+            console_wait '^done$' 30 || problems+=("the installed program printed no 'done' after the reset")
+            console_prompt 5 || problems+=("no prompt after the installed program")
+            if [[ -z $tethered_only ]]; then
+                # Once more with `:run`, without a reset: the first run
+                # starts while the board comes back on USB, whose
+                # enumeration holds up its first line (8.9 ms instead of
+                # 0.6 on a Pico 2, 2026-12-04). The metrics are this run's.
+                boot_first="$(tr -d '\r' <"$work/term" | sed -n 's/^# metric hw.const_table_first_line_us //p' | tail -n 1)"
+                echo "#     time to the first line after the reset: ${boot_first:-?} us (USB enumeration meanwhile); the metrics below are from :run" >>"$work/hw.diag"
+                : >"$work/term"
+                printf ':run\r' >&3
+                console_wait '^done$' 30 || problems+=("':run' of the installed program printed no 'done'")
+                console_prompt 5 || problems+=("no prompt after ':run'")
+            fi
+            tr -d '\r' <"$work/term" | sed -n 's/^# metric \(hw\.[a-z0-9_]*\) \([0-9.]*\)$/\1 \2/p' >"$work/const.metrics"
+            [[ -n $ram_read ]] && echo "hw.const_read_ram_us $ram_read" >>"$work/const.metrics"
+            for k in const_table_first_line_us const_table_gc_live_bytes const_read_flash_us const_read_heap_us; do
+                grep -q "^hw.$k " "$work/const.metrics" || problems+=("no hw.$k from the installed program")
+            done
+            table_live="$(awk '$1 == "hw.const_table_gc_live_bytes" { print $2 }' "$work/const.metrics")"
+            if [[ -n $table_live && -n $control_live ]]; then
+                delta=$((table_live - control_live))
+                echo "#     GC heap at the start: $table_live bytes with the 4096-entry table (installed), $control_live with a 2-entry one (RAM)" >>"$work/hw.diag"
+                echo "hw.const_table_gc_heap_delta_bytes ${delta#-}" >>"$work/const.metrics"
+            else
+                problems+=("no GC heap figure (installed: ${table_live:-none}, control: ${control_live:-none})")
+            fi
+            if [[ -z $tethered_only ]]; then
+                printf '\003:new\r' >&3
+                console_wait '^\[new session\]' 5 || problems+=("no new session for the table lines")
+                console_prompt 5 || true
+                printf ':info\r' >&3
+                console_wait '^repl-stack-peak' 5 || problems+=("no :info before the table lines")
+                used0=$(console_info rust-heap-used)
+                : >"$work/term"
+                for ((k = 1; k <= 10; k++)); do
+                    printf 'constant @T%d = (^256).map(* * %d); say @T%d[255]\r' "$k" "$k" "$k" >&3
+                    console_wait "^$((255 * k))\$" 10 || problems+=("table line $k printed no $((255 * k))")
+                    console_prompt 5 || true
+                done
+                printf ':info\r' >&3
+                console_wait '^repl-stack-peak' 5 || problems+=("no :info after the table lines")
+                used1=$(console_info rust-heap-used)
+                if [[ -n $used0 && -n $used1 ]]; then
+                    echo "hw.repl_const_tables_rust_heap_bytes $((used1 - used0))" >>"$work/const.metrics"
+                    echo "#     Rust heap in use: $used0 bytes, $used1 after ten 256-entry table lines" >>"$work/hw.diag"
+                fi
+                printf '\003:new\r' >&3
+                console_wait '^\[new session\]' 5 || problems+=("no new session after the table lines")
+            fi
+            console_close
+            check_metrics <"$work/const.metrics"
+            if [[ ${#problems[@]} -gt 0 ]]; then
+                tr -d '\r' <"$work/term" | cut -c1-100 | tail -6 | sed 's/^/#     console: /' >>"$work/hw.diag"
+            fi
+        fi
+    fi
+    # Leave the board as it was.
+    if [[ $installed == blink.raku ]]; then
+        (cd "$root" && timeout -k 2 30 "$mr" --board "$port" --install examples/blink.raku) \
+            >"$work/inst.out" 2>&1 </dev/null || problems+=("re-installing examples/blink.raku: $(head -c 200 "$work/inst.out")")
+    else
+        timeout -k 2 30 "$mr" --board "$port" --uninstall >/dev/null 2>&1 </dev/null || problems+=("--uninstall failed")
+    fi
+    timeout -k 2 10 "$mr" --board "$port" --info >"$work/info.inst" 2>/dev/null || true
+    [[ $(info_field "$work/info.inst" installed) == "$installed" ]] ||
+        problems+=("installed afterwards: $(info_field "$work/info.inst" installed), was $installed")
+    echo "#     $((SECONDS - start))s" >>"$work/hw.diag"
+    tap_result "$const_desc"
 fi
 
 # The handler stack's peak over the whole run, where the board has a

@@ -78,7 +78,7 @@ impl Vm {
                 Some(i)
             } else if v == Value::TRUE || v == Value::FALSE {
                 Some((v == Value::TRUE) as i64)
-            } else if self.kind_of(v) == kind::ENUM && self.field(v, 2).is_small_int() {
+            } else if self.heap_kind(v) == kind::ENUM && self.field(v, 2).is_small_int() {
                 // Order and PromiseStatus values (`Less` is -1).
                 Some(self.field(v, 2).as_int() as i64)
             } else {
@@ -130,7 +130,7 @@ impl Vm {
 
     /// True for an MMIO class (descriptor or type object).
     pub fn is_mmio_class(&self, cls: Value) -> bool {
-        self.kind_of(cls.with_u(false)) == kind::CLASS && self.class_flags(cls) & CF_MMIO != 0
+        self.heap_kind(cls.with_u(false)) == kind::CLASS && self.class_flags(cls) & CF_MMIO != 0
     }
 
     /// One register access (ADR 0011): `inv` an MMIO type object (with
@@ -186,7 +186,7 @@ impl Vm {
     #[inline]
     fn mmio_base(&mut self, inv: Value, reg: Value, write: bool) -> VmResult<u32> {
         let cls = self.class_of(inv);
-        if self.kind_of(cls) != kind::CLASS || self.class_flags(cls) & CF_MMIO == 0 {
+        if self.heap_kind(cls) != kind::CLASS || self.class_flags(cls) & CF_MMIO == 0 {
             let name = self.class_name(cls);
             let mut m = String::from("the invocant is ");
             m.push_str(if inv.is_type_object() {
@@ -221,7 +221,7 @@ impl Vm {
     /// 4-byte aligned, below 2**32); `None` for anything else, including a
     /// value that is not an instance with that slot.
     fn mmio_instance_address(&self, inv: Value) -> Option<i64> {
-        if self.kind_of(inv) != kind::INSTANCE || self.heap.payload_words(inv.heap_ref()) < 2 {
+        if self.heap_kind(inv) != kind::INSTANCE || self.heap.payload_words(inv.heap_ref()) < 2 {
             return None;
         }
         self.int_of(self.field(inv, 1))
@@ -378,7 +378,7 @@ fn mmio_class(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     // Only a user class being declared (the compiler's call, before the
     // class is composed): a builtin, a role, a composed or an already MMIO
     // class would get a `$!address` slot its instances do not have.
-    if vm.kind_of(cls) != kind::CLASS
+    if vm.heap_kind(cls) != kind::CLASS
         || vm.classes.contains(&cls)
         || vm.class_flags(cls) & (CF_ROLE | CF_COMPOSED | CF_MMIO) != 0
     {
@@ -456,7 +456,7 @@ fn mmio_register(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let name = String::from(vm.str_of(a.pos(vm, 1)));
     let off = a.pos(vm, 2);
     let flags = a.pos(vm, 3);
-    if vm.kind_of(cls) != kind::CLASS || !off.is_small_int() || !flags.is_small_int() {
+    if vm.heap_kind(cls) != kind::CLASS || !off.is_small_int() || !flags.is_small_int() {
         return Err(vm.die_str("internal error: bad MMIO register"));
     }
     let data = Value::int(off.as_int() & 0xFFFF | (flags.as_int() & 0xFF) << 16);
@@ -484,7 +484,7 @@ fn mmio_register(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 /// called unbound (`&__mmio-get(...)` directly).
 fn bound(vm: &Vm, a: &Args) -> Option<(i32, i32, Value)> {
     let c = a.callee();
-    if vm.kind_of(c) != kind::NATIVE || vm.heap.payload_words(c.heap_ref()) < 3 {
+    if vm.heap_kind(c) != kind::NATIVE || vm.heap.payload_words(c.heap_ref()) < 3 {
         return None;
     }
     let data = vm.field(c, 1);
@@ -507,7 +507,8 @@ fn mmio_get(vm: &mut Vm, h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
         let cls = vm.class_of(inv);
         if !vm.is_mmio_class(cls)
             || (!inv.is_type_object()
-                && (vm.kind_of(inv) != kind::INSTANCE || vm.heap.payload_words(inv.heap_ref()) < 2))
+                && (vm.heap_kind(inv) != kind::INSTANCE
+                    || vm.heap.payload_words(inv.heap_ref()) < 2))
         {
             return Err(vm.die_str("internal error: .address of a non-MMIO object"));
         }
@@ -574,7 +575,7 @@ pub(crate) fn mmio_write_value(
 
 fn x_mmio_field(vm: &Vm, a: &Args, i: usize) -> Value {
     let e = a.pos(vm, 0);
-    if vm.kind_of(e) == kind::INSTANCE && vm.heap.payload_words(e.heap_ref()) > i {
+    if vm.heap_kind(e) == kind::INSTANCE && vm.heap.payload_words(e.heap_ref()) > i {
         vm.field(e, i)
     } else {
         vm.type_object(Bt::Any)

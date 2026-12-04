@@ -1,0 +1,20 @@
+# Compile-time code on later REPL lines (ADR 0016 D6, D8; split from
+# constants.txt on 2026-12-04: together the two filled the Pico's
+# standalone REPL session, whose Rust heap lost about 1 KB to the GC's seal
+# bitmaps, ADR 0015 D7). An earlier line's sub used by a constant: the
+# tethered REPL computes constants on the computer, which never ran the
+# earlier lines, so `constant Q = sq(4)` runs on the board there (ADR 0016
+# D8); compile-time output (`note "once"`) appears once; a `BEGIN` whose
+# value is used.
+# targets: host board tethered
+> sub sq($x) { $x * $x }
+&sq
+> constant Q = sq(4)
+16
+> say Q + 1
+17
+> constant T = do { note "once"; (1, 2, 3) }; say T, " ", T.WHAT
+once
+(1 2 3) (List)
+> my @b = BEGIN (^3).map(* + 1); say @b
+[1 2 3]

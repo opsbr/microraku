@@ -1,5 +1,6 @@
 # BEGIN and constant run at compile time, before the line runs (as in
-# a program); the tethered REPL runs them in place instead.
+# a program); the tethered REPL runs a BEGIN in statement position in
+# place instead, on the board (its effects must exist there; ADR 0016 D8).
 # targets: host board
 > say "a"; BEGIN say "b"
 b

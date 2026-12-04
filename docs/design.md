@@ -41,7 +41,7 @@ The supported scope is pinned as the "Pico profile" in `PROFILE.md`, and only te
 | In | class, attributes, methods, roles | Roles flattened at compile time |
 | In | multi dispatch | Resolved at compile time where types are known |
 | In | Native types (int8–uint32, num32/num64) | The main tool for MCU code; wraparound semantics |
-| In | Array, Hash, Pair, Range, given/when, junctions, hyper operators | Simplified smartmatch |
+| In | Array, Hash, Map, Pair, Range, given/when, junctions, hyper operators | Simplified smartmatch; a Map is an immutable Hash (ADR 0016) |
 | In | try/CATCH, string interpolation | — |
 | In | Failure (soft failures such as `"abc".Int`), X:: exceptions | Failures throw when sunk, as in Raku; only the exception classes the profile needs |
 | In | gather/take, start/await, react/whenever | All built on one coroutine mechanism |
@@ -50,7 +50,7 @@ The supported scope is pinned as the "Pico profile" in `PROFILE.md`, and only te
 | Simplified | Num | double on every board; there is no float32 build (`vm-core`'s `num32` feature only refuses mismatching images). On the RP2040 the boot ROM does double add/sub/mul/div and flushes subnormals to zero (ADR 0014; f32 would make a Num op only 1-4% faster, an ESTIMATE, and save no GC heap) |
 | Simplified | Str | UTF-8, codepoint-level (no NFG); `.chars` counts codepoints |
 | Simplified | Regexes, grammars | Compiled to matcher bytecode by the compiler crate, the same on the host and on the board (ADR 0012: no board-only dialect; regexes estimated at +10-20 KB of board flash, grammars not estimated yet); the VM carries only a small matcher. Not implemented yet: a regex literal is a compile error on both |
-| Simplified | BEGIN, constant | Evaluated at compile time through the compiler's `Evaluator` trait (see VM and runtime); constant-foldable expressions only until the evaluator lands |
+| Simplified | BEGIN, constant | Evaluated at compile time through the compiler's `Evaluator` trait (see VM and runtime); values the image cannot hold yet are computed once more at run time; Rakudo's sigil coercions (ADR 0016) |
 | Simplified | Unicode properties | ASCII and Latin-1 only |
 | Simplified | Module loading | Mainlines run when the program starts; `use lib` takes literals and maps names to files; on the board's REPL `use` finds only linked modules (ADR 0013) |
 | Later | Rat, FatRat | Optional module |
@@ -66,7 +66,7 @@ The VM is register-based (in the style of Lua and mruby). Bytecode is read-only 
 
 - Every value is a 32-bit tagged word: a 31-bit small int, a heap reference, an image reference, or an immediate (Nil, True/False). Tags live in the low bits; the exact scheme goes in an ADR.
 - Heap references are 32-bit offsets from the heap base, not machine pointers. The 64-bit host and the 32-bit board therefore use the identical representation, and heap dumps are position-independent, which helps debugging and snapshot comparison.
-- Image references (an image id plus an offset) point into a loaded bytecode image, in flash or RAM. String literals, constants and code are used in place without copying them to the heap, and the GC skips image references.
+- Image references (an image id plus an offset) point into a loaded bytecode image, in flash or RAM. String literals, constants and code are used in place without copying them to the heap, and the GC skips image references. Constant tables (the Lists, Maps and Pairs that `constant` initialisers compute at compile time, format 1.3) are image values too: a reference with the C bit (container) and, when itemized, the I bit; the VM reads them through the same list, hash and pair accessors as heap containers and refuses every write to them (ADR 0016 D3).
 - Type objects (`Int` vs. `Int:D`) are a reference to the class descriptor with an "undefined" bit.
 
 **Containers**
@@ -142,7 +142,10 @@ class SIO is repr('MMIO') is address(0xD000_0000) {
 
 **Compile-time evaluation**
 
-- The `compiler` crate defines an `Evaluator` trait and never depends on `vm-core`. `port-host` (and later the on-device port) injects the VM as the evaluator for `BEGIN` and `constant`.
+- The `compiler` crate defines an `Evaluator` trait and never depends on `vm-core`. `port-host` and the board's standalone REPL inject their VM as the evaluator for `BEGIN` and `constant`. Tethered compiles (`microraku --board`, `--install`, the tethered REPL) get a compile-time VM of their own on the computer (`tether::ceval`, ADR 0016 D8): this host's build with the prelude images the board has, `hal-fake` with every device refused, and the board's name and chip from `HELLO`. It is *detached* (`Evaluator::detached`): its globals are the prelude's (`Evaluator::env`), so code naming a tethered REPL's earlier line runs on the board; a `BEGIN` in statement position and code whose evaluation image defines globals run in place on the board; a load or link failure is `EvalError::Unavailable` (the constant runs on the board), never a compile error. The host does not evaluate when the board's prelude CRC differs from its own or the board's Nums are 32-bit. A RAM run whose tables make the image larger than the board's `max_ram_image` (a `HELLO` field) is compiled again without the evaluator, with a warning.
+- The evaluator's value goes into the image being compiled: scalars as constants, containers (Lists, Seqs, Maps, Pairs, nested, with Strs, Nums and Ints) written straight into it by `Vm::write_const` as `LIST`, `MAP` and `PAIR` data objects (format 1.3, ADR 0016 D2, D7), which the program then reads in place, never on the GC heap. The writer measures an upper bound of the bytes first (the board REPL's budget), then writes parents before children. A constant holding an Array or a Hash is stored as content and copied once into a global when the image starts (`&__const-copy`, D5). Pending finite lazy lists are reified first (`&__const-prep`, D6).
+- Compile-time code sees the prelude, an earlier REPL line's globals, and the unit's textually earlier constants and top-level subs (ADR 0016 D6): scalars are constants of the evaluation image, containers are mirrored into it (copied, and mapped back by the writer, so identity holds and each initialiser runs once), and the subs are compiled into it as lexical subs. A name it cannot see (a unit variable, a later declaration, an Array or Hash constant, a module's sub) makes the code run in place at run time; `microraku --disasm` prints why. Devices are refused while it runs (`Vm::compile_time`), and `Board::chip()` answers for the target.
+- A constant whose value the image cannot hold is evaluated at run time, once per run: at the top level in program order, inside a block or routine behind a once-guard on a hidden global. Its sigil coerces the value as in Rakudo through the prelude's `&__const-positional` and `&__const-associative` (ADR 0016 D4). A REPL line's constants are also globals that later lines see (D9).
 
 **Builtins (prelude)**
 

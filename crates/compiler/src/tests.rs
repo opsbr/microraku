@@ -32,6 +32,10 @@ fn env() -> Env {
         "?mod Test",
         "&sprintf",
         "&__reduce-triangle",
+        "&__const-prep",
+        "&__const-copy",
+        "&__const-positional",
+        "&__const-associative",
         "&__react",
         "&__supply",
         "&__whenever",
@@ -56,6 +60,9 @@ fn env() -> Env {
         "Num",
         "&__mmio-class",
         "&__mmio-register",
+        "Array",
+        "&__const-positional",
+        "&__const-associative",
     ] {
         e.add(n);
     }
@@ -272,7 +279,12 @@ fn use_module_imports_aliases() {
 struct FixedEval;
 
 impl Evaluator for FixedEval {
-    fn eval(&mut self, image: Vec<u8>) -> Result<ConstVal, String> {
+    fn eval(
+        &mut self,
+        image: Vec<u8>,
+        _out: &mut bytecode::image::ImageBuilder,
+        _mirror: &[(u32, u32)],
+    ) -> Result<ConstVal, crate::EvalError> {
         assert!(Image::from_bytes(&image).is_ok());
         Ok(ConstVal::Int(1234))
     }
@@ -292,6 +304,107 @@ fn begin_and_constants_use_the_evaluator() {
     let view = Image::from_bytes(&img).ok().expect("verified");
     let d = disasm::disassemble(&view);
     assert!(d.contains("1234"), "{d}");
+}
+
+/// Returns a two-element List written into the image being compiled (or,
+/// with `foreign`, into another builder; `mutable` marks it an Array).
+struct ListEval {
+    foreign: bool,
+    mutable: bool,
+}
+
+impl Evaluator for ListEval {
+    fn eval(
+        &mut self,
+        _image: Vec<u8>,
+        out: &mut bytecode::image::ImageBuilder,
+        _mirror: &[(u32, u32)],
+    ) -> Result<ConstVal, crate::EvalError> {
+        use bytecode::image::{list, small_int, ImageBuilder};
+        let mut other = ImageBuilder::new();
+        let b = if self.foreign { &mut other } else { out };
+        let flags = if self.mutable { list::ARRAY } else { 0 };
+        let l = b.begin_list(2, flags).ok().expect("list");
+        b.set_slot(l, 0, small_int(1)).ok().expect("slot");
+        b.set_slot(l, 1, small_int(2)).ok().expect("slot");
+        Ok(ConstVal::Word {
+            word: l,
+            mutable: self.mutable,
+            builder: b.id(),
+        })
+    }
+}
+
+fn disasm_with(src: &str, ev: &mut dyn Evaluator) -> Result<String, CompileError> {
+    let img = compile_str(src, &env(), &CompileOptions::default(), Some(ev))?;
+    let view = Image::from_bytes(&img).ok().expect("verified");
+    Ok(disasm::disassemble(&view))
+}
+
+#[test]
+fn container_constants_are_image_words() {
+    // ADR 0016 D7 (F1): the container is loaded with LOADK, not built.
+    let mut ev = ListEval {
+        foreign: false,
+        mutable: false,
+    };
+    let d = disasm_with("constant @T = 1; say @T; say @T[1]", &mut ev).expect("compiles");
+    assert!(d.contains("List(2)") && d.contains("LOADK"), "{d}");
+    assert!(!d.contains("NEWLIST") && !d.contains("__const-copy"), "{d}");
+    // An Array (D5): the program copies it once into the constant's global.
+    let mut ev = ListEval {
+        foreign: false,
+        mutable: true,
+    };
+    let d = disasm_with("constant @A = 1; @A.push(3)", &mut ev).expect("compiles");
+    assert!(d.contains("Array(2)") && d.contains("&__const-copy"), "{d}");
+    assert!(d.contains("SETGLOBAL"), "{d}");
+    // Inside a sub: a hidden global, copied the first time.
+    let d = disasm_with("sub f { constant @A = 1; @A }", &mut ev).expect("compiles");
+    assert!(d.contains("&__const-copy") && d.contains("JT r"), "{d}");
+}
+
+/// An evaluator that cannot load anything, keeping the notes it gets.
+#[derive(Default)]
+struct NoLoad {
+    notes: Vec<alloc::string::String>,
+}
+
+impl Evaluator for NoLoad {
+    fn eval(
+        &mut self,
+        _image: Vec<u8>,
+        _out: &mut bytecode::image::ImageBuilder,
+        _mirror: &[(u32, u32)],
+    ) -> Result<ConstVal, crate::EvalError> {
+        Err(crate::EvalError::Unavailable("no such global".into()))
+    }
+
+    fn note(&mut self, note: &str) {
+        self.notes.push(note.into());
+    }
+}
+
+#[test]
+fn an_unavailable_evaluator_leaves_the_constant_to_run_time() {
+    // ADR 0016 D8's backstop: never a compile error.
+    let mut ev = NoLoad::default();
+    let d = disasm_with("constant @T = 1; say @T", &mut ev).expect("compiles");
+    assert!(d.contains("&__const-positional"), "{d}");
+    assert_eq!(
+        ev.notes,
+        ["constant @T at run time: evaluator unavailable: no such global"]
+    );
+}
+
+#[test]
+fn a_container_of_another_builder_is_refused() {
+    let mut ev = ListEval {
+        foreign: true,
+        mutable: false,
+    };
+    let e = disasm_with("constant @T = 1; say @T", &mut ev).expect_err("refused");
+    assert!(e.message.contains("another image"), "{}", e.message);
 }
 
 #[test]
@@ -811,4 +924,67 @@ fn abi_and_mmio_metadata() {
     // A declaration alone carries the register map: tagged too.
     let decl = "class SIO is repr('MMIO') is address(0xD000_0000) { has uint32 $.cpuid }";
     assert_eq!(read(&compile(decl, UnitKind::Program, None, Some("rp2350"))).1.as_deref(), Some("rp2350"));
+}
+
+#[test]
+fn long_literal_lists_compile() {
+    // ADR 0016 F6: more than 200 elements are built in chunks, so any
+    // length fits in the 255 registers of a frame.
+    let join = |f: &dyn Fn(usize) -> String, n: usize, sep: &str| {
+        (0..n).map(f).collect::<Vec<_>>().join(sep)
+    };
+    let ints = join(&|i| alloc::format!("{i}"), 1000, ", ");
+    let words = join(&|i| alloc::format!("w{i}"), 1000, " ");
+    let pairs = join(&|i| alloc::format!("{i} => 1"), 300, ", ");
+    for src in [
+        alloc::format!("say ({ints});"),
+        alloc::format!("say [{ints}];"),
+        alloc::format!("my @a = {ints}; say @a;"),
+        alloc::format!("say <{words}>;"),
+        alloc::format!("say %({pairs});"),
+    ] {
+        compile_ok(&src);
+    }
+    let d = disasm_of(&alloc::format!("say ({ints});"));
+    assert_eq!(d.matches("NEWLIST").count(), 1 + 1000usize.div_ceil(64), "{d}");
+}
+
+#[test]
+#[cfg(feature = "image-lists")]
+fn image_lists_mode_writes_literal_containers() {
+    // ADR 0016 D10: the stress mode turns literal Lists, Pairs and `.Map`s
+    // of literal Pairs into image constants; anything else (a variable
+    // inside, an Array composer) is compiled as usual.
+    let src = "my $x = 1; say (1, (2, 3), $(4, 5), \"s\", 2.5e0, -7); say (k => (1, 2)); \
+               say (b => 2, a => 1).Map; say <p q r>; say (1, $x); say [1, 2]";
+    let mut opts = CompileOptions::default();
+    let plain = compile_str(src, &env(), &opts, None)
+        .ok()
+        .expect("compiles");
+    let pv = Image::from_bytes(&plain).ok().expect("verified");
+    assert_eq!(pv.version() & 0xFFFF, 2, "without the mode: still 1.2");
+    opts.image_lists = true;
+    let img = compile_str(src, &env(), &opts, None)
+        .ok()
+        .expect("compiles");
+    let view = Image::from_bytes(&img).ok().expect("verified");
+    assert_eq!(view.version() & 0xFFFF, 3);
+    let text = disasm::disassemble(&view);
+    for want in ["; List(6)", "; Pair", "; Map(2)", "; List(3)"] {
+        assert!(text.contains(want), "{want} in\n{text}");
+    }
+    // `(1, $x)` and `[1, 2]` build their containers at run time.
+    assert!(text.contains("NEWARRAY"), "{text}");
+    let lists = view.objects().filter(|&(_, k)| k == kind::LIST).count();
+    // (1, (2, 3), $(4, 5), ...), (2, 3), (4, 5), (1, 2), <p q r>.
+    assert_eq!(lists, 5, "{text}");
+    // The itemized element keeps its I bit.
+    let outer = view
+        .objects()
+        .find(|&(o, k)| k == kind::LIST && view.list_len(o) == 6)
+        .map(|(o, _)| o)
+        .expect("the outer list");
+    let it = view.list_elem(outer, 2);
+    assert_ne!(it & bytecode::image::REF_I, 0);
+    assert_eq!(view.list_elem(outer, 5), bytecode::image::small_int(-7));
 }

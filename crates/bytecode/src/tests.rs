@@ -292,7 +292,7 @@ fn rejects_bad_header() {
     assert!(matches!(e, VerifyError::Version { .. }));
     let msg = e.render();
     assert!(msg.contains("version 2.0"), "{msg}");
-    assert!(msg.contains("expects 1.2"), "{msg}");
+    assert!(msg.contains("expects 1.3"), "{msg}");
     // Newer minor version.
     let mut b = good.clone();
     set_word(&mut b, hdr::VERSION * 4, 1 << 16 | 7);
@@ -475,6 +475,110 @@ impl Rng {
 /// image, decode every instruction again and check the operand invariants
 /// the interpreter relies on.
 fn oracle_ok(bytes: &[u8]) -> bool {
+    containers_ok(bytes) && code_ok(bytes)
+}
+
+/// The oracle for format-1.3 containers and constant words (ADR 0016 D2,
+/// D3), written against the object list rather than the verifier's bitmap.
+fn containers_ok(bytes: &[u8]) -> bool {
+    let img = ImageView::unchecked(bytes);
+    let objs: Vec<(usize, u8)> = img.objects().collect();
+    let kind_at = |w: u32| -> Option<u8> {
+        if w & 7 != 0b010 || w >> 29 != 0 {
+            return None;
+        }
+        let off = ((w >> 3) & 0x03FF_FFFC) as usize;
+        objs.iter().find(|&&(o, _)| o == off).map(|&(_, k)| k)
+    };
+    let is_cont = |k: u8| matches!(k, kind::LIST | kind::MAP | kind::PAIR);
+    // A reference: C exactly for containers, never I without C.
+    let ref_ok = |w: u32| -> Option<u8> {
+        let k = kind_at(w)?;
+        let c = w & image::REF_C != 0;
+        let i = w & image::REF_I != 0;
+        (c == is_cont(k) && (!i || c)).then_some(k)
+    };
+    let elem_ok = |w: u32, owner: usize, holes: bool| -> bool {
+        if w & 1 == 1 {
+            return true;
+        }
+        if w == 0 {
+            return holes;
+        }
+        if w & 7 == 0b110 {
+            return w == image::imm::NIL || w == image::imm::TRUE || w == image::imm::FALSE;
+        }
+        match ref_ok(w) {
+            Some(k) if is_cont(k) => ((w >> 3) & 0x03FF_FFFC) as usize > owner,
+            Some(k) => matches!(k, kind::STR | kind::NUM | kind::INT),
+            None => false,
+        }
+    };
+    let minor = word_at(bytes, hdr::VERSION * 4) & 0xFFFF;
+    for &(off, k) in &objs {
+        if !is_cont(k) {
+            continue;
+        }
+        if minor < 3 {
+            return false;
+        }
+        match k {
+            kind::LIST => {
+                let f = img.list_flags(off);
+                if f > 2 {
+                    return false;
+                }
+                for i in 0..img.list_len(off) {
+                    if !elem_ok(img.list_elem(off, i), off, f == image::list::ARRAY) {
+                        return false;
+                    }
+                }
+            }
+            kind::PAIR => {
+                if img.size_words_at(off) != 3 {
+                    return false;
+                }
+                let (a, b) = img.pair_at(off);
+                if !elem_ok(a, off, false) || !elem_ok(b, off, false) {
+                    return false;
+                }
+            }
+            _ => {
+                let n = img.map_len(off);
+                if img.map_flags(off) > 1 || img.size_words_at(off) != 2 + 2 * n + n.div_ceil(2) {
+                    return false;
+                }
+                let mut keys: Vec<&[u8]> = Vec::new();
+                for i in 0..n {
+                    let (key, v) = img.map_entry(off, i);
+                    if ref_ok(key) != Some(kind::STR) || !elem_ok(v, off, false) {
+                        return false;
+                    }
+                    keys.push(img.str_at(image_ref_offset(key)).bytes);
+                }
+                let mut order: Vec<usize> = (0..n).map(|j| img.map_index(off, j)).collect();
+                if order.iter().any(|&e| e >= n) {
+                    return false;
+                }
+                if order.windows(2).any(|p| keys[p[0]] >= keys[p[1]]) {
+                    return false;
+                }
+                order.sort_unstable();
+                order.dedup();
+                if order.len() != n {
+                    return false;
+                }
+            }
+        }
+    }
+    // Constant words never carry I; references follow the C rule.
+    (0..img.const_count()).all(|i| {
+        let w = img.constant(i);
+        w & 7 != 0b010 || (w & image::REF_I == 0 && ref_ok(w).is_some())
+    })
+}
+
+fn code_ok(bytes: &[u8]) -> bool {
     let img = ImageView::unchecked(bytes);
     let mut caches_seen = Vec::new();
     for (off, k) in img.objects() {
@@ -539,7 +643,7 @@ fn oracle_ok(bytes: &[u8]) -> bool {
 
 #[test]
 fn fuzz_mutated_images_never_panic_or_pass_invalid() {
-    for good in [sample(), sample_1_2()] {
+    for good in [sample(), sample_1_2(), sample_1_3(), sample_1_3_maps()] {
         fuzz_one(good);
     }
 }
@@ -705,4 +809,472 @@ fn scratch_bytes_counts_the_bitmaps() {
     assert_eq!(verify::scratch_bytes(32 * 4, 32, 31), 12);
     assert_eq!(verify::scratch_bytes(192 * 1024, 0, 0), 6 * 1024 + 4);
     assert_eq!(VerifyError::NoMemory.render(), verify::NO_MEMORY);
+}
+
+// ---- format 1.3: LIST, MAP, PAIR (ADR 0016 D2) -----------------------------
+
+use crate::image::{container_ref, imm, list, map, small_int, REF_C, REF_I};
+
+/// Constants 0-3 of [`sample_1_3`]: `((1, 2).Seq, $(3, 4), "x", 2.5e0,
+/// 2**40, Nil, True)`, an Array with holes `[1, Any, Any, 4]`, a Map with
+/// keys inserted `b, a, c` (an odd count) whose `a` is a Pair holding an
+/// itemized empty List, and a Pair `led => 25`.
+fn sample_1_3() -> Vec<u8> {
+    let mut b = ImageBuilder::new();
+    let outer = b.begin_list(7, 0).unwrap();
+    let seq = b.begin_list(2, list::SEQ).unwrap();
+    let item = b.begin_list(2, 0).unwrap();
+    for (i, v) in [1, 2].into_iter().enumerate() {
+        b.set_slot(seq, i, small_int(v)).unwrap();
+    }
+    for (i, v) in [3, 4].into_iter().enumerate() {
+        b.set_slot(item, i, small_int(v)).unwrap();
+    }
+    let x = b.add_str("x");
+    let n = b.add_num(2.5);
+    let big = b.add_int(1 << 40);
+    let elems = [seq, item | REF_I, x, n, big, imm::NIL, imm::TRUE];
+    for (i, w) in elems.into_iter().enumerate() {
+        b.set_slot(outer, i, w).unwrap();
+    }
+    let arr = b.begin_list(4, list::ARRAY).unwrap();
+    b.set_slot(arr, 0, small_int(1)).unwrap();
+    b.set_slot(arr, 3, small_int(4)).unwrap();
+    let m = b.begin_map(3, 0).unwrap();
+    let pair = b.add_pair(small_int(0), imm::NIL).unwrap();
+    let empty = b.begin_list(0, 0).unwrap();
+    b.set_slot(pair, 1, empty | REF_I).unwrap();
+    for (i, (k, v)) in [("b", small_int(1)), ("a", pair), ("c", imm::FALSE)]
+        .into_iter()
+        .enumerate()
+    {
+        let k = b.add_str(k);
+        b.set_slot(m, 2 * i, k).unwrap();
+        b.set_slot(m, 2 * i + 1, v).unwrap();
+    }
+    let led = b.add_str("led");
+    let p = b.add_pair(led, small_int(25)).unwrap();
+    let ks: Vec<u16> = [outer, arr, m, p]
+        .into_iter()
+        .map(|w| b.add_const(w).unwrap())
+        .collect();
+    let mut code: Vec<u32> = ks
+        .iter()
+        .enumerate()
+        .map(|(r, &k)| abx(Op::LoadK, r as u8, k))
+        .collect();
+    code.push(abc(Op::Ret, 0, 0, 0));
+    let main = CodeDesc {
+        nregs: 4,
+        flags: code::F_SIMPLE | code::F_MAIN,
+        code,
+        ..Default::default()
+    };
+    let mref = b.add_code(&main).unwrap();
+    b.set_main(mref);
+    b.finish().unwrap()
+}
+
+/// Maps for the fuzzer: an even and an odd map with nested maps and a
+/// Hash-flagged one.
+fn sample_1_3_maps() -> Vec<u8> {
+    let mut b = ImageBuilder::new();
+    let outer = b.begin_map(2, map::HASH).unwrap();
+    let inner = b.begin_map(1, 0).unwrap();
+    let k = b.add_str("z");
+    b.set_slot(inner, 0, k).unwrap();
+    b.set_slot(inner, 1, small_int(-1)).unwrap();
+    for (i, key) in ["é", "e"].into_iter().enumerate() {
+        let kw = b.add_str(key);
+        b.set_slot(outer, 2 * i, kw).unwrap();
+    }
+    b.set_slot(outer, 1, inner).unwrap();
+    b.set_slot(outer, 3, inner | REF_I).unwrap();
+    let k = b.add_const(outer).unwrap();
+    let main = CodeDesc {
+        nregs: 1,
+        flags: code::F_SIMPLE | code::F_MAIN,
+        code: vec![abx(Op::LoadK, 0, k), abc(Op::Ret, 0, 0, 0)],
+        ..Default::default()
+    };
+    let mref = b.add_code(&main).unwrap();
+    b.set_main(mref);
+    b.finish().unwrap()
+}
+
+#[test]
+fn format_1_3_round_trip() {
+    let bytes = sample_1_3();
+    assert_eq!(word_at(&bytes, hdr::VERSION * 4), 1 << 16 | 3);
+    let img = Image::from_bytes(&bytes).unwrap();
+    assert!(oracle_ok(&bytes));
+    // The outer list: nested Seq, itemized List, leaves.
+    let outer = img.constant(0);
+    assert!(image::is_container_ref(outer));
+    assert_eq!(outer & REF_I, 0);
+    let o = image_ref_offset(outer);
+    assert_eq!(img.kind_at(o), kind::LIST);
+    assert_eq!(img.list_len(o), 7);
+    assert_eq!(img.list_flags(o), 0);
+    let seq = img.list_elem(o, 0);
+    assert_eq!(seq & (REF_C | REF_I), REF_C);
+    assert_eq!(img.list_flags(image_ref_offset(seq)), list::SEQ);
+    let item = img.list_elem(o, 1);
+    assert_eq!(item & (REF_C | REF_I), REF_C | REF_I);
+    assert_eq!(img.list_elem(image_ref_offset(item), 1), small_int(4));
+    assert_eq!(
+        img.str_at(image_ref_offset(img.list_elem(o, 2))).bytes,
+        b"x"
+    );
+    assert_eq!(img.num_at(image_ref_offset(img.list_elem(o, 3))), 2.5);
+    assert_eq!(img.int_at(image_ref_offset(img.list_elem(o, 4))), 1 << 40);
+    assert_eq!(img.list_elem(o, 5), imm::NIL);
+    // Holes in the Array.
+    let a = image_ref_offset(img.constant(1));
+    assert_eq!(img.list_flags(a), list::ARRAY);
+    assert_eq!(img.list_elem(a, 1), imm::EMPTY);
+    assert_eq!(img.list_elem(a, 3), small_int(4));
+    // The Map: insertion order kept, the index sorted, lookups.
+    let m = image_ref_offset(img.constant(2));
+    assert_eq!(img.map_len(m), 3);
+    let key = |e: usize| img.str_at(image_ref_offset(img.map_entry(m, e).0)).bytes;
+    assert_eq!([key(0), key(1), key(2)], [&b"b"[..], b"a", b"c"]);
+    assert_eq!(
+        [
+            img.map_index(m, 0),
+            img.map_index(m, 1),
+            img.map_index(m, 2)
+        ],
+        [1, 0, 2]
+    );
+    assert_eq!(img.map_find(m, b"a"), Some(1));
+    assert_eq!(img.map_find(m, b"c"), Some(2));
+    assert_eq!(img.map_find(m, b"d"), None);
+    assert_eq!(img.map_find(m, b""), None);
+    let p = img.map_entry(m, 1).1;
+    assert_eq!(img.pair_at(image_ref_offset(p)).0, small_int(0));
+    // The Pair.
+    let (k, v) = img.pair_at(image_ref_offset(img.constant(3)));
+    assert_eq!(img.str_at(image_ref_offset(k)).bytes, b"led");
+    assert_eq!(v, small_int(25));
+    // Disassembly names containers by kind and size.
+    let text = disasm::disassemble(&img);
+    assert!(text.contains("LOADK r0 K0 ; List(7)"), "{text}");
+    assert!(text.contains("LOADK r1 K1 ; Array(4)"), "{text}");
+    assert!(text.contains("LOADK r2 K2 ; Map(3)"), "{text}");
+    assert!(text.contains("LOADK r3 K3 ; Pair"), "{text}");
+    let maps = sample_1_3_maps();
+    let img = Image::from_bytes(&maps).unwrap();
+    let m = image_ref_offset(img.constant(0));
+    assert_eq!(img.map_flags(m), map::HASH);
+    // Byte order: "e" < "é".
+    assert_eq!(img.map_find(m, "é".as_bytes()), Some(0));
+    assert_eq!(img.map_index(m, 0), 1);
+    assert!(disasm::disassemble(&img).contains("; Hash(2)"));
+}
+
+#[test]
+fn images_without_containers_stay_1_2() {
+    // The lowest-minor rule: only a 1.3 object makes an image 1.3.
+    for bytes in [sample(), sample_1_2()] {
+        assert_eq!(word_at(&bytes, hdr::VERSION * 4), 1 << 16 | 2);
+    }
+}
+
+/// Patches the word at `off`, reseals, and returns the verifier's verdict.
+fn patched(good: &[u8], off: usize, w: u32) -> Result<(), VerifyError> {
+    let mut b = good.to_vec();
+    set_word(&mut b, off, w);
+    reseal(&mut b);
+    Image::from_bytes(&b).map(|_| ())
+}
+
+#[test]
+fn rejects_bad_containers() {
+    let good = sample_1_3();
+    let img = Image::from_bytes(&good).unwrap();
+    let outer = image_ref_offset(img.constant(0));
+    let arr = image_ref_offset(img.constant(1));
+    let m = image_ref_offset(img.constant(2));
+    let pair = image_ref_offset(img.constant(3));
+    let seq = image_ref_offset(img.list_elem(outer, 0));
+    let item = image_ref_offset(img.list_elem(outer, 1));
+    let x = img.list_elem(outer, 2);
+    let code_ref = word_at(&good, hdr::MAIN * 4);
+    let obj = |at: usize| Err(VerifyError::Object { at: at as u32 });
+    let elem = |l: usize, i: usize| l + 8 + i * 4;
+
+    // A LIST in an image declaring 1.2.
+    assert_eq!(patched(&good, hdr::VERSION * 4, 1 << 16 | 2), obj(outer));
+    // A backward container reference (the Seq pointing at the outer list).
+    assert_eq!(
+        patched(&good, elem(seq, 0), container_ref(outer as u32)),
+        obj(seq)
+    );
+    // A reference to itself is not forward either.
+    assert_eq!(
+        patched(&good, elem(seq, 0), container_ref(seq as u32)),
+        obj(seq)
+    );
+    // A C bit on a string; a container reference without C.
+    assert_eq!(patched(&good, elem(outer, 0), x | REF_C), obj(outer));
+    assert_eq!(
+        patched(&good, elem(outer, 0), image::image_ref(item as u32)),
+        obj(outer)
+    );
+    // I without C (reserved).
+    assert_eq!(patched(&good, elem(outer, 0), x | REF_I), obj(outer));
+    // I in a constant word.
+    let const_off = word_at(&good, hdr::CONST_OFF * 4) as usize;
+    assert_eq!(
+        patched(&good, const_off, img.constant(0) | REF_I),
+        Err(VerifyError::Constant { index: 0 })
+    );
+    // EMPTY outside an ARRAY list (the outer list, a map value, a pair).
+    assert_eq!(patched(&good, elem(outer, 5), imm::EMPTY), obj(outer));
+    assert_eq!(patched(&good, m + 12, imm::EMPTY), obj(m));
+    assert_eq!(patched(&good, pair + 8, imm::EMPTY), obj(pair));
+    // ... and fine inside one.
+    assert_eq!(patched(&good, elem(arr, 0), imm::EMPTY), Ok(()));
+    // EMPTY_SLIP and code are never elements.
+    assert_eq!(patched(&good, elem(arr, 0), imm::EMPTY_SLIP), obj(arr));
+    assert_eq!(patched(&good, elem(arr, 0), code_ref), obj(arr));
+    // ARRAY|SEQ, and unknown list flags.
+    assert_eq!(patched(&good, arr + 4, list::ARRAY | list::SEQ), obj(arr));
+    assert_eq!(patched(&good, arr + 4, 4), obj(arr));
+    // A LIST of size 1 (no flags word).
+    assert_eq!(patched(&good, item, kind::LIST as u32 | 1 << 8), obj(item));
+    // PAIR size.
+    assert_eq!(patched(&good, pair, kind::PAIR as u32 | 4 << 8), obj(pair));
+    // MAP: unknown flags, a size that does not fit n, a non-zero pad, a
+    // key that is not a string, an index out of range, unsorted or
+    // duplicate index keys.
+    assert_eq!(patched(&good, m + 4, 2 << 24 | 3), obj(m));
+    assert_eq!(patched(&good, m + 4, 2), obj(m));
+    let idx = m + 8 + 3 * 8;
+    assert_eq!(patched(&good, idx + 4, 2 | 1 << 16), obj(m));
+    assert_eq!(patched(&good, m + 8, small_int(1)), obj(m));
+    assert_eq!(patched(&good, m + 8, img.list_elem(outer, 3)), obj(m));
+    assert_eq!(patched(&good, idx, 3 | 0 << 16), obj(m));
+    assert_eq!(patched(&good, idx, 0 | 1 << 16), obj(m));
+    assert_eq!(patched(&good, idx, 1 | 1 << 16), obj(m));
+    // Two equal keys (both "b"), whatever the index says.
+    let kb = img.map_entry(m, 0).0;
+    assert_eq!(patched(&good, m + 8 + 8, kb), obj(m));
+    // A container reference into the middle of an object.
+    assert_eq!(
+        patched(&good, elem(outer, 0), container_ref(seq as u32 + 4)),
+        obj(outer)
+    );
+    // A container where a code object or a string is needed: the main
+    // and source references (an instruction operand is tested below).
+    assert_eq!(
+        patched(&good, hdr::MAIN * 4, container_ref(outer as u32)),
+        Err(VerifyError::Main)
+    );
+    assert_eq!(
+        patched(&good, hdr::SOURCE * 4, container_ref(outer as u32)),
+        Err(VerifyError::Main)
+    );
+    assert_eq!(
+        patched(&good, hdr::SOURCE * 4, x | REF_C),
+        Err(VerifyError::Main)
+    );
+    // A list declaring 1.4 (newer than this VM) fails on the version.
+    assert!(matches!(
+        patched(&good, hdr::VERSION * 4, 1 << 16 | 4),
+        Err(VerifyError::Version { .. })
+    ));
+}
+
+#[test]
+fn container_names_and_string_operands_must_be_plain() {
+    // A CALLM naming a method through a constant that is a container (or
+    // a string reference with C set) is refused.
+    let mut b = ImageBuilder::new();
+    let l = b.begin_list(0, 0).unwrap();
+    let kl = b.add_const(l).unwrap();
+    let cache = b.add_caches(1).unwrap();
+    let main = CodeDesc {
+        nregs: 2,
+        flags: code::F_SIMPLE | code::F_MAIN,
+        code: vec![
+            abx(Op::LoadK, 0, kl),
+            abc(Op::CallMethod, 0, 0, 0),
+            ext(kl, cache),
+            abc(Op::Ret, 0, 0, 0),
+        ],
+        ..Default::default()
+    };
+    let mref = b.add_code(&main).unwrap();
+    b.set_main(mref);
+    let bytes = b.finish().unwrap();
+    assert!(matches!(
+        Image::from_bytes(&bytes),
+        Err(VerifyError::Insn { pc: 1, .. })
+    ));
+}
+
+#[test]
+fn builder_refuses_bad_containers() {
+    let mut b = ImageBuilder::new();
+    let parent = b.begin_list(2, 0).unwrap();
+    let child = b.begin_list(1, 0).unwrap();
+    // Backward (child to parent) and self references.
+    assert_eq!(
+        b.set_slot(child, 0, parent),
+        Err(image::BuildError::BadContainer)
+    );
+    assert_eq!(
+        b.set_slot(parent, 0, parent),
+        Err(image::BuildError::BadContainer)
+    );
+    // Forward is fine, itemized too.
+    assert_eq!(b.set_slot(parent, 0, child | REF_I), Ok(()));
+    // Out of range, a hole outside an Array, I on a string, a code ref.
+    assert_eq!(
+        b.set_slot(parent, 2, imm::NIL),
+        Err(image::BuildError::BadContainer)
+    );
+    assert_eq!(
+        b.set_slot(parent, 1, imm::EMPTY),
+        Err(image::BuildError::BadContainer)
+    );
+    let s = b.add_str("s");
+    assert_eq!(
+        b.set_slot(parent, 1, s | REF_I),
+        Err(image::BuildError::BadContainer)
+    );
+    assert_eq!(
+        b.set_slot(parent, 1, s | REF_C),
+        Err(image::BuildError::BadContainer)
+    );
+    assert_eq!(
+        b.set_slot(parent, 1, imm::EMPTY_SLIP),
+        Err(image::BuildError::BadContainer)
+    );
+    // ARRAY|SEQ.
+    assert_eq!(
+        b.begin_list(1, list::ARRAY | list::SEQ),
+        Err(image::BuildError::BadContainer)
+    );
+    // Map keys must be strings, maps at most 65535 entries.
+    let m = b.begin_map(2, 0).unwrap();
+    assert_eq!(
+        b.set_slot(m, 0, small_int(1)),
+        Err(image::BuildError::BadContainer)
+    );
+    assert_eq!(
+        b.begin_map(map::MAX_ENTRIES + 1, 0).err(),
+        Some(image::BuildError::TooManyEntries)
+    );
+    // Duplicate keys fail at finish.
+    b.set_slot(m, 0, s).unwrap();
+    b.set_slot(m, 2, s).unwrap();
+    b.set_slot(m, 1, small_int(1)).unwrap();
+    b.set_slot(m, 3, small_int(2)).unwrap();
+    assert_eq!(b.finish().err(), Some(image::BuildError::DuplicateKey));
+    // An unset key also fails at finish.
+    let mut b = ImageBuilder::new();
+    b.begin_map(1, 0).unwrap();
+    assert_eq!(b.finish().err(), Some(image::BuildError::BadContainer));
+}
+
+#[test]
+fn copy_from_keeps_sharing_order_and_leaves() {
+    // In `src`: outer = (shared, $shared, "s", 1.5e0, 2**40), shared = (7,).
+    let mut src = ImageBuilder::new();
+    let outer = src.begin_list(5, list::SEQ).unwrap();
+    let shared = src.begin_list(1, 0).unwrap();
+    src.set_slot(shared, 0, small_int(7)).unwrap();
+    let s = src.add_str("s");
+    let n = src.add_num(1.5);
+    let big = src.add_int(-(1 << 40));
+    for (i, w) in [shared, shared | REF_I, s, n, big].into_iter().enumerate() {
+        src.set_slot(outer, i, w).unwrap();
+    }
+    let m = src.begin_map(1, 0).unwrap();
+    src.set_slot(m, 0, s).unwrap();
+    src.set_slot(m, 1, outer).unwrap_err(); // backward: refused
+    let p = src.add_pair(s, imm::NIL).unwrap();
+    // Into a builder that already has the string "s" and other data.
+    let mut dst = ImageBuilder::new();
+    let s2 = dst.add_str("s");
+    dst.add_str("other");
+    let copied = dst.copy_from(&src, outer | REF_I).unwrap();
+    assert_eq!(copied & (REF_C | REF_I), REF_C | REF_I);
+    let pc = dst.copy_from(&src, p).unwrap();
+    assert_eq!(dst.copy_from(&src, small_int(3)).unwrap(), small_int(3));
+    assert_eq!(dst.copy_from(&src, s).unwrap(), s2);
+    let k = dst.add_const(copied & !REF_I).unwrap();
+    let kp = dst.add_const(pc).unwrap();
+    let main = CodeDesc {
+        nregs: 2,
+        flags: code::F_SIMPLE | code::F_MAIN,
+        code: vec![
+            abx(Op::LoadK, 0, k),
+            abx(Op::LoadK, 1, kp),
+            abc(Op::Ret, 0, 0, 0),
+        ],
+        ..Default::default()
+    };
+    let mref = dst.add_code(&main).unwrap();
+    dst.set_main(mref);
+    let bytes = dst.finish().unwrap();
+    let img = Image::from_bytes(&bytes).unwrap();
+    let o = image_ref_offset(img.constant(k as usize));
+    assert_eq!(img.list_flags(o), list::SEQ);
+    let (a, b) = (img.list_elem(o, 0), img.list_elem(o, 1));
+    // One shared object, the I bit per reference.
+    assert_eq!(a | REF_I, b);
+    assert_eq!(a & REF_I, 0);
+    assert_eq!(img.list_elem(image_ref_offset(a), 0), small_int(7));
+    // The string deduplicated against the one already there.
+    assert_eq!(img.list_elem(o, 2), s2);
+    assert_eq!(img.num_at(image_ref_offset(img.list_elem(o, 3))), 1.5);
+    assert_eq!(
+        img.int_at(image_ref_offset(img.list_elem(o, 4))),
+        -(1 << 40)
+    );
+    let (pk, pv) = img.pair_at(image_ref_offset(img.constant(kp as usize)));
+    assert_eq!((pk, pv), (s2, imm::NIL));
+    // Copying code is refused.
+    let code_ref = word_at(&bytes, hdr::MAIN * 4);
+    let mut b2 = ImageBuilder::new();
+    b2.add_code(&main).unwrap();
+    let mut b3 = ImageBuilder::new();
+    assert_eq!(
+        b3.copy_from(&b2, code_ref),
+        Err(image::BuildError::BadContainer)
+    );
+}
+
+#[test]
+fn copy_from_diamond_stays_forward() {
+    // A = (X, B), B = (X): X is reached twice, from A and from B; the
+    // copy must still point forward from B to X.
+    let mut src = ImageBuilder::new();
+    let a = src.begin_list(2, 0).unwrap();
+    let bb = src.begin_list(1, 0).unwrap();
+    let x = src.begin_list(1, 0).unwrap();
+    src.set_slot(a, 0, x).unwrap();
+    src.set_slot(a, 1, bb).unwrap();
+    src.set_slot(bb, 0, x).unwrap();
+    src.set_slot(x, 0, small_int(1)).unwrap();
+    let mut dst = ImageBuilder::new();
+    let c = dst.copy_from(&src, a).unwrap();
+    let k = dst.add_const(c).unwrap();
+    let main = CodeDesc {
+        nregs: 1,
+        flags: code::F_SIMPLE | code::F_MAIN,
+        code: vec![abx(Op::LoadK, 0, k), abc(Op::Ret, 0, 0, 0)],
+        ..Default::default()
+    };
+    let mref = dst.add_code(&main).unwrap();
+    dst.set_main(mref);
+    let bytes = dst.finish().unwrap();
+    let img = Image::from_bytes(&bytes).unwrap();
+    let ao = image_ref_offset(img.constant(0));
+    let bo = image_ref_offset(img.list_elem(ao, 1));
+    assert_eq!(img.list_elem(ao, 0), img.list_elem(bo, 0));
 }

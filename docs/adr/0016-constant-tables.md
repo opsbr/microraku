@@ -1,6 +1,8 @@
 # ADR 0016: Constant tables in the image
 
-Status: Accepted (2026-12-03). Part of milestone M7 "Real-time runtime"
+Status: Accepted (2026-12-03); implementation steps 1-8 landed 2026-12-03
+and step 9 (budgets and hardware) on 2026-12-04, with the merge into the
+GC track ("M7 status notes" at the end). Part of milestone M7 "Real-time runtime"
 (GC pauses and flash-resident constant tables; ADR 0015 covers the GC
 side). Amends ADR 0002 (two flag bits in image references, one
 combination reserved), ADR 0007 (bytecode format 1.3: `LIST`, `MAP` and
@@ -1137,3 +1139,502 @@ string-dedup time for large tables; the evaluation-image retention on
 the board REPL; the ≈ 82 KB free-heap figure for the Pico 1 (ADR 0014);
 `ConstVal`'s 16 B per element; that the F6 fix is only the register
 release (code reading, confirmed by arithmetic, not by a fix).
+
+## M7 status notes
+
+**2026-12-03, steps 1 and 2 landed** (branch `m7-constants`):
+
+* **F6 (step 1).** The fix is more than the register release the ADR
+  expected (UNVERIFIED above): releasing the registers alone makes a
+  long list compile, but as one `__push-slip` method call per element
+  (6 words of code and one inline-cache slot each). Lists of more than
+  200 elements are built in chunks of 64 instead: one `NEWLIST` per
+  chunk, appended as a Slip. Word lists and hash literals (`{...}`,
+  `%(...)`) take the same path. The 1,000-element tests are in
+  `t/spec/long-literals.raku` and `long-literals-bare.raku`, not
+  `constants.raku`: four such lists make a 24 KB image, over the Pico's
+  16 KiB `max_ram_image`, and the v6m tether lane runs every spec file
+  with `--board`.
+* **Run-time constants in blocks (F10, step 2).** The once-guard is a
+  hidden flag global (`!const-init:NAME:offset`) next to the value's
+  (`!const:...`), set after the initialiser finished: a constant may be
+  Nil, so the value global cannot serve as the guard.
+* **Mutation messages.** D3's table says `for @W { $_ *= 2 }` and `for
+  @W -> $x is rw` keep "what MicroRaku says today"; measured, MicroRaku
+  said "Cannot modify an immutable List" for both (the write-back of an
+  aliased loop is an element assignment). The aliased loop now checks
+  once whether it iterates an Array: over a List the topic's write-back
+  dies with "Cannot assign to an immutable value" and an `is rw`
+  parameter with Rakudo's writable-container error, before the body.
+  `.splice` on a List and `.push`/`.append` on a Map say "Cannot call
+  'splice' on an immutable 'List'", where Rakudo 2026.09 reports a failed
+  dispatch; recorded with the other constant entries in
+  `known-divergences.txt`.
+* **REPL constants on the board (D9).** The board's compile environment
+  had no `SymInfo`; it now keeps the names of earlier lines' constants
+  (`ReplState::constants`, from the new `compiler::compile_with_info`), so
+  a `$` constant of an earlier line is not itemized there either. It
+  keeps no values: the board reads the global, the host and the tether
+  fold scalars. A redeclaration records `SymInfo::Plain`, so a stale
+  constant value is never folded.
+* **`.cache`** returns a List for an eager Seq; a pending lazy Seq is
+  still returned as it is (marked cached), so its class stays Seq.
+* **Costs measured for steps 1-2** (`just budgets`, 2026-12-03): VM
+  flash +2,728 B (v6m +3,152), the tether firmware with the compiler
+  +7,608 B (v6m +7,728), the Pico 2 firmware +6,136 B, the Pico's
+  +6,212 B (tethered +2,944; built, not run on a Pico 1), the prelude
+  +768 B; vm-boot +0.70%; the Rust heap at boot +36 B on both lanes
+  (`RUST_HEAP_IDLE` 11,913 -> 11,949); GC heap free at boot on the
+  Pico's split unchanged (79,264 B). The board REPL's deepest compile
+  went down by 160 B and the v6m run path's stack peak by 2.4 KB (the
+  formatter's Map arm out of line).
+
+**2026-12-03, step 3 landed** (bytecode 1.3):
+
+* The builder API is `begin_list(n, flags)`, `begin_map(n, flags)`,
+  `add_pair(key, value)`, `set_slot(container, i, word)` and
+  `copy_from(&other, word)`. `set_slot` refuses a backward or self
+  container reference, a hole outside an `ARRAY` list, a key that is not
+  a string and I or C on a leaf (`BuildError::BadContainer`), so a writer
+  bug fails while compiling rather than at load. A `MAP`'s sorted index
+  is built by `finish()`, which refuses duplicate keys
+  (`BuildError::DuplicateKey`).
+* `copy_from` copies the containers a value reaches **in their offset
+  order in the source builder**: since every source reference points
+  forward, the copies' references do too, also when a sub-container is
+  reached twice (a diamond), which stays one object.
+* Every spec, diff, example, `t/hw` and `t/qemu` program and the prelude
+  compile to byte-identical images that declare 1.2 (131 images compared
+  against main's build). The prelude blob's header (`MRPL`) declares the
+  VM's version, now 1.3; its images are unchanged.
+
+**2026-12-03, step 4 landed** (the `vm-core` access layer):
+
+* `kind_of`, `list_len`, `list_get`, `list_items`, `list_cap`,
+  `list_flags`, `hash_len`/`hash_used`/`hash_slot`/`hash_get`/
+  `hash_exists`, `hash_flags`, the new `pair_key`/`pair_value` and
+  `class_of` read image containers through `#[cold] #[inline(never)]`
+  functions; `is_array`, `lazy_pending` and `is_lazy_list` test heap
+  lists only (an image list is never an Array or lazy). `list_reserve`,
+  `list_push`, `list_set_len` and `hash_set` return the immutable errors
+  for an image value; `set_field`, `list_set_raw`, `hash_delete`,
+  `hash_clear` and `set_map` assert in release builds. `heap_ref`
+  `debug_assert!`s `is_heap()`; no existing caller tripped it (unit,
+  spec and difftests in debug builds).
+* **Deviation, the release assert.** It tests the two tag bits
+  (`word & 3 != 0`: an image reference, a small Int or an immediate)
+  instead of the full heap predicate: `set_field` is inlined at about two
+  hundred sites, and the full test cost +1.4 KB of flash and +216 B of
+  the RAM-placed loop on the Pico's build. It catches every image
+  reference, which is what it is for; `heap_ref`'s debug assertion keeps
+  the full test.
+* **`heap_kind`.** Tests against kinds an image value never has
+  (`kind_of(v) == kind::RANGE`, `FAILURE`, `SLIP`, instances, ...) use a
+  new `heap_kind` without the image branch: −1.6 KB of flash and −224 B
+  of the RAM-placed loop against using `kind_of` everywhere.
+* **Segment 0.** The VM refuses a 1.3 image (one with containers, by the
+  lowest-minor rule) as the first image it loads, whatever compiled it,
+  instead of a check in each prelude build.
+* **Measured** (the Pico's firmware, `tools/build-rp2 pico`, thumbv6m,
+  against step 3): the RAM-placed loop (`.data.ram_func.vm_run_slice`)
+  15,160 → 15,560 B (**+400 B**; ESTIMATE was +0.1-0.3 KB), the firmware's
+  flash 699,128 → 707,104 B (**+7,976 B**; ESTIMATE +1.5-3 KB for the VM).
+  Most of the flash is the image branch of `kind_of`, inlined at every
+  call site, and `list_len`, kept `#[inline(always)]` for the `INDEX`
+  path (as `#[inline]` it became a flash call from the RAM loop). The
+  loop now calls six more flash functions, all cold or a panic
+  (`ram-func-allow.txt` on both ports). The formatter's per-level frame
+  grew by 8 B on ARMv6-M (64 levels: +504 B of the run path's stack
+  peak); moving the Pair arm and the lazy-list reification out of
+  `fmt_into` took it back to the step-3 size.
+
+**2026-12-03, step 5 landed** (the safety net):
+
+* **Stress mode** (`CompileOptions::image_lists`, `MICRORAKU_IMAGE_LISTS=1`
+  read by `port-host` for programs and their modules; `just image-lists`,
+  part of `just test-host`): a List literal whose elements are all
+  literals (Int, Num, Str, folded constants, word lists, nested Lists,
+  Pairs, `$(...)` of a List as an itemized element), a literal Pair and a
+  `.Map` of literal Pairs with distinct Str keys become image `LIST`,
+  `PAIR` and `MAP` constants. In the spec suite and the difftests that is
+  610 constants in 60 of 95 files. All 64 spec files (1,537 tests) and
+  all 31 difftests pass in the mode, also with `MICRORAKU_GC_STRESS=1`;
+  no expected divergence needed listing (no test compares two
+  evaluations of one literal with `===`).
+* **Method-table test** (`crates/port-host/tests/image_methods.rs`): the
+  75 natives in the method tables of List, Seq, Map, Hash, Pair and Any
+  are read from the VM and bound to globals, then called through one
+  generated program compiled twice (heap and image receivers) with five
+  argument sets each; 853 calls, the `.raku` or exception message of
+  every one agrees. A native is called with the receivers its class
+  takes (List and Seq methods a List, Map and Hash methods a Map, Pair
+  methods a Pair, Any methods all three): calling a List native with a
+  Map panicked a debug build on a *heap* receiver too (`__push-slip`'s
+  `list_len` of a Hash), which is no image question. Internal builders
+  (`__push-slip`, `__rest-from`, ...) only get a fresh heap list from
+  compiled code; on an image List they are called for a clean failure
+  and not compared. `WHICH`, `WHERE`, `pick` and `roll` are skipped
+  (identity, chance).
+* **Sites found:** none beyond those step 4 changed (the pair reads, the
+  flag reads, the formatter's Pair arm). The VM-level fuzz test gained
+  two container programs (mutated 1.3 images run or are refused without
+  a panic).
+
+**2026-12-03, steps 3-5 measured together** (`just budgets` against the
+step-2 budgets; the Pico figures from `tools/build-rp2 pico` against
+step 3):
+
+* `set_field` is `#[inline(always)]` since step 5: left to the compiler
+  it became a flash call from the RAM-placed loop, which cost 0.6-2.5% of
+  the `[qemu]` instruction counts (+228 B of the Pico's loop to inline).
+* The stress mode's literal writer (`compiler::imagelit`) is behind the
+  compiler's `image-lists` cargo feature, which only `port-host` enables:
+  in firmware it cost 3,284 B and it can never run there.
+* Final: the Pico's RAM-placed loop 15,160 → **15,788 B** (+628;
+  ESTIMATE +0.1-0.3 KB), of which `kind_of`'s image branch is 332 B, the
+  `set_field` assert 80 B and inlining `set_field` 228 B. Flash: VM
+  (`vm_bytes`) **+8,952 B** (v6m +9,796), with the compiler +12,720 B
+  (v6m +13,812), the Pico's firmware +13,336 B (tethered +9,568), the
+  Pico 2's +12,160 B (ESTIMATE +1.5-3 KB for the VM). Instruction counts
+  +0.2% to +1.1% on the M33 (vm-boot +1.02%), +0.1% to +1.4% on the v6m
+  lane (vm-boot-v6m +1.41%); the GC-heavy and closure-heavy programs did
+  not grow. GC heap free at boot on the Pico split (v6m lane) 79,264 →
+  **78,768 B** (−496: the loop's growth in `.data` comes out of the GC
+  heap); the run path's stack peak 22,492-22,500 B (unchanged); the Rust
+  heap at boot unchanged (11,949 B). The RP2040 silicon figures are
+  UNVERIFIED (no Pico 1).
+
+**2026-12-03, step 6 landed** (the writer):
+
+* `Vm::write_const(v, out, mirror, budget)` (`vm-core/src/constw.rs`)
+  measures, then writes, as D7 says. A container reached twice in one
+  value is written once: the write pass lists the distinct containers
+  (sorted value words), orders them parents first (the reverse of a
+  depth-first post-order: a heap value's sharing need not follow any
+  offset order, so the "begin each child after its parent" walk alone
+  could not keep a container reached from two parents), begins them in
+  that order and then fills their slots. The bound counts 13 B of
+  bookkeeping per container and the map index sort. A cyclic Array is
+  "constant nested too deeply", as before.
+* **Deviation, itemized values.** A top-level value that is itemized
+  (`constant x = $(1, 2, 3)`; Rakudo iterates it once) has no
+  constant-table form (I is refused in constant words, D2), so it is
+  unstorable and runs once more at run time (recorded with the other
+  unstorable values in `known-divergences.txt`).
+* `ConstVal::Word { word, mutable, builder }` replaces `List`; the builder
+  id is a counter in `bytecode` (a load and a store, not a
+  read-modify-write, AGENTS.md; two builders made at the same instant on
+  two host threads could share an id, which only weakens the check).
+  `const_word` refuses another builder's word ("Internal: a constant
+  container of another image"). Importers and later REPL lines record a
+  container constant as `SymInfo::Const(Runtime)` and read its global.
+* `EvalError::Unavailable` (a load failure in the evaluator) makes the
+  constant run at run time; `Died` is the compile error as before.
+* `&__const-prep` and `&__const-copy` are Rust natives (builtins
+  `constant.rs`), not prelude subs: the copy needs the image flags
+  (`ARRAY`, `HASH`), which no Raku-visible method shows, and the prep only
+  asks the interpreter to reify (`Vm::need_all`), so it runs no Raku code
+  itself. They are registered after every other native (the boot heap's
+  earlier layout stays).
+* **D5's globals.** A top-level Array or Hash constant gets its own
+  global (or a hidden one), set by `LOADK` + `&__const-copy` at the start
+  of the unit's main code (the declaration pre-pass emits it); inside a
+  block or routine a hidden global behind a once-guard, set the first time
+  the declaration runs (no code reads it earlier: the name is not visible
+  before its declaration). A `BEGIN` whose value holds an Array or Hash
+  gets the same once-guarded global.
+* **`CONST_COPIES` re-derived.** Measured on the QEMU board (standalone
+  REPL, a fresh session): a 2,000-Int table line (writer's bound 8,021 B)
+  peaked 24,641 B of Rust heap above the same line with `my` (3.07 times
+  the bound), a 256-Int one (bound 1,045 B) 3,713 B above (3.55): the
+  data while the line image grows, `finish`'s copy, the rest. The ADR's
+  ESTIMATE ("about three bytes per table byte") holds. Containers are now
+  refused unless 5 times their bound fits (`CONST_COPIES = 5`: a fifth of
+  the free heap). **Deviation:** a Str value keeps its own factor of 10
+  (`STR_COPIES`, the old measured 6.6 copies): a Str still goes through
+  `ConstVal::Str`, the compiler's constant maps and the builder's dedup
+  copy; with 4 for strings too, tether check 18 reset the QEMU board on
+  a 7,000-byte string constant.
+* **Exits.** F1 and F2: `constant @x = do { note "init"; (1, 2) }` prints
+  `init` once (`t/diff/constants.raku` prints it on stdout, as Rakudo);
+  `--disasm` shows `LOADK ... ; List(n)` and no table code. The 256-table
+  program (`t/qemu/const-table.raku`) leaves **0 B** of GC heap in use
+  above the booted VM on both QEMU lanes (`[qemu] const-table-heap-added`
+  = 0, a new kind of key: the suite's `heap` flag; `xtask budgets` takes a
+  0 there as a budget); the same program with `my @w` leaves 5,328 B on
+  the host. The board REPL accepts a 256-Int table within its budget
+  (`t/repl/constants.txt` on the QEMU board's standalone REPL, both
+  lanes, tether check 16).
+* **Costs** (`just budgets`): VM flash +2,024 B (v6m +2,196: the two
+  natives); with the compiler +10,900 B (v6m +11,464; the writer inlined
+  into `BoardEval::eval`, 5,320 B on the Pico 2 with the scalar path);
+  the Pico's firmware +11,020 B, tethered +2,092 B (no writer); vm-boot
+  +0.13%; GC heap free at boot on the Pico split -32 B (78,736: the two
+  natives); `.data` +4 B (the builder-id counter); RUST_HEAP_IDLE
+  unchanged. The Pico 1 silicon figures are UNVERIFIED.
+
+**2026-12-03, step 7 landed** (dependencies):
+
+* `compiler/src/deps.rs`: the free names of the initialiser (and of the
+  subs it calls, transitively) come from the AST walker (`scan.rs`, a new
+  `param` event so parameters and placeholders count as the code's own),
+  and are looked up in the unit's scopes. The pre-pass of the unit's
+  top-level block records its top-level names and subs with their source
+  offsets (only with an evaluator), so "declared later" is a reason.
+  Scalars and containers are given to the evaluation image as constants
+  of its main scope; containers through
+  `ImageBuilder::copy_from_mirrored`, which records each copied container
+  with its word in `out` (the mirror). Subs are compiled as lexical subs
+  inside a `do` block around the code (export traits dropped).
+* **Deviation, prelude modules.** Names imported from a module the
+  evaluating VM has (`use Board`, `use Test`: `?mod NAME` is one of its
+  globals) are visible to compile-time code, with the module's qualified
+  names, so `constant C = Board::chip()` runs at compile time as D6's
+  target rule needs. A file module's names (linked into the image, not
+  loaded at compile time) stay a reason (`uses &f (from a module)`).
+* **Reasons** (`microraku --disasm` prints `; constant NAME at run time:
+  ...` before the listing, through a new defaulted
+  `Evaluator::note`): `uses $v`, `uses &sq (declared later)`, `uses B
+  (declared later)`, `uses @a (an Array constant)` / `(a Hash constant)`,
+  `uses X (computed at run time)`, `uses &m (a multi sub)`, `uses &f (from
+  a module)`, `uses Point` (a unit class), `value is a Range
+  (unstorable)` (the part that cannot be stored, through the new
+  `ConstError::Unstorable` and `Evaluator::unstorable`), `value is a lazy
+  Seq`, `value is an item`, `cannot be compiled alone: ...`, `evaluator
+  unavailable: ...`. A CLI test per reason (`crates/port-host/tests/cli.rs`;
+  the unavailable one is a compiler unit test, nothing on the host
+  produces it).
+* **Devices.** `Vm::compile_time`, set by both evaluators: every pin native
+  dies with "compile-time code cannot use pins: BEGIN and constant run
+  while the program is compiled" (one check in `builtins`'s
+  `pin_number`). MMIO stays refused by the HAL. `Board::chip()` answers
+  for the target: `--compile --chip rp2040` evaluates with a board
+  identity of that chip (no name, no named pins); the host's run and REPL
+  keep the simulated board (`sim`, `rp2350`), the board's REPL itself;
+  the tethered compile's `HELLO` values are step 8. The CLI test of M6
+  that recorded the old answer (`Board::chip()` in a constant was the run
+  board's) now expects the target's.
+* **Exits.** `cc0/x1`, `v2`, `p4`, `o5` print as Rakudo (added to
+  `t/diff/constants.raku`, and the spec in `t/spec/constant-tables.raku`);
+  `o6` prints `1` for `g()` (Rakudo 4), `o2` 6 (Rakudo 0 with a warning),
+  `o1` 16 and `s2` 3 (Rakudo: compile errors), as recorded in
+  `known-divergences.txt` and checked by a CLI test.
+* **Costs** (`just budgets`): VM flash +120 B (the pin check); with the
+  compiler +10,352 B (v6m +10,776), the Pico 2's firmware +9,424 B, the
+  Pico's +9,960 B, tethered +128 B. Together with step 6 the writer and
+  the dependency walk cost about 21 KB with the compiler (ADR ESTIMATE
+  +3-5 KB): `Compiler::evaluate` with the walk inlined (+4.5 KB), cloning
+  the unit's subs into the evaluation unit (AST `Clone` code, ~2 KB),
+  `copy_from_mirrored`, the writer (step 6). The board REPL's compile
+  count +1.7% (`t/repl/constants.txt`'s constants now walk for their
+  names; a line without a `constant` or `BEGIN` collects nothing).
+  Stack peaks, the GC heap free at boot and the Rust heap at boot are
+  unchanged on both QEMU lanes. The Pico 1 silicon figures are
+  UNVERIFIED.
+
+**2026-12-03, step 8 landed** (the tethered evaluator):
+
+* **Where the VM lives (deviation).** The compile-time VM is
+  `tether::ceval::CompileVm`, owned by `FrontEnd`, not built in
+  `port-host` and passed in: the tethered REPL's transcript test and the
+  tether's own tests drive `FrontEnd` directly, without `port-host`.
+  `tether` therefore depends on `hal` and `hal-fake` (workspace crates;
+  AGENTS.md's table). `port-host`'s `HostEval` and the tethered evaluator
+  share `const_of` (moved to `tether::ceval`). The VM is built on the
+  first evaluation after `set_board` (this build's builtins, the
+  `FrontEnd`'s prelude images, a 1 MiB GC heap, `hal-fake` with MMIO off,
+  `Vm::compile_time` while code runs, the board's name and chip from
+  `HELLO` and no named pins), reused for the session, and dropped by
+  `repl_reset` (`:new`) or after a compiler panic.
+* **The interface.** `Evaluator` gains two defaulted methods: `env()`
+  (the globals evaluation images are compiled against: the prelude's for
+  a tethered compile) and `detached()` (the evaluator's VM is not the one
+  that runs the program). With a detached evaluator, a `BEGIN` in
+  statement position is compiled in place (`begin_block`'s new `stmt`
+  flag; a `BEGIN` in an expression, `my @t = BEGIN ...`, is evaluated),
+  and an evaluation image that defines a global other than a hidden `!` or
+  metadata `?` one runs in place with the reason `defines $q`. A free name
+  that the unit's environment has but the evaluator's does not, or that an
+  earlier REPL line defined (`Globals::redefinable`), is the reason `uses
+  &sq (from an earlier line)`, so the tethered REPL's line 2 `constant Q =
+  sq(4)` runs on the board and prints 16 (in `t/repl/constants.txt`). A
+  load, link or start failure in the VM is `Unavailable`; an exception the
+  code throws stays a compile error, as on the host and the board.
+* **Opt-outs.** `set_board` compares `HELLO`'s prelude CRC with the
+  host's; on a mismatch every evaluation is `Unavailable` ("the board's
+  prelude is not this host's", in `--disasm`). The `num32` opt-out is a
+  field of the evaluator's target, set from nothing in M7: no firmware is
+  f32 (ADR 0014 D4) and `HELLO` has no field for it, so it is
+  unit-tested only (`tether::ceval`'s tests).
+* **`HELLO` `max_ram_image`** (u32, appended under protocol 1, 0 when
+  absent; `proto` tests cover M5, M6 and M7 replies). The runtime keeps
+  its encoded `HELLO`, so the Rust heap at boot grew by **4 B** on both
+  QEMU lanes (`RUST_HEAP_IDLE` 11,949 → 11,953, `rust-heap-idle-v6m`).
+* **RAM fallback (deviation in scope).** A RAM image (`--board FILE` and,
+  not only programs, every tethered REPL line) larger than `max_ram_image`
+  that holds containers (format 1.3, the lowest-minor rule) is compiled
+  again **without the evaluator**, the M6 behaviour, with a warning:
+  `microraku: warning: table.raku with its constant tables is a
+  16756-byte image, more than the 16384 bytes the board runs from RAM:
+  its constants are computed on the board instead (`--install` keeps them
+  in flash)`. Leaving only the containers to run time would run their
+  initialisers twice (here and on the board); without the evaluator every
+  constant runs once, on the board, and what the dropped compile printed
+  is not shown. An image over the limit without tables is not recompiled
+  (the board refuses it as before).
+* **Compile-time output** is collected by the VM and printed before the
+  program runs (`FrontEnd::take_printed`): on the terminal for `--board`
+  and `--install`, in the REPL's output stream for the tethered REPL.
+  `tether::session` compiles twice as before (a check before the
+  handshake, then for the board); only the second evaluates.
+* **`--disasm` with `--board`** (runs and installs) prints the `--disasm`
+  notes and the listing of the image sent, on standard error: what the
+  QEMU exit check reads.
+* **Exits** (`tools/test-qemu-tether` check 14, both lanes): `--install
+  --disasm` of the 4096 table shows `LOADK ... ; List(4096)` and no `map`;
+  the RAM run prints `4096 8190 16773120`, without a warning on the M33
+  lane (32 KiB images) and with the fallback warning on the v6m lane (the
+  Pico's 16 KiB). Check 4 drops that one warning line before comparing
+  stderr with the host's: on the v6m lane `t/spec/constant-tables.raku`
+  (27,184 B with its tables) falls back. `t/repl/constants.txt` (now with
+  the `sub sq` lines, a `note` in an initialiser that must print once, and
+  a used `BEGIN` value) passes on the host, standalone (both splits) and
+  tethered REPLs; `crates/tether/tests/consteval.rs` covers the table as
+  data, the fallback, `BEGIN` and globals in place, the target's
+  `Board::chip()`/`name()`, the device refusal, the prelude opt-out and
+  the REPL's earlier lines.
+* **Costs** (`just budgets`, 2026-12-03): the VM unchanged; with the
+  compiler +560 B (v6m +652: the vtable calls of `env`/`detached`, the
+  in-place and defined-global checks, the earlier-line check, all linked
+  into board compilers that never use them), the Pico 2's firmware +464 B,
+  the Pico's +684 B, tethered +104 B (the `HELLO` field only); the Rust
+  heap at boot +4 B on both lanes. The board REPL's compile count +3.6%
+  (v6m +4.1%) is `t/repl/constants.txt`'s five new lines: the step-7
+  transcript measures 24,308,250 with this compiler (24,307,350 before).
+  Stack peaks, the GC heap free at boot and the `const-table` counts are
+  unchanged. Pico columns, measured on the v6m QEMU lane (the Pico's
+  split): GC heap free at boot 78,736 B, run-path stack peak 22,500 B, REPL
+  stack peak 27,736 B, Rust heap at boot 11,953 B; the RP2040 silicon
+  figures are UNVERIFIED (no Pico 1). Step 9 (the `[hw]` keys on boards)
+  is not done.
+* **Docs** for the constants half: PROFILE.md's `BEGIN, constant` row,
+  design.md ("Compile-time evaluation"; "Value representation" since
+  step 4), ADR 0002 and ADR 0007 (step 3), ADR 0014 D7 (the appended
+  field), `docs/board.md` ("Constant tables: computed here, stored on the
+  board"), `docs/testing.md`, AGENTS.md (`tether`'s dependencies) and
+  `known-divergences.txt` (D8: subnormal Nums on the RP2040, the tethered
+  REPL's earlier lines, `BEGIN` in statement position, the RAM fallback).
+
+**2026-12-04, merged with ADR 0015's GC track; step 9 landed** (budgets
+and hardware, D10; on main):
+
+* **The merge.** The constants track (steps 1-8) and the GC track (ADR
+  0015 steps 1-4) were merged on main. The write paths keep both checks:
+  `Vm::set_field` asserts in release builds that its target is a heap
+  reference (D3) and stores through `Heap::set_word`, whose store check
+  (ADR 0015 D7) tests the stored word with the heap-reference predicate,
+  which an image reference never meets (its tag is `.010`): an image
+  constant stored into a sealed boot object makes nothing dirty, and
+  needs nothing, since the collector never traces image words. The heap
+  copies of Array and Hash constants (D5, `&__const-copy`) are made when
+  the program starts, after the seal, so they are young objects; stored
+  into a sealed object they make it dirty like any other.
+  `t/spec/constant-gc.raku` stores image constants, the heap copies and
+  fresh copies of them into the Test module's sealed variables (`todo`'s
+  reason box, `subtest`'s saved-state Array), grows the copies and
+  collects; `crates/port-host/tests/cli.rs` checks its output (the TODO
+  lines print what the sealed box holds) as it runs, under GC stress,
+  in the image-object stress mode and under both. With the store check
+  disabled (a probe build) the GC-stress run fails with `DanglingRef` and
+  the plain run loses `subtest`'s saved state. The whole spec suite passes
+  under `MICRORAKU_GC_STRESS=1 MICRORAKU_IMAGE_LISTS=1` (67 files) and so
+  do the difftests. The prelude's no-container rule and the seal do not
+  meet: segment 0 still refuses a 1.3 image, the seal marks heap objects
+  only, and no prelude image declares a container constant.
+* **The Pico's standalone REPL** holds about 1 KB less per session after
+  the merge (`RUST_HEAP_IDLE` 12,973 B: the GC track's seal bitmaps +952,
+  this track's +40), and `t/repl/constants.txt` no longer fit one session
+  on the v6m lane's Pico split ("this REPL session has filled the board's
+  RAM", 24,714 of the 24,576 B a session may use). It is split in two
+  (`constants-eval.txt` holds the compile-time lines).
+* **Found, host only (not fixed):** `microraku FILE` evaluates constants
+  in the VM that then runs the program, and `Vm::last_result` (a root)
+  keeps the last evaluation's value until the program's main returns: a
+  4096-entry table keeps 16.5 KB of the host's GC heap live while the
+  program runs. Images (`--compile`, every board path) are not affected.
+* **`[qemu]` benchmark (D10).** `t/qemu/const-table.raku` now reads its
+  256-entry image table 10,000 times at scattered indices and
+  `const-table-heap.raku` a heap copy of it the same way. A read cost 438
+  instructions on the M33 lane against 196 for a heap read (ARMv6-M 570
+  against 254; ESTIMATE was ~10-15 more): `INDEX` took the image path
+  through three cold calls (`kind_of`, `list_len`, `list_get`), each
+  resolving the image again. **Changed:** `INDEX` on an image container
+  now makes one cold call (`Vm::image_index`: one lookup, `None` sends the
+  rare cases to `index_value`), and its heap path tests `heap_kind`
+  instead of `kind_of`: 269 against 187 instructions on the M33 (v6m 365
+  against 249). The RAM-placed loop (`ram-code-bytes`, tier 1) is 8 B
+  larger on the M33 lane (14,304) and 84 B smaller as ARMv6-M (16,024);
+  `image_index` joins both ports' `ram-func-allow.txt`.
+  `const-table-heap-added` stays 0 on both lanes; the heap copy's is
+  2,112 B.
+* **RAM-placed loop ratchet (D10):** `[ram] <board>_ram_code_bytes`
+  (`xtask budgets` from the ELFs, tools/run-hw test 2 on a board): the
+  Pico 2's 14,002 B (v8m), the Pico's 15,996 B in both size profiles
+  (v6m; ADR 0016 step 5 measured 15,788 before the GC track's store
+  check).
+* **`[hw]` on the Pico 2** (four `just test-hw` runs; tools/run-hw's new
+  test "constant tables installed", `t/hw/install/const-table.raku`):
+  * the 4096-entry table installed: image data, the program's GC heap at
+    its start the same as with a 2-entry table (**0 B** apart; target
+    within 16 B);
+  * 10,000 random reads, microseconds per loop iteration: **flash 11.62-
+    11.63, the same image in RAM 11.64-11.65, a heap copy 10.31-10.32**.
+    The measured **XIP cost is nil** for this table: 16 KB fill the
+    RP2350's 16 KiB XIP cache, and the interpreter loop runs from SRAM. A
+    larger table, or code running from flash meanwhile, would miss
+    (UNVERIFIED). The image path's own cost is ~1.3 us a read over a heap
+    read, more than tier 1's 82 instructions (0.55 us at 150 MHz) suggest:
+    `image_index` is a flash function called from the RAM-placed loop;
+  * time to its first line: **577-597 us** for both table sizes (`:run`;
+    at the reset 2.6 ms with a 2-entry table and 8.9 ms with the 4096
+    one, while USB enumerates); built at run time, the same table takes
+    **343.7-343.9 ms**;
+  * evaluation-image retention: ten REPL lines each declaring a 256-entry
+    table keep **18,667 B** of Rust heap (1,867 B a line: the line's image
+    with its 1,032-byte table, its evaluation image, the REPL's records).
+    On the Pico's split (the v6m QEMU board) a line keeps 1,825 B, and a
+    session holds seven such lines: the eighth is refused as the session
+    being full. A line `my @M = (^256).map(...)` keeps 362 B, a scalar
+    constant line computed at compile time 560 B. Freeing evaluation
+    images stays Later work.
+  * The board's REPL compile maximum is now t/repl/constants.txt's
+    `constant @W = (^256).map(* * 2)`: 40.8-40.9 ms (computed on the board
+    while it compiles the line).
+  * **Event latency:** every `.edges` figure is 10-20% slower than the GC
+    track's alone (idle median 1,085 -> 1,205 us, under GC 1,127 ->
+    1,350, `.edges` under GC max with 40 KB live 4.6 -> 6.9 ms) while the
+    GC pauses did not move (2,694 against 2,698 us). An A/B with this
+    track's firmware before the merge (M6's collector) reads the idle
+    median 1,683 against M6's 1,566-1,575 (+7%): the cost comes with this
+    ADR's image branches inlined at every `kind_of`/`list_len`/`set_field`
+    site (flash +9-14 KB, tier 1 +0.85% for react-idle), where code lands
+    in XIP flash; not fixed. ADR 0015's D10 bound (`.edges` under GC max
+    <= 10 ms) still holds.
+* **Pico column** (the v6m QEMU lane, the Pico's split; the RP2040
+  silicon values are UNVERIFIED): GC heap free at boot 77,440 B with the
+  4096 table installed or nothing installed; the program's GC heap at its
+  start 0 B apart from the 2-entry table's; a RAM run of it (an 18,736-byte
+  image) falls back to run-time tables with the warning, and then runs
+  out of GC heap building its second run-time copy (expected: the program
+  is meant to be installed); run-path stack peak 22,308 B, REPL stack peak
+  27,536 B, Rust heap at boot 12,973 B; a read of an image table 365
+  instructions, of a heap copy 249.
+* **Costs at the merge** (`just budgets`, the sum of both tracks' changes
+  since their common base against the merged tree): flash within -2.0 ..
+  +0.3 KB of the sum (the VM 369,788 B, with the compiler 695,648, the
+  Pico 2's firmware 727,064, the Pico's 758,696 in its 786,432-byte slot,
+  tethered 464,032); the tier-1 counts -0.4% .. +1.4% of the sum
+  (collections +1.1%, test-module +1.4%, gc-churn +1.2%; this track had
+  left its own improvements untightened, so the sum overstates its side);
+  vm-boot +0.5%. The flash ESTIMATE of step 9 (+3-5 KB with the compiler,
+  +1.5-3 KB tethered-only) was exceeded at steps 4-8, as their notes say.

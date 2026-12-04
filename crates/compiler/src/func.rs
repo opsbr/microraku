@@ -42,6 +42,9 @@ pub(crate) struct Scope {
     pub(crate) types: Vec<(String, String)>,
     /// Read-only `$` parameters of this scope (not `is rw`/`is copy`).
     pub(crate) readonly: Vec<String>,
+    /// Constants of this scope: a `$` constant is never itemized (ADR
+    /// 0016 D4).
+    pub(crate) constants: Vec<String>,
     /// First register of the scope.
     pub(crate) base: u16,
     /// Names imported into this scope by its own `use`/`import`
@@ -126,6 +129,7 @@ impl Func {
                 vars: Vec::new(),
                 types: Vec::new(),
                 readonly: Vec::new(),
+                constants: Vec::new(),
                 base: 0,
                 imported: Vec::new(),
                 loaded: Vec::new(),
@@ -217,6 +221,22 @@ pub struct Compiler<'a> {
     /// Top-level constants handled by the declaration pre-pass, by source
     /// offset: their value, or `None` when only known at run time.
     pub(crate) early_consts: BTreeMap<u32, Option<crate::ConstVal>>,
+    /// The unit's top-level constants and variables with their source
+    /// offsets, and its top-level subs: what compile-time code may name
+    /// (ADR 0016 D6; recorded only with an evaluator).
+    pub(crate) top_names: Vec<(String, u32)>,
+    pub(crate) top_subs: Vec<crate::deps::TopSub>,
+    /// Constants holding an Array or Hash (ADR 0016 D5), with what they
+    /// are (`an Array constant`): compile-time code naming one runs in
+    /// place.
+    pub(crate) mutable_consts: Vec<(String, &'static str)>,
+    /// Constants an evaluation image is given (name, word in its builder,
+    /// a scalar's value for folding), declared in its main scope.
+    pub(crate) seeds: Vec<(String, u32, Option<crate::ConstVal>)>,
+    /// Modules loaded, and names imported, where an evaluation image's
+    /// code was written (prelude modules only), declared with `seeds`.
+    pub(crate) seed_loaded: Vec<String>,
+    pub(crate) seed_imports: Vec<(String, String)>,
     /// The next `for` loop is the body of `do for` and collects values.
     pub(crate) collect_for: bool,
     /// Extra code-object flags for the next routine compiled
@@ -285,6 +305,12 @@ impl<'a> Compiler<'a> {
             class_stack: Vec::new(),
             consts: BTreeMap::new(),
             early_consts: BTreeMap::new(),
+            top_names: Vec::new(),
+            top_subs: Vec::new(),
+            mutable_consts: Vec::new(),
+            seeds: Vec::new(),
+            seed_loaded: Vec::new(),
+            seed_imports: Vec::new(),
             collect_for: false,
             next_code_flags: 0,
             next_body_mode: 0,
@@ -297,6 +323,15 @@ impl<'a> Compiler<'a> {
     /// Compiles a whole unit into image bytes.
     pub fn compile_unit(self, unit: &CompUnit) -> CResult<Vec<u8>> {
         self.compile_stmts(&unit.stmts, unit.span)
+    }
+
+    /// [`compile_unit`](Self::compile_unit) with the globals' [`SymInfo`].
+    ///
+    /// [`SymInfo`]: crate::SymInfo
+    pub(crate) fn compile_unit_linked(mut self, unit: &CompUnit) -> CResult<crate::Linked> {
+        let opts = self.opts;
+        self.b.set_source(&opts.source_name);
+        self.finish_main(&unit.stmts, unit.span, &[])
     }
 
     /// Compiles statements as a whole unit (spanning `span`).
@@ -402,6 +437,7 @@ impl<'a> Compiler<'a> {
             vars: Vec::new(),
             types: Vec::new(),
             readonly: Vec::new(),
+            constants: Vec::new(),
             base,
             imported: Vec::new(),
             loaded: Vec::new(),
@@ -490,6 +526,26 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    /// Declares the constant `name` in the innermost scope.
+    pub(crate) fn declare_constant(&mut self, name: &str, loc: Loc) {
+        self.declare(name, loc);
+        let s = self.f().scopes.last_mut().expect("scope");
+        s.constants.push(String::from(name));
+    }
+
+    /// True if `name` resolves to a constant: of this unit, or a global
+    /// of an earlier REPL line or a module the compiler knows as one.
+    pub(crate) fn is_constant(&self, name: &str) -> bool {
+        for f in self.funcs.iter().rev() {
+            for s in f.scopes.iter().rev() {
+                if s.vars.iter().any(|(n, _)| n == name) {
+                    return s.constants.iter().any(|n| n == name);
+                }
+            }
+        }
+        matches!(self.sym_info(name), Some(crate::SymInfo::Const(_)))
+    }
+
     /// True if `name` resolves to a read-only parameter.
     pub(crate) fn is_readonly(&self, name: &str) -> bool {
         for f in self.funcs.iter().rev() {
@@ -519,7 +575,7 @@ impl<'a> Compiler<'a> {
         None
     }
 
-    fn find_in(&self, fi: usize, name: &str) -> Option<Loc> {
+    pub(crate) fn find_in(&self, fi: usize, name: &str) -> Option<Loc> {
         for s in self.funcs[fi].scopes.iter().rev() {
             if let Some((_, l)) = s.vars.iter().rev().find(|(n, _)| n == name) {
                 return Some(*l);
@@ -703,6 +759,10 @@ impl<'a> Compiler<'a> {
                 .copied()
                 .or_else(|| self.import(name))
             {
+                // What earlier lines knew about the name (a constant's
+                // value) no longer holds; a constant records its own.
+                self.info.retain(|(n, _)| n != name);
+                self.info.push((String::from(name), crate::SymInfo::Plain));
                 return Ok(i);
             }
         }

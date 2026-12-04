@@ -110,7 +110,7 @@ impl Vm {
 
     /// True for a subscription object.
     pub fn is_subscription(&self, v: Value) -> bool {
-        self.kind_of(v) == kind::EVSUB
+        self.heap_kind(v) == kind::EVSUB
     }
 
     /// True once [`Vm::unsubscribe`] closed `s`.

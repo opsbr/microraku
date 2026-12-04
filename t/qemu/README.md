@@ -54,7 +54,12 @@ the permille of its collections made at idle (ADR 0015 D5, D9). One that polled 
 `# icount NAME-event-poll-max N` (alarm interrupt to the scheduler's
 drain, on an idle board) and, if they led to pin writes,
 `# icount NAME-event-latency-max N` (on to the first pin write of the
-`whenever` body). A program that polls
+`whenever` body). A program with a `# qemu-flags: heap` line among its
+leading comments also reports `# icount NAME-heap-added N`: the GC heap
+it left in use above the booted VM's (`const-table.raku`: a constant
+table lives in the image and adds 0 B, ADR 0016; it reads the table
+10,000 times, and `const-table-heap.raku` a heap copy of it the same way:
+ADR 0016 D10's benchmark). A program that polls
 events reports no total: where its interrupts land depends on the programs
 before it (docs/adr/0006-ports-and-runners.md, "The board's event path"). `react-idle.raku` measures the
 event path alone, `react-blink.raku` inside a GC-heavy react loop. Keep programs deterministic (no `rand`, no printed

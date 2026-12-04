@@ -13,6 +13,7 @@
 extern crate alloc;
 
 mod conc;
+mod constant;
 mod gc;
 mod io;
 mod list;
@@ -29,7 +30,7 @@ use alloc::vec::Vec;
 
 pub use names::NAMES;
 
-use vm_core::object::{kind, LF_ARRAY};
+use vm_core::object::kind;
 use vm_core::{CallReq, Ctl, Value, Vm, VmResult};
 
 /// Registers every builtin with the VM.
@@ -54,8 +55,12 @@ pub fn install(vm: &mut Vm) {
     vm_core::mmio::install(vm);
     // The board natives (ADR 0014 D6) after them, for the same reason.
     react::install_board(vm);
-    // The GC control natives (ADR 0015 D5) last, for the same reason.
+    // The GC control natives (ADR 0015 D5) after them, for the same reason.
     gc::install(vm);
+    // The constant natives (ADR 0016) after them: they run only while a
+    // program is compiled and once when an image with an Array or Hash
+    // constant starts.
+    constant::install(vm);
 }
 
 // ---- helpers shared by the native modules ---------------------------------------
@@ -186,7 +191,7 @@ pub(crate) fn rest(vm: &Vm, a: &vm_core::Args, from: usize) -> Vec<Value> {
 
 /// True for an Array.
 pub(crate) fn is_array(vm: &Vm, v: Value) -> bool {
-    vm.kind_of(v) == kind::LIST && vm.heap.header(v.heap_ref()).flags() & LF_ARRAY != 0
+    vm.is_array(v)
 }
 
 #[cfg(test)]

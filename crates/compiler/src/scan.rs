@@ -36,6 +36,8 @@ pub(crate) trait Visitor<'a> {
     fn uses_error(&mut self, _depth: u32) {}
     /// A use of the topic `$_` (also implicit: `.foo`, `when`).
     fn topic(&mut self, _depth: u32, _block: u32) {}
+    /// A parameter or placeholder bound by a signature or block.
+    fn param(&mut self, _name: &str) {}
 }
 
 pub(crate) struct Walk<'a, 'v> {
@@ -121,6 +123,7 @@ impl<'a, 'v> Walk<'a, 'v> {
         self.block = 0;
         for p in &b.placeholders {
             self.v.var(&lex_name(p), self.depth);
+            self.v.param(&lex_name(p));
         }
         self.sig_opt(b.sig.as_deref());
         self.stmts(&b.stmts);
@@ -136,6 +139,9 @@ impl<'a, 'v> Walk<'a, 'v> {
 
     fn sig(&mut self, s: &'a Signature) {
         for p in &s.params {
+            if let Some(v) = &p.var {
+                self.v.param(&lex_name(v));
+            }
             if let Some(d) = p.default() {
                 self.expr(d);
             }
@@ -730,4 +736,103 @@ pub(crate) fn xx_thunked(e: &Expr) -> bool {
         ),
         _ => true,
     }
+}
+
+// ---- what compile-time code names (ADR 0016 D6) -----------------------------------
+
+/// The names code refers to that it does not declare itself (its own
+/// `my`s, subs, parameters and placeholders, the topic): what compile-time
+/// code needs from the unit. Name based and conservative: a name both
+/// declared inside and used counts as the code's own.
+#[derive(Default)]
+struct DepScan {
+    refs: Vec<String>,
+    /// A few names: a vector (no set code of its own in the firmware).
+    locals: Vec<String>,
+}
+
+impl DepScan {
+    fn local(&mut self, name: String) {
+        if !self.locals.contains(&name) {
+            self.locals.push(name);
+        }
+    }
+}
+
+impl<'a> Visitor<'a> for DepScan {
+    fn var(&mut self, name: &str, _depth: u32) {
+        if !self.refs.iter().any(|r| r == name) {
+            self.refs.push(String::from(name));
+        }
+    }
+    fn decl(&mut self, d: &'a VarDecl, _depth: u32, _block: u32) {
+        for n in decl_lex_names(d) {
+            self.local(n);
+        }
+    }
+    fn routine(&mut self, r: &'a RoutineDecl, _depth: u32, _block: u32) {
+        if let Some(n) = &r.name {
+            let mut s = String::from("&");
+            s.push_str(&n.name);
+            self.local(s);
+        }
+    }
+    fn param(&mut self, name: &str) {
+        self.local(String::from(name));
+    }
+}
+
+impl DepScan {
+    fn free(self) -> Vec<String> {
+        let locals = self.locals;
+        self.refs
+            .into_iter()
+            .filter(|n| !locals.contains(n) && !is_special(n))
+            .collect()
+    }
+}
+
+/// Names compile-time code never takes from the unit: the topic and the
+/// match and error variables, `self`, and twigilled (dynamic,
+/// compile-time, attribute, placeholder) names.
+fn is_special(n: &str) -> bool {
+    matches!(n, "$_" | "$/" | "$!" | "@_" | "%_" | "self" | "")
+        || n
+            .trim_start_matches(['$', '@', '%', '&'])
+            .starts_with(['*', '?', '!', '.', '^', ':'])
+}
+
+/// Finds a `constant` declaration anywhere.
+struct ConstScan(bool);
+
+impl<'a> Visitor<'a> for ConstScan {
+    fn decl(&mut self, d: &'a VarDecl, _depth: u32, _block: u32) {
+        self.0 |= d.constant;
+    }
+}
+
+/// True if the statements declare a `constant` anywhere (in nested blocks
+/// and routines too).
+pub(crate) fn has_constant(stmts: &[Stmt]) -> bool {
+    let mut c = ConstScan(false);
+    Walk::new(&mut c).stmts(stmts);
+    c.0
+}
+
+/// The free names of statements ([`DepScan`]), in order of first use.
+pub(crate) fn free_names(stmts: &[Stmt]) -> Vec<String> {
+    let mut d = DepScan::default();
+    Walk::new(&mut d).stmts(stmts);
+    d.free()
+}
+
+/// The free names of a routine's signature and body.
+pub(crate) fn routine_free_names(r: &RoutineDecl) -> Vec<String> {
+    let mut d = DepScan::default();
+    {
+        let mut w = Walk::new(&mut d);
+        w.sig_opt(r.sig.as_deref());
+        w.stmts(&r.body.stmts);
+    }
+    d.free()
 }

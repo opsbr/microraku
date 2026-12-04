@@ -1790,3 +1790,25 @@ is the thumbv6m lane and the RP2040's silicon values are UNVERIFIED):
     pacing that holds gc-churn's MMU). The prototype stays in the tree
     behind its feature, checked by `just check` and tested by `just
     unit`, so that work starts from it.
+
+**After the merge with ADR 0016's constant tables** (2026-12-04, on main;
+the details are in ADR 0016's "M7 status notes"):
+
+* The pauses did not move: the Pico 2's longest pause 2,694 us (40 KB
+  live: 1,612), mark 2,685, MMU(10 ms) 67% (74%), four `just test-hw`
+  runs; tier 1's react-blink pause 328,403 instructions (+213: the boot
+  set grew by the constant natives, the seal's mark +644), gc-churn's
+  647,220. The store check and ADR 0016's release assert share the
+  inlined `Vm::set_field`; an image reference stored into a sealed object
+  makes it dirty never (not a heap reference), a heap copy of an Array
+  constant (made after the seal) like any young object
+  (`t/spec/constant-gc.raku`, under GC stress and the image-object stress
+  mode together).
+* The Rust heap at boot is 12,973 B (`RUST_HEAP_IDLE`, +40 from ADR 0016's
+  prelude subs and `HELLO` field); the Pico's contract slack 3,411 B. The
+  Pico's standalone REPL session holds about 1 KB less than either track
+  alone (ADR 0016's notes: a transcript split).
+* `.edges` latencies are 10-20% higher than step 3's (under GC with 40 KB
+  live: 6.8-6.9 ms max, D10's bound 10 ms), with the pauses unchanged; an
+  A/B puts the cause in ADR 0016's inlined image branches and the XIP
+  layout, not in the collector (ADR 0016's notes).

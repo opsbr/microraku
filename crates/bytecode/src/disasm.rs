@@ -3,7 +3,7 @@
 
 use alloc::string::String;
 
-use crate::image::{image_ref_offset, imm, is_image_ref, kind, ImageView};
+use crate::image::{image_ref_offset, imm, is_image_ref, kind, list, map, ImageView, REF_I};
 use crate::op::{self, Format, Op};
 use crate::verify::push_u32;
 
@@ -64,6 +64,42 @@ pub fn push_value(s: &mut String, img: &ImageView<'_>, w: u32) {
                 s.push_str(" @");
                 push_u32(s, off as u32);
                 s.push('>');
+            }
+            // Containers (format 1.3): the kind and size, not the content
+            // (`K3 ; List(256)`); `$` marks an itemized element.
+            kind::LIST | kind::MAP | kind::PAIR => {
+                if w & REF_I != 0 {
+                    s.push('$');
+                }
+                let k = img.kind_at(off);
+                let (name, n) = match k {
+                    kind::LIST => {
+                        let f = img.list_flags(off);
+                        let name = if f & list::SEQ != 0 {
+                            "Seq"
+                        } else if f & list::ARRAY != 0 {
+                            "Array"
+                        } else {
+                            "List"
+                        };
+                        (name, Some(img.list_len(off)))
+                    }
+                    kind::MAP => {
+                        let name = if img.map_flags(off) & map::HASH != 0 {
+                            "Hash"
+                        } else {
+                            "Map"
+                        };
+                        (name, Some(img.map_len(off)))
+                    }
+                    _ => ("Pair", None),
+                };
+                s.push_str(name);
+                if let Some(n) = n {
+                    s.push('(');
+                    push_u32(s, n as u32);
+                    s.push(')');
+                }
             }
             _ => s.push('?'),
         }

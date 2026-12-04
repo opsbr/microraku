@@ -457,7 +457,7 @@ impl Vm {
             kind::RANGE => Ok(Numeric::I(self.range_elems(v)?)),
             kind::ENUM => Ok(Numeric::I(self.field(v, 2).as_int() as i64)),
             kind::PAIR => {
-                let val = self.field(v, 1);
+                let val = self.pair_value(v);
                 self.to_numeric(val)
             }
             kind::FAILURE => {
@@ -628,7 +628,7 @@ impl Vm {
             return self.arith_int(op, i, j);
         }
         if matches!(op, Arith::Add | Arith::Sub)
-            && (self.kind_of(a) == kind::INSTANT || self.kind_of(b) == kind::INSTANT)
+            && (self.heap_kind(a) == kind::INSTANT || self.heap_kind(b) == kind::INSTANT)
         {
             return self.arith_time(op, a, b, x.f(), y.f());
         }
@@ -931,8 +931,8 @@ impl Vm {
             || v == Value::TRUE
             || v == Value::FALSE
             || self.boxed_numeric(v).is_some()
-            || self.kind_of(v) == kind::ENUM
-            || self.kind_of(v) == kind::INSTANT
+            || self.heap_kind(v) == kind::ENUM
+            || self.heap_kind(v) == kind::INSTANT
     }
 
     /// `cmp`: numeric for two reals, element-wise for lists, key then value
@@ -953,11 +953,11 @@ impl Vm {
         }
         let (ka, kb) = (self.kind_of(a), self.kind_of(b));
         if ka == kind::PAIR && kb == kind::PAIR {
-            let o = self.smart_cmp_depth(self.field(a, 0), self.field(b, 0), depth + 1)?;
+            let o = self.smart_cmp_depth(self.pair_key(a), self.pair_key(b), depth + 1)?;
             if o != Ordering::Equal {
                 return Ok(o);
             }
-            return self.smart_cmp_depth(self.field(a, 1), self.field(b, 1), depth + 1);
+            return self.smart_cmp_depth(self.pair_value(a), self.pair_value(b), depth + 1);
         }
         if ka == kind::LIST && kb == kind::LIST {
             self.need_all(a)?;
@@ -1080,8 +1080,8 @@ impl Vm {
                 Ok(true)
             }
             kind::PAIR => Ok(
-                self.eqv_depth(self.field(a, 0), self.field(b, 0), depth + 1)?
-                    && self.eqv_depth(self.field(a, 1), self.field(b, 1), depth + 1)?,
+                self.eqv_depth(self.pair_key(a), self.pair_key(b), depth + 1)?
+                    && self.eqv_depth(self.pair_value(a), self.pair_value(b), depth + 1)?,
             ),
             kind::HASH => {
                 if self.hash_len(a) != self.hash_len(b) {
@@ -1185,7 +1185,7 @@ impl Vm {
                     }
                 }
             }
-        } else if max == self.wk.whatever || self.kind_of(max) == kind::INSTANCE {
+        } else if max == self.wk.whatever || self.heap_kind(max) == kind::INSTANCE {
             inf = true;
             i64::MAX
         } else {
@@ -1216,7 +1216,7 @@ impl Vm {
         let max = self.field(r, 1);
         max == self.wk.whatever
             || self.num_of(max) == Some(f64::INFINITY)
-            || self.kind_of(max) == kind::INSTANCE
+            || self.heap_kind(max) == kind::INSTANCE
     }
 
     /// Number of elements of a Range (throws for an infinite one, and
@@ -1520,7 +1520,7 @@ impl Vm {
             crate::numfmt::push_i64(&mut s, i);
             return self.new_str_bytes(s.as_bytes(), s.len());
         }
-        if self.kind_of(v) == kind::RANGE {
+        if self.heap_kind(v) == kind::RANGE {
             if let Some((lo, hi)) = self.int_range_bounds(v) {
                 return self.int_range_str(lo, hi);
             }

@@ -371,7 +371,7 @@ fn fmt_method(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
             }
             let x = vm.list_get(l, i);
             let parts = if vm.kind_of(x) == vm_core::object::kind::PAIR {
-                alloc::vec![vm.field(x, 0), vm.field(x, 1)]
+                alloc::vec![vm.pair_key(x), vm.pair_value(x)]
             } else {
                 alloc::vec![x]
             };

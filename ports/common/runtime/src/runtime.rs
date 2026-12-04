@@ -624,6 +624,7 @@ impl<P: Platform> Runtime<P> {
             detail: self.prelude_message(),
             chip: String::from(info.identity.chip),
             repl: REPL_KIND,
+            max_ram_image: self.config.max_ram_image as u32,
         };
         self.con.hello = h.encode();
     }
