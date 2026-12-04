@@ -1073,6 +1073,46 @@ UNVERIFIED on silicon):
   download mode through espflash's reset (or hold BOOT and press RESET);
   nothing to do"): the firmware cannot reboot into it.
 
+### Per chip
+
+What differs between the three chips (ADR 0018 D2, D5, D9-D11; every
+figure is a build's, none a board's):
+
+* **ESP32-C6** (`esp32c6-devkitc`; RV32IMAC, the repo's stable Rust,
+  160 MHz). Reserved: GPIO12-13 (USB), 24-26 and 28-30 (the module's
+  flash). Strapping: 4, 5, 8, 9, 15. `TEST0`/`TEST1`: GPIO2, GPIO3
+  (UNVERIFIED against the board's schematic). `LED`: the WS2812 on GPIO8.
+  BOOT: GPIO9. The console reads the host's DTR (USJ `CHIP_RST.dtr`), so
+  output stops while no terminal has the port open, as on a Pico. MMIO:
+  the GPIO matrix, IO MUX, LEDC and SYSTIMER unit 0 (above). RAM: GC heap
+  350,160 B, stack 58,896 B, 18,334 B of RAM code. Overflow backstop:
+  trigger 2 over the 8 KiB guard, and the SP monitor. App image 942,528
+  B of 983,040.
+* **ESP32-C3** (`esp32c3-rust`, the DevKit-RUST-1; RV32IMC: no atomics;
+  stable Rust; 160 MHz). Reserved: GPIO12-17 (flash), 18-19 (USB).
+  Strapping: 2, 8, 9. `TEST0`/`TEST1`: GPIO3, GPIO4. `LED`: GPIO7 (the
+  board's WS2812 on GPIO2 is not the `LED`). BOOT: GPIO9. The USJ cannot
+  sense DTR: the console counts USB frames instead (the bus is up, not
+  "a terminal is open"), so output with no reader is dropped after 50 ms
+  and counted. MMIO as the C6's (its own addresses). RAM: GC heap
+  219,776 B, stack 58,368 B. The tethered profile (no compiler on the
+  board) is built too: 609,088 B. `esp32c3-qemu` is the same chip on
+  Espressif QEMU's `esp32c3` machine with a UART0 console on GPIO21/20
+  (reserved there) and no LED or BOOT; its lane (step 7) waits for the
+  user's step-1 run.
+* **ESP32-S3** (`esp32s3-devkitc`, `esp32s3-devkitc-v10`,
+  `esp32s3-xiao`; Xtensa LX7, Espressif's esp toolchain, 240 MHz). Board
+  definitions only: no firmware until the user's step-1 run (step 6).
+  Reserved: GPIO19-20 (USB), 26-32 (flash), 33-37 (Octal PSRAM), GPIO45
+  as an output (a strapping pin that sets the flash voltage). Strapping:
+  0, 3, 46. `TEST0`/`TEST1`: GPIO4, GPIO5 (the XIAO: GPIO1, GPIO2).
+  `LED`: the WS2812 on GPIO38 (v1.0: GPIO48), the XIAO's GPIO21, lit
+  when low. BOOT: GPIO0. Console: the USJ without DTR (as the C3); the
+  USB-OTG console is M10's. PSRAM (8 MB Octal) as the GC heap is a
+  separate `gc-psram` build at 40 MHz until tier 2 measures it (ADR 0018
+  D7). Overflow backstop: an ASSIST_DEBUG region monitor, esp-hal's
+  4-byte DBREAK0, and a probe of the undocumented SP monitor (D9).
+
 The S3 needs Espressif's esp toolchain 1.97.0.0 (`nix develop .#esp`,
 ADR 0018 D1); until the user's first run of it (ADR 0018 step 1) no S3
 firmware exists. Octal-flash S3 boards (DevKitC-1-N32R8V, N32R16V,

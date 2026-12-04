@@ -2408,3 +2408,26 @@ Espressif's executed; the Pico 2 is the only board):
   USJ, espflash's flash and reset over our ports, the re-enumeration
   wait, the `HELLO` probe's 500 ms against a real board, the udev rules,
   and macOS's line handling.
+
+**Step 9** (2026-12-04, docs):
+
+* Landed: AGENTS.md (the toolchain 1.95.0, the Xtensa line, `devShells.esp`
+  and the `esp-logic` and `ports/qemu-esp` rows came with steps 0-5;
+  step 8 added the `tether`, `xtask` and `port-host` rows and the
+  `test-host`/`test-hw` lines), design.md (crate rows for `ports/esp`
+  and `ports/qemu-esp`, the dev environment with espflash and the esp
+  shell, the udev rules, tiers 0-2 of the tier table; the toolchain rule
+  has D1's wording since step 1), docs/testing.md, docs/board.md (a
+  section per chip, and step 8's "An ESP board on the computer": udev,
+  finding, flashing, line rules, recovery, the runner) and
+  docs/milestones.md (the M9 status: each M9a criterion of D14 with what
+  holds and what waits; M9b UNVERIFIED for the C6, S3 and C3).
+* **Differs from the plan:** docs/milestones.md already had the M6-M10
+  numbering before M9 started, so there was nothing to renumber. Step
+  9's exit, "the M9a criteria all hold, and M9a is recorded", is not met
+  and M9a is **not** recorded as done: the Xtensa half of criterion 2,
+  the esp-shell half of criterion 4 (the `esp32c3`/`esp32s3` firmware
+  lanes and the `sim` lane) and the S3 boards and QEMU after-boot keys of
+  criterion 5 wait for the user's step-1 run (and then steps 6 and 7).
+  Criteria 1 and 3 hold, and 2, 4 and 5 hold for the RISC-V boards and
+  lanes.

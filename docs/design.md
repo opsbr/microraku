@@ -174,6 +174,8 @@ The implementation language is Rust (`no_std + alloc`). The same crates run on t
 | `port-host` | Host CLI and REPL; injects the VM as the `Evaluator` | All of the above |
 | `microraku-rp2` (`ports/rp2`) | The rp2 boards' firmware on Embassy, one board per build (Pico 2; Pico built since M6 step 5, not yet run on a Pico 1; ADR 0014); `rp2-logic` holds its host-tested decisions, both chips' tables and the board definitions | All of the above except `hal-fake` |
 | `microraku-wasm` (`ports/wasm`) | The browser playground (ADR 0017): the board runtime with `hal-fake` as its HAL in a `wasm32-unknown-unknown` module with a hand-written C ABI, driven by a Web Worker; its page is `web/` (plain JS modules, no build step), built into a static site by `just playground` (`docs/playground.md`) | The core crates, `hal-fake`, `port-common`, `board-runtime` |
+| `microraku-esp` (`ports/esp`) | The ESP firmware on esp-hal 1.2.3 and esp-rtos (ADR 0018): ESP32-C6 and ESP32-C3 on the repo's stable Rust, the ESP32-S3 on Espressif's esp toolchain (step 6, waiting for the user's step 1); one board per build; `esp-logic` holds its host-tested decisions, the three chips' tables and the board definitions. Built, linked and sized; run on no chip yet (M9b) | The core crates except `hal-fake`, `port-common`, `board-runtime` |
+| `microraku-qemu-esp` (`ports/qemu-esp`) | Tier 1's RISC-V lanes: stand-ins for the C6's and C3's cores on upstream QEMU `virt` (ADR 0018 D12) | The core crates, `port-common`, `board-runtime`, `esp-logic` |
 | `vm-capi` | C ABI for ports written in C (ESP-IDF, pico-sdk, Zephyr); the port passes in the HAL as a C function table | `vm-core`, `builtins` |
 
 **Build profiles**
@@ -190,8 +192,8 @@ The implementation language is Rust (`no_std + alloc`). The same crates run on t
 
 **Development environment**
 
-- A Nix flake devShell (the reference environment, not a requirement) with the Rust toolchain (including the `thumbv8m.main-none-eabihf`, `thumbv6m-none-eabi` and `wasm32-unknown-unknown` targets), probe-rs, qemu, just, sccache and mold; binaryen (`wasm-opt`) and node for the browser playground (node as a test runtime only: no npm, no packages; ADR 0017).
-- udev rules for the Debug Probe live in the NixOS configuration.
+- A Nix flake devShell (the reference environment, not a requirement) with the Rust toolchain (including the `thumbv8m.main-none-eabihf`, `thumbv6m-none-eabi`, `riscv32imac-unknown-none-elf`, `riscv32imc-unknown-none-elf` and `wasm32-unknown-unknown` targets), probe-rs, qemu, espflash 4.7.0 (ESP boards and app images, ADR 0018 D4), just, sccache and mold; binaryen (`wasm-opt`) and node for the browser playground (node as a test runtime only: no npm, no packages; ADR 0017). A second shell, `nix develop .#esp`, adds Espressif's esp toolchain 1.97.0.0 and Espressif's QEMU by path (`MICRORAKU_ESP_TOOLCHAIN`, `MICRORAKU_ESP_QEMU`), never on `PATH` (ADR 0018 D1).
+- udev rules for the Debug Probe, the Picos' consoles and the ESP boards' USB-Serial-JTAG (`303a:1001`) live in the NixOS configuration (`docs/board.md`).
 
 ## Toolchain swappability
 
@@ -227,9 +229,9 @@ Testing has three tiers. More than 90% of agent iterations run on tier 0 (host);
 
 | Tier | Runs on | Typical time | What it guarantees | When |
 | --- | --- | --- | --- | --- |
-| 0: Host | `port-host` + `hal-fake` (x86\_64) | Milliseconds to seconds | Semantics, roast subset, GC, react behaviour | After every edit (just gate) |
-| 1: QEMU | VM core only on `qemu-system-arm -M mps2-an505` (Cortex-M33), heap sized like the RP2350; then the same as ARMv6-M code (the RP2040's, unaligned accesses trapped), the tether board with the Pico's RAM split and settings (ADR 0014 D8); then as rv32imac and rv32imc code (the ESP32-C6's and -C3's, atomics trapped on the latter) on upstream `qemu-system-riscv32 -M virt`, the tether board with the C6's and the C3's splits and settings (`ports/qemu-esp`, ADR 0018 D12) | Seconds to minutes | Thumb and RV32 builds, code size, stack depth, instruction counts, every lane | Before each commit |
-| 2: Hardware | Pico 2 (RP2350) and Pico (RP2040) boards, one pool per board definition, flashed with picotool (BOOTSEL) or `probe-rs` through a Raspberry Pi Debug Probe (`tools/run-hw`, ADR 0014 D8) | Minutes | Interrupts, timing, USB CDC, XIP speed, the RP2040's boot ROM doubles and lockup recovery | Through a queue; before merge and nightly |
+| 0: Host | `port-host` + `hal-fake` (x86\_64); the ports' logic crates (`rp2-logic`, `esp-logic`); the tier-2 runner's board selection and the tether client's line rules against fake devices | Milliseconds to seconds | Semantics, roast subset, GC, react behaviour, board tables and decisions | After every edit (just gate) |
+| 1: QEMU | VM core only on `qemu-system-arm -M mps2-an505` (Cortex-M33), heap sized like the RP2350; then the same as ARMv6-M code (the RP2040's, unaligned accesses trapped), the tether board with the Pico's RAM split and settings (ADR 0014 D8); then as rv32imac and rv32imc code (the ESP32-C6's and -C3's, atomics trapped on the latter) on upstream `qemu-system-riscv32 -M virt`, the tether board with the C6's and the C3's splits and settings (`ports/qemu-esp`, ADR 0018 D12). In the esp shell, once ADR 0018's steps 1 and 7 are done: the real C3 and S3 firmware on Espressif QEMU's `esp32c3`/`esp32s3` machines through `tools/run-hw`, and the VM core as Xtensa code | Seconds to minutes | Thumb and RV32 builds, code size, stack depth, instruction counts, every lane | Before each commit |
+| 2: Hardware | Pico 2 (RP2350) and Pico (RP2040) boards, one pool per board definition, flashed with picotool (BOOTSEL) or `probe-rs` through a Raspberry Pi Debug Probe (`tools/run-hw`, ADR 0014 D8); ESP32-C6, -S3 and -C3 boards named by their MAC and flashed with espflash over their USB-Serial-JTAG (ADR 0018 D12; none attached yet: M9b) | Minutes | Interrupts, timing, USB CDC/USJ, XIP speed, the RP2040's boot ROM doubles and lockup recovery, the ESP boards' cache, guard and line resets | Through a queue; before merge and nightly |
 
 **Roast with fudging**
 

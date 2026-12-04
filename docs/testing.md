@@ -120,7 +120,10 @@ step 5) does the same for a RISC-V ESP board: the ELF as
 save-image` as `.bin`, which must fit the 960 KiB app partition; `xtask
 budgets` builds the C6's, the C3-RUST's (both profiles) and
 `esp32c3-qemu`'s itself. Nothing runs ESP firmware in a tier yet: the
-`esp32c3` lane on Espressif's QEMU is step 7, the boards step 10.
+`esp32c3` lane on Espressif's QEMU is step 7 (after the user's step-1
+run of Espressif's binaries), the boards step 10 (`tools/run-hw` is ready
+for them since step 8: espflash, boards by MAC; docs/board.md). Where
+each of ADR 0018 D14's M9a criteria stands is in docs/milestones.md.
 
 `just firmware BOARD [full|tethered]` (`tools/build-rp2`) builds one rp2
 firmware without a board: the ELF as `microraku-<board>[-tethered].elf`
