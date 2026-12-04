@@ -420,8 +420,9 @@ impl Vm {
         Value(self.heap.word(v.heap_ref(), i))
     }
 
-    /// Stores payload word `i` of the heap object `v`.
-    #[inline]
+    /// Stores payload word `i` of the heap object `v` (with the store
+    /// check, ADR 0015 D7). Always inline, as `Heap::set_word`.
+    #[inline(always)]
     pub fn set_field(&mut self, v: Value, i: usize, x: Value) {
         self.heap.set_word(v.heap_ref(), i, x.0)
     }

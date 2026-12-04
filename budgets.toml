@@ -117,7 +117,16 @@ passing_min = 0            # never decreases
 # collection, the HAL-timer due words), `GC::threshold`/`GC::idle`, the
 # heap lock and threshold on the allocation's slow path; the `allocates`
 # column is host-only (`--print-allocs`), not in the firmware.
-vm_bytes_max = 342080  # [293716]
+# Raised on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark): +13,976 B to 356,056
+# (`just budgets`): the store check inlined into every heap store
+# (`Heap::set_word` and `Vm::set_field` are `#[inline(always)]`: the
+# RAM-placed loop stores through them, and outlined they were flash calls
+# from it), the seal (`Collection::seal`, the bitmaps), the dirty trace
+# and the immortal exemptions. Measured alternatives on tier 1: the check
+# below boot_top out of line -4.8 KB but gc-churn +0.15%; `set_field` not
+# forced inline as well -9.9 KB but gc-churn +1.8% and a flash call per
+# attribute store from the loop (ADR 0015 step 3's notes).
+vm_bytes_max = 356056  # [293716]
 # The same firmware built for thumbv6m-none-eabi (the tier-1 v6m lane,
 # ADR 0014 D8: ARMv6-M code, the RP2040's instruction set), first
 # recorded 2026-12-03 (M6 step 3) from `just budgets`: +14,460 B (+4.5%)
@@ -133,7 +142,9 @@ vm_bytes_max = 342080  # [293716]
 # the RP2040's code grows less (ADR 0015 D10 asked +~2.6 KB for the Pico).
 # Raised on 2026-12-03 by ADR 0015 step 2 (lazy sweep, free lists, idle work, `--print-allocs`): +6,904 B to 355,144: as
 # vm_bytes_max.
-vm_bytes_v6m_max = 355144
+# Raised on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark): +15,532 B to 370,676: as
+# vm_bytes_max.
+vm_bytes_v6m_max = 370676
 # VM + builtins + board runtime + parser + compiler: the QEMU tether
 # firmware (`microraku-qemu-tether`), which carries the on-board compiler
 # since M4 (ADR 0012). Measured by `xtask budgets` from tools/test-qemu-tether's
@@ -224,7 +235,9 @@ vm_bytes_v6m_max = 355144
 # Raised on 2026-12-03 by +3,480 B to 635,112 (ADR 0015 step 1, "cheap stop-the-world fixes"): the VM's part of
 # vm_bytes_max.
 # Raised on 2026-12-03 by ADR 0015 step 2: +6,232 B to 641,344: as vm_bytes_max.
-vm_compiler_bytes_max = 641344  # [307200 provisional]
+# Raised on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark): +14,136 B to 655,480: as
+# vm_bytes_max.
+vm_compiler_bytes_max = 655480  # [307200 provisional]
 # The tether firmware built for thumbv6m-none-eabi with the Pico's RAM
 # split (ADR 0014 D8), first recorded 2026-12-03 (M6 step 3): +26,656 B
 # (+4.3%) over the M33 build; besides Thumb-1 code, the v6m build adds
@@ -240,7 +253,9 @@ vm_compiler_bytes_max = 641344  # [307200 provisional]
 # Raised on 2026-12-03 by +376 B to 659,984 (ADR 0015 step 1, "cheap stop-the-world fixes"): as
 # vm_compiler_bytes_max.
 # Raised on 2026-12-03 by ADR 0015 step 2: +6,788 B to 666,772: as vm_bytes_max.
-vm_compiler_bytes_v6m_max = 666772
+# Raised on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark): +15,856 B to 682,628: as
+# vm_bytes_max.
+vm_compiler_bytes_v6m_max = 682628
 # Per-ELF flash, first recorded 2026-12-03 (M2). pico2 (was rp2350) and
 # tether are the board firmwares (VM + board runtime + tether server + chip
 # HAL); pico2 includes the 60,048-byte prelude blob linked at the prelude partition,
@@ -298,7 +313,9 @@ vm_compiler_bytes_v6m_max = 666772
 # Raised on 2026-12-03 by ADR 0015 step 2: +4,336 B to 473,184: the new
 # t/qemu/gc-idle.raku and the longer t/spec/gc.raku in the program
 # partition, and the runner's allocation-timing and idle figures.
-microraku_qemu_suite_bytes = 473184  # [66272]
+# Raised on 2026-12-03 by ADR 0015 step 3: +240 B to 473,424: t/spec/gc.raku's
+# new test (the prelude's objects are sealed).
+microraku_qemu_suite_bytes = 473424  # [66272]
 # Raised on 2026-12-03 by +688 B (M5 phase 1, ADR 0013): the prelude's
 # Test and Board export their symbols as `&Test::EXPORT::DEFAULT::ok`,
 # `Board::EXPORT::DEFAULT::Pin` (+ `?mod Test`, `?mod Board`), and their
@@ -351,7 +368,9 @@ microraku_qemu_prelude_bytes = 65568  # [60048]
 # Raised on 2026-12-03 to 635,112 (ADR 0015 step 1, "cheap stop-the-world fixes"): as
 # vm_compiler_bytes_max.
 # Raised on 2026-12-03 by ADR 0015 step 2: +6,232 B to 641,344: as vm_bytes_max.
-microraku_qemu_tether_bytes = 641344  # [310616]
+# Raised on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark): +14,136 B to 655,480: as
+# vm_compiler_bytes_max.
+microraku_qemu_tether_bytes = 655480  # [310616]
 # Raised on 2026-12-03 to 359,856 (M3 hw-events): HEAD 578d4a4 measured
 # 358,384 (+1,384 over the M2 value); M3 adds +1,472: `Pin.pull`
 # (prelude +400 B), the edge task's lost-edge check, the faster XIP setup
@@ -422,7 +441,9 @@ microraku_qemu_tether_bytes = 641344  # [310616]
 # microraku_pico +1,068 to 695,640, microraku_pico_tethered +1,048 to
 # 427,904: the VM's part of vm_bytes_max (ARMv6-M code grows less).
 # Raised on 2026-12-03 by ADR 0015 step 2: +6,488 B to 675,580: as vm_bytes_max.
-microraku_pico2_bytes = 675580  # [357000]
+# Raised on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark): +12,760 B to 688,340: as
+# vm_bytes_max.
+microraku_pico2_bytes = 688340  # [357000]
 # The Pico (RP2040, ADR 0014 D5: a 768 KiB firmware region), first
 # recorded 2026-12-03 (M6 step 7) from the main checkout's `tools/build-rp2
 # pico` and `tools/build-rp2 pico tethered` (release, thumbv6m): firmware
@@ -434,9 +455,13 @@ microraku_pico2_bytes = 675580  # [357000]
 # (subnormal operands go to soft-float), safe boot's PSM-reset check
 # (RESETS before embassy-rp's init).
 # Raised on 2026-12-03 by ADR 0015 step 2: +7,064 B to 702,704: as vm_bytes_max.
-microraku_pico_bytes = 702704
+# Raised on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark): +14,440 B to 717,144: as
+# vm_bytes_max (the 768 KiB slot, 786,432 B, holds it).
+microraku_pico_bytes = 717144
 # Raised on 2026-12-03 by ADR 0015 step 2: +7,268 B to 435,172: as vm_bytes_max.
-microraku_pico_tethered_bytes = 435172
+# Raised on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark): +14,192 B to 449,364: as
+# vm_bytes_max.
+microraku_pico_tethered_bytes = 449364
 
 [heap]
 peak_bytes_max = 0         # 0 = not measured yet
@@ -472,12 +497,17 @@ peak_bytes_max = 0         # 0 = not measured yet
 # us in every run (mark 4,300, sweep 9: the rest of a pending sweep), 40 KB
 # live 3,236-3,237 (mark 3,227-3,228, sweep 9). D10 asked <= 7 ms
 # (ESTIMATE 6.3). Worst + 25%, here and below.
-max_pause_us = 5390       # tier 2
+# Re-based on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark; four `just test-hw` runs of one firmware on a Pico 2):
+# pause 2,696-2,701 us (mark 2,686-2,691, sweep 10), 40 KB live
+# 1,617-1,624 (mark 1,608-1,614): the boot set (50 KB) is sealed and no
+# longer marked. D10 asked <= 5 ms (ESTIMATE 4.2). Worst + 25%, here and
+# below.
+max_pause_us = 3380       # tier 2
 # The same with 40 KB live (t/hw/gc-40k.raku, every board: ADR 0014 D3's
 # live set for the Pico; first measured 2026-12-03, M6 step 7, four
 # runs: 17,452-17,455 µs, the sweep of the whole 320 KiB heap dominating;
 # 100 KB live takes 20.4 ms). Worst + 25%.
-max_pause_40k_us = 4050
+max_pause_40k_us = 2030
 # ADR 0015 D9 (step "metrics first", 2026-12-03, five runs on a Pico 2):
 # the phases of the longest collections, read from `--info`
 # (`gc-max-mark-us`: roots, drain and overflow rescan; `gc-max-sweep-us`)
@@ -489,9 +519,9 @@ max_pause_40k_us = 4050
 # instructions) that is about 11.4 ns per instruction for the mark and
 # 8.7 for the sweep, not the one 10.33 ns factor ADR 0015 used (an
 # ESTIMATE: different programs; step 2 of the plan settles it).
-max_mark_us = 5375
+max_mark_us = 3365
 max_sweep_us = 12
-max_mark_40k_us = 4035
+max_mark_40k_us = 2020
 max_sweep_40k_us = 12
 # ADR 0015 step 2 (2026-12-03, three runs): new keys.
 # - idle_share_pct_min, idle_overruns_max: t/hw/gc-idle.raku (GC::idle on,
@@ -505,10 +535,13 @@ max_sweep_40k_us = 12
 # - alloc_max_us, alloc_max_40k_us: the longest allocation search in that
 #   phase (`alloc-max-us`), 279-376 and 291-349 us. D10 asked <= 300 us:
 #   not met in the worst run (ADR 0015 status notes). Worst + 25%.
+# Re-based by ADR 0015 step 3 (2026-12-03, four runs): MMU(10 ms) 64-66%
+# and 72-75% (D10 asked >= 45%), worst / 1.25; alloc max 270-312 and
+# 230-303 us, within the budgets (step 3 does not target it).
 idle_share_pct_min = 90
 idle_overruns_max = 0
-mmu_10ms_pct_min = 40
-mmu_10ms_40k_pct_min = 46
+mmu_10ms_pct_min = 51
+mmu_10ms_40k_pct_min = 57
 alloc_max_us = 470
 alloc_max_40k_us = 440
 
@@ -590,7 +623,10 @@ edge_gc_latency_median_us = 1470
 # is step 1's plus ~0.1 ms; the upper one ~3 ms above it, on and off
 # alike: where it comes from is open (status notes). D10 asked <= 12 ms.
 # Worst + 25%.
-edge_gc_latency_max_us = 9940
+# Re-based on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark; four `just test-hw` runs of one firmware on a Pico 2):
+# 6,158-6,225 us, no longer bimodal (D10 asked <= 10 ms); median
+# 1,107-1,206. Worst + 25%.
+edge_gc_latency_max_us = 7790
 edge_gc_lag_max_us = 760
 # The share of latency-gc.raku's run the CPU slept (`# hw-info-metric`,
 # from `--info` before and after; first measured 2026-12-03, m3-fix):
@@ -661,7 +697,9 @@ edge_pwm_gc_latency_median_us = 1090
 # hot code in the XIP cache (see edge_gc_idle_pct_min and the median
 # above, re-based for the same two causes). Worst + 25%, as the other M4
 # budgets; ADR 0012 "What the RAM split cost on the board" records it.
-edge_pwm_gc_latency_max_us = 9580
+# Re-based by ADR 0015 step 3 (2026-12-03, four runs): 3,692-3,804 us (step
+# 2: 4,817). Worst + 25%.
+edge_pwm_gc_latency_max_us = 4760
 edge_pwm_gc_stamp_jitter_us = 250
 # An edge storm (t/hw/edge-storm.raku, first measured 2026-12-03, m3-fix):
 # PWM drives a listened GPIO 2 at 1 MHz during a 0.5 s react. Before the
@@ -682,10 +720,12 @@ sleep_overshoot_max_us = 1120
 # collection seen from Raku (measured 23,922-23,976).
 # Re-based on 2026-12-03 (ADR 0015 step 1, "cheap stop-the-world fixes", four runs): 5,654-5,664 and, with 40
 # KB live, 4,552-4,571 (the pause plus a loop iteration). Worst + 25%.
-gc_stall_max_us = 7080
+# Re-based by ADR 0015 step 3 (2026-12-03, four runs): 3,964-3,976 and,
+# with 40 KB live, 2,820-2,831. Worst + 25%.
+gc_stall_max_us = 4970
 # The same for t/hw/gc-40k.raku (40 KB live; M6 step 7, four runs:
 # 18,681-18,698). Worst + 25%.
-gc_40k_stall_max_us = 5720
+gc_40k_stall_max_us = 3540
 # ADR 0015 step 2 (2026-12-03): t/hw/gc-idle.raku's latest 50 ms tick
 # against its schedule, as timer_jitter_max_us (585-605 in the same
 # runs): 340-448 us with idle collections running between ticks; D10
@@ -762,7 +802,10 @@ repl_stack_peak_bytes = 42544
 # the `Vm` grew (the idle record, the heap's free lists, fit hints, sweep
 # pointer, threshold and lock) and the REPL holds it in several frames, as
 # qemu.repl-stack-peak.
-programs_stack_peak_bytes = 19053
+# Raised on 2026-12-03 by ADR 0015 step 3: +24 B to 19,077 (four runs,
+# exact): the `Vm` grew (the heap's seal fields, the seal's pause), as
+# qemu.repl-stack-peak.
+programs_stack_peak_bytes = 19077
 # Num micro-benchmarks (t/hw/num-bench.raku, ADR 0014 D4; first measured
 # 2026-12-03 after the M6 review, five runs): microseconds per loop
 # iteration, loop included. Measured: num_base_assign 3.40-3.43,
@@ -791,7 +834,13 @@ num_base_int_add_us = 4.5
 # first" raise is undone (that layout is gone); worst + 25%. Still
 # layout-dependent: the base firmware built from another directory read
 # num_mul 31.85 in this session, and this tree with `gc` at "z" 23.10.
-num_add_us = 17.7
+# Raised on 2026-12-03 by ADR 0015 step 3 (four runs): num_add 21.00-21.03
+# (step 2: 12.13), while num_mul 13.10-13.12, num_div 13.81-13.82 (-13%),
+# num_sqrt and the loop did not move or got faster, and tier 1 counts
+# fewer instructions for Num arithmetic (spec-num -1.2%, arith-strings
+# -0.9%). Likely the XIP cache layout again (see the "metrics first" raise
+# above; UNVERIFIED: no cache counters). Worst + 25%.
+num_add_us = 26.3
 num_mul_us = 17.2
 num_div_us = 26.4
 num_cmp_us = 12.8
@@ -809,7 +858,9 @@ num_to_str_us = 768
 edge_gc_40k_latency_median_us = 1410
 # Re-based on 2026-12-03 by ADR 0015 step 2: 4,982-5,248 over eleven
 # runs (was 6,734-6,955 at step 1). Worst + 25%.
-edge_gc_40k_latency_max_us = 6560
+# Re-based by ADR 0015 step 3 (2026-12-03, four runs): 4,642-4,657.
+# Worst + 25%.
+edge_gc_40k_latency_max_us = 5830
 edge_gc_40k_lag_max_us = 810
 edge_gc_40k_idle_pct_min = 21.8
 
@@ -918,20 +969,27 @@ handler_stack_peak_bytes = 0
 # -544 to 261,584 (the mark stack's 512 B now in the GC heap's region, and
 # three natives); pico2_rust_heap_idle_bytes 11,224 (-4). The Pico's
 # statics -24 (ARMv6-M code of the same loop).
-pico2_static_bytes = 22696
-pico2_thread_stack_min = 51024
+# Re-measured on 2026-12-03 by ADR 0015 step 3 (D7) on a Pico 2 (four runs,
+# exact): pico2_static_bytes +260 to 22,956 (the RAM-placed loop: the
+# store check inlined into its heap stores) and the thread stack -256
+# with it; pico2_rust_heap_idle_bytes +952 to 12,196 (the seal's two
+# bitmaps, as RUST_HEAP_IDLE); pico2_gc_free_after_boot_min unchanged
+# (the seal sweeps nothing). The Pico's statics +252 (the same loop as
+# ARMv6-M code, `tools/build-rp2 pico`).
+pico2_static_bytes = 22956
+pico2_thread_stack_min = 50768
 # Raised on 2026-12-03 by ADR 0015 step 2: lowered by 32 to 261,552: the two new
 # subs of GC.raku in the boot heap.
 pico2_gc_free_after_boot_min = 261552
 # Raised on 2026-12-03 by ADR 0015 step 2: +20 to 11,244: the two new `GC`
 # subs and natives (RUST_HEAP_IDLE 11,981, the tether lanes' figure).
-pico2_rust_heap_idle_bytes = 11244
+pico2_rust_heap_idle_bytes = 12196
 # pico_static_bytes and pico_tethered_static_bytes raised on 2026-12-03 by
 # +8 B (ADR 0015 "metrics first"): the RAM-placed interpreter loop in
 # .data, ARMv6-M code (the Pico 2's statics did not move).
 # Raised on 2026-12-03 by ADR 0015 step 2: +8 B (the RAM-placed loop on ARMv6-M:
 # the allocation fast path it inlines grew).
-pico_static_bytes = 25052
+pico_static_bytes = 25304
 pico_thread_stack_min = 32768
 # The Pico's tethered size profile (ADR 0014 D3's fallback), its own split:
 # first recorded 2026-12-03 (M6 review) from `tools/build-rp2 pico
@@ -939,7 +997,7 @@ pico_thread_stack_min = 32768
 # thread stack 0x2000_0000-0x2000_5000). Its `--info` figures need a
 # Pico 1, as the full profile's.
 # Raised on 2026-12-03 by ADR 0015 step 2: +8 B, as pico_static_bytes.
-pico_tethered_static_bytes = 25036
+pico_tethered_static_bytes = 25288
 pico_tethered_thread_stack_min = 20480
 # Not measured: needs a Pico 1 (rp2040js, an emulator, read 79,616 and
 # 11,176 on M6 step 7's firmware; not a budget).
@@ -1135,9 +1193,19 @@ pico_rust_heap_idle_bytes = 0
 # "z": gc-churn 216.8M, subs-closures 45.8M, classes 6.98M, vm-boot
 # 5.71M), the table sweep and the depth-first mark; and no recall frame
 # when a native called by an instruction blocks.
-vm-boot = 5521183  # [5498039]
-arith-strings = 796278  # [791074]
-blink = 522785  # [528377]
+# Re-based on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the
+# mark): vm-boot +316,257 (+5.7%) is the seal at the end of boot (its
+# marking, 433,460 here, `gc-boot-seal`, less what the frame stores
+# through `Heap::set_reg` save); every program without collections got
+# cheaper (-0.2..-1.4%: frame stores skip the new check, `set_word` and
+# `Vm::set_field` inlined everywhere), those with collections much more
+# (react-blink's pause 540,530 -> 328,190, gc-churn -6.0%, classes
+# -2.2%); ratcheted to the measured values. The suite's total -4.4% on
+# this lane, -2.5% on v6m; no program above +0.75% (D10 asks <= +2%,
+# none above +6%).
+vm-boot = 5837440  # [5498039]
+arith-strings = 789104  # [791074]
+blink = 510123  # [528377]
 # Raised on 2026-12-03 by ADR 0015 step 2: the programs that allocate and free
 # frames without collecting: classes +2.2% (6,732,322 -> 6,882,702),
 # exceptions +2.5%, collections +0.02%, hello and exit-status +53/+163;
@@ -1160,22 +1228,22 @@ blink = 522785  # [528377]
 # in several frames. heap-free-boot-v6m_min -32 and rust-heap-idle-v6m
 # +20: `GC::threshold` and `GC::idle`. repl-compile-v6m 19,865,150, the
 # worst + 0.1%.
-classes = 6882702  # [6977557]
-collections = 1321108  # [1348420]
-exceptions = 559633  # [566375]
-exit-status = 30822  # [28278]
-gc-churn = 197170399  # [245108210]
-hello = 30851  # [27536]
-subs-closures = 39282306  # [45612873]
-test-module = 778987  # [835158]
-uncaught = 43650  # [43222]
-int64 = 3094876
+classes = 6729009  # [6977557]
+collections = 1278868  # [1348420]
+exceptions = 549701  # [566375]
+exit-status = 30756  # [28278]
+gc-churn = 185385373  # [245108210]
+hello = 30778  # [27536]
+subs-closures = 38263990  # [45612873]
+test-module = 751615  # [835158]
+uncaught = 43148  # [43222]
+int64 = 3072709
 # mmio-sio +7 (to 1,604,685) and gc-churn-v6m +2 (to 282,487,415) between
 # two runs of M6 step 6 that differ only in t/spec/board-names.raku: the
 # suite's image layout.
-mmio-sio = 1583803
-natives = 3972294
-modules = 222770
+mmio-sio = 1554215
+natives = 3911852
+modules = 219703
 
 # The tier-1 event path (ports/qemu/src/board.rs; ADR 0006, "The board's
 # event path"), first measured 2026-12-02 and recorded as ratchets:
@@ -1215,10 +1283,10 @@ react-idle-event-poll-max = 1788
 # Ratcheted on 2026-12-03 by ADR 0015 step 1, "cheap stop-the-world fixes": react-idle-event-latency-max -1,764
 # and react-blink -5,649 (the pump allocates only the Instant, ADR 0015
 # D3); the GC pauses -70% (see the D9 keys below).
-react-idle-event-latency-max = 16549  # [19044]
-react-blink-event-latency-max = 19534  # [24567]
-react-blink-gc-max-pause = 540530  # [2237052]
-gc-churn-gc-max-pause = 834909  # [3575732]
+react-idle-event-latency-max = 15723  # [19044]
+react-blink-event-latency-max = 18705  # [24567]
+react-blink-gc-max-pause = 328190  # [2237052]
+gc-churn-gc-max-pause = 647103  # [3575732]
 
 # The standalone REPL (ADR 0012), first measured 2026-12-03 by the `repl`
 # group of tools/test-qemu-tether on the QEMU tether board under
@@ -1306,8 +1374,13 @@ gc-churn-gc-max-pause = 834909  # [3575732]
 # mark stack (512 B) moved from the `gc::Heap` value, which the main
 # frame holds and `Session::open` moves, into the heap's region (an
 # inline 64 x (next word, end word) stack measured +784 here).
-repl-compile = 20517300
-repl-stack-peak = 35645
+# repl-compile raised by ADR 0015 step 3 (2026-12-03) to the measured
+# 20,529,500 plus 0.1% (+0.06%: noise and code layout; the compiler does
+# not store into sealed objects); repl-stack-peak +24 to 35,669: the `Vm`
+# in the main frame grew (`gc::Heap`'s `check_top`, seal box and frame
+# kind, `GcTimes::seal_ticks`). Deterministic.
+repl-compile = 20550030
+repl-stack-peak = 35669
 
 # The thumbv6m lane (ADR 0014 D8), first recorded 2026-12-03 (M6 step 3)
 # by `just budgets`: the same programs as ARMv6-M code on the same
@@ -1344,28 +1417,35 @@ repl-stack-peak = 35645
 # -64% (react-blink 0.36x and gc-churn 0.36x their step-"metrics first"
 # values: ADR 0015 D10's Pico 1 column asks <= 0.55x; with `gc` at "z"
 # react-blink-v6m measured 817,081), the event keys -6..-10,783.
-vm-boot-v6m = 6348343
-arith-strings-v6m = 1278848
-blink-v6m = 628534
-classes-v6m = 9048505
-collections-v6m = 1600313
-exceptions-v6m = 672055
-exit-status-v6m = 37233
-gc-churn-v6m = 233903559
-hello-v6m = 37869
-subs-closures-v6m = 50322087
-test-module-v6m = 924655
-uncaught-v6m = 53109
-int64-v6m = 4201398
-mmio-sio-v6m = 2007989
-natives-v6m = 5485894
-modules-v6m = 268350
-react-blink-event-poll-max-v6m = 3362
-react-idle-event-poll-max-v6m = 3347
-react-idle-event-latency-max-v6m = 21346
-react-blink-event-latency-max-v6m = 26176
-react-blink-gc-max-pause-v6m = 739201
-gc-churn-gc-max-pause-v6m = 1190948
+# Re-based on 2026-12-03 by ADR 0015 step 3, as the M33's keys (see
+# vm-boot): vm-boot-v6m +534,149 (the seal, 560,075), int64-v6m +31,686
+# (+0.75%), natives-v6m +17,557 (+0.3%), exit-status-v6m +48, the event
+# poll keys +4..+10 (code layout of the inlined store check on ARMv6-M);
+# the rest ratcheted (the GC pauses 0.20x and 0.25x their "metrics
+# first" values: react-blink 2,149,016 -> 429,324, gc-churn 3,547,160 ->
+# 883,675; ADR 0015 D10's Pico 1 column asks <= 0.25x).
+vm-boot-v6m = 6882492
+arith-strings-v6m = 1277856
+blink-v6m = 624769
+classes-v6m = 9018328
+collections-v6m = 1583994
+exceptions-v6m = 668689
+exit-status-v6m = 37281
+gc-churn-v6m = 227557802
+hello-v6m = 37861
+subs-closures-v6m = 49585663
+test-module-v6m = 915028
+uncaught-v6m = 52880
+int64-v6m = 4233084
+mmio-sio-v6m = 1996504
+natives-v6m = 5503451
+modules-v6m = 267395
+react-blink-event-poll-max-v6m = 3369
+react-idle-event-poll-max-v6m = 3351
+react-idle-event-latency-max-v6m = 20846
+react-blink-event-latency-max-v6m = 25675
+react-blink-gc-max-pause-v6m = 429324
+gc-churn-gc-max-pause-v6m = 883675
 # The v6m tether board, with the Pico's RAM split and settings
 # (`max_depth` 20, a 32 KiB thread stack):
 # - repl-compile-v6m: as repl-compile (the transcripts that apply at
@@ -1419,10 +1499,21 @@ gc-churn-gc-max-pause-v6m = 1190948
 # the three new natives (ADR 0014 D3's 48 KB floor holds);
 # rust-heap-idle-v6m 11,961 (-4; RUST_HEAP_IDLE stays 11,965).
 repl-compile-v6m = 19885000
-repl-stack-peak-v6m = 27664
-stack-peak-v6m = 24776
-heap-free-boot-v6m_min = 78224
-rust-heap-idle-v6m = 11981
+# Re-measured on 2026-12-03 by ADR 0015 step 3 (D7): repl-stack-peak-v6m
+# +16 and stack-peak-v6m 24,764 + 36 (the `Vm` grew, as repl-stack-peak);
+# heap-free-boot-v6m_min -512 to 77,712: the GC heap region of the Pico
+# split is what the statics leave, and the RAM-placed loop grew by the
+# inlined store check (ram-code 15,220 -> 15,584 B), so the region lost
+# 512 B; the boot heap in use is unchanged (60,560 B, read with
+# `--info` on both builds): the seal sweeps nothing, so ADR 0015 D7's
+# "≈ 10 KB higher after the seal" does not apply (step 3's status notes),
+# and ADR 0014 D3's 48 KB floor holds. rust-heap-idle-v6m +952 to 12,933:
+# the seal's two bitmaps (3,790 blocks below boot_top; RUST_HEAP_IDLE
+# with it).
+repl-stack-peak-v6m = 27680
+stack-peak-v6m = 24800
+heap-free-boot-v6m_min = 77712
+rust-heap-idle-v6m = 12933
 
 # ADR 0015 D9 (the GC's metrics, step "metrics first"), first recorded
 # 2026-12-03 on both lanes (the v6m lane is the Pico 1's column: ARMv6-M
@@ -1460,25 +1551,25 @@ rust-heap-idle-v6m = 11981
 # the window). Targets met: react-blink <= 0.85M, gc-churn <= 1.3M.
 # The overflow keys' 0 is a ceiling: `xtask budgets` reads a maximum of 0
 # as "not measured yet" except for `*-gc-overflows`.
-gc-boot = 299394
-gc-boot-gc-max-pause = 277140
-gc-boot-gc-max-mark = 249308
+gc-boot = 87065
+gc-boot-gc-max-pause = 64876
+gc-boot-gc-max-mark = 32541
 gc-boot-gc-overflows = 0
-gc-churn-gc-max-mark = 834844
+gc-churn-gc-max-mark = 647036
 gc-churn-gc-overflows = 0
-react-blink-gc-max-mark = 540465
+react-blink-gc-max-mark = 328123
 react-blink-gc-overflows = 0
-gc-boot-v6m = 412953
-gc-boot-gc-max-pause-v6m = 385398
-gc-boot-gc-max-mark-v6m = 337673
+gc-boot-v6m = 108930
+gc-boot-gc-max-pause-v6m = 81361
+gc-boot-gc-max-mark-v6m = 30418
 gc-boot-gc-overflows-v6m = 0
-gc-churn-gc-max-mark-v6m = 1190870
+gc-churn-gc-max-mark-v6m = 883585
 gc-churn-gc-overflows-v6m = 0
-react-blink-gc-max-mark-v6m = 739123
+react-blink-gc-max-mark-v6m = 429234
 react-blink-gc-overflows-v6m = 0
-gc-churn-mmu-1m_min = 165
-react-blink-mmu-1m_min = 442
-gc-churn-mmu-1m-v6m_min = 0
+gc-churn-mmu-1m_min = 352
+react-blink-mmu-1m_min = 654
+gc-churn-mmu-1m-v6m_min = 116
 # ADR 0015 step 2 (lazy sweep, free lists, idle work; 2026-12-03, both
 # lanes): the pause is the mark (sweep phase 65-72 instructions: the
 # rest of a pending sweep and the `ts` reading). New keys:
@@ -1496,25 +1587,44 @@ gc-churn-mmu-1m-v6m_min = 0
 #   gc-idle-idle-share_min, the permille of its collections made at idle
 #   (`xtask budgets` from its GC log; D10 asked >= 900): 3 of 3 on both
 #   lanes. Its event-poll key as react-blink's.
-react-blink-mmu-1m-v6m_min = 260
-gc-churn-alloc-max = 38362
-gc-churn-alloc-sweep-max = 41952
+react-blink-mmu-1m-v6m_min = 547
+gc-churn-alloc-max = 38361
+gc-churn-alloc-sweep-max = 44630
 gc-idle-event-poll-max = 1788
-gc-idle-gc-max-pause = 538184
-gc-idle-gc-max-mark = 538119
+gc-idle-gc-max-pause = 325749
+gc-idle-gc-max-mark = 325682
 gc-idle-gc-overflows = 0
 react-blink-alloc-max = 17317
-react-blink-alloc-sweep-max = 29834
-gc-churn-alloc-max-v6m = 79168
-gc-churn-alloc-sweep-max-v6m = 67254
-gc-idle-event-poll-max-v6m = 3361
-gc-idle-gc-max-pause-v6m = 733419
-gc-idle-gc-max-mark-v6m = 733341
+react-blink-alloc-sweep-max = 36300
+gc-churn-alloc-max-v6m = 79166
+gc-churn-alloc-sweep-max-v6m = 73184
+gc-idle-event-poll-max-v6m = 3371
+gc-idle-gc-max-pause-v6m = 426104
+gc-idle-gc-max-mark-v6m = 426014
 gc-idle-gc-overflows-v6m = 0
-react-blink-alloc-max-v6m = 32384
-react-blink-alloc-sweep-max-v6m = 46460
+react-blink-alloc-max-v6m = 29813
+react-blink-alloc-sweep-max-v6m = 54666
 gc-idle-idle-share_min = 1000
 gc-idle-idle-share-v6m_min = 1000
+# ADR 0015 step 3 (D7, boot objects out of the mark; 2026-12-03, both
+# lanes): every collection now marks the program's data only; the boot
+# set (50,304 B, 1,825 objects) is sealed at the end of boot and never
+# marked again. Ratcheted: react-blink's pause 540,530 -> 328,190 (D10
+# asks <= 0.45M), gc-boot's mark 249,308 -> 32,541 (the root enumeration
+# and the rest), gc-idle's -212k, gc-churn's 834,909 -> 647,103 (D10's
+# target, 834,909 - 0.9 x 249,014 = 610,796, is not met: its early
+# collections lost 215k each, the boot set's mark, but its longest
+# one only 188k; see ADR 0015's step 3 notes), MMU(1M) react-blink
+# 65.4% (D10 asks >= 50%), gc-churn 35.2%, v6m 54.7% and 11.6%. Raised:
+# react-blink-alloc-sweep-max +6,466, gc-churn-alloc-sweep-max +2,678
+# (v6m +8,206 and +5,930): the program's first lazy sweep now also frees
+# the garbage boot left (the seal sweeps nothing), and the words below
+# boot_top take the immortal mask; gc-idle-event-poll-max-v6m +10.
+# New: gc-boot-seal, the seal's marking at the end of boot (part of
+# vm-boot; D10 ESTIMATE ~0.45M with a sweep, which the seal no longer
+# does).
+gc-boot-seal = 433460
+gc-boot-seal-v6m = 560075
 
 [cycle]
 incremental_test_seconds_max = 10

@@ -231,7 +231,7 @@ fn load_exec(vm: &Vm) -> Option<Exec> {
 fn save_pc(vm: &mut Vm, ex: &Exec) {
     let m = vm.heap.word(ex.fr, F_META);
     vm.heap
-        .set_word(ex.fr, F_META, make_meta(ex.pc, meta_ret(m)));
+        .set_reg(ex.fr, F_META, make_meta(ex.pc, meta_ret(m)));
 }
 
 macro_rules! opconsts {
@@ -283,7 +283,7 @@ fn run_impl(vm: &mut Vm, hal: &mut dyn Hal, budget: u32) -> Status {
     macro_rules! set {
         ($i:expr, $v:expr) => {{
             let v__: Value = $v;
-            vm.heap.set_word(ex.fr, F_REGS + $i, v__.0)
+            vm.heap.set_reg(ex.fr, F_REGS + $i, v__.0)
         }};
     }
     macro_rules! reload {
@@ -1118,7 +1118,7 @@ fn soften(vm: &mut Vm, ex: &Exec, w: u32, res: VmResult<()>) -> VmResult<()> {
     let f = vm.new_failure(exc);
     vm.heap.restore(mark);
     let f = f?;
-    vm.heap.set_word(ex.fr, F_REGS + op::a(w), f.0);
+    vm.heap.set_reg(ex.fr, F_REGS + op::a(w), f.0);
     Ok(())
 }
 
@@ -1139,7 +1139,7 @@ fn upval_op(
     match opb {
         GETUPVAL => {
             let v = vm.field(closure, 1 + b);
-            vm.heap.set_word(fr, F_REGS + a, v.0);
+            vm.heap.set_reg(fr, F_REGS + a, v.0);
         }
         GETUPBOX => {
             let bx = vm.field(closure, 1 + b);
@@ -1147,7 +1147,7 @@ fn upval_op(
                 return Err(vm.die_str("internal error: upvalue is not a container"));
             }
             vm.heap
-                .set_word(fr, F_REGS + a, vm.heap.word(bx.heap_ref(), 0));
+                .set_reg(fr, F_REGS + a, vm.heap.word(bx.heap_ref(), 0));
         }
         SETUPBOX => {
             let bx = vm.field(closure, 1 + b);
@@ -1159,7 +1159,7 @@ fn upval_op(
         }
         GETSTATE => {
             let v = vm.field(closure, 1 + nup + b);
-            vm.heap.set_word(fr, F_REGS + a, v.0);
+            vm.heap.set_reg(fr, F_REGS + a, v.0);
         }
         _ => {
             let v = vm.heap.word(fr, F_REGS + a);
@@ -1261,9 +1261,9 @@ fn enter_frame(vm: &mut Vm, callee: Value, src: ArgSrc, ret: usize) -> VmResult<
         }
     }
     let fr = vm.alloc_obj(kind::FRAME, 0, F_REGS + nregs)?;
-    vm.heap.set_word(fr, F_CALLABLE, callee.0);
-    vm.heap.set_word(fr, F_CALLER, vm.frame.0);
-    vm.heap.set_word(fr, F_META, make_meta(0, ret));
+    vm.heap.set_reg(fr, F_CALLABLE, callee.0);
+    vm.heap.set_reg(fr, F_CALLER, vm.frame.0);
+    vm.heap.set_reg(fr, F_META, make_meta(0, ret));
     if simple {
         let args = Args {
             src,
@@ -1271,14 +1271,14 @@ fn enter_frame(vm: &mut Vm, callee: Value, src: ArgSrc, ret: usize) -> VmResult<
         };
         for i in 0..npos {
             let v = args.pos(vm, i);
-            vm.heap.set_word(fr, F_REGS + i, v.0);
+            vm.heap.set_reg(fr, F_REGS + i, v.0);
         }
     } else {
         let mark = vm.heap.save();
         vm.root(fr.to_word())?;
         let obj = build_args(vm, src);
         vm.heap.restore(mark);
-        vm.heap.set_word(fr, F_REGS, obj?.0);
+        vm.heap.set_reg(fr, F_REGS, obj?.0);
     }
     vm.frame = Value::from_ref(fr);
     Ok(())
@@ -1438,10 +1438,10 @@ fn do_request_rooted(
     if let Some((cid, state)) = req.cont {
         vm.req_roots.push(state);
         let cf = vm.alloc_obj(kind::FRAME, FF_CONT, F_REGS + 2)?;
-        vm.heap.set_word(cf, F_CALLABLE, Value::int(cid as i32).0);
-        vm.heap.set_word(cf, F_CALLER, vm.frame.0);
-        vm.heap.set_word(cf, F_META, make_meta(0, ret));
-        vm.heap.set_word(cf, F_REGS, state.0);
+        vm.heap.set_reg(cf, F_CALLABLE, Value::int(cid as i32).0);
+        vm.heap.set_reg(cf, F_CALLER, vm.frame.0);
+        vm.heap.set_reg(cf, F_META, make_meta(0, ret));
+        vm.heap.set_reg(cf, F_REGS, state.0);
         vm.frame = Value::from_ref(cf);
         target_ret = 1;
     }
@@ -1502,7 +1502,7 @@ fn deliver(vm: &mut Vm, hal: &mut dyn Hal, mut v: Value, mut ret: usize) -> Resu
         let flags = vm.heap.header(fr).flags();
         if flags & FF_CONT == 0 {
             if ret != RET_DISCARD {
-                vm.heap.set_word(fr, F_REGS + ret, v.0);
+                vm.heap.set_reg(fr, F_REGS + ret, v.0);
             } else if flags & FF_RETRY != 0 {
                 vm.heap.set_flags(fr, flags & !FF_RETRY);
             }
@@ -1510,7 +1510,7 @@ fn deliver(vm: &mut Vm, hal: &mut dyn Hal, mut v: Value, mut ret: usize) -> Resu
         }
         // A continuation frame: run it with the result (rooted in R1).
         if ret != RET_DISCARD {
-            vm.heap.set_word(fr, F_REGS + 1, v.0);
+            vm.heap.set_reg(fr, F_REGS + 1, v.0);
         }
         let result = Value(vm.heap.word(fr, F_REGS + 1));
         let cid = Value(vm.heap.word(fr, F_CALLABLE)).as_int() as usize;
@@ -1622,10 +1622,10 @@ fn unwind(vm: &mut Vm, probe: Option<(Ref, usize)>, exc: Value) -> Option<Status
                 for i in 0..code.nexc() {
                     let e = code.exc(i);
                     if (e.start as usize) <= pc && pc < e.end as usize {
-                        vm.heap.set_word(fr, F_REGS + e.reg as usize, exc.0);
+                        vm.heap.set_reg(fr, F_REGS + e.reg as usize, exc.0);
                         let ret = meta_ret(vm.heap.word(fr, F_META));
                         vm.heap
-                            .set_word(fr, F_META, make_meta(e.handler as usize, ret));
+                            .set_reg(fr, F_META, make_meta(e.handler as usize, ret));
                         vm.heap.set_flags(fr, flags & !FF_RETRY);
                         vm.trace.clear();
                         return None;
@@ -1837,10 +1837,10 @@ fn suspend_native(
             vm.root(state.0)?;
             let cf = vm.alloc_obj(kind::FRAME, FF_CONT, F_REGS + 2)?;
             vm.heap
-                .set_word(cf, F_CALLABLE, Value::int(CONT_RECALL as i32).0);
-            vm.heap.set_word(cf, F_CALLER, vm.frame.0);
-            vm.heap.set_word(cf, F_META, make_meta(0, ret));
-            vm.heap.set_word(cf, F_REGS, state.0);
+                .set_reg(cf, F_CALLABLE, Value::int(CONT_RECALL as i32).0);
+            vm.heap.set_reg(cf, F_CALLER, vm.frame.0);
+            vm.heap.set_reg(cf, F_META, make_meta(0, ret));
+            vm.heap.set_reg(cf, F_REGS, state.0);
             vm.frame = Value::from_ref(cf);
             Ok(())
         });
@@ -1858,9 +1858,9 @@ fn store_result(vm: &mut Vm, v: Value, ret: usize) {
     }
     let fr = f.heap_ref();
     if vm.heap.header(fr).flags() & FF_CONT != 0 {
-        vm.heap.set_word(fr, F_REGS + 1, v.0);
+        vm.heap.set_reg(fr, F_REGS + 1, v.0);
     } else if ret != RET_DISCARD {
-        vm.heap.set_word(fr, F_REGS + ret, v.0);
+        vm.heap.set_reg(fr, F_REGS + ret, v.0);
     }
 }
 
@@ -2218,7 +2218,7 @@ fn type_check(vm: &mut Vm, ex: &Exec, w: u32, e: u32) -> VmResult<()> {
             if positional || associative {
                 // Binding to ``/`%x` removes the item container
                 // (`for  -> ` iterates the row, not one item).
-                vm.heap.set_word(ex.fr, F_REGS + a, v.decont().0);
+                vm.heap.set_reg(ex.fr, F_REGS + a, v.decont().0);
             }
             return Ok(());
         }
@@ -2271,7 +2271,7 @@ fn type_assign(vm: &mut Vm, ex: &Exec, w: u32, e: u32) -> VmResult<()> {
     let v = Value(vm.heap.word(ex.fr, F_REGS + a));
     let ty = Value(vm.heap.word(ex.fr, F_REGS + op::b(w)));
     if v == Value::NIL {
-        vm.heap.set_word(ex.fr, F_REGS + a, ty.0);
+        vm.heap.set_reg(ex.fr, F_REGS + a, ty.0);
         return Ok(());
     }
     if vm.type_matches(v, ty) {
@@ -2302,7 +2302,7 @@ fn ncoerce(vm: &mut Vm, ex: &Exec, w: u32, e: u32) -> VmResult<()> {
     let v = Value(vm.heap.word(ex.fr, F_REGS + a));
     let name = vm.image_const(ex.img, op::ext_k(e));
     let x = vm.native_store(op::b(w) as u8, v, name)?;
-    vm.heap.set_word(ex.fr, F_REGS + a, x.0);
+    vm.heap.set_reg(ex.fr, F_REGS + a, x.0);
     Ok(())
 }
 
@@ -2316,12 +2316,12 @@ fn mmio_op(vm: &mut Vm, hal: &mut dyn Hal, ex: &Exec, w: u32, e: u32) -> VmResul
     if op::op_byte(w) == MMIOREAD {
         let inv = Value(vm.heap.word(ex.fr, F_REGS + b));
         let v = vm.mmio_access(hal, inv, off, reg, signed, None)?;
-        vm.heap.set_word(ex.fr, F_REGS + a, v.0);
+        vm.heap.set_reg(ex.fr, F_REGS + a, v.0);
     } else {
         let inv = Value(vm.heap.word(ex.fr, F_REGS + a));
         let v = Value(vm.heap.word(ex.fr, F_REGS + b));
         let x = crate::mmio::mmio_write_value(vm, hal, inv, off, reg, signed, v)?;
-        vm.heap.set_word(ex.fr, F_REGS + b, x.0);
+        vm.heap.set_reg(ex.fr, F_REGS + b, x.0);
     }
     Ok(())
 }
@@ -2343,7 +2343,7 @@ fn arg_op(vm: &mut Vm, ex: &Exec, w: u32) -> VmResult<()> {
             } else {
                 Value::EMPTY
             };
-            vm.heap.set_word(ex.fr, F_REGS + a, v.0);
+            vm.heap.set_reg(ex.fr, F_REGS + a, v.0);
         }
         ARGNAMED => {
             let name = vm.image_const(ex.img, op::bx(w));
@@ -2364,12 +2364,12 @@ fn arg_op(vm: &mut Vm, ex: &Exec, w: u32) -> VmResult<()> {
                     }
                 }
             }
-            vm.heap.set_word(ex.fr, F_REGS + a, v.0);
+            vm.heap.set_reg(ex.fr, F_REGS + a, v.0);
         }
         ARGSLURPY => {
             let from = op::b(w);
             let arr = vm.new_array()?;
-            vm.heap.set_word(ex.fr, F_REGS + a, arr.0);
+            vm.heap.set_reg(ex.fr, F_REGS + a, arr.0);
             let n = vm.list_len(list);
             for i in from..n {
                 let v = vm.list_get(list, i);
@@ -2385,11 +2385,11 @@ fn arg_op(vm: &mut Vm, ex: &Exec, w: u32) -> VmResult<()> {
                 vm.list_set_raw(rest, i - from, v);
             }
             vm.set_field(rest, 1, Value::int(n.saturating_sub(from) as i32));
-            vm.heap.set_word(ex.fr, F_REGS + a, rest.0);
+            vm.heap.set_reg(ex.fr, F_REGS + a, rest.0);
         }
         ARGSLURPYHASH => {
             let h = vm.new_hash(4)?;
-            vm.heap.set_word(ex.fr, F_REGS + a, h.0);
+            vm.heap.set_reg(ex.fr, F_REGS + a, h.0);
             if !named.is_empty() {
                 let matched = vm.field(args, 2).as_int();
                 for i in 0..vm.hash_used(named) {
@@ -2486,7 +2486,7 @@ fn attr_op(vm: &mut Vm, ex: &Exec, w: u32, e: u32) -> VmResult<()> {
         if v.is_empty() {
             v = vm.type_object(Bt::Any);
         }
-        vm.heap.set_word(ex.fr, F_REGS + a, v.0);
+        vm.heap.set_reg(ex.fr, F_REGS + a, v.0);
     } else {
         let v = Value(vm.heap.word(ex.fr, F_REGS + b));
         vm.set_field(obj, 1 + slot, v.itemized());

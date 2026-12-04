@@ -339,6 +339,13 @@ pub struct Vm {
     pub(crate) root_base: RootMark,
 }
 
+/// A GC-stress run found a broken heap invariant: report it and stop.
+#[cold]
+#[inline(never)]
+fn gc_verify_failed(e: gc::VerifyError) -> ! {
+    panic!("gc-stress: heap invariant broken after a collection: {e:?}")
+}
+
 /// The heap given to [`Vm::try_new`] is too small to create the builtin
 /// classes.
 pub struct BootError {
@@ -413,6 +420,9 @@ impl Vm {
     pub fn try_with_heap(mut heap: Heap, config: VmConfig) -> Result<Vm, BootError> {
         heap.set_root_capacity(config.root_capacity.max(MIN_ROOT_CAPACITY));
         heap.set_stress(config.gc_stress);
+        // Frames are never sealed, and the only objects `set_reg` writes
+        // (ADR 0015 D7).
+        heap.set_frame_kind(crate::object::kind::FRAME);
         let root_base = heap.save();
         let mut vm = Vm {
             heap,
@@ -700,6 +710,13 @@ impl Vm {
     /// heap before it returns; the others leave the sweep to allocation
     /// and idle time (ADR 0015 D4), so their pause is the marking.
     pub fn collect_as(&mut self, kind: GcKind) {
+        debug_assert!(kind != GcKind::Seal, "Vm::seal_boot seals");
+        self.collect_or_seal(kind);
+    }
+
+    /// [`collect_as`](Self::collect_as), or with [`GcKind::Seal`] the
+    /// marking of [`seal_boot`](Self::seal_boot) (its result).
+    fn collect_or_seal(&mut self, kind: GcKind) -> Option<Result<gc::SealStats, gc::AllocError>> {
         let clock = self.pause_clock.map(|c| c.now);
         let now = || clock.map_or(0, |f| f());
         let t0 = now();
@@ -758,11 +775,25 @@ impl Vm {
         let t1 = now();
         c.rescan();
         let t2 = now();
-        let s = if kind == GcKind::Explicit {
-            c.finish()
-        } else {
-            c.finish_lazy()
+        let mut sealed = None;
+        let s = match kind {
+            GcKind::Seal => {
+                let r = c.seal();
+                sealed = Some(r);
+                gc::CollectStats::default()
+            }
+            GcKind::Explicit => c.finish(),
+            _ => c.finish_lazy(),
         };
+        if self.heap.stress() && cfg!(any(debug_assertions, feature = "gc-stress")) {
+            // GC-stress runs check every heap invariant after every
+            // collection, the exact remembered set of the immortal prefix
+            // included (ADR 0015 D7): a store into a sealed object that
+            // missed the check shows at the next collection.
+            if let Err(e) = self.heap.verify() {
+                gc_verify_failed(e);
+            }
+        }
         if let Some(f) = clock {
             let t3 = f();
             self.note_collection(
@@ -772,6 +803,22 @@ impl Vm {
                 s.rescan_blocks,
             );
         }
+        sealed
+    }
+
+    /// Ends boot (ADR 0015 D7): a marking from the VM's roots (kind
+    /// `seal`, timed as [`GcTimes::seal_ticks`], not counted as a
+    /// collection of the program's) that seals what it reached
+    /// ([`gc::Collection::seal`]): every object live now, frames aside,
+    /// becomes immortal and is never marked or swept again; the garbage
+    /// boot left is freed by the program's first collection, as before.
+    /// Ports call it once the prelude has run (the host after its prelude
+    /// images, the boards at the end of `run_prelude`, the tier-1 suite in
+    /// its boot). On `Err` (no Rust heap for the bitmaps) the heap stays
+    /// unsealed and works as before.
+    pub fn seal_boot(&mut self) -> Result<gc::SealStats, gc::AllocError> {
+        self.collect_or_seal(GcKind::Seal)
+            .unwrap_or(Err(gc::AllocError::NoSpace))
     }
 
     /// Heap statistics.

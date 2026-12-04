@@ -198,6 +198,9 @@ impl Host {
             self.load_and_run(img, "prelude")
                 .map_err(|_| String::from("microraku: the prelude failed to initialise"))?;
         }
+        // End of boot (ADR 0015 D7): what the prelude left live is sealed
+        // before the program (and the modules it links) starts.
+        let _ = self.vm.seal_boot();
         Ok(())
     }
 
@@ -626,7 +629,7 @@ impl Host {
 
     /// Runs precompiled images (each file may hold several, concatenated).
     pub fn run_image_files(&mut self, files: &[String]) -> u8 {
-        for f in files {
+        for (i, f) in files.iter().enumerate() {
             let bytes = match std::fs::read(f) {
                 Ok(b) => b,
                 Err(e) => {
@@ -639,6 +642,13 @@ impl Host {
                 if code != 0 {
                     return self.finish(code);
                 }
+            }
+            if i + 1 < files.len() {
+                // The files before the last are boot (`--no-prelude
+                // --run-image prelude.mrbc --run-image FILE.mrbc`, as
+                // tools/run-qemu mirrors the tier-1 suite): sealed before
+                // the next one runs (ADR 0015 D7).
+                let _ = self.vm.seal_boot();
             }
         }
         self.finish(0)

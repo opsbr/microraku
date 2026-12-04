@@ -373,6 +373,10 @@ fn boot(
     if !hal.check().on_track() {
         return Err(String::from("the prelude wrote to standard output"));
     }
+    // End of boot (ADR 0015 D7), as on the boards and the host.
+    session
+        .seal_boot()
+        .map_err(|_| String::from("no Rust heap for the seal's bitmaps"))?;
     Ok(session)
 }
 
@@ -434,6 +438,14 @@ pub fn run(tap: &mut Tap<Console>, suite: &Suite<'static>, clock: InsnClock) -> 
         Ok(session) => {
             let boot_insns = clock.insns(boot_cycles);
             icount(tap, "vm-boot", "", boot_insns);
+            // The end-of-boot collection before the seal (ADR 0015 D7),
+            // part of vm-boot.
+            icount(
+                tap,
+                "gc-boot-seal",
+                "",
+                clock.insns(session.gc_times().seal_ticks.into()),
+            );
             // Where the boot goes: building the VM (builtins installed),
             // then each prelude image in load order (prelude::SOURCES:
             // core.raku, Board.raku, GC.raku, Test.raku).

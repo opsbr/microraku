@@ -39,6 +39,9 @@ pub enum GcKind {
     Idle,
     /// A chunk of a lazy sweep, run at idle (not a collection).
     Sweep,
+    /// The end-of-boot collection before the seal (ADR 0015 D7):
+    /// [`GcTimes::seal_ticks`], not counted in the pause maxima.
+    Seal,
 }
 
 impl GcKind {
@@ -51,6 +54,7 @@ impl GcKind {
             GcKind::Threshold => "threshold",
             GcKind::Idle => "idle",
             GcKind::Sweep => "sweep",
+            GcKind::Seal => "seal",
         }
     }
 
@@ -67,6 +71,7 @@ impl GcKind {
             GcKind::Threshold,
             GcKind::Idle,
             GcKind::Sweep,
+            GcKind::Seal,
         ]
         .into_iter()
         .find(|k| k.code() == c)
@@ -114,6 +119,9 @@ pub struct GcTimes {
     pub worst: GcPhases,
     /// The last collection's pause, in ticks.
     pub last_pause_ticks: u32,
+    /// The end-of-boot collection before the seal (ADR 0015 D7), in
+    /// ticks; kept out of the maxima above, which are the program's.
+    pub seal_ticks: u32,
 }
 
 /// Idle-time GC (ADR 0015 D5): the switch `GC::idle` sets and what
@@ -341,6 +349,11 @@ impl Vm {
             rescan_blocks,
         };
         let pause = t[4].saturating_sub(t[0]);
+        if kind == GcKind::Seal {
+            self.gc_times.seal_ticks = tick32(pause);
+            self.log_interval(t[0], t[4], kind);
+            return;
+        }
         let gi = &mut self.gc_idle;
         gi.recent[usize::from(gi.next) % 4] = tick32(pause);
         gi.next = (gi.next + 1) % 4;

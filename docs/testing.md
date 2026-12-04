@@ -423,7 +423,7 @@ The tools are written against this `microraku` CLI (crate `port-host`):
 
 - `microraku FILE.raku` runs a file, output on stdout; `microraku -e CODE`.
 - Exit 0 on success, 1 on an uncaught exception (message on stderr).
-- `MICRORAKU_GC_STRESS=1` collects before every allocation.
+- `MICRORAKU_GC_STRESS=1` collects before every allocation, and (in debug builds such as `just spec`'s, or with `vm-core`'s `gc-stress` feature) checks every heap invariant after every collection with `Heap::verify`, including the exact remembered set of the sealed boot objects (ADR 0015 D7): a store into a sealed object that bypassed the store check fails the run at the next collection.
 - `--heap-limit BYTES`, `--events FILE` (hal-fake event script),
   `--event-queue N` (hal-fake's event queue capacity, default 32: a spec
   file that provokes overflow uses `# microraku-args: --event-queue 8`),

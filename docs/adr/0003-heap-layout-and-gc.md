@@ -8,7 +8,8 @@ Status: accepted (2026-12-02)
 offset 0 never names an object (it backs `Value::EMPTY`). Allocation state is a
 side bitmap with 2 bits per block (MicroPython's ATB): FREE, HEAD, TAIL, MARK.
 The collector is non-moving mark-and-sweep, stop-the-world (since ADR
-0015 step 2 the marking; the sweep is lazy, below).
+0015 step 2 the marking; the sweep is lazy, below), over everything but
+the immortal boot prefix (ADR 0015 step 3, below).
 
 **Object header.** The first 32-bit word of every object:
 
@@ -90,6 +91,33 @@ marking (`used + swept` against its value then). `Heap::set_threshold`
 asks for a collection after so many net bytes (`AllocError::Threshold`),
 `Heap::lock` makes allocation fail (`AllocError::Locked`, the `--print-allocs`
 opcode test); both and the limit share the fast path's one compare.
+
+Amended by ADR 0015 D7 (2026-12-03, M7 step 3): **the heap has an
+immortal boot prefix.** At the end of boot the VM marks from its roots
+and seals what the marking reached instead of sweeping
+(`Collection::seal`): every marked object below `boot_top` (the block
+after the highest marked object), frames excepted, becomes immortal;
+boot's garbage stays allocated until the program's first collection. It keeps a sticky MARK and is never traced, rescanned,
+unmarked or swept; a reference into it ends the mark. Two bitmaps in the
+Rust heap, sized at the seal (1 bit per block below `boot_top` each,
+interleaved a word at a time), record the immortal heads and the dirty
+ones: **roots include the dirty immortal objects**, traced after the
+root stack; a collection clears the bit of one that no longer refers to a
+newer object. **Every pointer store into a heap object goes through
+`set_word`/`try_set_word`, or `set_reg` for a frame**: the store check in
+`set_word` (a reference, a target below `boot_top`, an immortal and
+clean target, then the out-of-line `note_dirty`, which tests the stored
+reference) keeps the remembered set exact; `set_reg` has no check (frames
+are never immortal) and debug-asserts the frame kind. The payload byte
+views (`payload_mut`, `bytes_mut`) are for raw data (string bytes) only.
+`release` (every eager free: `free`, `grow`'s relocation and shrink)
+clears the bits of the blocks it frees; the overflow rescan, an aborted
+collection and `verify` (`StrayMark`) exempt immortal blocks, and
+`verify` checks the exact remembered set (every immortal object that
+refers to a block that is not immortal is dirty), after every collection
+in GC-stress runs. Holes below `boot_top` (once that first collection
+frees them) are ordinary free space; the seal's marking is not counted in
+`collections`.
 
 ## Consequences
 

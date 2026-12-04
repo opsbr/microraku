@@ -483,7 +483,11 @@ it shares (`heap-bytes`, `heap-used`, `heap-peak`, `gc-runs`,
 `gc-max-pause-us`), plus `heap-capacity`, `heap-free`, `heap-live`,
 `largest-free`, `gc-last-pause-us`, `gc-max-mark-us`, `gc-max-sweep-us`,
 `allocated-since-gc`, `alloc-max-us`, `alloc-sweep-max-us`,
-`gc-idle-runs` and `gc-idle-overruns` (ADR 0015 D5, D9). `GC::trace(N)`
+`gc-idle-runs` and `gc-idle-overruns` (ADR 0015 D5, D9), and
+`heap-sealed` and `gc-seal-us`, which `--info` has too: the bytes of the
+objects sealed at the end of boot (immortal: never marked or swept again,
+ADR 0015 D7) and the time that seal took (its marking is not counted in
+`gc-runs` or the pause maxima). `GC::trace(N)`
 keeps a log of the next N collections (at most 1,024, in the Rust heap,
 so it never changes when collections happen) and `GC::trace-log()`
 returns it as `[start-us, end-us, kind]` entries; a program that prints

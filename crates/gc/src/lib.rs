@@ -68,6 +68,16 @@
 //!   region cannot serve it, a new object above the pointer is written
 //!   MARK (allocate black), a chunk ends at an object boundary, and list
 //!   entries are validated against the table before use (rules R1-R3).
+//! * [`Collection::seal`] ends the boot marking by sealing the objects it
+//!   reached (ADR 0015 D7; [`Heap::seal_boot`] seals every object in
+//!   use): they keep a sticky MARK and are never traced, rescanned,
+//!   unmarked or swept. **Every pointer store into a heap object goes
+//!   through [`Heap::set_word`] / [`Heap::try_set_word`]**, whose store
+//!   check puts a sealed object that receives a reference to a newer one
+//!   in the remembered set (dirty bits, traced as roots), **or through
+//!   [`Heap::set_reg`] for a frame** ([`Heap::set_frame_kind`]: frames are
+//!   never sealed). The payload byte views ([`Heap::payload_mut`],
+//!   [`Heap::bytes_mut`]) are for raw data only (string bytes).
 //! * [`Heap::set_threshold`] makes allocation ask for a collection
 //!   ([`AllocError::Threshold`]) after so many net bytes; [`Heap::lock`]
 //!   makes it fail ([`AllocError::Locked`]). Both, and the limit, share
@@ -152,6 +162,7 @@ extern crate alloc;
 mod collect;
 mod heap;
 mod roots;
+mod seal;
 mod value;
 
 #[cfg(test)]
@@ -163,6 +174,7 @@ pub use heap::{
     DEFAULT_ROOT_CAPACITY, FREE_LISTS, MARK_STACK_LEN, NO_THRESHOLD, SWEEP_CHUNK_WORDS,
 };
 pub use roots::{RootMark, RootScope, RootSlot, RootStackFull, ROOT_RESERVE};
+pub use seal::SealStats;
 pub use value::{
     blocks_for, is_heap_ref, ref_of, Header, Ref, BLOCK_BYTES, HEADER_BYTES, MAX_BLOCKS, SCAN_ALL,
     WORDS_IN_HEAD_BLOCK, WORD_BYTES,

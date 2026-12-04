@@ -582,6 +582,9 @@ impl<P: Platform> Runtime<P> {
         }
         // Globals defined from here on are the REPL's (or a program's).
         s.repl.base_slots = s.vm_ref().global_count();
+        // End of boot (ADR 0015 D7): every REPL session, tethered run and
+        // installed program starts with the prelude's objects sealed.
+        let _ = s.vm().seal_boot();
         Ok(())
     }
 
@@ -1339,6 +1342,9 @@ impl<P: Platform> Runtime<P> {
             v.push(("gc-max-mark-us", InfoValue::Num(vm.ticks_to_us(g.max_mark_ticks.into()))));
             v.push(("gc-max-sweep-us", InfoValue::Num(vm.ticks_to_us(g.max_sweep_ticks.into()))));
             v.push(("gc-last-pause-us", InfoValue::Num(vm.ticks_to_us(g.last_pause_ticks.into()))));
+            // The end-of-boot collection and what it sealed (ADR 0015 D7).
+            v.push(("gc-seal-us", InfoValue::Num(vm.ticks_to_us(g.seal_ticks.into()))));
+            v.push(("heap-sealed", InfoValue::Num(vm.heap.sealed_bytes() as u32)));
         }
         v.push(("slot-bytes", InfoValue::Num(self.store.slot_size())));
         match self.store.installed() {

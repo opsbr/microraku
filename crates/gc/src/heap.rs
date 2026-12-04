@@ -34,6 +34,9 @@ pub const NO_THRESHOLD: usize = usize::MAX;
 /// `Heap::lock_allow` when no kind is exempt from the lock.
 const LOCK_ALLOW_NONE: u16 = 0x100;
 
+/// `Heap::frame_kind` before the VM names its frame kind.
+const NO_FRAME_KIND: u16 = 0x100;
+
 /// Capacity of the fixed mark stack, in entries. An entry is one object
 /// being traced, as (next word, end word), and the stack holds the path
 /// from a root (ADR 0015 D2), so this is the deepest path marked without
@@ -187,6 +190,14 @@ pub enum VerifyError {
     /// A traced payload word refers to something that is not a live object
     /// (or to garbage the lazy sweep has not freed yet).
     DanglingRef { object: Ref, index: u32, word: u32 },
+    /// An immortal block (ADR 0015 D7) that is not a marked object head.
+    BadImmortal(u32),
+    /// A dirty bit on a block that is not immortal.
+    StrayDirty(u32),
+    /// A clean immortal object holds a reference to an object that is not
+    /// immortal: a store into it missed the store check (the remembered
+    /// set is incomplete, ADR 0015 D7).
+    MissedStore { object: Ref, index: u32, word: u32 },
     /// A root-stack slot refers to something that is not a live object.
     DanglingRoot { slot: u32, word: u32 },
 }
@@ -291,6 +302,17 @@ pub struct Heap {
     pub(crate) emergency: u32,
     /// gc-stress mode ([`Heap::stress`]).
     stress: bool,
+    /// The immortal boot prefix (ADR 0015 D7): stores into objects below
+    /// this block are checked (`set_word`); 0 until [`Heap::seal_boot`].
+    pub(crate) check_top: usize,
+    /// The immortal and dirty bitmaps of blocks `0..check_top`,
+    /// interleaved: word `2k` holds the immortal bits of blocks
+    /// `32k..32k + 32` (an immortal object's head), word `2k + 1` their
+    /// dirty bits. In the Rust heap, sized at the seal.
+    pub(crate) seal: Box<[u32]>,
+    /// The VM's frame kind ([`Heap::set_frame_kind`]): never sealed, and
+    /// the only kind [`Heap::set_reg`] writes; `NO_FRAME_KIND` if unknown.
+    pub(crate) frame_kind: u16,
 
     /// A collection is in progress (or was leaked mid-way).
     pub(crate) marking: bool,
@@ -442,6 +464,9 @@ impl Heap {
             rescan_blocks: 0,
             emergency: 0,
             stress: cfg!(feature = "stress"),
+            check_top: 0,
+            seal: Box::default(),
+            frame_kind: NO_FRAME_KIND,
 
             marking: false,
         }
@@ -993,9 +1018,19 @@ impl Heap {
         }
     }
 
-    /// Frees blocks `from..to` and updates accounting. Every caller frees
-    /// eagerly (`free`, `grow`); the sweep frees blocks itself.
+    /// Frees blocks `from..to` and updates accounting: one object (its
+    /// head at `from`) or the tail of one. Every caller frees eagerly
+    /// (`free`, `grow`); the sweep frees blocks itself.
     fn release(&mut self, from: usize, to: usize) {
+        // Never empty: `from` would be the next object's head, and its
+        // seal bits are not this release's to clear.
+        debug_assert!(from < to, "gc: empty release");
+        if from < self.check_top {
+            // An immortal object freed or relocated (`grow`) loses its
+            // bits before its blocks are reused (ADR 0015 D7). The bits
+            // are on heads only, so only `from` can carry them.
+            self.unseal_head(from);
+        }
         for b in from..to {
             self.atb_set(b, FREE);
         }
@@ -1067,7 +1102,9 @@ impl Heap {
             _ => return Err(AllocError::NoSpace),
         };
         if need <= old {
-            self.release(b + need, b + old);
+            if need < old {
+                self.release(b + need, b + old);
+            }
             return Ok(r);
         }
         let header = Header::from_bits(self.mem[b * 4]);
@@ -1203,10 +1240,67 @@ impl Heap {
     }
 
     /// Stores payload word `i`. O(1); same checking as [`word`](Self::word).
-    #[inline]
+    ///
+    /// With the store check of ADR 0015 D7: a reference stored into an
+    /// immortal boot object ([`seal_boot`](Self::seal_boot)) makes it
+    /// dirty, so the next collection traces it as a root. Every pointer
+    /// store into a heap object goes through this, `try_set_word`, or
+    /// [`set_reg`](Self::set_reg) for a frame. Always inline: the
+    /// interpreter loop (RAM-placed on the boards) stores through it.
+    #[inline(always)]
     pub fn set_word(&mut self, r: Ref, i: usize, w: u32) {
         debug_assert!(self.word_plausible(r.block(), i), "gc: bad word access");
         self.mem[r.word_index() + 1 + i] = w;
+        self.store_check(r.block(), w);
+    }
+
+    /// Stores payload word `i` of a **frame** (the VM's frame kind,
+    /// [`set_frame_kind`](Self::set_frame_kind)): no store check, since
+    /// frames are never immortal (ADR 0015 D7). Register writes are most
+    /// of a program's stores. Debug-asserts the kind, and checks like
+    /// [`word`](Self::word).
+    #[inline(always)]
+    pub fn set_reg(&mut self, r: Ref, i: usize, w: u32) {
+        debug_assert!(
+            self.frame_kind == NO_FRAME_KIND || u16::from(self.kind(r)) == self.frame_kind,
+            "gc: set_reg on an object that is not a frame"
+        );
+        debug_assert!(self.word_plausible(r.block(), i), "gc: bad word access");
+        self.mem[r.word_index() + 1 + i] = w;
+    }
+
+    /// The store check (ADR 0015 D7), in this order: the word is a
+    /// reference, the target lies below `check_top`, the target is
+    /// immortal and clean; then `note_dirty` (out of line) checks the
+    /// stored reference. One compare after the reference test while
+    /// nothing is sealed or the target is newer than the boot set.
+    #[inline(always)]
+    fn store_check(&mut self, b: usize, w: u32) {
+        if crate::value::is_heap_ref(w) && b < self.check_top {
+            let k = (b >> 5) << 1;
+            let bit = 1u32 << (b & 31);
+            debug_assert!(k + 1 < self.seal.len());
+            // SAFETY: `b < check_top`, and the seal holds two words per 32
+            // blocks of `0..check_top` (`seal_marked`), so `k + 1` is in
+            // bounds; unchecked, since this is inlined into every store.
+            let (imm, dirty) =
+                unsafe { (*self.seal.get_unchecked(k), *self.seal.get_unchecked(k + 1)) };
+            if imm & bit != 0 && dirty & bit == 0 {
+                self.note_dirty(b, w);
+            }
+        }
+    }
+
+    /// A reference was stored into the clean immortal object at `b`: if
+    /// it names an object that is not immortal, `b` becomes dirty (part of
+    /// the remembered set). Cold: at most once per object between
+    /// collections for a newer reference.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn note_dirty(&mut self, b: usize, w: u32) {
+        if !self.is_immortal((w >> 4) as usize) {
+            self.seal[((b >> 5) << 1) + 1] |= 1 << (b & 31);
+        }
     }
 
     /// Payload word `i`, or `None` if `r` is not live or `i` is out of range.
@@ -1225,6 +1319,7 @@ impl Heap {
     pub fn try_set_word(&mut self, r: Ref, i: usize, w: u32) -> bool {
         if self.is_object(r) && i < self.payload_words(r) {
             self.mem[r.word_index() + 1 + i] = w;
+            self.store_check(r.block(), w);
             true
         } else {
             false
@@ -1470,7 +1565,8 @@ impl Heap {
     }
 
     /// Checks every heap invariant: block 0 free, no MARK outside a
-    /// collection (except live objects above a pending lazy sweep), no
+    /// collection (except live objects above a pending lazy sweep and
+    /// immortal ones, ADR 0015 D7), the seal's ([`verify_seal`](Self::verify_seal)), no
     /// orphan TAIL, hint and `used` consistent with the ATB, the emergency
     /// reserve live, and every traced payload
     /// word and root-stack slot that looks like a heap reference naming a
@@ -1495,7 +1591,7 @@ impl Heap {
                     in_object = false;
                     continue;
                 }
-                MARK if !self.marking && b < self.sweep_ptr => {
+                MARK if !self.marking && b < self.sweep_ptr && !self.is_immortal(b) => {
                     return Err(VerifyError::StrayMark(b as u32))
                 }
                 TAIL if !in_object => return Err(VerifyError::OrphanTail(b as u32)),
@@ -1540,7 +1636,7 @@ impl Heap {
                 });
             }
         }
-        Ok(())
+        self.verify_seal()
     }
 }
 

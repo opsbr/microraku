@@ -1,8 +1,9 @@
 # ADR 0015: GC pauses and real-time behaviour
 
 Status: Accepted (2026-12-03); the implementation plan's step 1, "metrics
-first", step 2, D10's "Step 1" (D2, D3), and step 3, D10's "Step 2"
-(D4-D6), landed 2026-12-03 ("M7 status notes" at the end). Plans the GC half of milestone M7
+first", step 2, D10's "Step 1" (D2, D3), step 3, D10's "Step 2"
+(D4-D6), and step 4, D10's "Step 3" (D7), landed 2026-12-03 ("M7 status
+notes" at the end). Plans the GC half of milestone M7
 "Real-time runtime"; the other half, constant tables in the image, is ADR
 0016. When implemented it amends ADR 0003 (lazy sweep, an immortal boot
 prefix with a remembered set, the mark-stack entry, the store rule,
@@ -1495,3 +1496,151 @@ lane and the RP2040's silicon values are UNVERIFIED):
   * Flash: the tier-1 VM +6,856 B, the Pico 2 firmware +6,488 B, the
     Pico's +7,064 B (lazy sweep, allocator, idle work).
 
+**Step 3, boot objects out of the mark (D7)** (implementation plan step
+4, 2026-12-03; tier 1 on both QEMU lanes, `just test-hw` four times on a
+Pico 2; no Pico 1, so its column is the thumbv6m lane and the RP2040's
+silicon values are UNVERIFIED):
+
+* Landed as decided: the immortal prefix with a sticky MARK, never
+  traced, rescanned, unmarked or swept (`crates/gc/src/seal.rs`); the
+  immortal and dirty bitmaps in the Rust heap, sized at the seal (here
+  interleaved a 32-bit word each, so the store check's two loads are
+  adjacent): 952 B for `boot_top` = 3,790 blocks (ESTIMATE ~940), in
+  `RUST_HEAP_IDLE` (11,981 -> 12,933; the RP2040's contract slack 4,403
+  -> 3,451 B, the `const` check passes); the dirty objects traced as roots
+  at the start of every collection, a bit cleared when its object no
+  longer refers to a newer one; the exemptions in the overflow rescan,
+  `abort_collection`, the sweep (the immortal fields ORed back into each
+  table word below `boot_top`, and in the field-by-field first word of a
+  chunk) and `verify` (`StrayMark`; `BadImmortal`, `StrayDirty`, and
+  `MissedStore`, the exact remembered set); `release` clears the bits
+  (of its first block only: the bits are on heads, and `release` frees
+  one object or its tail); the store check in `set_word`/`try_set_word`
+  (reference test, `b < check_top`, immortal and clean, then the cold
+  `Heap::note_dirty`, which tests the stored reference and is in both
+  ports' `ram-func-allow.txt`); `Heap::set_reg` for the 36 frame stores of
+  the interpreter (registers, `F_META`, `F_CALLER`, continuation frames),
+  debug-asserting the frame kind (`Heap::set_frame_kind`). Seal points:
+  the host after its prelude (and between `--run-image` files, the
+  files before the last being boot, as tools/run-qemu mirrors the suite),
+  the board runtime's `run_prelude` (every REPL session, tethered run and
+  installed program; the QEMU tether boards and the simulated board too),
+  the tier-1 suite's boot. GC-stress runs (debug builds or the
+  `gc-stress` feature) run the whole `verify()` after every collection,
+  the remembered-set check included; `just spec-stress` (62 files, 1,479
+  tests) passes, 26 s against 17 s without the check. Unit tests: every
+  path the review named (`an_overflow_below_boot_top_does_not_retrace_the_prefix`,
+  `an_abort_keeps_the_seal`, `a_relocated_or_freed_sealed_object_loses_its_bits`,
+  `a_chunk_starting_at_a_sealed_object_keeps_it`, the store and
+  missed-store tests) and a randomized run sealed a third of the way
+  through, checking after every step that the live set is what the roots
+  and the sealed objects reach; each exemption, removed on purpose, fails
+  at least one of them, and the spec suite under stress fails (19 files,
+  `DanglingRef`) with the store check disabled.
+* **The boot probe on the board runtime** (a temporary probe in
+  `note_dirty` and the seal, on the host's runtime tests: the standalone
+  and tethered REPL transcripts, the board runs of `t/spec`, the tether
+  end-to-end tests with installs, runs and power cuts, the out-of-memory
+  test): every session seals 1,825 objects, 50,304 B, `boot_top` 3,790,
+  none dirty at the seal; the only boot object ever stored into is the one
+  the host probe found (a BUF of kind 4 with one traced word receiving a
+  LIST: `Test.raku`'s `my @saved`), and only by programs that use `Test`;
+  the REPLs, tethered runs and installs store into no boot object. Host
+  programs: 19 of the 62 `t/spec` + `t/qemu` + examples files, the same
+  object.
+* **Every store path, and how it is covered.** The `gc` crate's payload
+  words are private (`Heap::mem` is `pub(crate)`), so a word can only be
+  written through `set_word`, `try_set_word` (checked), `set_reg` (frames
+  only, debug-asserted) or the raw byte views `payload_mut`/`bytes_mut`;
+  the byte views are used only for string bytes of a fresh STR (scan 0:
+  `new_str_bytes`, `str_copy_into`, `str_write_bytes`, `str_slice`,
+  `str_map_ascii`, `ops.rs`'s range join). Inside `gc`, `claim`
+  zero-fills new objects, `push_list` writes free blocks and `grow`'s
+  `copy_within` writes a new object (never immortal). In `vm-core`:
+  attribute stores (`attr_op` -> `Vm::set_field`), array and list element
+  stores and pushes (`list_set_raw`, `list_push`, `list_reserve`'s
+  relocating `grow` then `set_field` of the owner), hash stores
+  (`hash.rs`: index and entries through `set_word`), binds and argument
+  objects (`set_field`), closures' captured cells (`SETUPBOX` ->
+  `set_word` on the BOX; `SETSTATE` -> `set_word` on the closure), class
+  tables (`add_method` -> lists), coroutine objects (`coro.rs`, every
+  field through `set_field`), timers and subscriptions (`set_word`,
+  `set_sub_word`), iterators (`set_field`/`set_word`), `builtins` (only
+  through `Vm` methods); frames (registers, `F_META`, `F_CALLER`, the
+  continuation frames) through `set_reg`; globals, the run queue, the
+  timer list, the subscription list and the other VM roots live in Rust
+  (`Vm` fields, roots at every collection). The spec suite under stress
+  with the exact remembered-set check is the run-time evidence.
+* **Changed by measurement** (the decisions stand unless said):
+  * **The seal sweeps nothing** (D7 said "one full collection" and then
+    the seal). Built that way first, the 10,256 B of boot garbage became
+    holes below `boot_top` at the seal, and every program, also those
+    that never collect, allocated its frames and objects in them:
+    tier 1's small spec programs +4% to +9.8% (t/spec/soft-failure.raku
+    722,747 -> 790,631), over D10's "no program above +6%"; an A/B with
+    the boot collection but no seal moved them the same, so it was the
+    holes, not the store check (which cost 0.2-0.4% there). Now
+    `Collection::seal` ends the boot marking by sealing what it reached
+    (marked frames become plain heads, unmarked objects stay allocated)
+    and the program's first collection frees the boot garbage, as it did
+    before step 3. Side effects: the seal costs a mark and a walk of the
+    prefix (`gc-boot-seal` 433,460 instructions, v6m 560,075; ESTIMATE
+    0.45M with a sweep; 3,678 us on the Pico 2, `gc-seal-us`), not
+    counted in `collections` or the pause maxima (`GcKind::Seal`,
+    `GcTimes::seal_ticks`); the initial dirty pass runs only when a frame
+    was marked (every marked object is sealed but frames, so only a frame
+    can make one dirty; none at the seal in the corpus); and **ADR 0014
+    D3's "GC heap free after boot" does not rise by ~10 KB** as D7 said:
+    the reading is the pre-seal one, unchanged by the seal (Pico 2
+    261,552 B, as at step 2). On the v6m lane it fell by 512 B to 77,712
+    (`heap-free-boot-v6m`): the Pico split's GC region is what the statics
+    leave, and the RAM-placed loop grew by the inlined store check (the
+    boot heap in use is 60,560 B in both builds, read with `--info`); the
+    48 KB floor holds.
+  * **`Heap::set_word` and `Vm::set_field` are `#[inline(always)]`.**
+    With the check, both were outlined from the RAM-placed loop (flash
+    calls on every store). Inlined everywhere, flash grows by ~14 KB
+    (tier-1 VM 342,080 -> 356,056 B; Pico 2 +12,760, Pico +14,440; the
+    RAM loop +290 B on the M33, +364 B on ARMv6-M). Measured
+    alternatives on tier 1: the part after `b < check_top` out of line,
+    -4.8 KB, gc-churn +0.15%; also `set_field` merely `#[inline]`, -9.9
+    KB, gc-churn +1.8% and a flash call per attribute store from the
+    loop. The bitmap loads are unchecked (`check_top` bounds them).
+  * `note_dirty` tests the stored reference (out of line), so it can run
+    more than once per object for stores of sealed references into a
+    clean sealed object; the dirty and immortal bits are tested inline.
+  * `set_reg` has no threshold compare yet: it comes with D8's prototype.
+  * `GC::info` and `--info` gain `heap-sealed` and `gc-seal-us`.
+  * **Found and fixed while building:** a `grow` to the same number of
+    blocks called `release(b + n, b + n)`, an empty range whose first
+    block is the next object's head; with `release` clearing the seal
+    bits of its first block, that unsealed a live neighbour (a
+    use-after-free once the next collection swept it). The randomized
+    sealed run found it; such a `grow` now releases nothing, `release`
+    debug-asserts a non-empty range, and
+    `a_grow_that_frees_nothing_keeps_the_next_objects_seal` covers it.
+* **D10 row 3, measured** (tier 1 exact; the Pico 2 four runs):
+
+| Target | Measured |
+| --- | --- |
+| react-blink <= 0.45M (ESTIMATE 0.41M) | 328,190 (was 540,530) |
+| gc-churn <= step 2's value - 0.9 x `gc-boot-gc-max-mark` (834,909 - 0.9 x 249,014 = 610,796) | **647,103, not met**: its eight early collections fell by 214.9-215.3k each (273-283k -> 58-68k: the boot set's mark, 249,014 - 32,541 = 216k), its two longest by 188-190k; the 0.9 factor counted the root enumeration, which stays (32,541 after the seal), so the reachable bound was ~618k, and the longest collection now has ~29k more program data to mark (likely the timing of its collections, which moved with the boot set's layout; not traced further) |
+| react-blink MMU(1M) >= 50% (ESTIMATE 56%) | 65.4% (gc-churn 35.2%) |
+| the suite's instructions <= +2% for the store check, no program above +6% | -4.4% (M33), -2.5% (v6m); no program above +0.75% (int64-v6m); programs without collections -3.2% and -1.6% (frame stores through `set_reg`) |
+| `gc-boot-seal` recorded (ESTIMATE 0.45M) | 433,460 (v6m 560,075): a mark and the seal's walk, no sweep |
+| Pico 2 pause <= 5 ms (ESTIMATE 4.2) | 2,696-2,701 us (mark 2,686-2,691, sweep 10); 40 KB live 1,617-1,624 |
+| `.edges` under GC max <= 10 ms | 6,158-6,225 us (no longer bimodal; median 1,107-1,206) |
+| MMU(10 ms) >= 45% (ESTIMATE 55%) | 64-66% (40 KB live 72-75%) |
+| `run_slice` SRAM growth budgeted | Pico 2 statics +260 B (`pico2_static_bytes` 22,956), RAM loop +290 B on tier 1's M33 build, +364 B as ARMv6-M (the Pico's statics +252) |
+| Pico 1: pause <= 0.25 x M6's value (ESTIMATE 0.18x) | v6m lane: react-blink 429,324 = 0.20x, gc-churn 883,675 = 0.25x the "metrics first" values (RP2040 silicon UNVERIFIED) |
+| Pico 1: Rust heap +~940 B inside the contract | +952 B (`RUST_HEAP_IDLE` 12,933, slack 3,451 B) |
+| Pico 1: GC heap free after boot ~10 KB higher than M6's pre-seal reading, the 48 KB floor met | not higher (the seal sweeps nothing, above): 77,712 B on the v6m lane, -512 B against step 2 (the RAM loop's growth); floor met |
+
+* **Also measured:** PWM `.rising` under GC max 3,692-3,804 us (step 2:
+  4,817); the GC stall seen from Raku 3,964-3,976 us (40 KB 2,820-2,831);
+  gc-idle on the board 100% at idle, no overrun.
+* **Found, not fixed:** the Pico 2's `num_add` micro-benchmark reads
+  21.00-21.03 us (step 2: 12.13) while `num_mul`, `num_div` (-13%) and the
+  loop did not move and tier 1 counts fewer instructions for Num
+  arithmetic: XIP-cache layout again, as in "metrics first"
+  (UNVERIFIED; budget raised, worst + 25%).

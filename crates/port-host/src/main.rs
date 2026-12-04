@@ -7,7 +7,9 @@
 //! microraku --compile FILE -o OUT.mrbc     write the program's bytecode image
 //!     [--chip NAME]: for the registers of that chip (`?mmio`, ADR 0014 D7)
 //! microraku --compile-prelude -o OUT.mrbc  write the prelude image bundle
-//! microraku --run-image OUT.mrbc           run a precompiled image (bundle)
+//! microraku --run-image OUT.mrbc           run a precompiled image (bundle);
+//!     with several, the files before the last are boot: the heap is
+//!     sealed after each (ADR 0015 D7), as after the prelude
 //! microraku --compile-prelude --blob -o P.mrpl  the prelude blob for a board's flash
 //!
 //! microraku --board PORT                   tethered REPL on a board

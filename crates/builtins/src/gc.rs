@@ -5,7 +5,10 @@
 //! * `&__gc-collect()`: a full collection now.
 //! * `&__gc-info()`: a Hash of the heap's and the collector's figures; the
 //!   keys `--info` also has (`heap-bytes`, `heap-used`, `heap-peak`,
-//!   `gc-runs`, `gc-max-pause-us`) mean the same there.
+//!   `gc-runs`, `gc-max-pause-us`, `gc-seal-us`, `heap-sealed`) mean the
+//!   same there. `heap-sealed` is the bytes of the immortal boot prefix
+//!   and `gc-seal-us` the end-of-boot collection before the seal (ADR
+//!   0015 D7), which `gc-runs` and the pause maxima leave out.
 //! * `&__gc-trace($n)`: starts the GC interval log with `$n` entries (0
 //!   stops it); the ring lives in the Rust heap, is allocated fallibly and
 //!   is capped at [`vm_core::GC_TRACE_MAX`].
@@ -52,7 +55,7 @@ fn info(vm: &mut Vm, _h: &mut dyn Hal, _a: &Args) -> VmResult<Value> {
         Some(t) => (t.wrapped, true),
         None => (false, false),
     };
-    let fields: [(&str, u64); 17] = [
+    let fields: [(&str, u64); 19] = [
         ("heap-bytes", hs.region_bytes as u64),
         ("heap-capacity", hs.limit as u64),
         ("heap-used", hs.used as u64),
@@ -85,6 +88,9 @@ fn info(vm: &mut Vm, _h: &mut dyn Hal, _a: &Args) -> VmResult<Value> {
         ),
         ("gc-idle-runs", u64::from(gi.runs)),
         ("gc-idle-overruns", u64::from(gi.overruns)),
+        // The immortal boot prefix (ADR 0015 D7).
+        ("heap-sealed", vm.heap.sealed_bytes() as u64),
+        ("gc-seal-us", u64::from(vm.ticks_to_us(g.seal_ticks.into()))),
     ];
     let h = vm.new_hash(fields.len() + 2)?;
     let mark = vm.heap.save();

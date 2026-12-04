@@ -4,7 +4,7 @@
 # under QEMU and on the boards, so no test depends on a time or a heap size.
 use Test;
 use GC;
-plan 30;
+plan 31;
 
 is VM.request-garbage-collection, Nil, 'VM.request-garbage-collection returns Nil';
 my $runs = GC::info()<gc-runs>;
@@ -15,7 +15,7 @@ my %i = GC::info();
 for <heap-bytes heap-capacity heap-used heap-peak heap-free heap-live largest-free
      gc-runs gc-max-pause-us gc-last-pause-us gc-max-mark-us gc-max-sweep-us
      allocated-since-gc alloc-max-us alloc-sweep-max-us gc-idle-runs
-     gc-idle-overruns> -> $k {
+     gc-idle-overruns heap-sealed gc-seal-us> -> $k {
     die "GC::info has no $k" unless %i{$k} ~~ Int;
 }
 pass 'GC::info has every key, as Ints';
@@ -23,6 +23,7 @@ ok %i<heap-bytes> > %i<heap-capacity>, 'the region includes the allocation table
 is %i<heap-free>, %i<heap-capacity> - %i<heap-used>, 'heap-free is capacity minus used';
 ok %i<largest-free> <= %i<heap-free>, 'the largest free run fits in the free bytes';
 ok %i<heap-live> <= %i<heap-used>, 'live after the last sweep';
+ok 0 < %i<heap-sealed> <= %i<heap-live>, 'the prelude\'s objects are sealed (immortal)';
 nok %i<gc-tracing>, 'no trace by default';
 
 # Data dropped is collected.

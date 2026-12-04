@@ -47,6 +47,9 @@ impl Heap {
         }
         let e = self.emergency;
         self.mark_root(e);
+        // The remembered set: sealed objects that refer to newer ones
+        // (ADR 0015 D7). The rest of the immortal prefix is never traced.
+        self.trace_dirty();
         Collection {
             heap: self,
             done: false,
@@ -62,11 +65,17 @@ impl Heap {
         c.finish()
     }
 
+    /// [`abort_collection`](Self::abort_collection), for the seal.
+    pub(crate) fn abort_marking(&mut self) {
+        self.abort_collection();
+    }
+
     /// Abandons an unfinished collection: clears every mark and frees
     /// nothing, leaving the heap as it was before `begin_collection`.
+    /// Immortal objects keep their sticky MARK (ADR 0015 D7).
     fn abort_collection(&mut self) {
         for b in 1..self.n_blocks {
-            if self.atb_get(b) == MARK {
+            if self.atb_get(b) == MARK && !self.is_immortal(b) {
                 self.atb_set(b, HEAD);
             }
         }
@@ -83,7 +92,7 @@ impl Heap {
     }
 
     #[inline]
-    fn mark_root(&mut self, word: u32) {
+    pub(crate) fn mark_root(&mut self, word: u32) {
         if let Some(b) = self.mark_new(word) {
             debug_assert_eq!(self.msp, 0);
             self.mark_stack[0] = self.traced_range(b);
@@ -199,7 +208,10 @@ impl Heap {
         self.reset_overflow_range();
         while b <= hi {
             self.rescan_blocks = self.rescan_blocks.saturating_add(1);
-            if self.atb_get(b) == MARK {
+            // An immortal object is never re-traced (ADR 0015 D7): its
+            // newer children are the dirty ones', traced as roots. Without
+            // this an overflow below `boot_top` re-traced the prefix.
+            if self.atb_get(b) == MARK && !self.is_immortal(b) {
                 // Re-trace it; the stack is empty between drains.
                 self.mark_stack[0] = self.traced_range(b);
                 self.msp = 1;
@@ -255,7 +267,12 @@ impl Heap {
                         freeing = 0;
                         acc.live_blocks += 1;
                         acc.live_objects += 1;
-                        HEAD
+                        // An immortal object keeps its MARK (ADR 0015 D7).
+                        if self.is_immortal(wi * WORD_BLOCKS + j) {
+                            MARK
+                        } else {
+                            HEAD
+                        }
                     }
                     HEAD => {
                         freeing = 1;
@@ -306,6 +323,10 @@ impl Heap {
                 acc.freed_blocks += ((sum >> 5) & 31) as usize;
                 acc.live_objects += ((sum >> 10) & 31) as usize;
                 acc.freed_objects += ((sum >> 15) & 31) as usize;
+                if wi * WORD_BLOCKS < self.check_top {
+                    // Immortal objects keep their MARK (ADR 0015 D7).
+                    nw |= self.immortal_fields(wi);
+                }
                 nw
             };
             self.store_swept(wi, old, new, !0, acc);
@@ -535,6 +556,31 @@ impl Collection<'_> {
     pub fn finish_lazy(mut self) -> CollectStats {
         self.done = true;
         self.heap.finish_collection_lazy()
+    }
+
+    /// Completes marking and **seals** what it reached (ADR 0015 D7), at
+    /// the end of boot: every marked object below `boot_top` (the block
+    /// after the highest marked object) except frames
+    /// ([`Heap::set_frame_kind`]) becomes **immortal**. It keeps a sticky
+    /// MARK; the collector never traces, rescans, unmarks or sweeps it, and
+    /// references into it end the mark. Nothing is swept: the garbage
+    /// stays allocated until the next collection frees it, as it would
+    /// have without the seal (so a program that never collects allocates
+    /// above the boot set, not in its holes). Not counted in
+    /// [`HeapStats::collections`](crate::HeapStats::collections).
+    ///
+    /// From then on [`Heap::set_word`] checks stores into objects below
+    /// `boot_top`: a reference to a newer object stored into an immortal
+    /// one makes it **dirty**, and every collection traces the dirty
+    /// objects as roots (clearing the bit of one that no longer refers to
+    /// a newer object). [`Heap::free`] and a relocating [`Heap::grow`]
+    /// clear an object's bits. Sealing again extends the seal with what is
+    /// marked then. On `Err` (no Rust heap for the bitmaps) the marking is
+    /// aborted: nothing new is sealed and the heap works as before.
+    pub fn seal(mut self) -> Result<crate::SealStats, crate::AllocError> {
+        self.done = true;
+        self.heap.rescan_overflowed();
+        self.heap.seal_marked()
     }
 
     /// Abandons the collection: clears the marks and frees nothing, exactly

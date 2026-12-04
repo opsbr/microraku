@@ -2120,3 +2120,515 @@ fn bench_lazy_vs_eager_sweep() {
         println!("lazy={lazy}: {:?} per collection ({n} chunks)", total / 200);
     }
 }
+
+// ---- the immortal boot prefix (ADR 0015 D7) ----------------------------------
+
+const K_FRAME: u8 = 3;
+
+/// A sealed heap: `n` boot objects (scan 1, linked in a list from the
+/// first), garbage between them that the seal's collection frees (holes
+/// below `boot_top`), and a frame `f` that stays live (never sealed). The
+/// list's head is returned with the boot objects.
+fn sealed_heap(n: usize) -> (Heap, Vec<Ref>, Ref) {
+    let mut h = heap(64 * 1024);
+    h.set_frame_kind(K_FRAME);
+    let mut boot = Vec::new();
+    let mut prev = 0u32;
+    for i in 0..n {
+        let r = node(&mut h, 1, 2);
+        h.set_word(r, 0, prev);
+        h.set_word(r, 1, ((i as u32) << 1) | 1);
+        prev = r.to_word();
+        boot.push(r);
+        // Garbage: a hole after every boot object.
+        node(&mut h, 0, 3 + i % 4);
+    }
+    let f = h.alloc(Header::new(K_FRAME, 0, 1), 8).unwrap();
+    let last = *boot.last().unwrap();
+    let used = h.used();
+    // The VM's path: a marking from the roots, sealed instead of swept.
+    let mut c = h.begin_collection();
+    c.mark(last.to_word());
+    c.mark(f.to_word());
+    let st = c.seal().unwrap();
+    assert_eq!(
+        h.used(),
+        used,
+        "the seal sweeps nothing: the holes are garbage"
+    );
+    assert_eq!(h.stats().collections, 0, "and is not counted");
+    assert_eq!(st.objects, n, "every live object but the frame");
+    assert_eq!(st.dirty, 0);
+    assert!(st.boot_top > 0 && st.bitmap_bytes >= 8);
+    h.verify().unwrap();
+    (h, boot, f)
+}
+
+#[test]
+fn seal_makes_boot_objects_immortal_and_untraced() {
+    let (mut h, boot, f) = sealed_heap(50);
+    for &r in &boot {
+        assert!(h.is_sealed(r) && !h.is_dirty(r));
+    }
+    assert!(!h.is_sealed(f), "frames are never sealed");
+    // No roots at all: the boot set survives, the frame and the garbage
+    // left by boot do not.
+    let s = h.collect([]);
+    assert_eq!(s.freed_objects, 1 + 50);
+    assert!(boot.iter().all(|&r| h.is_object(r) && h.is_sealed(r)));
+    assert!(!h.is_object(f));
+    h.verify().unwrap();
+    // Lazily too, chunk by chunk: immortal objects keep their MARK.
+    let x = node(&mut h, 0, 1);
+    lazy_after(&mut h, &[]);
+    sweep_out(&mut h);
+    assert!(!h.is_object(x));
+    assert!(boot.iter().all(|&r| h.is_sealed(r)));
+    // The mark never enters the prefix: a reference into it ends there.
+    let y = node(&mut h, 1, 1);
+    h.set_word(y, 0, boot[49].to_word());
+    let s = h.collect([y.to_word()]);
+    assert_eq!((s.live_objects, s.freed_objects), (51, 0));
+}
+
+#[test]
+fn a_frame_referenced_from_the_boot_set_starts_dirty() {
+    let mut h = heap(8 * 1024);
+    h.set_frame_kind(K_FRAME);
+    let a = node(&mut h, 1, 1);
+    let f = h.alloc(Header::new(K_FRAME, 0, 1), 8).unwrap();
+    h.set_word(a, 0, f.to_word());
+    h.collect([a.to_word()]);
+    let st = h.seal_boot().unwrap();
+    assert_eq!((st.objects, st.dirty), (1, 1));
+    assert!(h.is_dirty(a) && !h.is_sealed(f));
+    h.verify().unwrap();
+    // The frame lives as long as the boot object refers to it.
+    h.collect([]);
+    assert!(h.is_object(f) && h.is_dirty(a));
+    h.set_word(a, 0, 1);
+    h.collect([]);
+    assert!(!h.is_object(f));
+    assert!(
+        !h.is_dirty(a),
+        "a dirty object without newer references is cleared"
+    );
+    h.verify().unwrap();
+}
+
+#[test]
+fn a_store_into_a_sealed_object_keeps_the_newer_object_alive() {
+    let (mut h, boot, _) = sealed_heap(20);
+    let a = boot[3];
+    let n = node(&mut h, 1, 1);
+    let m = node(&mut h, 0, 0);
+    h.set_word(n, 0, m.to_word());
+    // Storing a sealed reference or a non-reference changes nothing.
+    h.set_word(a, 0, boot[2].to_word());
+    h.set_word(a, 1, 7);
+    assert!(!h.is_dirty(a));
+    h.set_word(a, 0, n.to_word() | 4); // with the U flag
+    assert!(h.is_dirty(a));
+    h.verify().unwrap();
+    for _ in 0..3 {
+        h.collect([]);
+        assert!(h.is_object(n) && h.is_object(m));
+        h.verify().unwrap();
+    }
+    // try_set_word checks too.
+    assert!(h.try_set_word(a, 0, boot[2].to_word()));
+    h.collect([]);
+    assert!(!h.is_object(n) && !h.is_dirty(a));
+    let n2 = node(&mut h, 0, 0);
+    assert!(h.try_set_word(boot[7], 0, n2.to_word()));
+    assert!(h.is_dirty(boot[7]));
+    h.collect([]);
+    assert!(h.is_object(n2));
+    h.verify().unwrap();
+}
+
+/// A store that bypasses the check is what `verify` (and the stress
+/// runs' check after every collection) must catch, even when the newer
+/// object is also reachable another way.
+#[test]
+fn verify_catches_a_store_that_missed_the_check() {
+    let (mut h, boot, _) = sealed_heap(10);
+    h.collect([]);
+    let n = node(&mut h, 0, 0);
+    let i = boot[4].word_index() + 1;
+    h.mem[i] = n.to_word(); // a raw store: no store check
+    assert_eq!(
+        h.verify(),
+        Err(VerifyError::MissedStore {
+            object: boot[4],
+            index: 0,
+            word: n.to_word()
+        })
+    );
+    assert!(h.verify_seal().is_err());
+    // Reachable from a root as well: still reported.
+    h.collect([n.to_word()]);
+    assert!(h.verify_seal().is_err());
+    h.mem[i] = boot[3].to_word();
+    h.verify().unwrap();
+    // A dirty bit off the immortal set (a hole), an immortal bit on a
+    // block that is not a marked head.
+    let b = (1..h.boot_top()).find(|&b| h.atb_get(b) == FREE).unwrap();
+    h.seal[((b >> 5) << 1) + 1] |= 1 << (b & 31);
+    assert_eq!(h.verify_seal(), Err(VerifyError::StrayDirty(b as u32)));
+    h.seal[((b >> 5) << 1) + 1] &= !(1 << (b & 31));
+    h.seal[(b >> 5) << 1] |= 1 << (b & 31);
+    assert_eq!(h.verify_seal(), Err(VerifyError::BadImmortal(b as u32)));
+}
+
+/// An overflow whose range spans the prefix does not re-trace it: here a
+/// sealed object refers to a newer one through a raw (unchecked) store, so
+/// re-tracing it would keep that object alive.
+#[test]
+fn an_overflow_below_boot_top_does_not_retrace_the_prefix() {
+    let n = 3000;
+    let mut h = heap(n * 2 * 16 * 3 + 64 * 1024);
+    // Boot: a big hole, one sealed object, another big hole, a sealed tail.
+    let hole1 = node(&mut h, 0, n * 2);
+    let a = node(&mut h, 1, 1);
+    let hole2 = node(&mut h, 0, n * 4 * 3);
+    let tail = node(&mut h, 0, 0);
+    h.collect([a.to_word(), tail.to_word()]);
+    assert!(!h.is_object(hole1) && !h.is_object(hole2));
+    h.seal_boot().unwrap();
+    // A deep chain that fills the holes on both sides of `a`.
+    let list = deep_list(&mut h, n);
+    assert!(list.block() < h.boot_top());
+    let x = node(&mut h, 0, 0);
+    h.mem[a.word_index() + 1] = x.to_word();
+    assert!(list.block() > a.block() && h.objects().next().unwrap().r.block() < a.block());
+    let s = h.collect([list.to_word()]);
+    assert!(s.mark_overflows > 0, "expected the overflow path");
+    assert_eq!(s.live_objects, 2 * n + 2, "the chain and the boot set");
+    assert!(!h.is_object(x), "the sealed object was re-traced");
+    assert!(h.is_sealed(a));
+}
+
+/// A lazy-sweep chunk that starts inside a table word (after running on
+/// to the end of a freed object, R2) at a sealed object sweeps that word
+/// field by field: the sealed object keeps its MARK there too.
+#[test]
+fn a_chunk_starting_at_a_sealed_object_keeps_it() {
+    let mut h = heap(64 * 1024);
+    let f1 = node(&mut h, 0, 199 * 4 - 1); // blocks 1..200
+    let hole = node(&mut h, 0, 60 * 4 - 1); // 200..260
+    let a = node(&mut h, 1, 1); // 260
+    assert_eq!((f1.block(), hole.block(), a.block()), (1, 200, 260));
+    h.collect([f1.to_word(), a.to_word()]);
+    h.seal_boot().unwrap();
+    let g = node(&mut h, 0, 60 * 4 - 1);
+    assert_eq!(g.block(), 200, "the hole, across the first chunk's end");
+    lazy_after(&mut h, &[]);
+    assert_eq!(
+        h.sweep_chunk(),
+        260,
+        "the first chunk runs on to the end of g"
+    );
+    h.verify().unwrap();
+    sweep_out(&mut h);
+    assert!(h.is_sealed(a) && h.is_object(a) && !h.is_object(g));
+}
+
+#[test]
+fn an_abort_keeps_the_seal() {
+    let (mut h, boot, _) = sealed_heap(30);
+    let n = node(&mut h, 0, 0);
+    h.set_word(boot[5], 0, n.to_word());
+    {
+        let mut c = h.begin_collection();
+        c.mark(boot[29].to_word());
+        // dropped: aborted
+    }
+    h.verify().unwrap();
+    assert!(boot.iter().all(|&r| h.is_sealed(r)));
+    assert!(h.is_dirty(boot[5]));
+    let c = h.begin_collection();
+    c.abort();
+    h.verify().unwrap();
+    let mut c = h.begin_collection();
+    c.mark(1);
+    core::mem::forget(c); // leaked: the next collection starts clean
+    h.collect([]);
+    assert!(boot.iter().all(|&r| h.is_sealed(r) && h.is_object(r)));
+    assert!(h.is_object(n));
+    h.verify().unwrap();
+}
+
+#[test]
+fn a_relocated_or_freed_sealed_object_loses_its_bits() {
+    let mut h = heap(8 * 1024);
+    let a = node(&mut h, 1, 3);
+    let wall = node(&mut h, 0, 0); // after `a`: growth must relocate
+    let b = node(&mut h, 1, 3);
+    h.collect([a.to_word(), wall.to_word(), b.to_word()]);
+    h.seal_boot().unwrap();
+    let newer = node(&mut h, 0, 0);
+    h.set_word(a, 0, newer.to_word());
+    assert!(h.is_sealed(a) && h.is_dirty(a));
+    let a2 = h.grow(a, 64).unwrap();
+    assert_ne!(a2, a);
+    assert!(!h.is_sealed(a2), "a new object is never immortal");
+    assert!(!h.is_sealed(a) && !h.is_dirty(a));
+    // The old blocks are ordinary free space: what reuses them is swept.
+    let c = node(&mut h, 0, 2);
+    assert_eq!(c, a, "first fit reuses the old blocks");
+    assert!(!h.is_sealed(c));
+    h.verify().unwrap();
+    h.collect([a2.to_word()]);
+    assert!(!h.is_object(c) && h.is_object(newer) && h.is_object(a2));
+    // Freed outright, too.
+    assert!(h.free(b));
+    assert!(!h.is_sealed(b));
+    h.verify().unwrap();
+    // Shrinking keeps the seal; growing in place too.
+    h.collect([]);
+    assert!(h.is_sealed(wall));
+}
+
+/// A `grow` to the same number of blocks frees nothing, and must not
+/// clear the seal of the object right after it (an empty release starts
+/// at that object's head).
+#[test]
+fn a_grow_that_frees_nothing_keeps_the_next_objects_seal() {
+    let mut h = heap(8 * 1024);
+    let a = node(&mut h, 1, 3); // 1 block
+    let b = node(&mut h, 1, 1);
+    h.collect([a.to_word(), b.to_word()]);
+    h.seal_boot().unwrap();
+    assert_eq!(b.block(), a.block() + 1);
+    assert_eq!(h.grow(a, 8).unwrap(), a);
+    assert!(h.is_sealed(b));
+    h.verify().unwrap();
+}
+
+#[test]
+fn sealing_again_replaces_the_seal() {
+    let (mut h, boot, _) = sealed_heap(10);
+    let n = node(&mut h, 0, 0);
+    h.set_word(boot[1], 0, n.to_word());
+    h.collect([]);
+    let st = h.seal_boot().unwrap();
+    assert_eq!(
+        (st.objects, st.dirty),
+        (11, 0),
+        "the newer object is sealed now"
+    );
+    assert!(h.is_sealed(n) && !h.is_dirty(boot[1]));
+    h.verify().unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "set_reg on an object that is not a frame")]
+fn set_reg_debug_asserts_a_frame() {
+    let mut h = heap(1024);
+    h.set_frame_kind(K_FRAME);
+    let f = h.alloc(Header::new(K_FRAME, 0, 1), 8).unwrap();
+    h.set_reg(f, 0, 1);
+    let r = node(&mut h, 1, 1);
+    h.set_reg(r, 0, 1);
+}
+
+/// The randomized workload of `stress_run`, sealed after a third of the
+/// steps: every later collection must keep exactly what is reachable from
+/// the roots and the sealed objects (minus those freed or relocated),
+/// with `verify` (and so the exact remembered-set check) after every step.
+#[test]
+fn randomized_stress_after_a_seal() {
+    for (seed, lazy) in [
+        (3u32, false),
+        (0xBEEF, true),
+        (777, true),
+        (4242, false),
+        (91, true),
+        (12, false),
+    ] {
+        sealed_stress_run(seed, 2400, 24 * 1024, lazy);
+    }
+}
+
+fn sealed_stress_run(seed: u32, steps: usize, cap: usize, lazy: bool) {
+    let mut rng = Rng(seed);
+    let mut h = heap(cap);
+    h.set_frame_kind(K_FRAME);
+    h.set_root_capacity(64);
+    let mut roots: Vec<u32> = Vec::new();
+    let mut sealed: BTreeSet<u32> = BTreeSet::new();
+    let mut tag = 0u32;
+    let mut dirtied = 0;
+    let alloc_obj = |h: &mut Heap, rng: &mut Rng, tag: &mut u32| -> Option<Ref> {
+        let scan = rng.below(6) as u16;
+        let kind = if rng.below(5) == 0 { K_FRAME } else { K_NODE };
+        let span = if rng.below(10) == 0 { 40 } else { 4 };
+        let words = scan as usize + 1 + rng.below(span);
+        let r = h.alloc(Header::new(kind, 0, scan), words * 4).ok()?;
+        *tag += 1;
+        let last = h.payload_words(r) - 1;
+        h.set_word(r, last, (*tag << 1) | 1);
+        Some(r)
+    };
+    let check = |h: &Heap, roots: &[u32], sealed: &BTreeSet<u32>| {
+        h.verify().unwrap();
+        let mut start: Vec<u32> = roots.to_vec();
+        start.extend(sealed.iter().copied());
+        let expect = reachable(h, &start);
+        let got: BTreeSet<u32> = h.objects().map(|o| o.r.to_word()).collect();
+        if got != expect {
+            for &w in got.symmetric_difference(&expect) {
+                let r = ref_of(w);
+                let holders: Vec<(u32, bool, bool)> = h
+                    .objects()
+                    .filter(|o| traced_refs(h, o.r).contains(&w))
+                    .map(|o| (o.r.to_word(), h.is_sealed(o.r), h.is_dirty(o.r)))
+                    .collect();
+                println!(
+                    "diff {w}: kind {} sealed {} in_sealed {} holders {holders:?}",
+                    h.header(r).kind(),
+                    h.is_sealed(r),
+                    sealed.contains(&w)
+                );
+            }
+        }
+        assert_eq!(got, expect, "live set == reachable from roots and the seal");
+        for &w in sealed {
+            assert!(h.is_sealed(ref_of(w)));
+        }
+    };
+    for step in 0..steps {
+        if step == steps / 3 {
+            // Half the seeds seal a marking (the VM's path, garbage left
+            // for the next collection), half a collected heap.
+            let st = if !seed.is_multiple_of(2) {
+                let mut c = h.begin_collection();
+                c.mark_all(roots.iter().copied());
+                c.seal().unwrap()
+            } else {
+                h.collect(roots.iter().copied());
+                h.seal_boot().unwrap()
+            };
+            sealed = h
+                .objects()
+                .filter(|o| h.is_sealed(o.r))
+                .map(|o| o.r.to_word())
+                .collect();
+            assert_eq!(st.objects, sealed.len());
+            assert!(h.objects().all(|o| h.is_sealed(o.r)
+                || o.header.kind() == K_FRAME
+                || !seed.is_multiple_of(2)));
+            if seed.is_multiple_of(2) {
+                check(&h, &roots, &sealed);
+            }
+            // Drop some roots: their sealed objects stay.
+            roots.retain(|_| rng.below(2) == 0);
+        }
+        // Objects a store may target: rooted ones and sealed ones.
+        let mut targets: Vec<u32> = roots.clone();
+        targets.extend(sealed.iter().copied());
+        match rng.below(100) {
+            0..=44 => {
+                let Some(r) = alloc_obj(&mut h, &mut rng, &mut tag) else {
+                    gc(&mut h, &roots, lazy);
+                    check(&h, &roots, &sealed);
+                    continue;
+                };
+                let p = if targets.is_empty() {
+                    None
+                } else {
+                    Some(ref_of(targets[rng.below(targets.len())]))
+                };
+                match p {
+                    Some(p) if h.header(p).scan() > 0 && rng.below(3) != 0 => {
+                        let scan = h.header(p).scan() as usize;
+                        let was = h.is_dirty(p);
+                        if h.header(p).kind() == K_FRAME {
+                            h.set_reg(p, rng.below(scan), r.to_word());
+                        } else {
+                            h.set_word(p, rng.below(scan), r.to_word());
+                        }
+                        if h.is_sealed(p) {
+                            assert!(h.is_dirty(p));
+                            dirtied += usize::from(!was);
+                        }
+                    }
+                    _ => roots.push(r.to_word()),
+                }
+            }
+            45..=59 => {
+                // A link between objects that are kept alive anyway.
+                if targets.is_empty() {
+                    continue;
+                }
+                let p = ref_of(targets[rng.below(targets.len())]);
+                let scan = h.header(p).scan() as usize;
+                let mut start = roots.clone();
+                start.extend(sealed.iter().copied());
+                let reach: Vec<u32> = reachable(&h, &start).into_iter().collect();
+                if scan > 0 && !reach.is_empty() {
+                    let t = reach[rng.below(reach.len())];
+                    h.set_word(p, rng.below(scan), t);
+                }
+            }
+            60..=74 => {
+                if !roots.is_empty() {
+                    roots.swap_remove(rng.below(roots.len()));
+                }
+            }
+            75..=79 if lazy => {
+                h.sweep_chunk();
+            }
+            80..=86 => {
+                // Grow (maybe relocate) or free an object with one reference.
+                if targets.is_empty() {
+                    continue;
+                }
+                let w = targets[rng.below(targets.len())];
+                let r = ref_of(w);
+                let mut start = roots.clone();
+                start.extend(sealed.iter().copied());
+                let refs = count_refs(&h, &roots, r) + usize::from(sealed.contains(&w));
+                if refs != 1 {
+                    continue;
+                }
+                let in_roots = roots.iter().position(|&x| ref_of(x) == r);
+                if rng.below(3) == 0 {
+                    assert!(h.free(r));
+                    assert!(!h.is_sealed(r));
+                    sealed.remove(&w);
+                    if let Some(i) = in_roots {
+                        roots.swap_remove(i);
+                    }
+                    continue;
+                }
+                let old_tag = h.word(r, h.payload_words(r) - 1);
+                let new_bytes = (h.payload_words(r) + rng.below(20)) * 4;
+                if let Ok(nr) = h.grow(r, new_bytes) {
+                    let last = h.payload_words(nr) - 1;
+                    h.set_word(nr, last, old_tag);
+                    if nr != r {
+                        assert!(!h.is_sealed(r) && !h.is_sealed(nr));
+                        if sealed.remove(&w) {
+                            // The relocated copy is an ordinary object now:
+                            // keep it as a root, as its owner would.
+                            roots.push(nr.to_word());
+                        } else if let Some(i) = in_roots {
+                            roots[i] = nr.to_word();
+                        }
+                    }
+                }
+            }
+            _ => {
+                gc(&mut h, &roots, lazy);
+                check(&h, &roots, &sealed);
+            }
+        }
+        h.verify().unwrap();
+    }
+    gc(&mut h, &roots, false);
+    check(&h, &roots, &sealed);
+    assert!(dirtied > 0, "seed {seed}: no store into a sealed object");
+}
