@@ -94,9 +94,15 @@ fn run(vm: &mut Vm, hal: &mut FakeHal, idx: usize) -> bool {
 }
 
 /// The receivers: literals, so the stress mode makes them image objects.
+/// Also a `SEQ`-flagged list, an itemized element (`$(...)` read out of a
+/// list: an I-bit image word) and empty containers.
 const RECEIVERS: &[(&str, &str)] = &[
     ("List", "(3, 1, 2, \"b\", (4, 5), 2.5e0, b => 1)"),
+    ("Seq", "(3, 1, (4, 5), \"b\").Seq"),
+    ("Item", "(0, $(3, 1, 2))[1]"),
+    ("Empty", "()"),
     ("Map", "(a => 1, b => (2, 3), c => \"x\").Map"),
+    ("EmptyMap", "().Map"),
     ("Pair", "(k => (1, 2))"),
 ];
 
@@ -104,12 +110,12 @@ const RECEIVERS: &[(&str, &str)] = &[
 const ARGS: &[&str] = &["", ", 1", ", \"b\"", ", 1, 2", ", -1"];
 
 /// Whether the natives of `class` take the receiver `rname`: a method of
-/// List or Seq (a Seq is a list flagged so) a List, of Map or Hash a Map,
+/// List or Seq (a Seq is a list flagged so) a list, of Map or Hash a Map,
 /// of Pair a Pair, of Any each of them.
 fn receives(class: &str, rname: &str) -> bool {
     match class {
-        "List" | "Seq" => rname == "List",
-        "Map" | "Hash" => rname == "Map",
+        "List" | "Seq" => matches!(rname, "List" | "Seq" | "Item" | "Empty"),
+        "Map" | "Hash" => matches!(rname, "Map" | "EmptyMap"),
         "Pair" => rname == "Pair",
         _ => true,
     }
@@ -121,6 +127,9 @@ const SKIP: &[&str] = &["WHICH", "WHERE", "pick", "roll"];
 fn program(labels: &[String]) -> String {
     let mut p = String::new();
     for (ri, (rname, recv)) in RECEIVERS.iter().enumerate() {
+        // One routine per receiver: a routine holds at most 65,535
+        // instructions.
+        p.push_str(&format!("sub receiver{ri}() {{\n"));
         for (i, label) in labels.iter().enumerate() {
             let (class, method) = label.split_once('.').unwrap_or(("", ""));
             if SKIP.contains(&method) || !receives(class, rname) {
@@ -143,8 +152,8 @@ fn program(labels: &[String]) -> String {
                     "say \"{rname} {label} {ai}: \" ~ (try {{ my $r = &__mt{i}({recv}{args}); $r.raku }} // \"died: \" ~ $!.message);\n"
                 ));
             }
-            let _ = ri;
         }
+        p.push_str(&format!("}}\nreceiver{ri}();\n"));
     }
     p
 }
@@ -156,9 +165,10 @@ fn run_program(src: &str, image_lists: bool) -> String {
         image_lists,
         ..Default::default()
     };
-    let img = compiler::compile_str(src, &env, &opts, None)
-        .ok()
-        .expect("the generated program compiles");
+    let img = compiler::compile_str(src, &env, &opts, None).unwrap_or_else(|e| {
+        let line = src.lines().nth(e.line.saturating_sub(1) as usize).unwrap_or("");
+        panic!("the generated program compiles: {} at line {}: {line}", e.message, e.line)
+    });
     let idx = vm.load_image(leak(img)).ok().expect("loads");
     let done = run(&mut vm, &mut hal, idx);
     let out = String::from_utf8_lossy(hal.console_output()).into_owned();

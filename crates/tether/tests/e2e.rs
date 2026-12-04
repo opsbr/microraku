@@ -1045,7 +1045,15 @@ fn info_reply_holds_every_key() {
     let keys: Vec<&str> = info.iter().map(|(k, _)| k.as_str()).collect();
     assert!(keys.contains(&"installed-slot"), "{keys:?}");
     // Page 1 of INFO (ADR 0014 D7) comes on top of the frame below.
-    const PAGE_1: [&str; 6] = ["repl", "chip", "max-depth", "installed-abi", "rust-heap-idle", "handler-stack-peak"];
+    const PAGE_1: [&str; 7] = [
+        "repl",
+        "chip",
+        "max-depth",
+        "repl-const-compile-us-max",
+        "installed-abi",
+        "rust-heap-idle",
+        "handler-stack-peak",
+    ];
     for k in ["repl", "chip", "max-depth", "installed-abi"] {
         assert!(keys.contains(&k), "{k} missing from {keys:?}");
     }
@@ -1065,7 +1073,14 @@ fn info_reply_holds_every_key() {
     assert!(bytes + 80 < proto::MAX_PAYLOAD, "INFO is {bytes} bytes");
 
 
-    for k in ["uptime-ms", "repl-compile-us-max", "repl-compile-ns", "repl-heap-peak", "repl-stack-peak"] {
+    for k in [
+        "uptime-ms",
+        "repl-compile-us-max",
+        "repl-const-compile-us-max",
+        "repl-compile-ns",
+        "repl-heap-peak",
+        "repl-stack-peak",
+    ] {
         assert!(keys.contains(&k), "{k} missing from {keys:?}");
     }
     b.bye().unwrap();

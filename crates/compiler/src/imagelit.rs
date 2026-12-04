@@ -1,6 +1,7 @@
 //! The image-object stress mode (ADR 0016 D10, [`CompileOptions::image_lists`]):
-//! literal Lists, Pairs and `.Map`s of literal Pairs compiled as image
-//! `LIST`, `PAIR` and `MAP` constants (format 1.3) instead of code that
+//! literal Lists, Pairs, `.Map`s of literal Pairs and `.Seq`s of literal
+//! Lists compiled as image `LIST`, `PAIR` and `MAP` constants (format 1.3;
+//! a `.Seq` is a `SEQ`-flagged `LIST`) instead of code that
 //! builds them on the heap, so the spec suite and the difftests run the
 //! VM's image-container paths. A test aid only: such a literal evaluated
 //! twice is the same object.
@@ -30,7 +31,7 @@ impl Compiler<'_> {
             ExprKind::List(items) => items.iter().all(|x| self.lit_ok(x, 1)),
             ExprKind::Words(ws) => ws.len() >= 2,
             ExprKind::Pair { .. } => self.lit_ok(e, 0),
-            ExprKind::MethodCall(m) => self.map_items(m).is_some(),
+            ExprKind::MethodCall(m) => self.map_items(m).is_some() || self.seq_items(m).is_some(),
             _ => false,
         };
         if !top {
@@ -38,10 +39,13 @@ impl Compiler<'_> {
         }
         let span = e.span;
         let word = match &e.kind {
-            ExprKind::MethodCall(m) => {
-                let items = self.map_items(m).unwrap_or_default();
-                self.write_map(&items, span)?
-            }
+            ExprKind::MethodCall(m) => match self.seq_items(m) {
+                Some(items) => self.write_items(items, bytecode::image::list::SEQ, span)?,
+                None => {
+                    let items = self.map_items(m).unwrap_or_default();
+                    self.write_map(&items, span)?
+                }
+            },
             _ => self.write_lit(e, span)?,
         };
         let d = self.target(dest, span)?;
@@ -90,6 +94,20 @@ impl Compiler<'_> {
         }
     }
 
+    /// The literal elements of `(...).Seq`.
+    fn seq_items<'e>(&self, m: &'e MethodCall) -> Option<&'e [Expr]> {
+        let MethodName::Named(name) = &m.name else {
+            return None;
+        };
+        if &**name != "Seq" || !m.args.is_empty() || m.hyper || m.mutate {
+            return None;
+        }
+        match &m.invocant.as_ref()?.kind {
+            ExprKind::List(items) if items.iter().all(|x| self.lit_ok(x, 1)) => Some(items),
+            _ => None,
+        }
+    }
+
     /// The literal Pairs of `(k => v, ...).Map` with distinct Str keys.
     fn map_items<'e>(&self, m: &'e MethodCall) -> Option<Vec<(&'e str, &'e Expr)>> {
         let MethodName::Named(name) = &m.name else {
@@ -124,19 +142,13 @@ impl Compiler<'_> {
         CompileError::at(span, e.as_str())
     }
 
-    /// Writes a literal (checked by `lit_ok`) parent first; returns its
+    /// Writes a literal (checked by `lit_ok`) children first (ADR 0016 D2
+    /// as amended: a container refers only to earlier ones); returns its
     /// element word.
     fn write_lit(&mut self, e: &Expr, span: Span) -> CResult<u32> {
         let err = |e| Self::build_err(span, e);
         match &e.kind {
-            ExprKind::List(items) => {
-                let l = self.b.begin_list(items.len(), 0).map_err(err)?;
-                for (i, it) in items.iter().enumerate() {
-                    let w = self.write_lit(it, span)?;
-                    self.b.set_slot(l, i, w).map_err(err)?;
-                }
-                Ok(l)
-            }
+            ExprKind::List(items) => self.write_items(items, 0, span),
             ExprKind::Words(ws) if ws.len() == 1 => Ok(self.word_word(&ws[0])),
             ExprKind::Words(ws) => {
                 let l = self.b.begin_list(ws.len(), 0).map_err(err)?;
@@ -147,12 +159,9 @@ impl Compiler<'_> {
                 Ok(l)
             }
             ExprKind::Pair { key, value } => {
-                let p = self.b.add_pair(imm::NIL, imm::NIL).map_err(err)?;
                 let k = self.write_lit(key, span)?;
-                self.b.set_slot(p, 0, k).map_err(err)?;
                 let v = self.write_lit(value, span)?;
-                self.b.set_slot(p, 1, v).map_err(err)?;
-                Ok(p)
+                self.b.add_pair(k, v).map_err(err)
             }
             ExprKind::Contextualize { expr, .. } => Ok(self.write_lit(expr, span)? | REF_I),
             _ => Ok(match self.lit_scalar(e) {
@@ -162,6 +171,20 @@ impl Compiler<'_> {
                 _ => imm::NIL,
             }),
         }
+    }
+
+    /// Writes a `LIST` with `flags` of the literals `items`, children first.
+    fn write_items(&mut self, items: &[Expr], flags: u32, span: Span) -> CResult<u32> {
+        let err = |e| Self::build_err(span, e);
+        let mut ws: Vec<u32> = Vec::with_capacity(items.len());
+        for it in items.iter() {
+            ws.push(self.write_lit(it, span)?);
+        }
+        let l = self.b.begin_list(items.len(), flags).map_err(err)?;
+        for (i, w) in ws.into_iter().enumerate() {
+            self.b.set_slot(l, i, w).map_err(err)?;
+        }
+        Ok(l)
     }
 
     /// The word of one `<...>` word, as `word_value` loads it.
@@ -178,11 +201,14 @@ impl Compiler<'_> {
 
     fn write_map(&mut self, items: &[(&str, &Expr)], span: Span) -> CResult<u32> {
         let err = |e| Self::build_err(span, e);
-        let m = self.b.begin_map(items.len(), 0).map_err(err)?;
-        for (i, (k, v)) in items.iter().enumerate() {
+        let mut ws: Vec<(u32, u32)> = Vec::with_capacity(items.len());
+        for (k, v) in items.iter() {
             let kw = self.b.add_str(k);
+            ws.push((kw, self.write_lit(v, span)?));
+        }
+        let m = self.b.begin_map(items.len(), 0).map_err(err)?;
+        for (i, (kw, vw)) in ws.into_iter().enumerate() {
             self.b.set_slot(m, 2 * i, kw).map_err(err)?;
-            let vw = self.write_lit(v, span)?;
             self.b.set_slot(m, 2 * i + 1, vw).map_err(err)?;
         }
         Ok(m)

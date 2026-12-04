@@ -1541,8 +1541,9 @@ fn never_opcodes_run_with_the_heap_locked() {
 fn container_image() -> Vec<u8> {
     use bytecode::image::{imm, list, small_int, REF_I};
     image(|b| {
-        let outer = b.begin_list(6, 0).ok().unwrap();
+        // Children first (ADR 0016 D2 as amended).
         let inner = b.begin_list(2, 0).ok().unwrap();
+        let outer = b.begin_list(6, 0).ok().unwrap();
         b.set_slot(inner, 0, small_int(2)).ok().unwrap();
         b.set_slot(inner, 1, small_int(3)).ok().unwrap();
         let x = b.add_str("x");
@@ -1557,10 +1558,9 @@ fn container_image() -> Vec<u8> {
         let seq = b.begin_list(2, list::SEQ).ok().unwrap();
         b.set_slot(seq, 0, small_int(7)).ok().unwrap();
         b.set_slot(seq, 1, small_int(8)).ok().unwrap();
-        let m = b.begin_map(3, 0).ok().unwrap();
-        let p0 = b.add_pair(small_int(0), imm::NIL).ok().unwrap();
         let empty = b.begin_list(0, 0).ok().unwrap();
-        b.set_slot(p0, 1, empty | REF_I).ok().unwrap();
+        let p0 = b.add_pair(small_int(0), empty | REF_I).ok().unwrap();
+        let m = b.begin_map(3, 0).ok().unwrap();
         for (i, (k, v)) in [("b", small_int(1)), ("a", p0), ("c", imm::FALSE)]
             .into_iter()
             .enumerate()
@@ -1818,6 +1818,19 @@ fn write_const_copies_image_containers() {
     };
     let w = vm.write_const(v, &mut b, Some(mirror), usize::MAX);
     assert!(matches!(w, Ok(w) if w.word == mine && !w.mutable));
+    // A new container holding the mirrored one, twice, once itemized:
+    // `constant @C = (@A, $(@A))` (the M7 review: the mirror word is
+    // earlier than the new container, which parent-first writing refused
+    // as "malformed constant table").
+    let held = vm.new_list_from(0, &[v, v.itemized()]).ok().unwrap();
+    vm.req_roots.push(held);
+    let w = vm
+        .write_const(held, &mut b, Some(mirror), usize::MAX)
+        .ok()
+        .expect("a container holding a mirrored one is written");
+    let c = load_written(&mut vm, b, w.word);
+    let (e0, e1) = (vm.list_get(c, 0), vm.list_get(c, 1));
+    assert!(e0.same(e1) && !e0.is_itemized() && e1.is_itemized());
 }
 
 #[test]
@@ -1919,6 +1932,57 @@ fn write_const_writes_heap_values() {
     let mut b = ImageBuilder::new();
     assert!(matches!(
         vm.write_const(cyc, &mut b, None, usize::MAX),
+        Err(ConstError::TooDeep)
+    ));
+}
+
+#[test]
+fn write_const_visits_shared_containers_once() {
+    // The M7 review: `x = (1,); x = (x, x, x, x)` twelve times is 13 lists
+    // but 4^12 paths. The measure pass counted every path ("constant too
+    // large (67108880 bytes)"); it now visits each container once, and the
+    // depth limit still holds through a shared container.
+    use crate::constw::ConstError;
+    let mut vm = new_vm(false);
+    vm.load_image(leak(image(|_| {
+        main_desc(1, vec![abc(Op::LoadNil, 0, 0, 0), abc(Op::Ret, 0, 0, 0)])
+    })))
+    .ok()
+    .unwrap();
+    let mut x = vm.new_list_from(0, &[Value::int(1)]).ok().unwrap();
+    for _ in 0..12 {
+        vm.req_roots.push(x);
+        x = vm.new_list_from(0, &[x, x, x, x]).ok().unwrap();
+    }
+    vm.req_roots.push(x);
+    let mut b = ImageBuilder::new();
+    let w = vm.write_const(x, &mut b, None, 4096).ok().unwrap();
+    assert!(!w.mutable);
+    let c = load_written(&mut vm, b, w.word);
+    let mut d = c;
+    for _ in 0..12 {
+        assert_eq!(vm.list_len(d), 4);
+        assert!(vm.list_get(d, 0).same(vm.list_get(d, 3)), "one object");
+        d = vm.list_get(d, 0);
+    }
+    assert_eq!(vm.list_get(d, 0), Value::int(1));
+    // Depth through a shared container: s is 15 deep; (s, (s,)) is 17.
+    let mut s = vm.new_list_from(0, &[]).ok().unwrap();
+    for _ in 0..14 {
+        vm.req_roots.push(s);
+        s = vm.new_list_from(0, &[s]).ok().unwrap();
+    }
+    vm.req_roots.push(s);
+    let one = vm.new_list_from(0, &[s]).ok().unwrap();
+    vm.req_roots.push(one);
+    let ok = vm.new_list_from(0, &[s]).ok().unwrap();
+    vm.req_roots.push(ok);
+    let mut b = ImageBuilder::new();
+    assert!(vm.write_const(ok, &mut b, None, usize::MAX).is_ok(), "16 deep");
+    let deep = vm.new_list_from(0, &[s, one]).ok().unwrap();
+    let mut b = ImageBuilder::new();
+    assert!(matches!(
+        vm.write_const(deep, &mut b, None, usize::MAX),
         Err(ConstError::TooDeep)
     ));
 }

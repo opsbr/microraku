@@ -9,7 +9,10 @@
 #   microseconds from the program's start (its image loaded) to its first
 #   line: no table code runs before it (printed after a pause, below).
 # - `hw.const_table_gc_live_bytes`: the GC heap the program holds at its
-#   start, after a collection, above the sealed boot objects. tools/run-hw
+#   start, after a collection, above the sealed boot objects: the least of
+#   five readings (each a collection in a sub whose frame is gone at the
+#   next one), since what else is live at a collection varies by a few
+#   blocks from run to run (48 B in one run of the M7 merge). tools/run-hw
 #   runs the same program (under the same file name) with a 2-entry table
 #   from RAM and checks the difference
 #   (`hw.const_table_gc_heap_delta_bytes`, ADR 0016's "GC heap free
@@ -27,15 +30,20 @@ use GC;
 
 constant @T = (^4096).map({ $_ * 2 });
 my $first = now;
-GC::collect;
-my %gc = GC::info();
+sub live() {
+    GC::collect;
+    my %g = GC::info();
+    %g<heap-live> - %g<heap-sealed>
+}
+my $live = live();
+$live min= live() for ^4;
 # The board comes back on USB after its reset meanwhile: what the program
 # prints before tools/run-hw opens the console is lost, and the reads below
 # are timed without the enumeration's interrupts. (The pause leaves an
 # object live, so the GC heap is read before it: runs from RAM have none.)
 sleep 5;
 say "# metric hw.const_table_first_line_us {sprintf('%.0f', $first.Num * 1e6)}";
-say "# metric hw.const_table_gc_live_bytes {%gc<heap-live> - %gc<heap-sealed>}";
+say "# metric hw.const_table_gc_live_bytes $live";
 
 sub per-iter($n, $t) { sprintf("%.2f", $t * 1e6 / $n) }
 

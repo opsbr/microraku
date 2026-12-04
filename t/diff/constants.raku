@@ -145,3 +145,33 @@ say @AB;
 constant N7 = 7;
 constant @NN = (^N7).map(* * N7);
 say @NN[6], ' ', @NN.WHAT;
+# A constant that holds an earlier container constant (the M7 review).
+constant @CA = (1, 2);
+constant @CC = (@CA, 3);
+say @CC, ' ', @CC[0] === @CA;
+constant %CM = (a => @CA);
+say %CM;
+constant @CD = (@CA, @CA);
+say @CD, ' ', @CD[0] === @CD[1];
+constant @CE = (3, @CA);
+say @CE;
+# Sharing inside one constant: one Array reached twice is one object.
+constant @SH = do { my @a = 1, 2; (@a, @a) };
+@SH[0].push(3);
+say @SH[1], ' ', @SH[0] === @SH[1];
+constant %SHH = do { my @a = 1; %(x => @a, y => @a) };
+%SHH<x>.push(9);
+say %SHH<y>;
+constant @DAG = do { my $x = [1]; for ^13 { $x = ($x, $x) }; $x.List };
+say @DAG.elems, ' ', @DAG[0] === @DAG[1];
+constant @DAG4 = do { my $x = (1,); for ^12 { $x = ($x, $x, $x, $x) }; $x.List };
+say @DAG4.elems;
+# An infinite generator that is not .is-lazy stays lazy.
+constant @INF = gather { loop { take 1 } };
+say @INF[0], ' ', @INF[5];
+# `@` makes a gather Seq a List.
+sub cgen { gather { take 1; take 2 } }
+constant @CG = cgen();
+say @CG.WHAT, ' ', @CG;
+constant @CL = (1..Inf).map(* + 1);
+say @CL.WHAT, ' ', @CL[2];

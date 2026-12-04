@@ -790,8 +790,8 @@ pub enum BuildError {
     OutOfMemory,
     /// A `MAP` with more than 65535 entries.
     TooManyEntries,
-    /// A container slot out of range, a reference from a container to an
-    /// earlier container (containers are written parent first), a word
+    /// A container slot out of range, a reference from a container to a
+    /// later container (containers are written children first), a word
     /// that is not a valid element, or a `MAP` key that is not a string.
     BadContainer,
     /// Two entries of a `MAP` have the same key.
@@ -1039,11 +1039,13 @@ impl ImageBuilder {
 
     // ---- containers (format 1.3, ADR 0016 D2) ------------------------------
     //
-    // Containers are written parent first: `begin_list`/`begin_map`/
+    // Containers are written children first: `begin_list`/`begin_map`/
     // `add_pair` reserve an object whose slots are then filled with
     // `set_slot`, and a slot may hold a container only if it was begun
-    // after the parent (a higher offset), so every image value is an
-    // acyclic graph the verifier checks in one pass. Containers are never
+    // before the parent (a lower offset), so every image value is an
+    // acyclic graph the verifier checks in one pass. Children first (not
+    // parents first, as ADR 0016 D2 first said) lets a new container hold
+    // an earlier constant's container (D6's mirror) by its word. Containers are never
     // deduplicated (`===` tells two equal constants apart); strings,
     // numbers and Ints are.
 
@@ -1109,8 +1111,8 @@ impl ImageBuilder {
     }
 
     /// Adds a `PAIR`; returns its reference (C set). A container key or
-    /// value must be written after the pair: pass `imm::NIL` here and set
-    /// the slot (0 key, 1 value) once the child exists.
+    /// value must have been written before the pair (or the slot, 0 key,
+    /// 1 value, is set later to such a container).
     pub fn add_pair(&mut self, key: u32, value: u32) -> Result<u32, BuildError> {
         let off = self.push_object(kind::PAIR, 3)?;
         let r = container_ref(off);
@@ -1133,7 +1135,7 @@ impl ImageBuilder {
     /// Int, `NIL`, `TRUE`, `FALSE`, `EMPTY` (a hole, `ARRAY` lists only),
     /// a reference to a string, number or Int of this builder, or a
     /// container reference of this builder (I set when the element is
-    /// itemized) begun after `container`.
+    /// itemized) begun before `container`.
     pub fn set_slot(&mut self, container: u32, i: usize, value: u32) -> Result<(), BuildError> {
         let bad = Err(BuildError::BadContainer);
         if !is_container_ref(container) || container & REF_I != 0 {
@@ -1164,7 +1166,7 @@ impl ImageBuilder {
         } else {
             match self.kind_of_word(value) {
                 Some(k) if kind::is_container(k) => {
-                    value & REF_C != 0 && image_ref_offset(value) > off
+                    value & REF_C != 0 && image_ref_offset(value) < off
                 }
                 Some(kind::STR | kind::NUM | kind::INT) => value & (REF_C | REF_I) == 0,
                 _ => false,
@@ -1257,7 +1259,7 @@ impl ImageBuilder {
     /// Int, ...) into this builder; returns its word here (the I bit of
     /// `word` kept). Containers are copied once each, in their order in
     /// `other`, so shared sub-containers stay shared and every reference
-    /// still points forward; strings and numbers are deduplicated.
+    /// still points backward; strings and numbers are deduplicated.
     pub fn copy_from(&mut self, other: &ImageBuilder, word: u32) -> Result<u32, BuildError> {
         self.copy_from_mirrored(other, word, None)
     }
@@ -1304,8 +1306,8 @@ impl ImageBuilder {
             }
         }
         seen.sort_unstable();
-        // Begin the copies in source order: forward references stay
-        // forward.
+        // Begin the copies in source order: backward references stay
+        // backward (children first).
         let mut copies: Vec<u32> = Vec::new();
         copies
             .try_reserve_exact(seen.len())

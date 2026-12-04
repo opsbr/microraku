@@ -7,6 +7,9 @@ they changed. Amends ADR 0004 (the board's `max_depth`, the stack table),
 ADR 0006 and ADR 0010 (the RAM split of the M33 firmwares, the plain
 console). Verified on a Pico 2 the same day (tier 2): see "Verified on a
 Pico 2" at the end, and a third review's fixes in "Second review".
+Amended by ADR 0016 D7 and D8 (M7, 2026-12-04): compile-time values are
+written into the line's image (no `ConstVal` copy, R21's `to_const` is
+gone), and the tethered REPL evaluates constants on the computer.
 
 ## Context
 
@@ -354,12 +357,15 @@ that start a frame within it get no banner, as today).
   implemented by the board runtime over the session VM (load the image,
   run it synchronously in budgeted slices, convert the value to a
   `ConstVal` as `port-host` does, MMIO refused with an `X::MMIO` as on
-  the host). The host REPL switches to its `HostEval` in the same change:
+  the host). *Amended by ADR 0016 D7: the value is written straight into
+  the line's image (`Vm::write_const`) within a byte budget.* The host REPL switches to its `HostEval` in the same change:
   today it compiles REPL lines without one, so `say "a"; BEGIN say "b"`
   prints `a b` there but `b a` as a program and in Rakudo. The tethered
   REPL (host compiles, board runs) cannot evaluate on the host and keeps
   running them in place (ADR 0010); transcripts that depend on it are
-  marked host-and-board only. An evaluation nested so deep that the stack
+  marked host-and-board only. *Amended by ADR 0016 D8: the tethered REPL
+  evaluates constants on the computer too (not against its earlier lines,
+  and not a `BEGIN` in statement position).* An evaluation nested so deep that the stack
   left (a `Platform::stack_free` hook: SP − MSPLIM) is below the VM's run
   path plus margin (20 KiB) is a compile error, never a fault.
 * **`react`/`whenever`, `sleep`, `start`** run in the REPL job like any
@@ -812,7 +818,9 @@ board and the Pico 2. Every finding was reproduced first; what changed:
   loop flushes the console, and a request other than POLL, HELLO, BYE or
   INTERRUPT interrupts the compile-time code (as it stops a running
   line); the host's retry finds the board free.
-* **R21. Compile-time values cannot reset the board.** `to_const` copied
+* **R21. Compile-time values cannot reset the board.** (*Superseded by
+  ADR 0016 D7*: `to_const` is gone; `Vm::write_const` measures a value
+  against a budget before it writes it into the line's image.) `to_const` copied
   them into the Rust heap with infallible allocations
   (`constant S = "a" x 200000` panicked). Copies are now reserved
   fallibly and charged to a budget of a tenth of the free heap (a

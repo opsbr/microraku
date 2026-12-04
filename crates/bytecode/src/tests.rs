@@ -509,7 +509,7 @@ fn containers_ok(bytes: &[u8]) -> bool {
             return w == image::imm::NIL || w == image::imm::TRUE || w == image::imm::FALSE;
         }
         match ref_ok(w) {
-            Some(k) if is_cont(k) => ((w >> 3) & 0x03FF_FFFC) as usize > owner,
+            Some(k) if is_cont(k) => (((w >> 3) & 0x03FF_FFFC) as usize) < owner,
             Some(k) => matches!(k, kind::STR | kind::NUM | kind::INT),
             None => false,
         }
@@ -820,10 +820,11 @@ use crate::image::{container_ref, imm, list, map, small_int, REF_C, REF_I};
 /// keys inserted `b, a, c` (an odd count) whose `a` is a Pair holding an
 /// itemized empty List, and a Pair `led => 25`.
 fn sample_1_3() -> Vec<u8> {
+    // Children first: a container refers only to earlier ones.
     let mut b = ImageBuilder::new();
-    let outer = b.begin_list(7, 0).unwrap();
     let seq = b.begin_list(2, list::SEQ).unwrap();
     let item = b.begin_list(2, 0).unwrap();
+    let outer = b.begin_list(7, 0).unwrap();
     for (i, v) in [1, 2].into_iter().enumerate() {
         b.set_slot(seq, i, small_int(v)).unwrap();
     }
@@ -840,10 +841,9 @@ fn sample_1_3() -> Vec<u8> {
     let arr = b.begin_list(4, list::ARRAY).unwrap();
     b.set_slot(arr, 0, small_int(1)).unwrap();
     b.set_slot(arr, 3, small_int(4)).unwrap();
-    let m = b.begin_map(3, 0).unwrap();
-    let pair = b.add_pair(small_int(0), imm::NIL).unwrap();
     let empty = b.begin_list(0, 0).unwrap();
-    b.set_slot(pair, 1, empty | REF_I).unwrap();
+    let pair = b.add_pair(small_int(0), empty | REF_I).unwrap();
+    let m = b.begin_map(3, 0).unwrap();
     for (i, (k, v)) in [("b", small_int(1)), ("a", pair), ("c", imm::FALSE)]
         .into_iter()
         .enumerate()
@@ -879,8 +879,8 @@ fn sample_1_3() -> Vec<u8> {
 /// Hash-flagged one.
 fn sample_1_3_maps() -> Vec<u8> {
     let mut b = ImageBuilder::new();
-    let outer = b.begin_map(2, map::HASH).unwrap();
     let inner = b.begin_map(1, 0).unwrap();
+    let outer = b.begin_map(2, map::HASH).unwrap();
     let k = b.add_str("z");
     b.set_slot(inner, 0, k).unwrap();
     b.set_slot(inner, 1, small_int(-1)).unwrap();
@@ -1005,13 +1005,14 @@ fn rejects_bad_containers() {
     let elem = |l: usize, i: usize| l + 8 + i * 4;
 
     // A LIST in an image declaring 1.2.
-    assert_eq!(patched(&good, hdr::VERSION * 4, 1 << 16 | 2), obj(outer));
-    // A backward container reference (the Seq pointing at the outer list).
+    // (the first container in the image is the Seq)
+    assert_eq!(patched(&good, hdr::VERSION * 4, 1 << 16 | 2), obj(seq));
+    // A forward container reference (the Seq pointing at the outer list).
     assert_eq!(
         patched(&good, elem(seq, 0), container_ref(outer as u32)),
         obj(seq)
     );
-    // A reference to itself is not forward either.
+    // A reference to itself is not backward either.
     assert_eq!(
         patched(&good, elem(seq, 0), container_ref(seq as u32)),
         obj(seq)
@@ -1118,9 +1119,9 @@ fn container_names_and_string_operands_must_be_plain() {
 #[test]
 fn builder_refuses_bad_containers() {
     let mut b = ImageBuilder::new();
-    let parent = b.begin_list(2, 0).unwrap();
     let child = b.begin_list(1, 0).unwrap();
-    // Backward (child to parent) and self references.
+    let parent = b.begin_list(2, 0).unwrap();
+    // Forward (child to parent) and self references.
     assert_eq!(
         b.set_slot(child, 0, parent),
         Err(image::BuildError::BadContainer)
@@ -1129,7 +1130,7 @@ fn builder_refuses_bad_containers() {
         b.set_slot(parent, 0, parent),
         Err(image::BuildError::BadContainer)
     );
-    // Forward is fine, itemized too.
+    // Backward is fine, itemized too.
     assert_eq!(b.set_slot(parent, 0, child | REF_I), Ok(()));
     // Out of range, a hole outside an Array, I on a string, a code ref.
     assert_eq!(
@@ -1184,8 +1185,8 @@ fn builder_refuses_bad_containers() {
 fn copy_from_keeps_sharing_order_and_leaves() {
     // In `src`: outer = (shared, $shared, "s", 1.5e0, 2**40), shared = (7,).
     let mut src = ImageBuilder::new();
-    let outer = src.begin_list(5, list::SEQ).unwrap();
     let shared = src.begin_list(1, 0).unwrap();
+    let outer = src.begin_list(5, list::SEQ).unwrap();
     src.set_slot(shared, 0, small_int(7)).unwrap();
     let s = src.add_str("s");
     let n = src.add_num(1.5);
@@ -1195,7 +1196,8 @@ fn copy_from_keeps_sharing_order_and_leaves() {
     }
     let m = src.begin_map(1, 0).unwrap();
     src.set_slot(m, 0, s).unwrap();
-    src.set_slot(m, 1, outer).unwrap_err(); // backward: refused
+    src.set_slot(shared, 0, outer).unwrap_err(); // forward: refused
+    src.set_slot(m, 1, outer).unwrap();
     let p = src.add_pair(s, imm::NIL).unwrap();
     // Into a builder that already has the string "s" and other data.
     let mut dst = ImageBuilder::new();
@@ -1250,13 +1252,13 @@ fn copy_from_keeps_sharing_order_and_leaves() {
 }
 
 #[test]
-fn copy_from_diamond_stays_forward() {
+fn copy_from_diamond_stays_backward() {
     // A = (X, B), B = (X): X is reached twice, from A and from B; the
-    // copy must still point forward from B to X.
+    // copy must still point backward from B to X.
     let mut src = ImageBuilder::new();
-    let a = src.begin_list(2, 0).unwrap();
-    let bb = src.begin_list(1, 0).unwrap();
     let x = src.begin_list(1, 0).unwrap();
+    let bb = src.begin_list(1, 0).unwrap();
+    let a = src.begin_list(2, 0).unwrap();
     src.set_slot(a, 0, x).unwrap();
     src.set_slot(a, 1, bb).unwrap();
     src.set_slot(bb, 0, x).unwrap();

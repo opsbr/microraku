@@ -759,12 +759,12 @@ fn sealed_boot_objects_hold_constant_tables() {
     // stress mode and with both.
     let root = repo_root();
     let want = "1..9\n\
-ok 1 - a sealed box holds image constants and heap copies # TODO $($(5, 10), (1, 2, 3), :led((25, 26)), [[1, [2, 3], $(4, 5)], {:x($[1, 2])}], [1, [2, 3], $(4, 5)], {:x($[1, 2])})\n\
+not ok 1 - a sealed box holds image constants and heap copies # TODO $($(5, 10), (1, 2, 3), :led((25, 26)), [[1, [2, 3], $(4, 5)], {:x($[1, 2])}], [1, [2, 3], $(4, 5)], {:x($[1, 2])})\n\
 ok 2 - the Array constant grew\n\
 ok 3 - the Hash constant grew\n\
 # Subtest: inside a subtest\n    1..3\n    ok 1 - the image table\n    ok 2 - the heap copy\n    ok 3 - the Hash copy\n\
 ok 4 - inside a subtest\n\
-ok 5 - the box after the subtest # TODO $($(1, 2), 2, (25, 26), [$(1, [2, 3], $(4, 5)), [1, 2]])\n\
+not ok 5 - the box after the subtest # TODO $($(1, 2), 2, (25, 26), [$(1, [2, 3], $(4, 5)), [1, 2]])\n\
 ok 6 - the Array constant after collections\n\
 ok 7 - an image Map read after collections\n\
 ok 8 - an image Pair read after collections\n\

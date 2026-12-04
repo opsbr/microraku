@@ -72,13 +72,20 @@ fn event_timer(vm: &mut Vm, h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     Ok(vm.subscribe_timer(h, delay, period)?.unwrap_or(Value::NIL))
 }
 
-fn pin_number(vm: &mut Vm, v: Value) -> VmResult<u16> {
+/// Compile-time code cannot use pins (ADR 0016 D6): every pin native and
+/// `&__board-pin` check this first, so the message is the same wherever
+/// the program is compiled (the tethered compile VM has no pin names).
+fn no_pins_at_compile_time(vm: &mut Vm) -> VmResult<()> {
     if vm.compile_time {
-        // Every pin native comes here (ADR 0016 D6).
         return Err(vm.die_str(
             "compile-time code cannot use pins: BEGIN and constant run while the program is compiled",
         ));
     }
+    Ok(())
+}
+
+fn pin_number(vm: &mut Vm, v: Value) -> VmResult<u16> {
+    no_pins_at_compile_time(vm)?;
     let n = int_arg(vm, v)?;
     if !(0..=SourceId::MAX_INDEX as i64).contains(&n) {
         return Err(vm.hal_error("pin", hal::HalError::InvalidPin));
@@ -271,6 +278,7 @@ fn board(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 /// `&__board-pin($name)`: the pin number a name means on this board
 /// (`LED`, `GP15`); dies when the board has no such pin.
 fn board_pin(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    no_pins_at_compile_time(vm)?;
     let n = a.pos(vm, 0);
     let name = crate::text(vm, n)?;
     let b = vm.board;

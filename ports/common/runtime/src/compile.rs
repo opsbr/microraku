@@ -186,6 +186,8 @@ struct BoardEval<'c, 's, 'r, P: Platform> {
     /// Stack that must be free when compile-time code starts
     /// ([`Config::eval_stack`](crate::Config)).
     eval_stack: usize,
+    /// Set when compile-time code runs (`ReplStats::evaluated`).
+    evaluated: &'r mut bool,
 }
 
 impl<P: Platform> Evaluator for BoardEval<'_, '_, '_, P> {
@@ -197,6 +199,7 @@ impl<P: Platform> Evaluator for BoardEval<'_, '_, '_, P> {
     ) -> Result<ConstVal, EvalError> {
         // Compile-time code uses no device (ADR 0016 D6); MMIO is refused
         // by the HAL (`no_mmio`).
+        *self.evaluated = true;
         self.cell.borrow_mut().vm().compile_time = true;
         let r = self.eval_inner(image, out, mirror).map_err(EvalError::Died);
         self.cell.borrow_mut().vm().compile_time = false;
@@ -470,6 +473,7 @@ impl<P: Platform> Runtime<P> {
         let here = heap::stack_here();
         let floor = crate::stackfloor::floor_of(&self.plat, self.config.stack_margin);
         stack_guard::set_floor(floor);
+        self.repl_stats.evaluated = false;
         let r = self.compile_text(&text);
         stack_guard::set_floor(0);
         let (heap_tripped, heap_peak) = heap::disarm();
@@ -479,7 +483,11 @@ impl<P: Platform> Runtime<P> {
         let st = &mut self.repl_stats;
         let us = self.plat.now_us().saturating_sub(t0);
         st.compile_us_last = us.min(u64::from(u32::MAX)) as u32;
-        st.compile_us_max = st.compile_us_max.max(st.compile_us_last);
+        if st.evaluated {
+            st.const_compile_us_max = st.const_compile_us_max.max(st.compile_us_last);
+        } else {
+            st.compile_us_max = st.compile_us_max.max(st.compile_us_last);
+        }
         if let (Some(t), Some(c)) = (ticks0, self.plat.pause_clock()) {
             let ticks = (c.now)().wrapping_sub(t);
             st.compile_ns_total += ticks * 1000 / u64::from(c.ticks_per_us.max(1));
@@ -610,6 +618,7 @@ impl<P: Platform> Runtime<P> {
                 con: &mut self.con,
                 slice,
                 eval_stack,
+                evaluated: &mut self.repl_stats.evaluated,
             };
             compiler::compile_with_info(&unit, &view, &opts, Some(&mut ev))
         };

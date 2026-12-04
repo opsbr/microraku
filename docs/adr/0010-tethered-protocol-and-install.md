@@ -2,7 +2,9 @@
 
 Status: accepted (2026-12-02); amended by ADR 0012 (2026-12-03): the plain
 console becomes a standalone REPL (the compiler runs on the board);
-framing, commands and versioning are unchanged
+framing, commands and versioning are unchanged; amended by ADR 0016 D8
+(M7, 2026-12-04): tethered compiles evaluate `constant` and a used
+`BEGIN` on the computer
 
 (Planned as ADR 0009; that number went to the supplies ADR.)
 
@@ -188,7 +190,11 @@ a warning: programs using only what both have still work.
   `RUN_INSTALLED` / the console's `run`.
 * `BEGIN` and non-foldable `constant` are not evaluated on the host for
   a board: without an evaluator the compiler leaves them to run time, in
-  program order, on the board.
+  program order, on the board. *Amended by ADR 0016 D8 (M7): tethered
+  compiles get an evaluator on the computer for constants and a `BEGIN`
+  whose value is used; a `BEGIN` in statement position, code that
+  defines a global, and RAM images over `max_ram_image` still run on the
+  board.*
 * Output: plain mode writes text (output nobody reads is dropped, so an
   installed program never blocks on a missing host); framed mode queues
   output records (4 KiB). When the queue is full, the output call serves

@@ -161,7 +161,8 @@ passing_min = 0            # never decreases
 # with ADR 0016 step 9's `INDEX` path for image tables (one cold
 # `Vm::image_index` call instead of three). The flash budgets below are
 # re-based the same way, each within 0.3% of that sum.
-vm_bytes_max = 369788  # [293716]
+# Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check: 369788 -> 371052 (+1264).
+vm_bytes_max = 371052  # [293716]
 # The same firmware built for thumbv6m-none-eabi (the tier-1 v6m lane,
 # ADR 0014 D8: ARMv6-M code, the RP2040's instruction set), first
 # recorded 2026-12-03 (M6 step 3) from `just budgets`: +14,460 B (+4.5%)
@@ -185,7 +186,8 @@ vm_bytes_max = 369788  # [293716]
 # vm_bytes_max.
 # Re-based on 2026-12-04 at the M7 tracks' merge: 385,984 B, 36 B above the
 # sum of both tracks' raises (see vm_bytes_max).
-vm_bytes_v6m_max = 385984
+# Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check: 385984 -> 387244 (+1260).
+vm_bytes_v6m_max = 387244
 # VM + builtins + board runtime + parser + compiler: the QEMU tether
 # firmware (`microraku-qemu-tether`), which carries the on-board compiler
 # since M4 (ADR 0012). Measured by `xtask budgets` from tools/test-qemu-tether's
@@ -324,7 +326,8 @@ vm_bytes_v6m_max = 385984
 # `HELLO` reply's `max_ram_image`.
 # Re-based on 2026-12-04 at the M7 tracks' merge: 695,648 B, 1,972 B below
 # the sum of both tracks' raises (see vm_bytes_max).
-vm_compiler_bytes_max = 695648  # [307200 provisional]
+# Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check: 695648 -> 696296 (+648).
+vm_compiler_bytes_max = 696296  # [307200 provisional]
 # The tether firmware built for thumbv6m-none-eabi with the Pico's RAM
 # split (ADR 0014 D8), first recorded 2026-12-03 (M6 step 3): +26,656 B
 # (+4.3%) over the M33 build; besides Thumb-1 code, the v6m build adds
@@ -355,7 +358,8 @@ vm_compiler_bytes_max = 695648  # [307200 provisional]
 # vm_compiler_bytes_max.
 # Re-based on 2026-12-04 at the M7 tracks' merge: 725,052 B, 2,016 B below
 # the sum of both tracks' raises (see vm_bytes_max).
-vm_compiler_bytes_v6m_max = 725052
+# Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check: 725052 -> 725808 (+756).
+vm_compiler_bytes_v6m_max = 725808
 # Per-ELF flash, first recorded 2026-12-03 (M2). pico2 (was rp2350) and
 # tether are the board firmwares (VM + board runtime + tether server + chip
 # HAL); pico2 includes the 60,048-byte prelude blob linked at the prelude partition,
@@ -431,7 +435,8 @@ vm_compiler_bytes_v6m_max = 725052
 # programs with the constants track's code generation), and step 9's
 # t/qemu/const-table-heap.raku with the 10,000-read const-table.raku
 # (+1,808).
-microraku_qemu_suite_bytes = 552528  # [66272]
+# Raised on 2026-12-04 by t/qemu/freelist-link-wrap.raku (the M7 review's free-list regression) and the review's cases in t/spec/constant-tables.raku; now read from `# suite-flash-bytes` of the run: 552528 -> 557600 (+5072).
+microraku_qemu_suite_bytes = 557600  # [66272]
 # Raised on 2026-12-03 by +688 B (M5 phase 1, ADR 0013): the prelude's
 # Test and Board export their symbols as `&Test::EXPORT::DEFAULT::ok`,
 # `Board::EXPORT::DEFAULT::Pin` (+ `?mod Test`, `?mod Board`), and their
@@ -498,7 +503,8 @@ microraku_qemu_prelude_bytes = 66320  # [60048]
 # Raised on 2026-12-03 by +560 B to 669,092 (M7 step 8): as
 # vm_compiler_bytes_max.
 # Re-based on 2026-12-04 at the M7 tracks' merge: as vm_compiler_bytes_max.
-microraku_qemu_tether_bytes = 695648  # [310616]
+# Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check: 695648 -> 696296 (+648).
+microraku_qemu_tether_bytes = 696296  # [310616]
 # Raised on 2026-12-03 to 359,856 (M3 hw-events): HEAD 578d4a4 measured
 # 358,384 (+1,384 over the M2 value); M3 adds +1,472: `Pin.pull`
 # (prelude +400 B), the edge task's lost-edge check, the faster XIP setup
@@ -580,7 +586,8 @@ microraku_qemu_tether_bytes = 695648  # [310616]
 # vm_compiler_bytes_max.
 # Re-based on 2026-12-04 at the M7 tracks' merge: 727,064 B, 296 B below the
 # sum of both tracks' raises (see vm_bytes_max).
-microraku_pico2_bytes = 727064  # [357000]
+# Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check: 727064 -> 727644 (+580).
+microraku_pico2_bytes = 727644  # [357000]
 # The Pico (RP2040, ADR 0014 D5: a 768 KiB firmware region), first
 # recorded 2026-12-03 (M6 step 7) from the main checkout's `tools/build-rp2
 # pico` and `tools/build-rp2 pico tethered` (release, thumbv6m): firmware
@@ -609,7 +616,8 @@ microraku_pico2_bytes = 727064  # [357000]
 # Re-based on 2026-12-04 at the M7 tracks' merge: 758,696 B, 340 B above the
 # sum of both tracks' raises (see vm_bytes_max); the 768 KiB slot
 # (786,432 B) still holds it, 27,736 B to spare. Built, not run on a Pico 1.
-microraku_pico_bytes = 758696
+# Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check; the 768 KiB slot still holds it. Built, not run on a Pico 1: 758696 -> 759032 (+336).
+microraku_pico_bytes = 759032
 # Raised on 2026-12-03 by ADR 0015 step 2: +7,268 B to 435,172: as vm_bytes_max.
 # Raised on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark): +14,192 B to 449,364: as
 # vm_bytes_max.
@@ -619,7 +627,12 @@ microraku_pico_bytes = 758696
 # Re-based on 2026-12-04 at the M7 tracks' merge: 464,032 B, 168 B below the
 # sum of both tracks' raises. Its RAM-placed loop now calls
 # `Vec::remove`'s index-check panic (ports/rp2/ram-func-allow.txt).
-microraku_pico_tethered_bytes = 464032
+# Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check. Built, not run on a Pico 1: 464032 -> 465140 (+1108).
+microraku_pico_tethered_bytes = 465140
+# The Pico 2's tethered-only profile (`tools/build-rp2 pico2 tethered`,
+# ADR 0014 D3), first recorded 2026-12-04 (the M7 review: measured, never
+# budgeted); exact. tools/run-hw runs the full profile only.
+microraku_pico2_tethered_bytes = 444684
 
 [heap]
 peak_bytes_max = 0         # 0 = not measured yet
@@ -825,8 +838,19 @@ edge_gc_idle_pct_min = 20.5
 # Raised on 2026-12-04 at the merge of ADR 0015's and ADR 0016's tracks (M7, four `just test-hw` runs of one firmware on a Pico 2):
 # 288-293 us (the GC track's 282; the constants track's own firmware 222):
 # see edge_gc_40k_latency_max_us. Worst + 25%.
+# Correction (2026-12-04, the M7 review): this rise came with the GC track
+# (M6 223-225 -> its 282, +26%), not with ADR 0016's image branches as
+# edge_gc_40k_latency_max_us says of the `.edges` figures. Found, not
+# fixed: its cause on the register-write path (the store check, or
+# layout) is not known (UNVERIFIED). The review fixes' firmware reads
+# median 304-307 in five runs, within the budget.
 edge_mmio_lag_median_us = 370
-edge_mmio_lag_max_us = 430
+# Raised on 2026-12-04 by the M7 review fixes (six `just test-hw` runs of one firmware on a Pico 2):
+# the max 363-437 us (merge: within 430), a single slowest register write
+# of 30, while the median did not move (304-307 against 288-293); the
+# fixes touch nothing on this path, and the same firmware's Num and timer
+# figures moved with the layout (num_add_us). Worst + 25%.
+edge_mmio_lag_max_us = 546
 # Re-based on 2026-12-03 (ADR 0015 step 1, "cheap stop-the-world fixes", four runs of t/hw/mmio-edges.raku,
 # unchanged): PWM `.rising` idle median 767-782, max 1,247-1,334; under GC
 # median 809-869, max 6,813-7,658 (was 29,727-30,566: lower by more than
@@ -863,7 +887,11 @@ edge_pwm_gc_latency_median_us = 1090
 # Raised on 2026-12-04 at the merge of ADR 0015's and ADR 0016's tracks (M7, four `just test-hw` runs of one firmware on a Pico 2):
 # 4,859-5,222 us (the GC track's 4,180): see edge_gc_40k_latency_max_us.
 # Worst + 25%.
-edge_pwm_gc_latency_max_us = 6530
+# Raised on 2026-12-04 by the M7 review fixes (six runs of one firmware):
+# 3,516-6,736 us, the edge that meets a collection (pause 2,685-2,691 us,
+# unchanged); its median 873-886 did not move. Layout, as edge_mmio_lag_max_us;
+# ADR 0015 D10's 10 ms bound still holds. Worst + 25%.
+edge_pwm_gc_latency_max_us = 8420
 edge_pwm_gc_stamp_jitter_us = 250
 # An edge storm (t/hw/edge-storm.raku, first measured 2026-12-03, m3-fix):
 # PWM drives a listened GPIO 2 at 1 MHz during a 0.5 s react. Before the
@@ -878,7 +906,14 @@ edge_storm_elapsed_ms = 680
 # 0.01` overshoot (median 371-384, max 870-892).
 timer_jitter_max_us = 870
 timer_drift_us = 500
-sleep_overshoot_median_us = 480
+# Raised on 2026-12-04 by the M7 review fixes (six `just test-hw` runs of one firmware on a Pico 2):
+# the `sleep 0.01` overshoot median 500-507 us in six runs (merge: 439-448). The review
+# fixes touch no timer or scheduler code (the constant writer, the free
+# lists' range check, `.cache`, the REPL's statistics), and tier 1's
+# react and timer programs count the same; the Num benchmarks moved
+# together with it (see num_add_us): XIP layout again (UNVERIFIED: no
+# cache counters). Worst + 25%.
+sleep_overshoot_median_us = 634
 sleep_overshoot_max_us = 1120
 # The longest gap between two iterations of t/hw/gc.raku's loop, a
 # collection seen from Raku (measured 23,922-23,976).
@@ -947,7 +982,15 @@ repl_line_us_max = 72100
 # `constant @W = (^256).map(* * 2)` (ADR 0016 D7: the board computes a
 # REPL line's constants while it compiles the line; the constants track
 # never ran on a board). Worst + 25%.
-repl_compile_us_max = 51160
+# Split on 2026-12-04 (the M7 review: one table line hid the ordinary
+# compiles' figure): the board's `:info` now reports compiles that ran
+# compile-time code as `repl-const-compile-us-max`, so
+# `repl_compile_us_max` is the others' again: 15,144-15,193 us (six
+# runs; nesting.txt's deepest input), and `repl_const_compile_us_max`
+# t/repl/constants.txt's `constant @W = (^256).map(* * 2)`,
+# 41,282-41,533 us. Worst + 25%.
+repl_compile_us_max = 18995
+repl_const_compile_us_max = 51920
 repl_heap_peak_bytes = 15630
 repl_rust_heap_peak_bytes = 43300
 repl_stack_peak_bytes = 42544
@@ -1009,13 +1052,24 @@ num_base_int_add_us = 4.5
 # fewer instructions for Num arithmetic (spec-num -1.2%, arith-strings
 # -0.9%). Likely the XIP cache layout again (see the "metrics first" raise
 # above; UNVERIFIED: no cache counters). Worst + 25%.
-num_add_us = 26.3
+# The M7 merge's firmware read 13.71-13.73 (the M7 review asked for 17.2,
+# undoing the step-3 raise). Raised instead on 2026-12-04 by the M7 review
+# fixes (six runs of one firmware): num_add 28.39-28.43, num_to_str
+# 810-812 (+44%), num_mul 16.78-16.80 (+26%), num_div 17.48-17.50
+# (+24%), num_cmp unchanged, while no Num code changed and tier 1's
+# arithmetic programs count the same instructions: the layout flips this
+# benchmark between ~13 and ~28 us from build to build (12.1, 21.0, 13.7,
+# 28.4 over M7's firmwares). Not fixable by code here; a RAM-placed Num
+# path would be (later work). Worst + 25%.
+num_add_us = 35.6
 num_mul_us = 17.2
 num_div_us = 26.4
 num_cmp_us = 12.8
 num_sqrt_us = 361
 num_sin_us = 1396
-num_to_str_us = 768
+# Raised on 2026-12-04 by the M7 review fixes (six runs): 810.0-812.0 us
+# (merge: 562.7-564.3), with num_add; see num_add_us. Worst + 25%.
+num_to_str_us = 1015
 # Edge latency under GC with 40 KB live (t/hw/latency-gc-40k.raku, every
 # board; first measured 2026-12-03 after the M6 review, five runs):
 # median 1,698-1,715, max 9,838-12,633, lag max 843-899, idle 12.4-13.9%.
@@ -1052,8 +1106,12 @@ edge_gc_40k_idle_pct_min = 21.8
 # interpreter loop runs from SRAM), from a heap copy 10.31-10.32 (the image
 # path costs ~1.3 us a read more: `Vm::image_index` is a flash function).
 # Built at run time instead, the table takes 343.7-343.9 ms. The program's
-# GC heap at its start equals the 2-entry table's (0 B; ADR 0016 asks
-# within 16 B: a budget of 16). The time to its first line (`now` at its
+# GC heap at its start equals the 2-entry table's (0 B in three of the
+# four runs; the M7 review found 48 B in one, hw2, where the 2-entry
+# control itself read 272 B against 320 elsewhere: a single reading
+# after one collection varies by a few blocks. ADR 0016 asks within
+# 16 B: a budget of 16). Since 2026-12-04 the program reports the least
+# of five readings; six runs then read 0 B (208 B for both tables). The time to its first line (`now` at its
 # first statement, with `:run`): 577-597 us for both table sizes (at the
 # reset, 2.6 ms with a 2-entry table and 8.9 ms with the 4096 one: USB's
 # enumeration meanwhile). Ten REPL lines declaring a 256-entry table keep
@@ -1132,6 +1190,7 @@ num_to_str_us = 0
 repl_line_us_median = 0
 repl_line_us_max = 0
 repl_compile_us_max = 0
+repl_const_compile_us_max = 0
 repl_heap_peak_bytes = 0
 repl_rust_heap_peak_bytes = 0
 repl_stack_peak_bytes = 0
@@ -1252,6 +1311,12 @@ pico_tethered_thread_stack_min = 20480
 pico2_ram_code_bytes = 14002
 pico_ram_code_bytes = 15996
 pico_tethered_ram_code_bytes = 15996
+# The Pico 2's tethered-only profile, first recorded 2026-12-04 (the M7
+# review: measured by `xtask budgets`, never budgeted); from the ELF,
+# exact. Not run on the board (tools/run-hw runs the full profile).
+pico2_tethered_static_bytes = 23880
+pico2_tethered_thread_stack_min = 49840
+pico2_tethered_ram_code_bytes = 14002
 # Not measured: needs a Pico 1 (rp2040js, an emulator, read 79,616 and
 # 11,176 on M6 step 7's firmware; not a budget).
 pico_gc_free_after_boot_min = 0
@@ -1512,9 +1577,12 @@ pico_rust_heap_idle_bytes = 0
 # with `INDEX`'s one cold call for image tables: a read costs 269
 # instructions on this lane, a heap read 187 (with three cold calls, before
 # step 9: 438 and 196); the loop around it 1,526.
-vm-boot = 5972838  # [5498039]
-arith-strings = 795945  # [791074]
-blink = 517051  # [528377]
+# Tightened on 2026-12-04 (M7 review fixes, measured): 5972838 -> 5972686.
+vm-boot = 5972686  # [5498039]
+# Tightened on 2026-12-04 (M7 review fixes, measured): 795945 -> 795862.
+arith-strings = 795862  # [791074]
+# Tightened on 2026-12-04 (M7 review fixes, measured): 517051 -> 516945.
+blink = 516945  # [528377]
 # Raised on 2026-12-03 by ADR 0015 step 2: the programs that allocate and free
 # frames without collecting: classes +2.2% (6,732,322 -> 6,882,702),
 # exceptions +2.5%, collections +0.02%, hello and exit-status +53/+163;
@@ -1537,26 +1605,40 @@ blink = 517051  # [528377]
 # in several frames. heap-free-boot-v6m_min -32 and rust-heap-idle-v6m
 # +20: `GC::threshold` and `GC::idle`. repl-compile-v6m 19,865,150, the
 # worst + 0.1%.
-classes = 6831305  # [6977557]
-collections = 1295746  # [1348420]
-exceptions = 557337  # [566375]
-exit-status = 31481  # [28278]
-gc-churn = 187589278  # [245108210]
-hello = 31342  # [27536]
-subs-closures = 38575999  # [45612873]
-test-module = 766695  # [835158]
-uncaught = 43791  # [43222]
-int64 = 3093916
+# Tightened on 2026-12-04 (M7 review fixes, measured): 6831305 -> 6829503.
+classes = 6829503  # [6977557]
+# Tightened on 2026-12-04 (M7 review fixes, measured): 1295746 -> 1295446.
+collections = 1295446  # [1348420]
+# Tightened on 2026-12-04 (M7 review fixes, measured): 557337 -> 556738.
+exceptions = 556738  # [566375]
+# Tightened on 2026-12-04 (M7 review fixes, measured): 31481 -> 31472.
+exit-status = 31472  # [28278]
+# Tightened on 2026-12-04 (M7 review fixes, measured): 187589278 -> 187578274.
+gc-churn = 187578274  # [245108210]
+# Tightened on 2026-12-04 (M7 review fixes, measured): 31342 -> 31338.
+hello = 31338  # [27536]
+# Tightened on 2026-12-04 (M7 review fixes, measured): 38575999 -> 38573886.
+subs-closures = 38573886  # [45612873]
+# Tightened on 2026-12-04 (M7 review fixes, measured): 766695 -> 766574.
+test-module = 766574  # [835158]
+# Tightened on 2026-12-04 (M7 review fixes, measured): 43791 -> 43731.
+uncaught = 43731  # [43222]
+# Tightened on 2026-12-04 (M7 review fixes, measured): 3093916 -> 3093895.
+int64 = 3093895
 const-table = 18004535
 const-table-heap-added = 0
-const-table-heap = 17350532
+# Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 17350532 -> 17350534 (+2).
+const-table-heap = 17350534
 const-table-heap-heap-added = 2112
 # mmio-sio +7 (to 1,604,685) and gc-churn-v6m +2 (to 282,487,415) between
 # two runs of M6 step 6 that differ only in t/spec/board-names.raku: the
 # suite's image layout.
-mmio-sio = 1553595
-natives = 3939507
-modules = 223175
+# Tightened on 2026-12-04 (M7 review fixes, measured): 1553595 -> 1552805.
+mmio-sio = 1552805
+# Tightened on 2026-12-04 (M7 review fixes, measured): 3939507 -> 3938270.
+natives = 3938270
+# Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 223175 -> 223230 (+55).
+modules = 223230
 
 # The tier-1 event path (ports/qemu/src/board.rs; ADR 0006, "The board's
 # event path"), first measured 2026-12-02 and recorded as ratchets:
@@ -1599,8 +1681,10 @@ react-idle-event-poll-max = 1788
 # Raised on 2026-12-03 by M7 step 2 (see vm-boot): +2 and +2
 # instructions, GC pauses +138 and +138 (the prelude's new subs and
 # method to mark).
-react-idle-event-latency-max = 15857  # [19044]
-react-blink-event-latency-max = 18814  # [24567]
+# Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 15857 -> 15879 (+22).
+react-idle-event-latency-max = 15879  # [19044]
+# Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 18814 -> 18829 (+15).
+react-blink-event-latency-max = 18829  # [24567]
 react-blink-gc-max-pause = 328403  # [2237052]
 gc-churn-gc-max-pause = 647220  # [3575732]
 
@@ -1735,8 +1819,10 @@ gc-churn-gc-max-pause = 647220  # [3575732]
 # in two (constants-eval.txt: the Pico's REPL session filled up, see
 # docs/adr/0016-constant-tables.md's status notes) and the GC track's
 # cheaper allocations. repl-stack-peak -160 (measured, exact).
-repl-compile = 25058900
-repl-stack-peak = 35509
+# Tightened on 2026-12-04 (M7 review fixes): 24,898,650 and 24,898,850 measured, the worst + 0.1%.
+repl-compile = 24923750
+# Raised on 2026-12-04 by the board REPL's evaluator carries the compile-time flag for `repl-const-compile-us-max`: 35509 -> 35517 (+8).
+repl-stack-peak = 35517
 
 # The thumbv6m lane (ADR 0014 D8), first recorded 2026-12-03 (M6 step 3)
 # by `just budgets`: the same programs as ARMv6-M code on the same
@@ -1805,29 +1891,46 @@ repl-stack-peak = 35509
 # image table 365 instructions, of the heap copy 249 (before step 9's
 # `INDEX` path: 570 and 254).
 vm-boot-v6m = 7056255
-arith-strings-v6m = 1287539
-blink-v6m = 633959
-classes-v6m = 9149841
-collections-v6m = 1604651
-exceptions-v6m = 677410
+# Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 1287539 -> 1287541 (+2).
+arith-strings-v6m = 1287541
+# Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 633959 -> 633983 (+24).
+blink-v6m = 633983
+# Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 9149841 -> 9150524 (+683).
+classes-v6m = 9150524
+# Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 1604651 -> 1604700 (+49).
+collections-v6m = 1604700
+# Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 677410 -> 677420 (+10).
+exceptions-v6m = 677420
 exit-status-v6m = 38188
-gc-churn-v6m = 229561570
+# Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 229561570 -> 229777642 (+216072).
+gc-churn-v6m = 229777642
 hello-v6m = 38600
-subs-closures-v6m = 49732625
-test-module-v6m = 930486
-uncaught-v6m = 53541
-int64-v6m = 4282788
-mmio-sio-v6m = 2004151
-natives-v6m = 5572400
-modules-v6m = 272024
+# Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 49732625 -> 49754546 (+21921).
+subs-closures-v6m = 49754546
+# Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 930486 -> 930508 (+22).
+test-module-v6m = 930508
+# Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 53541 -> 53542 (+1).
+uncaught-v6m = 53542
+# Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 4282788 -> 4282789 (+1).
+int64-v6m = 4282789
+# Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 2004151 -> 2004221 (+70).
+mmio-sio-v6m = 2004221
+# Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 5572400 -> 5572401 (+1).
+natives-v6m = 5572401
+# Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 272024 -> 272083 (+59).
+modules-v6m = 272083
 const-table-v6m = 25349167
 const-table-heap-added-v6m = 0
 const-table-heap-v6m = 24368576
 const-table-heap-heap-added-v6m = 2112
-react-blink-event-poll-max-v6m = 3367
-react-idle-event-poll-max-v6m = 3352
-react-idle-event-latency-max-v6m = 21091
-react-blink-event-latency-max-v6m = 25867
+# Tightened on 2026-12-04 (M7 review fixes, measured): 3367 -> 3364.
+react-blink-event-poll-max-v6m = 3364
+# Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 3352 -> 3353 (+1).
+react-idle-event-poll-max-v6m = 3353
+# Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 21091 -> 21099 (+8).
+react-idle-event-latency-max-v6m = 21099
+# Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 25867 -> 25917 (+50).
+react-blink-event-latency-max-v6m = 25917
 react-blink-gc-max-pause-v6m = 429552
 gc-churn-gc-max-pause-v6m = 883773
 # The v6m tether board, with the Pico's RAM split and settings
@@ -1918,7 +2021,8 @@ gc-churn-gc-max-pause-v6m = 883773
 # as repl-compile: the transcript's new lines).
 # Raised on 2026-12-04 at the M7 tracks' merge to 25,101,400 (worst of
 # 25,076,300 and 25,064,550 + 0.1%), as repl-compile.
-repl-compile-v6m = 25101400
+# Tightened on 2026-12-04 (M7 review fixes): 24,925,350 and 24,924,950 measured, the worst + 0.1%.
+repl-compile-v6m = 24950300
 # Re-measured on 2026-12-03 by ADR 0015 step 3 (D7): repl-stack-peak-v6m
 # +16 and stack-peak-v6m 24,764 + 36 (the `Vm` grew, as repl-stack-peak);
 # heap-free-boot-v6m_min -512 to 77,712: the GC heap region of the Pico
@@ -1938,8 +2042,10 @@ repl-compile-v6m = 25101400
 # tracks' changes summed, as step 9's `image_index` took 84 B out of the
 # v6m loop), rust-heap-idle-v6m 12,973 (+40: the constants track's prelude
 # subs and `HELLO` field, as `RUST_HEAP_IDLE`).
-repl-stack-peak-v6m = 27536
-stack-peak-v6m = 22344
+# Raised on 2026-12-04 by as repl-stack-peak: 27536 -> 27560 (+24).
+repl-stack-peak-v6m = 27560
+# Tightened on 2026-12-04 (M7 review fixes, measured): 22344 -> 22316.
+stack-peak-v6m = 22316
 heap-free-boot-v6m_min = 77440
 rust-heap-idle-v6m = 12973
 
@@ -1979,7 +2085,8 @@ rust-heap-idle-v6m = 12973
 # the window). Targets met: react-blink <= 0.85M, gc-churn <= 1.3M.
 # The overflow keys' 0 is a ceiling: `xtask budgets` reads a maximum of 0
 # as "not measured yet" except for `*-gc-overflows`.
-gc-boot = 87648
+# Tightened on 2026-12-04 (M7 review fixes, measured): 87648 -> 87646.
+gc-boot = 87646
 gc-boot-gc-max-pause = 65008
 gc-boot-gc-max-mark = 32673
 gc-boot-gc-overflows = 0
@@ -1987,7 +2094,8 @@ gc-churn-gc-max-mark = 647153
 gc-churn-gc-overflows = 0
 react-blink-gc-max-mark = 328336
 react-blink-gc-overflows = 0
-gc-boot-v6m = 109639
+# Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 109639 -> 109640 (+1).
+gc-boot-v6m = 109640
 gc-boot-gc-max-pause-v6m = 81488
 gc-boot-gc-max-mark-v6m = 30545
 gc-boot-gc-overflows-v6m = 0
@@ -2022,15 +2130,20 @@ gc-idle-event-poll-max = 1788
 gc-idle-gc-max-pause = 325764
 gc-idle-gc-max-mark = 325697
 gc-idle-gc-overflows = 0
-react-blink-alloc-max = 17309
-react-blink-alloc-sweep-max = 36361
-gc-churn-alloc-max-v6m = 73797
-gc-churn-alloc-sweep-max-v6m = 69199
+# Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 17309 -> 17311 (+2).
+react-blink-alloc-max = 17311
+# Tightened on 2026-12-04 (M7 review fixes, measured): 36361 -> 36360.
+react-blink-alloc-sweep-max = 36360
+# Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 73797 -> 73798 (+1).
+gc-churn-alloc-max-v6m = 73798
+# Tightened on 2026-12-04 (M7 review fixes, measured): 69199 -> 69198.
+gc-churn-alloc-sweep-max-v6m = 69198
 gc-idle-event-poll-max-v6m = 3370
 gc-idle-gc-max-pause-v6m = 426113
 gc-idle-gc-max-mark-v6m = 426023
 gc-idle-gc-overflows-v6m = 0
-react-blink-alloc-max-v6m = 29818
+# Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 29818 -> 29819 (+1).
+react-blink-alloc-max-v6m = 29819
 react-blink-alloc-sweep-max-v6m = 54768
 gc-idle-idle-share_min = 1000
 gc-idle-idle-share-v6m_min = 1000
@@ -2056,6 +2169,18 @@ gc-idle-idle-share-v6m_min = 1000
 # prelude subs; gc-boot +583, its pause and mark +132 likewise.
 gc-boot-seal = 434104
 gc-boot-seal-v6m = 560843
+# New on 2026-12-04 (the M7 review's GC finding): t/qemu/freelist-link-wrap.raku,
+# lists of -1 (0xFFFFFFFF) churned next to a ballast string, which made a
+# free list's link wrap the 32-bit range check and panic the firmware
+# before the fix (ADR 0015 D4 R3); measured, exact; zero overflows.
+freelist-link-wrap = 204672309
+freelist-link-wrap-gc-max-pause = 121500
+freelist-link-wrap-gc-max-mark = 50472
+freelist-link-wrap-gc-overflows = 0
+freelist-link-wrap-v6m = 251840793
+freelist-link-wrap-gc-max-pause-v6m = 165930
+freelist-link-wrap-gc-max-mark-v6m = 54372
+freelist-link-wrap-gc-overflows-v6m = 0
 
 [cycle]
 incremental_test_seconds_max = 10

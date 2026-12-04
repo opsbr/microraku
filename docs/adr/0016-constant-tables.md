@@ -265,6 +265,11 @@ gist uses. Rakudo leaves Map iteration order unspecified.
 
 ### Writing order and acyclicity
 
+*Amended 2026-12-04 (M7 review; "M7 status notes"): containers are
+written **children first**, and every container reference points to a
+**lower** offset. Parent first could not hold an earlier constant's
+container (D6's mirror word is always earlier).*
+
 The writer (D7) emits containers **parent first** and patches each
 parent slot when the child is written, so **a reference from a container
 to a container always points to a higher offset**. Leaf objects
@@ -654,7 +659,11 @@ budget)`), replacing the two `to_const` copies (F8):
    B) and copy; duplicates inside the value are counted each time
    (detecting them would allocate). A container of the evaluation image
    that is in `mirror` counts 0 and is not entered. Nothing allocates,
-   so nothing moves and nothing needs rooting.
+   so nothing moves and nothing needs rooting. (*Amended 2026-12-04*:
+   each container is visited once, through a sorted set of the visited
+   containers on the Rust heap, allocated fallibly within the budget:
+   counting every path made a 13-list value with 4^12 paths "too large",
+   and the walk exponential.)
 2. **Check.** Unstorable → `ConstVal::Runtime`; deeper than 16 → the
    existing "constant nested too deeply" error; more bytes than the
    budget → the existing "too large for the board's RAM" error, now with
@@ -741,7 +750,10 @@ regress a program that runs today (it builds the table at run time:
 `max_ram_image` field (appended under protocol 1, as ADR 0014 D7 did for
 `chip` and `repl`); when a RAM image exceeds it, the host recompiles
 with container constants left to run time (today's behaviour) and
-prints a warning naming `--install`. For a RAM run the table moves from
+prints a warning naming `--install`. (*Amended 2026-12-04*: any RAM
+image the evaluator made larger than `max_ram_image`, whatever its
+version, since a folded scalar can do it too; the recompile is used when
+it is smaller.) For a RAM run the table moves from
 the GC heap to the Rust heap at about the same size; the start-up peak
 goes, the live cost does not. The saving in live RAM is for installed
 programs.
@@ -783,7 +795,11 @@ programs.
   nested) into an image `LIST`, every literal Pair into an image `PAIR`,
   and every `.Map` of a literal list of Pairs into an image `MAP`. The
   whole spec suite and the difftests run in this mode in `just
-  test-host`, next to the GC-stress run, in a debug build. Expected
+  test-host`, next to the GC-stress run, in a debug build. (*Clarified
+  2026-12-04*: the GC-stress run of the whole suite is `just
+  spec-stress`, outside `just gate` as before M7; the gate runs
+  `t/spec/constant-gc.raku` under GC stress, with and without this mode,
+  in `crates/port-host/tests/cli.rs`.) Expected
   divergences in the mode (a literal evaluated twice is now the same
   object for `===`) are listed in the test runner, not in
   `known-divergences.txt`.
@@ -1179,6 +1195,7 @@ release (code reading, confirmed by arithmetic, not by a fix).
   constant value is never folded.
 * **`.cache`** returns a List for an eager Seq; a pending lazy Seq is
   still returned as it is (marked cached), so its class stays Seq.
+  (*Changed 2026-12-04*, review fixes below: it is a List from then on.)
 * **Costs measured for steps 1-2** (`just budgets`, 2026-12-03): VM
   flash +2,728 B (v6m +3,152), the tether firmware with the compiler
   +7,608 B (v6m +7,728), the Pico 2 firmware +6,136 B, the Pico's
@@ -1638,3 +1655,80 @@ and hardware, D10; on main):
   left its own improvements untightened, so the sum overstates its side);
   vm-boot +0.5%. The flash ESTIMATE of step 9 (+3-5 KB with the compiler,
   +1.5-3 KB tethered-only) was exceeded at steps 4-8, as their notes say.
+
+**2026-12-04, the M7 review's fixes** (on main, after the merge):
+
+* **Writing order reversed (D2, D7; a decision changed).** Parent first
+  contradicted D6's mirror: a mirrored earlier constant's word is always
+  earlier in `out` than the container being written, so `constant @C =
+  (@A, 3)`, `(a => @A)` or `(@A, @A)` failed to compile ("malformed
+  constant table") on every path, a regression from M6. Containers are
+  now written **children first** and every container reference points to
+  a **lower** offset (`ImageBuilder::set_slot`, the verifier and the
+  fuzzer's oracle); acyclicity holds the same way, the writer's begin
+  order is its post-order, and the parent patching remains only as the
+  slot filling after every container is begun. Format 1.3 was not
+  released, so the number stays. `(@A, 3)` keeps `@C[0] === @A` as in
+  Rakudo.
+* **Shared containers visited once (D7).** The measure pass now keeps a
+  sorted set of visited containers (Rust heap, fallible, 16 B a container
+  in the budget) and records the write order itself; a container reached
+  again is not walked again, and the depth rule holds through it (each
+  container's height is kept: a shared 15-deep list under two levels is
+  "nested too deeply"). A 13-list value with 4^12 paths was refused as
+  "constant too large (67108880 bytes)"; it is now 13 objects.
+* **`&__const-copy` copies a shared container once (D5).** It memoizes
+  per image container (whether it is mutable, and its copy, which a heap
+  list keeps alive): `(@a, @a)` keeps `@c[0] === @c[1]` and one Array
+  as before M7, and a binary DAG of 13 levels no longer runs out of
+  memory at start-up.
+* **A non-`.is-lazy` infinite generator (D1, D6).** `&__const-prep`
+  reifies a pending list to at most 65,536 elements (or a sixteenth of
+  the free GC heap at 4 B each); one with more stays pending, so the
+  value is unstorable and runs at run time, as before M7, instead of
+  "Out of memory" at compile time. The generator ran that far at compile
+  time (known-divergences.txt).
+* **`@` and a gather Seq (D4).** `.cache` of a pending lazy Seq now marks
+  the object a List (`constant @C = gen()`, `(1..Inf).map(...)`: `(List)`
+  as in Rakudo); the Seq that was `.cache`d answers `(List)` too
+  (known-divergences.txt).
+* **RAM fallback (D8).** Any RAM image the evaluator made larger than
+  `max_ram_image` falls back, whatever its version (`constant S = "x" x
+  20000` made a 1.2 image of 20 KB that the board refused); the image
+  compiled without the evaluator is used when it is smaller. The warning
+  now says "with its constants evaluated".
+* **`Pin.new('LED')` at compile time** says "compile-time code cannot use
+  pins" on the tether too (`&__board-pin` checks first; the compile VM
+  has no pin names).
+* **Nits.** The tethered compile VM owns its evaluation images and frees
+  them with the VM (a new REPL session); the host's evaluation images
+  stay leaked, as they are loaded into the program's own VM for its life.
+  The method-table test also covers a `SEQ` list, an itemized element and
+  empty containers (the stress mode learned `(...).Seq`). Builder ids
+  are still a load-then-store counter (no atomic read-modify-write on
+  thumbv6m without a new dependency in `bytecode`): two host threads can
+  share an id, which only weakens a debug check across threads.
+* **Tier-2 figures.** The GC heap delta of the installed table is read as
+  the least of five collections (one merge run read 48 B with a single
+  reading, where the 2-entry control itself varied by 48 B; the "0 B in
+  every run" above was not true of hw2). Six runs of the fixed firmware:
+  0 B (208 B for both tables). The board REPL's compile
+  maximum is split: `repl-const-compile-us-max` (lines that ran
+  compile-time code, 41.3-41.6 ms for t/repl/constants.txt's table line)
+  and `repl-compile-us-max` (the others, 15.1-15.2 ms). Reads 11.63-11.64
+  us from flash and RAM, 10.31 from a heap copy; first line 596-604 us.
+* **Attribution correction.** The `.edges` figures' rise at the merge is
+  put down to this ADR's image branches above; the register-write lag
+  (`edge_mmio_lag_median_us`, M6 223-225 -> 288-293) rose with the GC
+  track alone (its own firmware 282, this track's 222). Its cause is not
+  known (UNVERIFIED); found, not fixed.
+* **Costs** (`just budgets`): the VM's flash +1,264 B (v6m +1,260), with
+  the compiler +648 (v6m +756), the Pico 2's firmware +580, the Pico's
+  +336 (tethered +1,108); the tier-1 suite +5,072 B (the new t/qemu
+  program and spec cases); tier 1's counts -0.4% .. +0.19%. On the Pico
+  2 the Num benchmarks and the `sleep` overshoot moved with the code
+  layout (num_add 13.7 -> 28.4 us, num_to_str +44%, the overshoot median
+  439-448 -> 500-507 us), as did two single-event maxima (the register-
+  write lag max 363-437 us, PWM `.rising` under GC max up to 6.7 ms),
+  with no change to that code and tier 1's counts unchanged: raised with
+  the reason in budgets.toml (the XIP cache, UNVERIFIED).

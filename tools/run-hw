@@ -823,7 +823,11 @@ check_metric() {
     echo "#     metric $key $value" >>"$work/hw.diag"
     echo "# metric $key $value" >>"$work/hw.metrics"
     budget="$(budget_of "$key")"
-    [[ -z $budget || $budget == 0 ]] && return 0
+    # 0 means not measured yet, except for counts whose target is zero
+    # (idle collections that outlasted their slack, ADR 0015 D5; xtask's
+    # zero_is_unset).
+    [[ -z $budget ]] && return 0
+    [[ $budget == 0 && $key != *idle_overruns* ]] && return 0
     if [[ $key == *_min ]]; then
         awk -v v="$value" -v b="$budget" 'BEGIN { exit !(v + 0 >= b + 0) }' && return 0
         why="$key = $value is below its budget of $budget (budgets.toml)"
@@ -1049,6 +1053,7 @@ grep -E '^# repl-(lines-timed|line-slowest)' "$work/tr.tap" | sed 's/^# /#     /
     sed -n 's/^# repl-line-us-median \([0-9]*\)$/hw.repl_line_us_median \1/p' "$work/tr.tap"
     sed -n 's/^# repl-line-us-max \([0-9]*\)$/hw.repl_line_us_max \1/p' "$work/tr.tap"
     sed -n 's/^# repl-info repl-compile-us-max \([0-9]*\)$/hw.repl_compile_us_max \1/p' "$work/tr.tap"
+    sed -n 's/^# repl-info repl-const-compile-us-max \([0-9]*\)$/hw.repl_const_compile_us_max \1/p' "$work/tr.tap"
     sed -n 's/^# repl-info repl-stack-peak \([0-9]*\)$/hw.repl_stack_peak_bytes \1/p' "$work/tr.tap"
     sed -n 's/^# repl-info repl-heap-peak \([0-9]*\)$/hw.repl_heap_peak_bytes \1/p' "$work/tr.tap"
     sed -n 's/^# repl-info rust-heap-peak \([0-9]*\)$/hw.repl_rust_heap_peak_bytes \1/p' "$work/tr.tap"
@@ -1058,7 +1063,7 @@ if [[ -n $tethered_only ]]; then
     : >"$work/repl.metrics"
     tap_result "tethered-only console: t/repl console transcripts on the USB console"
 else
-    [[ $(wc -l <"$work/repl.metrics") -eq 6 ]] || problems+=("the transcripts printed no timings or no :info")
+    [[ $(wc -l <"$work/repl.metrics") -eq 7 ]] || problems+=("the transcripts printed no timings or no :info")
     check_metrics <"$work/repl.metrics"
     tap_result "standalone REPL: t/repl transcripts on the USB console, as on the host"
 fi

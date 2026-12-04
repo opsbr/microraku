@@ -470,13 +470,15 @@ constant %PINS = led => 25, button => 15;    # a Map
   a RAM image alike (no XIP cost: 16 KB fit the RP2350's XIP cache) and
   10.3 us from a heap copy.
 * A program run from RAM (`--board FILE`) carries its tables in its RAM
-  image, in the Rust heap. When they make the image larger than the board
-  runs from RAM (`max_ram_image`, from the board's `HELLO`: 32 KiB on the
-  Pico 2, 16 KiB on the Pico), `microraku` compiles it again with the
-  constants left to the board and says so: `microraku: warning: table.raku
-  with its constant tables is a 16756-byte image, more than the 16384
-  bytes the board runs from RAM: its constants are computed on the board
-  instead (`--install` keeps them in flash)`.
+  image, in the Rust heap. When its evaluated constants (tables, or a
+  large folded string) make the image larger than the board runs from
+  RAM (`max_ram_image`, from the board's `HELLO`: 32 KiB on the Pico 2,
+  16 KiB on the Pico), `microraku` compiles it again with the constants
+  left to the board, uses that image when it is smaller, and says so:
+  `microraku: warning: table.raku with its constants evaluated is a
+  16756-byte image, more than the 16384 bytes the board runs from RAM:
+  its constants are computed on the board instead (`--install` keeps
+  them in flash)`.
 * The code runs in `microraku`'s own VM, with the prelude your checkout
   built: its output (`note`) appears on your computer before the program
   runs, it cannot use pins (`compile-time code cannot use pins`), and
@@ -680,8 +682,10 @@ tool sends takes the console over, also from a running line or from
 compile-time code (a half-typed input is dropped; a program or install
 from the tool starts a fresh VM, so the REPL session and its definitions
 end), and
-`--info` reports `repl-compile-us-max`, `repl-heap-peak` and
-`repl-stack-peak` for the board's compiles.
+`--info` reports `repl-compile-us-max` (lines that ran no compile-time
+code), `repl-const-compile-us-max` (lines that computed a constant while
+compiling), `repl-heap-peak` and `repl-stack-peak` for the board's
+compiles.
 
 ## Recover
 
@@ -830,6 +834,8 @@ after `Pin.new` again no stale edge arrives.
 | PWM `.rising` under GC (`t/hw/mmio-edges.raku`) | 809-869 | 6,813-7,658 |
 | ADR 0015 step 2: `.edges` under GC, 100 KB live; PWM `.rising` under GC | | 4,997-7,948 (bimodal); 4,817 |
 | ADR 0015 step 3 (four runs): `.edges` under GC, 100 KB live; PWM `.rising` under GC | 1,107-1,206 | 6,158-6,225; 3,692-3,804 |
+| M7 merge (ADR 0015 + 0016, four runs): `.edges` idle (median); under GC, 100 KB live, and PWM `.rising` under GC (max) | 1,204-1,209 | 6,838-6,966; 4,859-5,513 |
+| M7 review fixes (2026-12-04, six runs): `.edges` idle; under GC, 100 KB live; PWM `.rising` under GC; `now` before a register write -> `Edge.at` | 1,172-1,180; 1,318-1,340; 873-908; 304-307 | 1,463-1,524; 6,870-6,915; 3,516-6,736; 363-437 |
 
 A `now` plus a native call take about 50 µs, so the interrupt, the edge
 task and the stamp take a few tens of µs. The rest of the latency is the
@@ -906,6 +912,8 @@ the rest is resuming the coroutine.
 | ADR 0015 step 3 (boot objects sealed, out of the mark; four runs): pause / mark / sweep, 100 KB live; 40 KB live pause | 2,696-2,701 / 2,686-2,691 / 10; 1,617-1,624 |
 | the same: longest gap between two loop iterations (100 KB / 40 KB live) | 3,964-3,976 / 2,820-2,831 |
 | the same: minimum mutator utilisation over 10 ms windows (`latency-gc`, 100 KB / 40 KB live) | 64-66% / 72-75% |
+| M7's final firmware (the review fixes, 2026-12-04, six runs): pause / mark / sweep, 100 KB live; 40 KB live pause | 2,685-2,691 / 2,677-2,682 / 8-9; 1,608-1,612 |
+| the same: longest gap between two loop iterations (100 KB / 40 KB live); MMU(10 ms) | 3,981-4,003 / 2,841-2,851; 63-64% / 69-71% |
 | the seal at the end of boot (`gc-seal-us`, once per VM boot) | 3,678 |
 
 **Idle** (`t/hw/idle.raku`): over the 3.2 s of a run that waits 3 s in a

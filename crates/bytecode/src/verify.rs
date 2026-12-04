@@ -11,7 +11,7 @@
 //!   containers and I only with C (never in a constant word, ADR 0016 D3);
 //! * containers (`LIST`, `MAP`, `PAIR`, format 1.3, only in images that
 //!   declare minor ≥ 3) hold valid element words, references from a
-//!   container to a container point to a higher offset (so every image
+//!   container to a container point to a lower offset (so every image
 //!   value is a finite acyclic graph), `EMPTY` appears only in `ARRAY`
 //!   lists, and a `MAP`'s keys are strings whose index is a strictly
 //!   increasing permutation;
@@ -269,7 +269,7 @@ impl Ctx<'_> {
     /// (list elements, map values, pair keys and values): a small Int,
     /// `NIL`, `TRUE`, `FALSE`, `EMPTY` when `holes` (an `ARRAY` list), a
     /// reference to a string, number or Int, or a container reference (I
-    /// allowed) to an object after `owner`.
+    /// allowed) to an object before `owner`.
     fn element_ok(&self, w: u32, owner: usize, holes: bool) -> bool {
         if w & 1 == 1 {
             return true;
@@ -282,7 +282,7 @@ impl Ctx<'_> {
         }
         match self.kind_of_ref(w) {
             Some(kind::STR | kind::NUM | kind::INT) => true,
-            Some(k) if kind::is_container(k) => image_ref_offset(w) > owner,
+            Some(k) if kind::is_container(k) => image_ref_offset(w) < owner,
             _ => false,
         }
     }

@@ -215,18 +215,39 @@ impl FrontEnd {
         self.ceval.take_notes()
     }
 
-    /// True when a RAM image is over the board's limit because of its
-    /// constant tables (it holds containers: format 1.3, ADR 0016 D2).
+    /// True when a RAM image compiled with the evaluator is over the
+    /// board's limit. Its constants may be why, whatever its version: a
+    /// container table (format 1.3, ADR 0016 D2), or a folded scalar
+    /// (`constant S = "x" x 20000` is a 20 KB string in a 1.2 image, where
+    /// the board built it before M7).
     fn over_ram_limit(&self, image: &[u8]) -> bool {
-        self.max_ram_image != 0
-            && image.len() > self.max_ram_image as usize
-            && bytecode::Image::from_bytes(image).is_ok_and(|v| v.version() & 0xffff >= 3)
+        self.max_ram_image != 0 && image.len() > self.max_ram_image as usize
     }
 
-    /// Says that `name`'s tables are computed on the board after all.
+    /// Picks between the `evaluated` image (over the RAM limit) and the one
+    /// compiled with every constant left to the board: the latter when it
+    /// is smaller, with a warning; otherwise the evaluated one, which the
+    /// board refuses either way, with its compile's output.
+    fn ram_fallback(
+        &mut self,
+        name: &str,
+        evaluated: Vec<u8>,
+        fallback: Result<Vec<u8>, String>,
+        suggest_install: bool,
+    ) -> Result<Vec<u8>, String> {
+        match fallback {
+            Ok(f) if f.len() < evaluated.len() => {
+                self.ram_fallback_warning(name, evaluated.len(), suggest_install);
+                Ok(f)
+            }
+            _ => Ok(evaluated),
+        }
+    }
+
+    /// Says that `name`'s constants are computed on the board after all.
     fn ram_fallback_warning(&mut self, name: &str, size: usize, suggest_install: bool) {
         let mut m = format!(
-            "microraku: warning: {name} with its constant tables is a {size}-byte image, more than the {} bytes the board runs from RAM: its constants are computed on the board instead",
+            "microraku: warning: {name} with its constants evaluated is a {size}-byte image, more than the {} bytes the board runs from RAM: its constants are computed on the board instead",
             self.max_ram_image
         );
         if suggest_install {
@@ -311,8 +332,8 @@ impl FrontEnd {
             modules::compile_program(cfg, name, src, &self.prelude_env, &opts, Some(&mut ev))
                 .map(|l| l.image)?;
         if ram && self.over_ram_limit(&image) {
-            self.ram_fallback_warning(name, image.len(), true);
-            return self.compile_program(name, src);
+            let fallback = self.compile_program(name, src);
+            return self.ram_fallback(name, image, fallback, true);
         }
         Ok(image)
     }
@@ -425,8 +446,8 @@ impl FrontEnd {
         let r = self.link_with(unit, name, opts, self.evaluate);
         match r {
             Ok(image) if self.evaluate && self.over_ram_limit(&image) => {
-                self.ram_fallback_warning(name, image.len(), false);
-                self.link_with(unit, name, opts, false)
+                let fallback = self.link_with(unit, name, opts, false);
+                self.ram_fallback(name, image, fallback, false)
             }
             r => r,
         }

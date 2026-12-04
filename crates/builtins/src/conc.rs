@@ -120,8 +120,15 @@ fn list(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 }
 
 /// `.cache`: as `.list`, but a Seq becomes a List (Rakudo); a pending
-/// lazy list keeps its elements from now on and is returned as it is.
+/// lazy list keeps its elements from now on and is returned as it is, a
+/// List from now on ([`Vm::cache_lazy`]; `constant @C = gather {...}` is
+/// a List, ADR 0016 D4).
 fn cache(vm: &mut Vm, h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    let v = a.pos(vm, 0).decont();
+    if vm.lazy_pending(v) {
+        vm.cache_lazy(v);
+        return Ok(v);
+    }
     let l = list(vm, h, a)?;
     if vm.kind_of(l) == kind::LIST
         && !vm.lazy_pending(l)

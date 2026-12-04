@@ -716,6 +716,19 @@ impl Vm {
         }
     }
 
+    /// `.cache` of a pending lazy list: it keeps what it reifies
+    /// ([`mark_cached`](Self::mark_cached)) and is a List from now on
+    /// (Rakudo's `.cache` returns a List; a lazy one stays lazy). The
+    /// object itself changes, so a Seq that was `.cache`d answers `(List)`
+    /// to `.WHAT` too (recorded in known-divergences.txt).
+    pub fn cache_lazy(&mut self, v: Value) {
+        if self.lazy_pending(v) {
+            let r = v.heap_ref();
+            let f = self.heap.header(r).flags();
+            self.heap.set_flags(r, (f | LF_CACHED) & !LF_SEQ);
+        }
+    }
+
     /// Drops the generator of a pending lazy list (the list is assigned
     /// anew); the coroutine is left to the collector. A busy generator
     /// (running, or waiting inside a source it reads) is cancelled

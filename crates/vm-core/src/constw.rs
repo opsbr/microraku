@@ -7,15 +7,20 @@
 //! Two passes over the value, without Rust recursion (an explicit stack of
 //! at most [`MAX_DEPTH`] frames):
 //!
-//! 1. **Measure**: decides storable or not and adds up an upper bound of
-//!    the bytes the new objects and the builder's bookkeeping take
-//!    (duplicates counted each time). Nothing allocates.
+//! 1. **Measure**: decides storable or not, visits every container once
+//!    (a container reached twice is one object, and its subtree is not
+//!    walked again: a value that shares containers costs what it holds,
+//!    not the number of paths through it), adds up an upper bound of the
+//!    bytes the new objects and the builder's bookkeeping take, and
+//!    records the containers in an order where each child comes before
+//!    its parents. Its only allocations are that list and the sorted set
+//!    of visited containers (fallible, within the budget).
 //! 2. **Write**: the builder reserves the bytes at once (fallibly), then
-//!    every container the value reaches is begun in an order where each
-//!    parent comes before its children (a container reached twice is one
-//!    object), and the slots are filled. Containers of the evaluation
-//!    image that were copied from the image being compiled (the mirror,
-//!    ADR 0016 D6) are written as the words they came from.
+//!    begins the containers in that order (every container reference
+//!    points to a lower offset, ADR 0016 D2 as amended) and fills the
+//!    slots. Containers of the evaluation image that were copied from the
+//!    image being compiled (the mirror, ADR 0016 D6) are written as the
+//!    words they came from, which are earlier, so lower, too.
 //!
 //! The writer reads the VM and never allocates in the GC heap, so the value
 //! needs no rooting while it runs.
@@ -36,8 +41,7 @@ pub use bytecode::image::{list as image_list, map as image_map};
 pub const MAX_DEPTH: usize = 16;
 
 /// The bound on the measured bytes when there is no budget: an image's own
-/// limit, which also bounds the measure pass's work on a value that shares
-/// containers (counted each time they are reached).
+/// limit.
 const NO_BUDGET_CAP: usize = bi::MAX_IMAGE_BYTES;
 
 /// Rust-heap bytes of the builder's bookkeeping per entry of its string,
@@ -46,9 +50,9 @@ const NO_BUDGET_CAP: usize = bi::MAX_IMAGE_BYTES;
 /// the budget only binds on boards).
 const DEDUP_ENTRY: usize = 16;
 
-/// Transient bytes the writer keeps per container (its id, its word in the
-/// image, its place in the write order, a visited mark).
-const PER_CONTAINER: usize = 13;
+/// Transient bytes the writer keeps per container (its entry in the
+/// visited set, its place in the write order, its word in the image).
+const PER_CONTAINER: usize = 16;
 
 /// A container written by [`Vm::write_const`].
 #[derive(Clone, Copy)]
@@ -141,13 +145,15 @@ impl Cont {
     }
 }
 
-/// A container being walked: the next slot to visit, and for a map the
-/// next raw entry slot of its heap Hash (deleted slots are skipped).
+/// A container being walked: the next slot to visit, for a map the next
+/// raw entry slot of its heap Hash (deleted slots are skipped), and the
+/// greatest height of its container children so far.
 #[derive(Clone, Copy)]
 struct Frame {
     c: Cont,
     slot: usize,
     raw: usize,
+    h: u8,
 }
 
 /// The walk's explicit stack.
@@ -168,7 +174,12 @@ impl Stack {
         if self.len == MAX_DEPTH {
             return Err(ConstError::TooDeep);
         }
-        self.frames[self.len] = Some(Frame { c, slot: 0, raw: 0 });
+        self.frames[self.len] = Some(Frame {
+            c,
+            slot: 0,
+            raw: 0,
+            h: 0,
+        });
         self.len += 1;
         Ok(())
     }
@@ -184,17 +195,22 @@ impl Stack {
     }
 }
 
-/// Upper bound of a value's cost, from the measure pass.
+/// Upper bound of a value's cost, from the measure pass, and the distinct
+/// containers it reaches.
 #[derive(Default)]
 struct Measure {
     bytes: usize,
     words: usize,
-    containers: usize,
     strs: usize,
     nums: usize,
     ints: usize,
     maps: usize,
     mutable: bool,
+    /// Every container visited, by value word, with its height (1 for a
+    /// container without container children; 0 while it is on the stack).
+    seen: Vec<(u32, u8)>,
+    /// The containers' value words, each child before its parents.
+    order: Vec<u32>,
 }
 
 impl Vm {
@@ -230,7 +246,7 @@ impl Vm {
         let cap = budget.min(NO_BUDGET_CAP);
         let m = self.measure(top, mirror, cap)?;
         out.reserve(m.words, m.strs, m.nums, m.ints, m.maps)?;
-        let word = self.write(top, m.containers, out, mirror)?;
+        let word = self.write(top, &m, out, mirror)?;
         Ok(ConstWord {
             word,
             mutable: m.mutable,
@@ -361,15 +377,28 @@ impl Vm {
         mirror: Option<Mirror<'_>>,
         cap: usize,
     ) -> Result<Measure, ConstError> {
+        let oom = |_| ConstError::Build(BuildError::OutOfMemory);
         let mut m = Measure::default();
         let mut st = Stack::new();
         self.count(&mut m, top);
+        m.seen.try_reserve(1).map_err(oom)?;
+        m.seen.push((top.v.0, 0));
         st.push(top)?;
         while let Some(f) = st.top() {
             let holes = f.c.kind == bi::kind::LIST && f.c.flags & bi::list::ARRAY != 0;
             let is_map = f.c.kind == bi::kind::MAP;
             let Some((slot, e)) = self.next_slot(f) else {
+                // Done: its height is known, and it follows its children.
+                let (w, h) = (f.c.v.0, f.h + 1);
+                if let Ok(i) = m.seen.binary_search_by_key(&w, |p| p.0) {
+                    m.seen[i].1 = h;
+                }
+                m.order.try_reserve(1).map_err(oom)?;
+                m.order.push(w);
                 st.pop();
+                if let Some(p) = st.top() {
+                    p.h = p.h.max(h);
+                }
                 continue;
             };
             let n = self.node(e, holes, mirror);
@@ -392,10 +421,26 @@ impl Vm {
                     m.words += 3;
                     m.bytes += 12 + DEDUP_ENTRY;
                 }
-                Node::Cont(c) => {
-                    self.count(&mut m, c);
-                    st.push(c)?;
-                }
+                Node::Cont(c) => match m.seen.binary_search_by_key(&c.v.0, |p| p.0) {
+                    Ok(i) => {
+                        // Reached before: one object. On the stack (height
+                        // 0) it contains itself; otherwise its height must
+                        // still fit below this frame.
+                        let h = m.seen[i].1;
+                        if h == 0 || st.len + h as usize > MAX_DEPTH {
+                            return Err(ConstError::TooDeep);
+                        }
+                        if let Some(p) = st.top() {
+                            p.h = p.h.max(h);
+                        }
+                    }
+                    Err(i) => {
+                        m.seen.try_reserve(1).map_err(oom)?;
+                        m.seen.insert(i, (c.v.0, 0));
+                        self.count(&mut m, c);
+                        st.push(c)?;
+                    }
+                },
                 Node::No => return Err(ConstError::Unstorable(e)),
             }
             if m.bytes > cap {
@@ -411,7 +456,6 @@ impl Vm {
     /// Adds a container's own cost to `m`.
     fn count(&self, m: &mut Measure, c: Cont) {
         let b = c.bytes();
-        m.containers += 1;
         m.words += b / 4;
         m.bytes += b + PER_CONTAINER;
         if c.kind == bi::kind::MAP {
@@ -422,85 +466,47 @@ impl Vm {
         m.mutable |= c.mutable();
     }
 
-    /// The write pass: begins every container `top` reaches, parents
-    /// first, then fills their slots. `containers` is the measure pass's
-    /// count (duplicates included).
+    /// The write pass: begins the containers the measure pass found, each
+    /// child before its parents, then fills their slots.
     fn write(
         &self,
         top: Cont,
-        containers: usize,
+        m: &Measure,
         out: &mut ImageBuilder,
         mirror: Option<Mirror<'_>>,
     ) -> Result<u32, ConstError> {
-        let oom = |_| ConstError::Build(BuildError::OutOfMemory);
-        // 1. The distinct containers, by their value word.
-        let mut ids: Vec<u32> = Vec::new();
-        ids.try_reserve_exact(containers).map_err(oom)?;
-        self.each_cont(top, mirror, &mut |c| {
-            ids.push(c.v.0);
-            true
-        })?;
-        ids.sort_unstable();
-        ids.dedup();
-        let n = ids.len();
-        let index = |v: Value| ids.binary_search(&v.0).unwrap_or(0);
-        // 2. A write order with every parent before its children: the
-        //    reverse of a depth-first post-order (the graph is acyclic: the
-        //    measure pass bounded its depth).
-        let mut done: Vec<bool> = Vec::new();
-        done.try_reserve_exact(n).map_err(oom)?;
-        done.resize(n, false);
-        let mut order: Vec<u32> = Vec::new();
-        order.try_reserve_exact(n).map_err(oom)?;
-        let mut st = Stack::new();
-        done[index(top.v)] = true;
-        st.push(top)?;
-        while let Some(f) = st.top() {
-            let holes = f.c.kind == bi::kind::LIST && f.c.flags & bi::list::ARRAY != 0;
-            match self.next_slot(f) {
-                Some((_, e)) => {
-                    if let Node::Cont(c) = self.node(e, holes, mirror) {
-                        let i = index(c.v);
-                        if !done[i] {
-                            done[i] = true;
-                            st.push(c)?;
-                        }
-                    }
-                }
-                None => {
-                    let v = f.c.v;
-                    order.push(index(v) as u32);
-                    st.pop();
-                }
-            }
-        }
-        // 3. Begin them, parents first.
+        let n = m.seen.len();
+        let index = |v: Value| m.seen.binary_search_by_key(&v.0, |p| p.0).unwrap_or(0);
+        let cont = |w: u32| match self.node(Value(w), false, mirror) {
+            Node::Cont(c) => Ok(c),
+            _ => Err(ConstError::Build(BuildError::BadContainer)),
+        };
+        // 1. Begin them, children first (ADR 0016 D2 as amended: every
+        //    container reference points to a lower offset, which a
+        //    mirrored earlier constant's word already does).
         let mut words: Vec<u32> = Vec::new();
-        words.try_reserve_exact(n).map_err(oom)?;
+        words
+            .try_reserve_exact(n)
+            .map_err(|_| ConstError::Build(BuildError::OutOfMemory))?;
         words.resize(n, 0);
-        let mut conts: Vec<Option<Cont>> = Vec::new();
-        conts.try_reserve_exact(n).map_err(oom)?;
-        conts.resize(n, None);
-        self.each_cont(top, mirror, &mut |c| {
-            conts[index(c.v)] = Some(c);
-            true
-        })?;
-        for &i in order.iter().rev() {
-            let Some(c) = conts[i as usize] else { continue };
-            words[i as usize] = match c.kind {
+        for &w in &m.order {
+            let c = cont(w)?;
+            words[index(c.v)] = match c.kind {
                 bi::kind::LIST => out.begin_list(c.slots, c.flags)?,
                 bi::kind::MAP => out.begin_map(c.slots / 2, c.flags)?,
                 _ => out.add_pair(bi::imm::NIL, bi::imm::NIL)?,
             };
         }
-        // 4. Fill the slots.
-        for c in conts.iter().flatten() {
+        // 2. Fill the slots.
+        for &w in &m.order {
+            let c = cont(w)?;
             let parent = words[index(c.v)];
             let holes = c.kind == bi::kind::LIST && c.flags & bi::list::ARRAY != 0;
             let mut f = Frame {
-                c: *c,
+                c,
                 slot: 0,
                 raw: 0,
+                h: 0,
             };
             while let Some((slot, e)) = self.next_slot(&mut f) {
                 let w = match self.node(e, holes, mirror) {
@@ -518,31 +524,5 @@ impl Vm {
             }
         }
         Ok(words[index(top.v)])
-    }
-
-    /// Calls `f` on `top` and every container it reaches, depth first
-    /// (a shared container once per path to it).
-    fn each_cont(
-        &self,
-        top: Cont,
-        mirror: Option<Mirror<'_>>,
-        f: &mut dyn FnMut(Cont) -> bool,
-    ) -> Result<(), ConstError> {
-        let mut st = Stack::new();
-        f(top);
-        st.push(top)?;
-        while let Some(fr) = st.top() {
-            let holes = fr.c.kind == bi::kind::LIST && fr.c.flags & bi::list::ARRAY != 0;
-            match self.next_slot(fr) {
-                Some((_, e)) => {
-                    if let Node::Cont(c) = self.node(e, holes, mirror) {
-                        f(c);
-                        st.push(c)?;
-                    }
-                }
-                None => st.pop(),
-            }
-        }
-        Ok(())
     }
 }

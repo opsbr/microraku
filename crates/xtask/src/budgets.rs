@@ -13,6 +13,7 @@
 //! | `roast.passing_min` | the roast run (`xtask roast`) |
 //! | `flash.vm_bytes_max` | the `# flash-bytes` line of `tools/run-qemu` (the firmware it built and ran) when the qemu group runs; else the newest ELF `microraku-qemu` (tier 1, VM core only), `vm` or `*-vm` under `ports/*/target/<triple>/{size,release}/` or `$CARGO_TARGET_DIR/<triple>/{size,release}/` |
 //! | `flash.vm_compiler_bytes_max` | the `# tether-flash-bytes` line of `tools/test-qemu-tether` (its `repl` group runs with the qemu group); else the newest `microraku-qemu-tether` (the tether firmware: VM, board runtime, parser and compiler, ADR 0012), `vm-compiler` or `*-vm-compiler` ELF, as above |
+//! | `flash.microraku_qemu_suite_bytes` | the `# suite-flash-bytes` line of `tools/run-qemu` (the program partition it packed; the first lane's) when the qemu group runs; else the newest `microraku-qemu-suite` ELF, as above |
 //! | `heap.peak_bytes_max` | max `"peak_bytes"` of `microraku --stats` over `t/bench/*.raku` |
 //! | `hw.<board>.*`, `gc.<board>.*` | tier 2: the `# metric` lines of a `tools/run-hw` log passed as `--hw-log` (`crate::hwlog`); one table per board definition (`[hw.pico2]`, `[hw.pico]`) |
 //! | `flash.microraku_<board>[_tethered]_bytes` | the rp2 firmware ELF `microraku-<board>[-tethered].elf`, which the flash group first builds with `tools/build-rp2` (the Pico 2, the Pico in both size profiles; no board needed) |
@@ -137,10 +138,14 @@ pub fn compare(doc: &toml::Doc, measurements: &[Measurement]) -> Vec<Row> {
 /// A maximum of 0 means "not measured yet" (`heap.peak_bytes_max`, a
 /// board's keys before it was on the runner), except for the counts whose
 /// target is zero, which a 0 budget must hold at 0: mark-stack overflows
-/// (`*-gc-overflows`, ADR 0015 D10's "zero mark-stack overflows") and the
-/// GC heap a constant table adds (`qemu.*-heap-added`, ADR 0016 D10).
+/// (`*-gc-overflows`, ADR 0015 D10's "zero mark-stack overflows"), the
+/// GC heap a constant table adds (`qemu.*-heap-added`, ADR 0016 D10) and
+/// idle collections that outlasted their slack (`gc.idle_overruns*`, ADR
+/// 0015 D5).
 fn zero_is_unset(key: &str) -> bool {
-    !key.contains("-gc-overflows") && !(key.starts_with("qemu.") && key.contains("-heap-added"))
+    !key.contains("-gc-overflows")
+        && !(key.starts_with("qemu.") && key.contains("-heap-added"))
+        && !key.contains("idle_overruns")
 }
 
 fn row(key: &str, budget: Option<f64>, m: Option<&Measurement>) -> Row {
@@ -570,6 +575,17 @@ pub fn parse_run_qemu_flash(output: &str) -> Vec<Measurement> {
             };
             out.retain(|m| m.key != key);
             out.push(Measurement::value(key, b as f64, note));
+        } else if let Some(n) = line.strip_prefix("# suite-flash-bytes: ") {
+            // The suite ELF the run packed (the M7 review: the ELF scan
+            // read whichever suite a later run left behind). Both lanes
+            // pack the same images; the first lane's counts.
+            let key = "flash.microraku_qemu_suite_bytes";
+            let Ok(b) = n.trim().parse::<u64>() else {
+                continue;
+            };
+            if !out.iter().any(|m| m.key == key) {
+                out.push(Measurement::value(key, b as f64, "tools/run-qemu: # suite-flash-bytes"));
+            }
         }
     }
     out
@@ -1083,6 +1099,18 @@ mod tests {
         assert_eq!(get("qemu.hello-v6m"), Some(6.0));
         assert_eq!(get("qemu.stack-peak-v6m"), Some(12000.0));
         assert_eq!(flash_key_v6m("microraku-qemu-suite"), None);
+        // The suite the run packed, from its own line (the first lane's).
+        let out = "# firmware: t/thumbv8m.main-none-eabihf/release/microraku-qemu
+# flash-bytes: 300
+# suite-flash-bytes: 552528
+                   # firmware: t/thumbv6m-none-eabi/release/microraku-qemu
+# flash-bytes: 310
+# suite-flash-bytes: 552000
+";
+        let m = measure_qemu_text(out);
+        let get = |k: &str| m.iter().find(|m| m.key == k).and_then(|m| m.value);
+        assert_eq!(get("flash.microraku_qemu_suite_bytes"), Some(552528.0));
+        assert_eq!(flash_key("microraku-qemu-suite"), "flash.microraku_qemu_suite_bytes");
     }
 
     #[test]

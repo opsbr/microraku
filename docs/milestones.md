@@ -12,7 +12,7 @@ was not included in the exported draft; this list is the working version.)
 | M4 Standalone REPL | Compiler on the board within its flash budget; regex literals decided for on-device REPL |
 | M5 Packages | `use Foo::Bar` resolved by the host compiler from `lib/`, `use lib` and the package cache, with `unit module` and `is export`, linked into one image (install path and verifier unchanged); `microraku pkg add/install/update/remove/list/search` over the zef ecosystem index filtered to `MicroRaku::` distributions (META6.json `microraku` `min-version`, dependencies inside `MicroRaku::` plus the built-in `Test` and `Board`, trust tiers by auth, `microraku.lock` with checksums, a cache in the project); an offline fixture index keeps the gate off the network; a sample `MicroRaku::` package installed into a program runs on the Pico 2 under `just test-hw` |
 | M6 RP2040 | `ports/rp2350` becomes `ports/rp2`, one port for the RP2040 and the RP2350 (chip features, board definitions as data, `rp2-logic` with both chips' tables); the Pico 2 still passes `just test-hw` within its M5 budgets, except keys renamed or re-based in M6 with the reason in `budgets.toml` (the per-board `[hw.pico2]`/`[gc.pico2]` tables, `microraku_pico2_bytes`, the icounts and sizes the boot-RAM cuts change, `repl_rust_heap_peak_bytes`, and `edge_gc_latency_median_us`/`edge_gc_idle_pct_min` of `[hw.pico2]`, whose figure is bimodal on the M5 firmware too); `just check` builds the core crates for `thumbv6m-none-eabi` and checks `ports/rp2` for both boards and the Pico's tethered profile; tier 1 runs thumbv6m code on `mps2-an505` with unaligned-access trapping, the Pico's RAM split and its own size, instruction-count and stack budgets; `just test-hw` passes on a Pico 1 (RP2040), chosen by `runners.local.toml` and its USB serial and run under its own lock, with exactly the expected skips of ADR 0014 D8 (18 files tagged `chip rp2350`, `gc-free` or `max-depth 32`); a deliberate stack overflow on the Pico 1 ends in a watchdog reset that safe boot reports; the Pico 1's flash, RAM (`[ram]`: static, thread stack, Rust heap after boot, GC heap free after boot, exact) and GC-pause (`[gc.pico]`) budgets recorded in `budgets.toml`; `examples/blink.raku` installs on the Pico 1 and autoruns after a reset; the Pico's default size profile is chosen by ADR 0014 D3's acceptance (≥ 48 KB of GC heap free after boot, the `t/repl` transcripts on its console including `programs-*.txt` and the depth-20 variants, a program holding 40 KB live, the overflow check): either the standalone REPL runs, or the board ships tethered-only and says so (banner, console, `HELLO`/`--info`, `docs/board.md`); Num is f64 on both chips, and on the Pico 1 `t/spec/num.raku`, `math-exact.raku`, `coercions.raku`, `int64.raku`, `num-edges.raku`, `t/diff/nums.raku` and `t/hw/num-rom.raku` pass, with the Num micro-benchmarks recorded in `[hw.pico]`; images carry `?abi` and, with MMIO, `?mmio`, and `HELLO` reports the chip and the REPL kind, with the bytecode format still 1.2 and the tether protocol still 1 (ADR 0014) |
-| M7 Real-time runtime | GC pauses (ADR 0015): the stop-the-world fixes (the `gc` crate at opt-level 3, a table-driven sweep, a resumable mark stack, no allocation per event in the runtime's own path), lazy sweep with bounded allocation, `GC` control from Raku (`collect`, `info`, `threshold`, idle collection, the GC interval log), `--print-allocs`, and boot objects out of the mark, each step within ADR 0015 D10's targets (Pico 2 pause <= 10, then 7, then 5 ms; the Pico 1 and the v6m lane by ratio to their M6 values); incremental SATB marking decided by a tier-1 prototype and its go/no-go gate, not shipped; constant tables (ADR 0016): bytecode format 1.3 with `LIST`, `MAP` and `PAIR` image constants read in place from flash, `constant` evaluated at compile time into the image, `constant @x = <Seq>` a List and `%`/`$` coercions as in Rakudo, immutability errors with Rakudo's messages, compile-time code refused the board's devices; the gate, GC stress, both QEMU lanes and `just test-hw` pass, budgets re-based with reasons |
+| M7 Real-time runtime | GC pauses (ADR 0015): the stop-the-world fixes (the `gc` crate at opt-level 3, a table-driven sweep, a resumable mark stack, no allocation per event in the runtime's own path), lazy sweep with bounded allocation, `GC` control from Raku (`collect`, `info`, `threshold`, idle collection, the GC interval log), `--print-allocs`, and boot objects out of the mark, each step within ADR 0015 D10's targets or recorded against them (Pico 2 pause <= 10, then 7, then 5 ms; the Pico 1 and the v6m lane by ratio to their M6 values); incremental SATB marking decided by a tier-1 prototype and its go/no-go gate, not shipped; constant tables (ADR 0016): bytecode format 1.3 with `LIST`, `MAP` and `PAIR` image constants read in place from flash, `constant` evaluated at compile time into the image, `constant @x = <Seq>` a List and `%`/`$` coercions as in Rakudo, immutability errors with Rakudo's messages, compile-time code refused the board's devices; the gate, GC stress, both QEMU lanes and `just test-hw` pass, budgets re-based with reasons |
 | M8 Playground | `ports/wasm` (ADR 0017): the board runtime and `hal-fake` built for `wasm32-unknown-unknown` behind a hand-written ABI, run in a Worker (sleep, `react`/`whenever` and timers without ASYNCIFY), a page with the REPL, an editor with run/stop/reset, and a virtual board panel (LED, pins, PWM); within 1 MiB raw and 400 KiB gzip; `just test-wasm` runs the spec suite in the wasm build; the site is built and served locally (`just playground-serve`); publishing it is the maintainer's decision |
 | M9 Second port | `ports/esp` (ADR 0018) for the ESP32-C6, the ESP32-S3 and the ESP32-C3, in that order, on Rust 1.95 and esp-hal 1.2.3 (the S3 on Espressif's `esp` toolchain): **M9a "built and emulated"**: `just check` builds every ESP board, tier 0 tests their logic, tier 1 runs the RV32 lanes and Espressif QEMU's `esp32c3`/`esp32s3` firmware lanes (the Xtensa half after the user's toolchain run), budgets recorded; **M9b "on silicon"**, per chip: `just test-hw` on a C6-DevKitC-1, an S3-DevKitC-1 (internal heap and `gc-psram`) and a C3-DevKit-RUST-1 with the expected skips, blink installed and autorun, overflow and crash-loop safe boot, `[hw]`/`[gc]`/`[ram]` recorded (ADR 0018 D14) |
 | M10 Distribution | Releases (ADR 0019): per-board builds from the board definitions (8 boards), a flat release directory (UF2s, merged ESP images, prelude blobs, static musl hosts for x86_64 and aarch64 Linux, the playground, `manifest.json`, `SHA256SUMS`, third-party licences), versions `X.Y.Z+g<hash>` with a build id the host checks against the board, `xtask release` reproducible on one machine, a CI workflow committed disabled; `microraku doctor`, `flash`, `console` and `watch`; the USB drive ("save `main.raku` and it runs") on boards that can do it, verified on the Pico 2; signing, tagging and publishing are the maintainer's (ADR 0019 D13); no ESP firmware is published for a chip whose M9b is open |
@@ -205,65 +205,54 @@ was not included in the exported draft; this list is the working version.)
   to work through M10, leaving what needs a Pico 1 UNVERIFIED; ADR
   0015's Pico 1 column is then measured on the v6m tier-1 lane only.
 
-- **M7-M10:** designed on 2026-12-03 (ADRs 0015 and 0016 for M7, 0017
-  for M8, 0018 for M9, 0019 for M10; each accepted after review).
-  M7 in progress: ADR 0015's first step, "metrics first" (2026-12-03),
-  landed: per-phase GC pause counters, net allocation, the `GC` module
-  (`collect`, `info`, `trace`) and `VM.request-garbage-collection`,
-  `xtask mmu`, `t/qemu/gc-boot.raku`, and the baseline keys on both
-  tier-1 lanes and the Pico 2 (ADR 0015, "M7 status notes").
-  ADR 0015's "Step 1" (D2, D3, 2026-12-03) landed within D10's targets:
-  `gc` at opt-level 3, the table sweep, depth-first (next word, end
-  word) mark-stack entries in the heap's region (no overflow left in
-  the corpus), and an event path that allocates only the event (16 B per
-  `.rising` event, 48 per `.edges` event, 0 per tick); tier 1's
-  react-blink pause 1.92M -> 0.57M instructions (v6m 0.36x), the Pico 2's
-  19.5 -> 4.6 ms, `.edges` under GC max 24 -> 4.9-7.9 ms.
-  ADR 0015's "Step 2" (D4-D6, 2026-12-03) landed: lazy sweep (R1-R3),
-  per-size free lists fed by eager frees and a word-at-a-time first fit,
-  `Vm::idle` in every wait loop (idle sweep; idle collection, off by
-  default after the board A/B), `GC::threshold`, `GC::idle`,
-  `--print-allocs` and the locked-heap opcode test; tier 1's react-blink
-  pause 0.57M -> 0.54M (mark only), MMU(1M) 44%, gc-idle 100% of its
-  collections at idle; the Pico 2's pause 4.3 ms, MMU(10 ms) 51%. Not met:
-  the allocation search ESTIMATE on gc-churn (38k, target 20k) and the
-  Pico 2's alloc max (279-376 us, target 300); see ADR 0015's notes.
-  ADR 0015's "Step 3" (D7, 2026-12-03) landed: the objects live at the
-  end of boot (50 KB, 1,825 objects) are sealed after a marking from the
-  roots, keep a sticky mark and are never marked or swept again; a store
-  check in the heap's `set_word` (frames store through `set_reg`) keeps a
-  remembered set, verified exactly after every collection under GC
-  stress; the seal sweeps nothing, so boot's garbage is freed by the
-  program's first collection, as before. Tier 1's react-blink pause 0.54M
-  -> 0.33M instructions, MMU(1M) 65%; the suite -4.4% (v6m -2.5%); the
-  Pico 2's pause 4.3 -> 2.7 ms, `.edges` under GC max 6.2 ms, MMU(10 ms)
-  64%; v6m pauses 0.20x/0.25x their M6-era values; Rust heap +952 B.
-  Not met: gc-churn's pause target (647k against 611k; ADR 0015's
-  notes); flash +14 KB for the inlined check.
-  ADR 0015's "Step 4" (D8, 2026-12-03) ended M7's GC half with a
-  **no-go** on both boards: the incremental SATB prototype (deletion
-  barrier on object and frame stores, root snapshot, allocate-black,
-  assists and idle increments; `gc`/`vm-core` feature `incremental`,
-  never in firmware) passed on tier 1's M33 lane the fast-path cost
-  (2.78% of the suite, worst program 4.63%), the slice bound (47k
-  instructions), no stop-the-world fallback on react-blink, gc-churn and
-  gc-idle, and the spec suite under GC stress with an increment per
-  allocation; it failed gc-churn's MMU(1M) (28%, target 70%), the v6m
-  lane's fast path (5.8%, react-blink +15%), and no application needing
-  it is named. Real time stays soft, with the measured numbers in
-  `docs/design.md`.
-  ADR 0016's constant tables (steps 1-8 on their own branch, 2026-12-03)
-  were merged with the GC half on 2026-12-04, and its step 9 landed:
-  `[qemu]` `const-table`/`const-table-heap` (10,000 reads, image and heap;
-  an image read 269 instructions on the M33 after `INDEX` got one cold
-  call, a heap read 187) with the 256-table program's GC heap ratchet at
-  0 B, `[ram] <board>_ram_code_bytes` for the RAM-placed loop, and
-  `[hw.pico2]` from `t/hw/install/const-table.raku` installed: GC heap
-  unchanged by the 4096-entry table (0 B), first line in 0.6 ms, reads
-  11.6 us from flash and RAM alike (XIP cost nil at this size) against
-  10.3 us from a heap copy, ten REPL table lines keeping 18.7 KB of Rust
-  heap. The Pico column is the v6m tier-1 lane only (UNVERIFIED on an
-  RP2040). Not met or found: `.edges` latencies 10-20% above the GC
-  half's alone (the image branches' cost in XIP layout; ADR 0015's 10 ms
-  bound holds), and the Pico's REPL session holding seven 256-entry
-  table lines (ADR 0016's notes).
+- **M7:** done on 2026-12-04 (ADRs 0015 and 0016, each accepted after
+  review), verified on the host, on both tier-1 QEMU lanes (the M33 and
+  the thumbv6m lane with the Pico's split) and on a Pico 2 (RP2350); the
+  Pico 1 (RP2040) items are UNVERIFIED (no Pico 1: its column is the v6m
+  lane's). GC pauses (ADR 0015): "metrics first" (per-phase pause
+  counters, net allocation, the `GC` module, `xtask mmu`), step 1 (D2,
+  D3: `gc` at opt-level 3, the table sweep, a depth-first mark stack in
+  the heap's region, an event path that allocates only the event), step
+  2 (D4-D6: lazy sweep, per-size free lists, `Vm::idle`, `GC::threshold`,
+  `GC::idle`, `--print-allocs`), step 3 (D7: the boot objects sealed out
+  of the mark, a store check with a remembered set) and step 4 (D8: an
+  incremental SATB prototype, never in firmware). Constant tables (ADR
+  0016): format 1.3 with `LIST`, `MAP` and `PAIR` image constants read
+  in place, the compile-time value writer, D4's sigil coercions and
+  Rakudo's mutation messages, D6's compile-time visibility (earlier
+  constants mirrored, earlier subs), constants evaluated on the computer
+  for tethered compiles (D8), and the image-object stress mode, the
+  method-table test and the `[qemu]`/`[hw]` budgets (D10).
+  ADR 0015 D10, measured against its targets (tier 1 in instructions):
+
+  | Step | Tier 1 (M33) | Pico 2 | Pico 1 column (v6m lane) |
+  | --- | --- | --- | --- |
+  | 1 | react-blink pause 0.57M (<= 0.85M) | pause 4.6 ms (<= 10), `.edges` under GC max 4.9-7.9 ms (<= 14) | react-blink 0.36x M6 (<= 0.55x) |
+  | 2 | react-blink 0.54M (<= 0.65M), MMU(1M) 44% (>= 30%), gc-idle 100% at idle (>= 90%); **not met**: alloc search gc-churn 38k (<= 20k) | pause 4.3 ms (<= 7), MMU(10 ms) 51% (>= 25%); **not met**: alloc max 279-376 us (<= 300) | recorded |
+  | 3 | react-blink 0.33M (<= 0.45M), MMU(1M) 65% (>= 50%), suite -4.4% (<= +2%); **not met**: gc-churn 647k (<= 611k) | pause 2.7 ms (<= 5), `.edges` under GC max 6.2 ms (<= 10), MMU(10 ms) 64% (>= 45%) | 0.20x / 0.25x M6 (<= 0.25x) |
+  | 4 (D8 gate) | fast path 2.78% of the suite, slices 47k, no fallback; **failed**: gc-churn MMU(1M) 28% (>= 70%) | **no-go** (no named application) | **no-go**: fast path 5.8% of the suite, react-blink +15% |
+  | final (2026-12-04) | react-blink 328,403, gc-churn 647,220 (v6m 429,552 and 883,773), MMU(1M) 65.4% and 35.2%; alloc search gc-churn 34,679 (still over 20k) | pause 2,685-2,691 us (40 KB live 1,608-1,612), `.edges` under GC max 6.87-6.92 ms, MMU(10 ms) 63-64%; alloc max 267-371 us (over 300 in the worst run) | v6m MMU(1M) 54.7% and 11.6% |
+
+  D8: **no-go** on both boards; real time stays soft, with the measured
+  numbers in `docs/design.md`. ADR 0016 on the Pico 2: an installed
+  4096-entry table adds 0 B of GC heap (six runs, ADR's 16 B), reads
+  in 11.63-11.64 us from flash and RAM alike and 10.31 from a heap copy,
+  the first line in 0.6 ms (built at run time: 336 ms); the v6m lane
+  gives the Pico column (GC heap 0 B apart, the REPL session holding
+  seven 256-entry table lines). Not met or found: the targets marked
+  above; `.edges` latencies 10-20% above the GC half's alone, and the
+  register-write lag's rise with the GC half (cause not found); Num
+  benchmark and `sleep` figures that move with the XIP layout from build
+  to build (budgets.toml). The review of the M7 work (GC safety,
+  constants, process) found a free-list range check that wrapped on
+  32-bit targets (a firmware panic from an ordinary program), a constant
+  holding an earlier container constant failing to compile, lost sharing
+  and exponential copies of shared containers, an infinite generator
+  failing at compile time, and RAM-fallback, `.cache` and pin-name
+  errors; all fixed on 2026-12-04 with regression tests (ADR 0015's and
+  ADR 0016's status notes), and the image writing order changed to
+  children first (format 1.3, unreleased). UNVERIFIED: everything that
+  needs an RP2040 (`[gc.pico]`, `[hw.pico]` are 0, not measured).
+
+- **M8-M10:** designed on 2026-12-03 (ADR 0017 for M8, 0018 for M9, 0019
+  for M10; each accepted after review). Not started.

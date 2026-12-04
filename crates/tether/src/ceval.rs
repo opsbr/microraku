@@ -79,9 +79,15 @@ pub struct CompileVm {
     unstorable: Option<String>,
 }
 
+/// A started compile VM. Field order matters: `vm` drops before `images`,
+/// the evaluation images it reads in place.
 struct Running {
     vm: Vm,
     hal: FakeHal,
+    /// The evaluation images loaded into `vm`, owned here so that
+    /// [`CompileVm::reset`] (a new REPL session) frees them with the VM
+    /// instead of leaking one per evaluation for the life of the process.
+    images: Vec<Box<[u8]>>,
 }
 
 impl CompileVm {
@@ -164,6 +170,7 @@ impl CompileVm {
                 trace: false,
                 ..FakeConfig::default()
             }),
+            images: Vec::new(),
         };
         r.hal.set_mmio_enabled(false);
         for &img in &self.prelude {
@@ -199,7 +206,12 @@ impl CompileVm {
         let Some(r) = self.running.as_mut() else {
             return Err(EvalError::Unavailable(String::from("no VM")));
         };
-        let bytes: &'static [u8] = Box::leak(image.into_boxed_slice());
+        let owned = image.into_boxed_slice();
+        // SAFETY: the bytes are on the heap and do not move when the box
+        // does; `r.images` keeps them until `r` is dropped, after `r.vm`
+        // (field order), the only reader of the reference.
+        let bytes: &'static [u8] = unsafe { &*(&*owned as *const [u8]) };
+        r.images.push(owned);
         // A name or a global the computer's VM does not have: the code
         // runs on the board.
         let idx =

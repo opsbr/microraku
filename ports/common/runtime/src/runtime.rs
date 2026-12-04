@@ -1391,6 +1391,12 @@ impl<P: Platform> Runtime<P> {
         }
         if REPL_KIND == proto::repl_kind::STANDALONE {
             v.push(("max-depth", InfoValue::Num(self.config.max_depth)));
+            // M7 (ADR 0016): the slowest compile that ran compile-time
+            // code; `repl-compile-us-max` is the others'.
+            v.push((
+                "repl-const-compile-us-max",
+                InfoValue::Num(self.repl_stats.const_compile_us_max),
+            ));
         }
         if self.store.installed().is_some() {
             let t = match self.installed_abi() {

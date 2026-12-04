@@ -6,7 +6,8 @@
 # spec-stress` every collection also checks the sealed objects' remembered
 # set exactly (`Heap::verify`). crates/port-host/tests/cli.rs checks the
 # TODO lines below, which print what the sealed box holds after the
-# collections.
+# collections. Those two tests fail on purpose (`flunk`): a TODO test that
+# passes is reported as passing unexpectedly, which would hide a real one.
 use Test;
 use GC;
 
@@ -33,7 +34,7 @@ sub churn() {
 todo Held.new(v => (@T[5], %M<a>, $P, [@A, %H], @A.clone, %H.clone)), 1;
 churn();
 churn();
-ok True, 'a sealed box holds image constants and heap copies';
+flunk 'a sealed box holds image constants and heap copies';
 
 # The heap copy grows (its buffer moves) while the sealed box holds it.
 @A.push($_) for ^20;
@@ -54,7 +55,7 @@ subtest 'inside a subtest' => {
 churn();
 todo Held.new(v => (@T[1], %M<b>, $P.value, [@A[^3], %H<x>])), 1;
 churn();
-ok True, 'the box after the subtest';
+flunk 'the box after the subtest';
 
 is-deeply @A[^3], (1, [2, 3], (4, 5)), 'the Array constant after collections';
 is %M<a>.raku, '(1, 2, 3)', 'an image Map read after collections';

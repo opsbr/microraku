@@ -130,7 +130,7 @@ fn a_ram_run_over_the_limit_computes_its_tables_on_the_board() {
     // The dropped compile's `note` is not shown: it runs on the board.
     assert!(!err.contains("init"), "{err}");
     assert!(
-        err.contains("warning: table.raku with its constant tables is a"),
+        err.contains("warning: table.raku with its constants evaluated is a"),
         "{err}"
     );
     assert!(
@@ -149,6 +149,36 @@ fn a_ram_run_over_the_limit_computes_its_tables_on_the_board() {
     assert_eq!(err, "init\n");
     assert_eq!(minor(&installed), 3);
     assert!(installed.len() > 16 * 1024);
+    drop(b);
+    sim.power_off();
+}
+
+/// A folded scalar constant can make a 1.2 image too large as well
+/// (`"x" x 20000` is a 20 KB string the board built before M7): the RAM
+/// run falls back whatever the image's version (the M7 review's finding).
+/// A program that is too large without the evaluator too keeps its
+/// evaluated image (the board refuses either).
+#[test]
+fn a_ram_run_over_the_limit_because_of_a_scalar_falls_back_too() {
+    let (mut front, sim, mut b) = board(Config {
+        max_ram_image: 16 * 1024,
+        ..Config::default()
+    });
+    let src = "constant S = \"x\" x 20000;\nsay S.chars;\n";
+    let img = front.compile_for_board("big.raku", src, true).unwrap();
+    let (_, err) = printed(&mut front);
+    assert!(
+        err.contains("warning: big.raku with its constants evaluated is a"),
+        "{err}"
+    );
+    assert!(img.len() < 16 * 1024);
+    assert_eq!(exec(&mut b, &img).out_text(), "20000\n");
+    // Too large either way: no fallback, no warning.
+    let long = format!("say '{}';\nconstant T = 1 + 1;\n", "y".repeat(17000));
+    let img = front.compile_for_board("long.raku", &long, true).unwrap();
+    let (_, err) = printed(&mut front);
+    assert!(!err.contains("warning"), "{err}");
+    assert!(img.len() > 16 * 1024);
     drop(b);
     sim.power_off();
 }
@@ -198,6 +228,16 @@ fn compile_time_code_sees_the_target_board() {
         .compile_for_board(
             "p.raku",
             "use Board;\nconstant P = Pin.new(25, :out);\n",
+            false,
+        )
+        .unwrap_err();
+    assert!(e.contains("compile-time code cannot use pins"), "{e}");
+    // A pin named as the board names it says the same (the M7 review: the
+    // name was resolved first, against the compile VM's empty pin table).
+    let e = front
+        .compile_for_board(
+            "p.raku",
+            "use Board;\nconstant P = do { Pin.new('LED', :out); 1 };\n",
             false,
         )
         .unwrap_err();

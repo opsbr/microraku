@@ -105,6 +105,9 @@
 #   `my $x = 1; sub g { $x }` / `my $x = 5` / `g()` prints 1 there and 5
 #   in every microraku REPL (host, board, tethered; t/repl/lexicals.txt).
 # - `xx` returns a List (Rakudo: a Seq).
+# - `.cache` of a pending lazy Seq (a `gather`, a `.map`) returns that
+#   object as a List, so the Seq itself answers `(List)` to `.WHAT` from
+#   then on (Rakudo: a new List; the Seq stays a Seq).
 # - Parser: `(* > 3).WHAT` curries the method call into the WhateverCode;
 #   `* ~~ Type` is not curried; `{;}` is an empty Hash.
 # - `say $!` / `.gist` of an exception print the message without a
@@ -117,7 +120,11 @@
 #   (objects, enum values, type objects, code, Ranges, lazy lists, an
 #   itemized List such as `constant x = $(1, 2)`) is computed at compile
 #   time and once more at run time, so its initialiser's side effects
-#   happen twice (Rakudo: once). Compile-time code sees the unit's
+#   happen twice (Rakudo: once). A lazy list that is not `.is-lazy` (a
+#   `gather` with a `loop`) is reified at compile time up to 65,536
+#   elements (fewer on a small heap); one with more runs at run time, so
+#   its generator ran that far at compile time too (Rakudo: lazily, once).
+#   Compile-time code sees the unit's
 #   textually earlier constants and top-level subs: a sub it calls runs in
 #   the evaluation image with its own `state` (`sub g { state $n = 0; ++$n
 #   }; constant @A = (^3).map({ g() }); say g()` prints 1; Rakudo 4). An

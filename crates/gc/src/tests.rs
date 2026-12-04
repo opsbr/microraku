@@ -1857,6 +1857,51 @@ fn invalid_free_list_entries_drop_the_list() {
 }
 
 #[test]
+fn free_list_link_near_u32_max_is_dropped() {
+    // R3 with a link that is object data near `u32::MAX` (the small Int
+    // -1 is 0xFFFF_FFFF): on a 32-bit target `e + n` wrapped and the
+    // range check passed (the M7 review's finding; the QEMU regression is
+    // t/qemu/freelist-link-wrap.raku). The check must not wrap.
+    let mut h = heap(4096);
+    let h1 = node(&mut h, 0, 3);
+    let _g = node(&mut h, 0, 3);
+    let x = node(&mut h, 0, 3);
+    let f = node(&mut h, 0, 7); // 2 blocks
+    let _y = node(&mut h, 0, 3);
+    let fb = f.block();
+    assert_eq!(fb, x.block() + 1);
+    assert!(h.free(f));
+    assert_eq!(h.lists[1] as usize, fb);
+    // X grows in place over F; its payload word 3 is F's first word.
+    assert_eq!(h.grow(x, 11 * 4).unwrap(), x);
+    h.set_word(x, 3, 0xFFFF_FFFF);
+    // X relocates: its blocks go back without feeding the lists.
+    assert_ne!(h.grow(x, 40 * 4).unwrap(), x);
+    assert!(h.free(h1));
+    // A 2-block request pops F's run and loads the data word as the link.
+    let a = h.alloc(Header::new(K_NODE, 0, 0), 28).unwrap();
+    assert_eq!(a.block(), fb);
+    assert_eq!(h.lists[1], 0xFFFF_FFFF);
+    assert_eq!(h.pop_list(2), None, "the data link is dropped");
+    assert_eq!(h.lists[1], 0);
+    h.verify().unwrap();
+
+    // The same link stored in a FREE listed block, popped twice, for
+    // every list length near the wrap.
+    for link in [0xFFFF_FFFFu32, 0xFFFF_FFFD, 0xFFFF_FFF0] {
+        let mut h = heap(4096);
+        let objs: Vec<Ref> = (0..4).map(|_| node(&mut h, 0, 7)).collect();
+        assert!(h.free(objs[1]));
+        h.mem[objs[1].block() * 4] = link;
+        assert_eq!(h.pop_list(2), Some(objs[1].block()));
+        assert_eq!(h.lists[1], link);
+        assert_eq!(h.pop_list(2), None);
+        assert_eq!(h.lists[1], 0);
+        h.verify().unwrap();
+    }
+}
+
+#[test]
 fn verify_after_every_chunk_and_stray_marks_below_the_sweep() {
     let mut h = heap(128 * 1024);
     let mut keep = Vec::new();

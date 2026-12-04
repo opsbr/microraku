@@ -7,7 +7,7 @@
 # are computed at run time, with the same results.
 use Test;
 
-plan 53;
+plan 66;
 
 sub msg(&code) {
     my $m = 'lived';
@@ -126,3 +126,32 @@ ok @MUT2 =:= @MUT, 'a constant naming an Array constant is that Array';
 constant LATER = later-sub(3);
 sub later-sub($x) { $x + 1 }
 is LATER, 4, 'a later sub: computed at run time (recorded)';
+
+# ---- the M7 review's findings ----------------------------------------------------------
+constant @HA = (1, 2);
+constant @HC = (@HA, 3);
+is @HC.raku, '((1, 2), 3)', 'a constant holding an earlier container constant';
+ok @HC[0] === @HA, '... the same object';
+constant %HM = (a => @HA);
+is %HM<a>.join(','), '1,2', '... in a Pair';
+constant @HD = (@HA, $(@HA), @HA);
+ok @HD[0] === @HD[2], '... twice';
+is @HD.flat.elems, 5, '... itemized where it was';
+constant @SHA = do { my @a = 1, 2; (@a, @a) };
+@SHA[0].push(3);
+is @SHA[1].join(','), '1,2,3', 'an Array reached twice is one copy';
+constant %SHH = do { my @a = 1; %(x => @a, y => @a) };
+%SHH<x>.push(9);
+is %SHH<y>.join(','), '1,9', '... in a Hash too';
+constant @DAG = do { my $x = [1]; for ^13 { $x = ($x, $x) }; $x.List };
+ok @DAG.elems == 2 && @DAG[0] === @DAG[1], 'a deeply shared value is copied once per container';
+constant @DAG4 = do { my $x = (1,); for ^12 { $x = ($x, $x, $x, $x) }; $x.List };
+is @DAG4.elems, 4, 'a shared value is measured once per container';
+constant @INF = gather { loop { take 1 } };
+is @INF[3], 1, 'an infinite gather stays lazy (runs at run time)';
+sub sgen { gather { take 1; take 2 } }
+constant @SG = sgen();
+is @SG.WHAT.raku, 'List', '@ makes a gather Seq a List';
+constant @SL = (1..Inf).map(* + 1);
+is @SL.WHAT.raku, 'List', '... a lazy one too';
+is @SL[2], 4, '... and it stays lazy';

@@ -1812,3 +1812,27 @@ the details are in ADR 0016's "M7 status notes"):
   live: 6.8-6.9 ms max, D10's bound 10 ms), with the pauses unchanged; an
   A/B puts the cause in ADR 0016's inlined image branches and the XIP
   layout, not in the collector (ADR 0016's notes).
+
+**2026-12-04, the M7 review's fixes:**
+
+* **R3's range check wrapped on 32-bit targets.** `pop_list` checked a
+  list link `e` with `e + n <= n_blocks`; a link that is object data
+  near `u32::MAX` (the small Ints -1 and -2 are 0xFFFFFFFF and
+  0xFFFFFFFD) wrapped with a 32-bit `usize`, passed, and indexed far
+  outside the block table: a panic, which resets a board, from an
+  ordinary program (lists of -1 churned near a full heap). The 64-bit
+  host never wrapped, so no host test saw it. The check is now `e <
+  n_blocks && n <= n_blocks - e`; the gc test
+  `free_list_link_near_u32_max_is_dropped` and the tier-1 program
+  `t/qemu/freelist-link-wrap.raku` (both lanes, and the Pico 2 in tier
+  2) cover it. Its cost: one compare per list pop (tier 1's v6m counts
+  +0.000-0.19%, gc-churn-v6m +0.09%).
+* **Attribution correction.** The note above puts the `.edges` latency
+  rise at the merge on ADR 0016's image branches; the register-write lag
+  (`edge_mmio_lag_median_us`, M6 223-225 us) rose with this track alone
+  (282 on its step-3 firmware). Found, not fixed (cause UNVERIFIED).
+* **The final firmware** (six `just test-hw` runs): pause 2,685-2,691
+  us (40 KB live 1,608-1,612), mark 2,677-2,682, MMU(10 ms) 63-64%
+  (69-71%), `.edges` under GC max 6,870-6,915 us (D10's bound 10 ms),
+  idle median 1,172-1,180; alloc max 267-371 us (D10's 300 still not met
+  in the worst run).

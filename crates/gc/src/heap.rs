@@ -275,8 +275,9 @@ pub struct Heap {
     alloc_max_ticks: u32,
     alloc_sweep_max_ticks: u32,
     /// The lazy sweep's position (ADR 0015 D4): blocks from here on have
-    /// not been swept since the last marking (a multiple of 16), or
-    /// `n_blocks` when no sweep is pending. In the unswept region MARK is
+    /// not been swept since the last marking (any block: a chunk can end
+    /// mid-word, and the next one sweeps that first word field by field),
+    /// or `n_blocks` when no sweep is pending. In the unswept region MARK is
     /// a live object and HEAD garbage; allocation there writes MARK (R1).
     pub(crate) sweep_ptr: usize,
     /// Blocks the pending lazy sweep has freed so far.
@@ -696,7 +697,9 @@ impl Heap {
         if e == 0 {
             return None;
         }
-        if e + n <= self.n_blocks && self.run_free(e, n) {
+        // `e` may be object data (any u32): the check must not wrap on a
+        // 32-bit target, where `e + n` would for a link near `u32::MAX`.
+        if e < self.n_blocks && n <= self.n_blocks - e && self.run_free(e, n) {
             self.lists[n - 1] = self.mem[e * 4];
             Some(e)
         } else {

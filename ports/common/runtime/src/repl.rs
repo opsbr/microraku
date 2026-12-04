@@ -88,7 +88,14 @@ fn command(text: &str) -> Option<(Command, bool)> {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ReplStats {
     pub(crate) compile_us_last: u32,
+    /// The slowest compile that ran no compile-time code.
     pub(crate) compile_us_max: u32,
+    /// The slowest compile that ran compile-time code (a constant table
+    /// computed while the line compiles, ADR 0016): kept apart so that
+    /// one table line does not hide the ordinary compiles' figure.
+    pub(crate) const_compile_us_max: u32,
+    /// The current compile ran compile-time code (set by the evaluator).
+    pub(crate) evaluated: bool,
     /// Time of every compile so far, in nanoseconds (from the pause
     /// clock's ticks; under QEMU's `-icount shift=0` one instruction).
     pub(crate) compile_ns_total: u64,

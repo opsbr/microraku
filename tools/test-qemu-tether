@@ -464,7 +464,7 @@ group_board() {
         # A program whose constant tables make its RAM image larger than
         # the board's max_ram_image computes them on the board instead, and
         # the host says so (ADR 0016 D8): the one line it adds to stderr.
-        local fallback='^microraku: warning: .* with its constant tables is a [0-9]+-byte image, more than the [0-9]+ bytes the board runs from RAM'
+        local fallback='^microraku: warning: .* with its constants evaluated is a [0-9]+-byte image, more than the [0-9]+ bytes the board runs from RAM'
         if grep -Eq "$fallback" "$work/err"; then
             echo "# ram-fallback $rel"
             fallbacks=$((fallbacks + 1))
@@ -857,7 +857,7 @@ group_large() {
         [[ $(cat "$work/out") == "4096 8190 16773120" ]] || { note "the table printed:"; show "$work/out" 3; r=1; }
         # The image with the table is 16.6 KB.
         if ((${def[max_ram_image]} < 17000)); then
-            grep -q 'warning: .*/table.raku with its constant tables is a .*-byte image, more than the '"${def[max_ram_image]}"' bytes the board runs from RAM: its constants are computed on the board instead (`--install` keeps them in flash)' "$work/err" ||
+            grep -q 'warning: .*/table.raku with its constants evaluated is a .*-byte image, more than the '"${def[max_ram_image]}"' bytes the board runs from RAM: its constants are computed on the board instead (`--install` keeps them in flash)' "$work/err" ||
                 { note "no RAM fallback warning (max_ram_image ${def[max_ram_image]}):"; show "$work/err" 5; r=1; }
         elif [[ -s $work/err ]]; then
             note "a RAM run of the table within max_ram_image ${def[max_ram_image]} said:"
