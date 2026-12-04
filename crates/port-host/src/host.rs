@@ -461,6 +461,18 @@ impl Host {
         src: &str,
         opts: &CompileOptions,
     ) -> Result<Vec<u8>, String> {
+        // The image-object stress mode (ADR 0016 D10): literal Lists, Pairs
+        // and Maps become image constants.
+        let stress;
+        let opts = if image_lists_mode() && !opts.image_lists {
+            stress = CompileOptions {
+                image_lists: true,
+                ..opts.clone()
+            };
+            &stress
+        } else {
+            opts
+        };
         let env = self.env.clone();
         let cfg = self.search_config(Some(name));
         let mut ev = HostEval { host: self };
@@ -760,4 +772,10 @@ fn to_const(vm: &Vm, v: Value, depth: u32) -> Result<ConstVal, String> {
     }
     // Pairs, hashes, objects ...: evaluated again at run time.
     Ok(ConstVal::Runtime)
+}
+
+/// `MICRORAKU_IMAGE_LISTS=1`: compile programs in the image-object stress
+/// mode (ADR 0016 D10, `CompileOptions::image_lists`).
+fn image_lists_mode() -> bool {
+    std::env::var("MICRORAKU_IMAGE_LISTS").is_ok_and(|v| v == "1")
 }

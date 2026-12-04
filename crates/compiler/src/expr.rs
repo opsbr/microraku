@@ -142,6 +142,11 @@ impl Compiler<'_> {
         if let Some(c) = self.fold(e) {
             return self.load_constval(&c, dest, e.span);
         }
+        if self.opts.image_lists {
+            if let Some(d) = self.image_literal(e, dest)? {
+                return Ok(d);
+            }
+        }
         let span = e.span;
         match &e.kind {
             ExprKind::Int(lit) => {

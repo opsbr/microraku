@@ -1245,3 +1245,35 @@ release (code reading, confirmed by arithmetic, not by a fix).
   grew by 8 B on ARMv6-M (64 levels: +504 B of the run path's stack
   peak); moving the Pair arm and the lazy-list reification out of
   `fmt_into` took it back to the step-3 size.
+
+**2026-12-03, step 5 landed** (the safety net):
+
+* **Stress mode** (`CompileOptions::image_lists`, `MICRORAKU_IMAGE_LISTS=1`
+  read by `port-host` for programs and their modules; `just image-lists`,
+  part of `just test-host`): a List literal whose elements are all
+  literals (Int, Num, Str, folded constants, word lists, nested Lists,
+  Pairs, `$(...)` of a List as an itemized element), a literal Pair and a
+  `.Map` of literal Pairs with distinct Str keys become image `LIST`,
+  `PAIR` and `MAP` constants. In the spec suite and the difftests that is
+  610 constants in 60 of 95 files. All 64 spec files (1,537 tests) and
+  all 31 difftests pass in the mode, also with `MICRORAKU_GC_STRESS=1`;
+  no expected divergence needed listing (no test compares two
+  evaluations of one literal with `===`).
+* **Method-table test** (`crates/port-host/tests/image_methods.rs`): the
+  75 natives in the method tables of List, Seq, Map, Hash, Pair and Any
+  are read from the VM and bound to globals, then called through one
+  generated program compiled twice (heap and image receivers) with five
+  argument sets each; 853 calls, the `.raku` or exception message of
+  every one agrees. A native is called with the receivers its class
+  takes (List and Seq methods a List, Map and Hash methods a Map, Pair
+  methods a Pair, Any methods all three): calling a List native with a
+  Map panicked a debug build on a *heap* receiver too (`__push-slip`'s
+  `list_len` of a Hash), which is no image question. Internal builders
+  (`__push-slip`, `__rest-from`, ...) only get a fresh heap list from
+  compiled code; on an image List they are called for a clean failure
+  and not compared. `WHICH`, `WHERE`, `pick` and `roll` are skipped
+  (identity, chance).
+* **Sites found:** none beyond those step 4 changed (the pair reads, the
+  flag reads, the formatter's Pair arm). The VM-level fuzz test gained
+  two container programs (mutated 1.3 images run or are refused without
+  a panic).

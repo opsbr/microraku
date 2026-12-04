@@ -838,3 +838,42 @@ fn long_literal_lists_compile() {
     let d = disasm_of(&alloc::format!("say ({ints});"));
     assert_eq!(d.matches("NEWLIST").count(), 1 + 1000usize.div_ceil(64), "{d}");
 }
+
+#[test]
+fn image_lists_mode_writes_literal_containers() {
+    // ADR 0016 D10: the stress mode turns literal Lists, Pairs and `.Map`s
+    // of literal Pairs into image constants; anything else (a variable
+    // inside, an Array composer) is compiled as usual.
+    let src = "my $x = 1; say (1, (2, 3), $(4, 5), \"s\", 2.5e0, -7); say (k => (1, 2)); \
+               say (b => 2, a => 1).Map; say <p q r>; say (1, $x); say [1, 2]";
+    let mut opts = CompileOptions::default();
+    let plain = compile_str(src, &env(), &opts, None)
+        .ok()
+        .expect("compiles");
+    let pv = Image::from_bytes(&plain).ok().expect("verified");
+    assert_eq!(pv.version() & 0xFFFF, 2, "without the mode: still 1.2");
+    opts.image_lists = true;
+    let img = compile_str(src, &env(), &opts, None)
+        .ok()
+        .expect("compiles");
+    let view = Image::from_bytes(&img).ok().expect("verified");
+    assert_eq!(view.version() & 0xFFFF, 3);
+    let text = disasm::disassemble(&view);
+    for want in ["; List(6)", "; Pair", "; Map(2)", "; List(3)"] {
+        assert!(text.contains(want), "{want} in\n{text}");
+    }
+    // `(1, $x)` and `[1, 2]` build their containers at run time.
+    assert!(text.contains("NEWARRAY"), "{text}");
+    let lists = view.objects().filter(|&(_, k)| k == kind::LIST).count();
+    // (1, (2, 3), $(4, 5), ...), (2, 3), (4, 5), (1, 2), <p q r>.
+    assert_eq!(lists, 5, "{text}");
+    // The itemized element keeps its I bit.
+    let outer = view
+        .objects()
+        .find(|&(o, k)| k == kind::LIST && view.list_len(o) == 6)
+        .map(|(o, _)| o)
+        .expect("the outer list");
+    let it = view.list_elem(outer, 2);
+    assert_ne!(it & bytecode::image::REF_I, 0);
+    assert_eq!(view.list_elem(outer, 5), bytecode::image::small_int(-7));
+}

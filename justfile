@@ -37,8 +37,10 @@ check:
     cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv6m-none-eabi --no-default-features --features board-pico --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
     cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv6m-none-eabi --features board-pico,test-commands --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
 
-# Tier 0: unit tests + spec tests + fudged roast subset + differential tests.
-test-host: unit spec roast difftest
+# Tier 0: unit tests + spec tests + fudged roast subset + differential tests,
+# then the spec tests and difftests again in the image-object stress mode
+# (ADR 0016 D10).
+test-host: unit spec roast difftest image-lists
 
 # Unit tests: the root workspace, then the port workspaces' host-testable
 # crates (ports/common: tether protocol, program store with its power-loss
@@ -72,6 +74,16 @@ spec *files:
 # Spec tests with a collection before every allocation.
 spec-stress *files:
     MICRORAKU_GC_STRESS=1 just spec {{files}}
+
+# The image-object stress mode (ADR 0016 D10): literal Lists, Pairs and
+# `.Map`s of literal Pairs compile to image constants (`LIST`, `PAIR`, `MAP`),
+# so the spec tests and the difftests run the VM's image-container paths, in
+# the test-fast build (debug assertions: `heap_ref` refuses an image value).
+# Expected differences in the mode (a literal evaluated twice is one object
+# for `===`) would be skipped here; there are none.
+image-lists:
+    MICRORAKU_IMAGE_LISTS=1 just spec
+    MICRORAKU_IMAGE_LISTS=1 cargo run --quiet -p xtask -- difftest
 
 roast:
     cargo run --quiet -p xtask -- roast

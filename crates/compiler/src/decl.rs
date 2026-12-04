@@ -1181,6 +1181,7 @@ impl Compiler<'_> {
             // leaves the compiler: chip-neutral, so the evaluator's VM (the
             // host's, whatever chip the program is for) loads it.
             chip: None,
+            image_lists: self.opts.image_lists,
         };
         let image = match Compiler::new(self.env, &opts, None).compile_stmts(stmts, span) {
             Ok(i) => i,

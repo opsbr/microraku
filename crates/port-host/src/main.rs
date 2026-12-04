@@ -30,7 +30,7 @@
 //!          --disasm  --no-prelude
 //!          -I DIR (module search directory, repeatable; also with --compile
 //!          and --board; ADR 0013)
-//! env: MICRORAKU_GC_STRESS=1, MICRORAKU_PRELUDE_DIR=dir,
+//! env: MICRORAKU_GC_STRESS=1, MICRORAKU_IMAGE_LISTS=1, MICRORAKU_PRELUDE_DIR=dir,
 //!      MICRORAKU_RUST_HEAP_LIMIT=BYTES (as --rust-heap-limit)
 //! ```
 //!

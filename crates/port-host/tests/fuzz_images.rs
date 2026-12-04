@@ -313,3 +313,59 @@ fn crafted_images_are_rejected_or_fail_cleanly() {
         );
     }
 }
+
+/// Programs whose literal Lists, Pairs and Maps are image constants (ADR
+/// 0016's stress mode): mutated images with `LIST`, `MAP` and `PAIR`
+/// objects must be rejected or run without a Rust panic.
+const CONTAINER_PROGRAMS: &[&str] = &[
+    "my @t = (1, (2, 3), $(4, 5), \"x\", 2.5e0); say @t.flat.elems; for (1, 2, 3) { .say }; say (1, 2)[1]",
+    "my $m = (b => 2, a => (1, 2)).Map; say $m<a>; say $m.keys.sort; say (k => (1, 2)).value.elems; try { $m<c> = 1 }; say $!.message",
+];
+
+#[test]
+fn mutated_container_images_never_panic() {
+    let w = world();
+    let mut x: u32 = 0x1234_5678;
+    let (mut accepted, mut rejected) = (0, 0);
+    for src in CONTAINER_PROGRAMS {
+        let opts = CompileOptions {
+            image_lists: true,
+            ..Default::default()
+        };
+        let good = compiler::compile_str(src, &w.env, &opts, None)
+            .ok()
+            .expect("compiles");
+        for i in 0..400 {
+            let mut b = good.clone();
+            for _ in 0..1 + (i % 3) {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                let pos = 64 + (x as usize) % (b.len() - 64);
+                b[pos] ^= 1 << (x % 8);
+            }
+            bytecode::image::reseal(&mut b);
+            let mut vm = base_vm();
+            let mut hal = FakeHal::with_config(FakeConfig {
+                console: ConsoleMode::Capture,
+                trace: false,
+                ..FakeConfig::default()
+            });
+            for p in &w.prelude {
+                let idx = vm.load_image(leak(p.clone())).ok().expect("prelude loads");
+                run_main(&mut vm, &mut hal, idx, 10_000);
+            }
+            match vm.load_image(leak(b)) {
+                Ok(idx) => {
+                    accepted += 1;
+                    run_main(&mut vm, &mut hal, idx, 200);
+                }
+                Err(_) => rejected += 1,
+            }
+        }
+    }
+    assert!(
+        accepted > 0 && rejected > 0,
+        "accepted {accepted}, rejected {rejected}"
+    );
+}

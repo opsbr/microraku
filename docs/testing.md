@@ -124,6 +124,7 @@ tools/run-host [--json] [--timeout SECS] [-j N] [--bin PATH] [PATHS...]
 cargo run -p xtask -- spec ...                 # same thing
 just spec [files]                              # builds port-host first
 just spec-stress [files]                       # MICRORAKU_GC_STRESS=1
+just image-lists                               # MICRORAKU_IMAGE_LISTS=1: spec and difftests
 ```
 
 - Runs every `.raku` (also `.rakutest`, `.t`) file under `PATHS` (default
@@ -421,6 +422,9 @@ The tools are written against this `microraku` CLI (crate `port-host`):
 - `microraku FILE.raku` runs a file, output on stdout; `microraku -e CODE`.
 - Exit 0 on success, 1 on an uncaught exception (message on stderr).
 - `MICRORAKU_GC_STRESS=1` collects before every allocation.
+- `MICRORAKU_IMAGE_LISTS=1` compiles literal Lists, Pairs and `.Map`s of
+  literal Pairs as image constants (ADR 0016 D10, `CompileOptions::image_lists`):
+  `just test-host` runs the spec suite and the difftests in this mode too.
 - `--heap-limit BYTES`, `--events FILE` (hal-fake event script),
   `--event-queue N` (hal-fake's event queue capacity, default 32: a spec
   file that provokes overflow uses `# microraku-args: --event-queue 8`),

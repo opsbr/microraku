@@ -40,6 +40,7 @@ mod decl;
 mod expr;
 mod fold;
 mod func;
+mod imagelit;
 mod mmio;
 mod module;
 mod native;
@@ -115,6 +116,14 @@ pub struct CompileOptions {
     /// accesses registers gets `?mmio <chip>`, and a VM on another chip
     /// refuses it at load (ADR 0014 D7). `None`: chip-neutral.
     pub chip: Option<&'static str>,
+    /// Image-object stress mode (ADR 0016 D10, `MICRORAKU_IMAGE_LISTS=1`):
+    /// in rvalue positions every list literal whose elements are all
+    /// literals (`(1, 2, 3)`, `<a b c>`, nested, `$(...)` of one), every
+    /// literal Pair and every `.Map` of a literal list of Pairs becomes an
+    /// image `LIST`, `PAIR` or `MAP` constant, so the spec suite and the
+    /// difftests exercise the VM's image paths. A test aid: a literal
+    /// evaluated twice is then the same object for `===`.
+    pub image_lists: bool,
 }
 
 impl Default for CompileOptions {
@@ -127,6 +136,7 @@ impl Default for CompileOptions {
             abort: None,
             abi: None,
             chip: None,
+            image_lists: false,
         }
     }
 }

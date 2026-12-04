@@ -549,6 +549,7 @@ impl<P: Platform> Runtime<P> {
             // is tagged with this board's chip like any other (ADR 0014 D7).
             abi: None,
             chip: Some(self.plat.info().identity.chip).filter(|c| !c.is_empty()),
+            image_lists: false,
         };
         let uses = compiler::used_modules(&unit);
         let slice = self.config.slice;
