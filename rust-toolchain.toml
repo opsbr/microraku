@@ -6,5 +6,7 @@ targets = [
   "thumbv6m-none-eabi",
   "riscv32imac-unknown-none-elf",
   "riscv32imc-unknown-none-elf",
+  # The browser playground (ADR 0017): the core crates and ports/wasm.
+  "wasm32-unknown-unknown",
 ]
 profile = "minimal"

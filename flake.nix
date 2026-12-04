@@ -42,6 +42,10 @@
             # of macOS and Windows.
             pkgs.curl
             pkgs.libarchive
+            # The browser playground (ADR 0017): wasm-opt for the wasm's
+            # size, node as a test runtime only (no npm, no packages).
+            pkgs.binaryen
+            pkgs.nodejs
           ];
         };
       });

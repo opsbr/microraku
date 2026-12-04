@@ -59,8 +59,9 @@ Rules (enforced by `just check`):
 - **Core crates** (`bytecode`, `parser`, `compiler`, `gc`, `hal`, `vm-core`,
   `builtins`, `prelude`) are `#![no_std]` + `alloc`. They must build for
   `thumbv8m.main-none-eabihf`, `thumbv6m-none-eabi` (the RP2040: no atomic
-  read-modify-write, strict alignment), `riscv32imac-unknown-none-elf` and
-  `riscv32imc-unknown-none-elf` (no atomic CAS). `port-common` and
+  read-modify-write, strict alignment), `riscv32imac-unknown-none-elf`,
+  `riscv32imc-unknown-none-elf` (no atomic CAS) and `wasm32-unknown-unknown`
+  (the browser playground, ADR 0017). `port-common` and
   `board-runtime` also build for `thumbv6m-none-eabi`, `board-runtime` with
   and without its `standalone-repl` feature, and `ports/rp2` for both boards
   in both size profiles.

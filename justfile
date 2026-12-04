@@ -27,11 +27,14 @@ default:
 # or a cfg break in a chip or the tethered profile fails here), and the
 # Pico's `test-commands` build tools/run-hw flashes for its overflow check.
 # The incremental-marking prototype (ADR 0015 D8, never in firmware) is
-# checked on the host and as ARMv6-M code so it does not rot.
+# checked on the host and as ARMv6-M code so it does not rot. The core crates
+# also build for wasm32-unknown-unknown, the browser playground's target
+# (ADR 0017; RUSTFLAGS= drops the exported mold link flags there too).
 check:
     cargo check --workspace --all-targets --quiet
     cargo check -p port-host --features incremental --all-targets --quiet
     for t in {{embedded_targets}}; do RUSTFLAGS= cargo check {{core}} --target $t --quiet; done
+    RUSTFLAGS= cargo check {{core}} --target wasm32-unknown-unknown --quiet
     RUSTFLAGS= cargo check -p vm-core --features incremental --target thumbv6m-none-eabi --quiet
     cd ports/common && RUSTFLAGS= cargo check -p port-common -p board-runtime --target thumbv6m-none-eabi --quiet
     cd ports/common && RUSTFLAGS= cargo check -p board-runtime --no-default-features --target thumbv6m-none-eabi --quiet
