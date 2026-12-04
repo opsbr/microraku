@@ -840,6 +840,7 @@ fn long_literal_lists_compile() {
 }
 
 #[test]
+#[cfg(feature = "image-lists")]
 fn image_lists_mode_writes_literal_containers() {
     // ADR 0016 D10: the stress mode turns literal Lists, Pairs and `.Map`s
     // of literal Pairs into image constants; anything else (a variable

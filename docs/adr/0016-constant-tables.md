@@ -1277,3 +1277,27 @@ release (code reading, confirmed by arithmetic, not by a fix).
   flag reads, the formatter's Pair arm). The VM-level fuzz test gained
   two container programs (mutated 1.3 images run or are refused without
   a panic).
+
+**2026-12-03, steps 3-5 measured together** (`just budgets` against the
+step-2 budgets; the Pico figures from `tools/build-rp2 pico` against
+step 3):
+
+* `set_field` is `#[inline(always)]` since step 5: left to the compiler
+  it became a flash call from the RAM-placed loop, which cost 0.6-2.5% of
+  the `[qemu]` instruction counts (+228 B of the Pico's loop to inline).
+* The stress mode's literal writer (`compiler::imagelit`) is behind the
+  compiler's `image-lists` cargo feature, which only `port-host` enables:
+  in firmware it cost 3,284 B and it can never run there.
+* Final: the Pico's RAM-placed loop 15,160 → **15,788 B** (+628;
+  ESTIMATE +0.1-0.3 KB), of which `kind_of`'s image branch is 332 B, the
+  `set_field` assert 80 B and inlining `set_field` 228 B. Flash: VM
+  (`vm_bytes`) **+8,952 B** (v6m +9,796), with the compiler +12,720 B
+  (v6m +13,812), the Pico's firmware +13,336 B (tethered +9,568), the
+  Pico 2's +12,160 B (ESTIMATE +1.5-3 KB for the VM). Instruction counts
+  +0.2% to +1.1% on the M33 (vm-boot +1.02%), +0.1% to +1.4% on the v6m
+  lane (vm-boot-v6m +1.41%); the GC-heavy and closure-heavy programs did
+  not grow. GC heap free at boot on the Pico split (v6m lane) 79,264 →
+  **78,768 B** (−496: the loop's growth in `.data` comes out of the GC
+  heap); the run path's stack peak 22,492-22,500 B (unchanged); the Rust
+  heap at boot unchanged (11,949 B). The RP2040 silicon figures are
+  UNVERIFIED (no Pico 1).

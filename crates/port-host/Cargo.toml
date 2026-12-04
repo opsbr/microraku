@@ -12,7 +12,7 @@ path = "src/main.rs"
 [dependencies]
 bytecode = { workspace = true }
 parser = { workspace = true }
-compiler = { workspace = true }
+compiler = { workspace = true, features = ["image-lists"] }
 gc = { workspace = true }
 vm-core = { workspace = true }
 builtins = { workspace = true }

@@ -40,6 +40,7 @@ mod decl;
 mod expr;
 mod fold;
 mod func;
+#[cfg(feature = "image-lists")]
 mod imagelit;
 mod mmio;
 mod module;
@@ -123,6 +124,8 @@ pub struct CompileOptions {
     /// image `LIST`, `PAIR` or `MAP` constant, so the spec suite and the
     /// difftests exercise the VM's image paths. A test aid: a literal
     /// evaluated twice is then the same object for `===`.
+    /// Only with the `image-lists` feature (the host tools); without it
+    /// the flag does nothing.
     pub image_lists: bool,
 }
 

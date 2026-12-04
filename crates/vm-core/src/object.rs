@@ -448,7 +448,7 @@ impl Vm {
     /// release builds, that `v` is a heap reference: a write meant for an
     /// image container is a deterministic panic, never a write through an
     /// aliased word (ADR 0016 D3).
-    #[inline]
+    #[inline(always)]
     pub fn set_field(&mut self, v: Value, i: usize, x: Value) {
         assert_heap(v);
         self.heap.set_word(v.heap_ref(), i, x.0)
