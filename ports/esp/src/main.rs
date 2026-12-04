@@ -1,6 +1,7 @@
 //! MicroRaku firmware for the ESP boards (ADR 0018): one port for the
-//! ESP32-C6 and the ESP32-C3 (RISC-V, built with the repo's stable Rust;
-//! the ESP32-S3 joins in step 6). Each build is for one board, whose
+//! ESP32-C6 and the ESP32-C3 (RISC-V, built with the repo's stable Rust)
+//! and the ESP32-S3 (Xtensa, built with Espressif's esp toolchain and
+//! `-Zbuild-std`, ADR 0018 D1). Each build is for one board, whose
 //! definition (`esp_logic::boards`, selected by `build.rs` from the
 //! `board-*` feature) gives the flash plan, the RAM split, the console, the
 //! pins, the LED and the REPL's and images' limits.
@@ -16,8 +17,8 @@
 //! | [`board`] | `Platform`: sleep, clock, reset, info, the stack check's floor |
 //! | [`console`] | the host link: USB-Serial-JTAG with the drop policy (UART0 on `esp32c3-qemu`) |
 //! | [`flash`] | the program partition: esp-storage, the MMU map, cache invalidation, the XIP check, the partition-table check |
-//! | [`heap`] | the Rust heap (reclaimed region) and the GC heap carved at boot |
-//! | [`guard`] | the stack backstop: debug trigger 2 over the guard, the SP monitor |
+//! | [`heap`] | the Rust heap (reclaimed region) and the GC heap carved at boot (with `gc-psram`: the carve is the Rust heap, PSRAM the GC heap) |
+//! | [`chip`] | per architecture: the stack backstop (RISC-V: debug trigger 2 and the SP monitor; S3: DBREAK0 and the region monitor), exception handlers, SP, WFI, the S3's PSRAM |
 //! | [`safeboot`] | watchdog, crash record, panic and exception handlers, safe boot, refusals |
 //! | [`esphal`], [`pins`], [`led`], [`timers`], [`events`], [`clock`] | the VM's HAL: GPIO and edges, the LED, HAL timers, the event ring, time, MMIO |
 //! | [`vm`] | the RAM-placed interpreter loop (`.rwtext`) |
@@ -32,7 +33,8 @@
 //! pushes events into fixed-size rings; it never allocates and never runs
 //! Raku.
 //!
-//! Built, linked and sized; no ESP chip has run it (ADR 0018 D14, M9b).
+//! Built, linked and sized; the `esp32c3-qemu` and `esp32s3-qemu` builds
+//! boot on Espressif's QEMU; no ESP chip has run it (ADR 0018 D14, M9b).
 #![no_std]
 #![no_main]
 
@@ -42,12 +44,12 @@ extern crate alloc;
 include!(concat!(env!("OUT_DIR"), "/board.rs"));
 
 mod board;
+mod chip;
 mod clock;
 mod console;
 mod esphal;
 mod events;
 mod flash;
-mod guard;
 mod heap;
 mod led;
 mod pins;
@@ -80,7 +82,7 @@ fn main() -> ! {
 
     // The carve (D7) and its backstop (D9).
     let carve = heap::carve();
-    let trigger = guard::arm(&carve, p.ASSIST_DEBUG);
+    let trigger = chip::arm(&carve, p.ASSIST_DEBUG);
 
     let timg0 = TimerGroup::new(p.TIMG0);
     esp_rtos::start(timg0.timer0, p.FROM_CPU_INTR0);
@@ -90,8 +92,11 @@ fn main() -> ! {
 
     #[cfg(console_usj)]
     let transport = console::start(p.USB_DEVICE, spawner);
-    #[cfg(console_uart0)]
+    // UART0 on the chip's UART0 pins (build.rs checks the board's).
+    #[cfg(all(console_uart0, feature = "esp32c3"))]
     let transport = console::start(p.UART0, p.GPIO21, p.GPIO20);
+    #[cfg(all(console_uart0, feature = "esp32s3"))]
+    let transport = console::start(p.UART0, p.GPIO43, p.GPIO44);
     spawner.spawn(unwrap(timers::timer_task()));
 
     if let Err(why) = trigger {
@@ -114,14 +119,28 @@ fn main() -> ! {
         .set_global_slow_clock(esp_hal::ledc::LSGlobalClkSource::APBClk);
     led::init(p.RMT);
 
-    // The safe-boot gesture: a BOOT press in the second after boot (D10).
-    #[cfg(boot_button)]
+    // The safe-boot gesture: a BOOT press in the second after boot (D10),
+    // on the chip's BOOT pin (build.rs checks the board's).
+    #[cfg(all(boot_button, not(feature = "esp32s3")))]
     let decision = safeboot::gesture(decision, p.GPIO9);
+    #[cfg(all(boot_button, feature = "esp32s3"))]
+    let decision = safeboot::gesture(decision, p.GPIO0);
 
+    // The GC heap: the carve, or with gc-psram all of PSRAM, set up after
+    // the program partition's map (ADR 0018 D6, D7).
+    #[cfg(not(feature = "gc-psram"))]
     let Some(gc_region) = heap::gc_region(&carve) else {
         // `main` runs once; the region is taken only here.
         panic!("GC region taken twice");
     };
+    #[cfg(feature = "gc-psram")]
+    let Some(gc_region) = chip::psram_heap(p.PSRAM) else {
+        safeboot::refuse(
+            transport,
+            "this firmware needs PSRAM; flash the build without gc-psram",
+        );
+    };
+
     let mut rt = Runtime::new(Parts {
         platform: board::EspBoard::new(safeboot::board_info(&decision), carve),
         hal: esphal::EspHal::new(pins::RegIo::new(spawner)),

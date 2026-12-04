@@ -20,7 +20,14 @@
 //! pending interrupt even with interrupts masked (esp-sync's critical
 //! section clears `mstatus.MIE`, which the RISC-V `wfi` ignores, as
 //! esp-rtos's own idle hook relies on), so an event that arrives between
-//! the check and the WFI wakes it at once. Nothing busy-spins: an idle board
+//! the check and the WFI wakes it at once. On the S3 the wait is `waiti
+//! 0`, which lowers the interrupt level to 0 and waits in one instruction
+//! (the Xtensa idiom for the same race): a pending interrupt is taken at
+//! once, inside the critical section (esp-sync's lock on the S3 lets the
+//! same core re-enter it), and the rest of the section runs at level 0;
+//! nothing there holds a borrow an interrupt handler takes
+//! (`crate::chip::wait_for_interrupt`). Nothing busy-spins: an idle board
+
 //! sleeps until an interrupt, at most [`FEED_US`] at a time so the watchdog
 //! is fed (`crate::safeboot`).
 
@@ -174,10 +181,10 @@ pub fn sleep(deadline: Option<u64>, ready: impl Fn(CriticalSection<'_>) -> bool)
             }
             let before = clock::raw_us();
             if before < target {
-                // A pending interrupt ends WFI even with interrupts masked;
-                // its handler runs when the critical section ends.
-                // SAFETY: `wfi` only waits for an interrupt.
-                unsafe { core::arch::asm!("wfi", options(nomem, nostack)) };
+                // A pending interrupt ends the wait even with interrupts
+                // masked (`crate::chip::wait_for_interrupt`).
+                crate::chip::wait_for_interrupt();
+
                 let idle = IDLE_US.borrow(cs);
                 idle.set(idle.get() + clock::raw_us().saturating_sub(before));
             }

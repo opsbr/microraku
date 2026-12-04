@@ -10,16 +10,17 @@ publish = false
 # One port for three chips (ADR 0018 D3): every build selects exactly one
 # board (`board-<name>`), which implies its chip, and passes the chip's
 # target (`.cargo/config.toml` has the aliases `cargo c6`, `cargo c3`,
-# `cargo c3-qemu`); `build.rs` refuses any other combination with one
-# sentence. No rust-toolchain.toml: the C6 and C3 build with the repo's
-# stable Rust, the S3 with Espressif's esp toolchain, which the justfile
-# selects by name (ADR 0018 D1). A standalone workspace, as ports/rp2.
+# `cargo c3-qemu`, `cargo s3`, ...); `build.rs` refuses any other
+# combination with one sentence. No rust-toolchain.toml: the C6 and C3
+# build with the repo's stable Rust, the S3 with Espressif's esp toolchain
+# and `-Zbuild-std=core,alloc`, which tools/esp-cargo selects by name
+# (ADR 0018 D1). A standalone workspace, as ports/rp2.
 #
-# Step 5 of ADR 0018's plan: the C6 and C3 firmware (the board runtime on
-# esp-hal: console, flash with the MMU map, the carve and its guard, the
-# watchdog, safe boot, the LED, MMIO). The S3 (the `esp32s3` feature, its
-# boards and `gc-psram`) comes in step 6. Built, linked and sized; no ESP
-# chip has run it (M9b).
+# Steps 5 and 6 of ADR 0018's plan: the board runtime on esp-hal for the
+# C6, the C3 and the S3 (console, flash with the MMU map, the carve and its
+# guard, the watchdog, safe boot, the LED, MMIO; on the S3 `gc-psram`).
+# Built, linked and sized; the `esp32c3-qemu` and `esp32s3-qemu` builds
+# boot on Espressif's QEMU; no ESP chip has run it (M9b).
 [workspace]
 # `logic/`: the firmware's decisions, the three chips' tables and the board
 # definitions, unit-tested on the host (`cargo test -p esp-logic --target
@@ -51,6 +52,22 @@ test-commands = ["board-runtime/test-commands"]
 board-esp32c6-devkitc = ["esp32c6"]
 board-esp32c3-rust = ["esp32c3"]
 board-esp32c3-qemu = ["esp32c3"]
+board-esp32s3-devkitc = ["esp32s3"]
+board-esp32s3-devkitc-v10 = ["esp32s3"]
+board-esp32s3-xiao = ["esp32s3"]
+board-esp32s3-papers3 = ["esp32s3"]
+board-esp32s3-qemu = ["esp32s3"]
+
+# The GC heap in PSRAM (ADR 0018 D7, S3 boards whose definition has
+# `psram`): all of PSRAM at 40 MHz is the GC heap, and the carved main-RAM
+# region becomes the Rust heap (the Pico 2's image limits). Not the
+# default until tier 2 measures it against the internal build.
+gc-psram = []
+
+# The S3's undocumented ASSIST_DEBUG SP monitor (ADR 0018 D9's tier-2
+# probe, step 10): armed only in a build with this feature, as an untested
+# monitor that misfired would reset the board on every boot.
+sp-monitor-probe = []
 
 # Chips: exactly one, implied by the board; each forwards to the Espressif
 # crates. Never portable-atomic/critical-section here: esp-hal's esp32c3
@@ -58,6 +75,7 @@ board-esp32c3-qemu = ["esp32c3"]
 # portable-atomic refuses both at once.
 esp32c6 = ["esp-hal/esp32c6", "esp-rtos/esp32c6", "esp-storage/esp32c6", "esp-bootloader-esp-idf/esp32c6"]
 esp32c3 = ["esp-hal/esp32c3", "esp-rtos/esp32c3", "esp-storage/esp32c3", "esp-bootloader-esp-idf/esp32c3"]
+esp32s3 = ["esp-hal/esp32s3", "esp-rtos/esp32s3", "esp-storage/esp32s3", "esp-bootloader-esp-idf/esp32s3"]
 
 [dependencies]
 # The board runtime and the core crates it is built on, by path.
@@ -121,9 +139,12 @@ codegen-units = 1
 debug = true
 
 # The firmware crate at "s" (the interpreter loop is instantiated here, as
-# on ports/rp2), the collector at 3 (ADR 0015 D2). The S3's opt-level
-# chain (ADR 0018 D1: "s", then -mtext-section-literals, then "z") is
-# decided by step 1's compile probe.
+# on ports/rp2), the collector at 3 (ADR 0015 D2). On the S3 too: ADR 0018
+# D1's chain ("s", then -mtext-section-literals, then "z") stops at its
+# first step, as step 1's compile probe found and step 6's firmware
+# confirms (the interpreter loop links at "s" with the esp toolchain's
+# rust-lld; no l32r out of range, esp-rs/rust#289).
+
 [profile.release.package.microraku-esp]
 opt-level = "s"
 

@@ -11,7 +11,7 @@
 //!   and the reclaimed region, the mask-ROM window, the flash MMU window,
 //!   GPIOs, USB, strapping and BOOT pins, clock, reset reasons for the
 //!   shared safe-boot policy).
-//! - [`boards`]: the board definitions (five boards and `esp32c3-qemu`):
+//! - [`boards`]: the board definitions (six boards, `esp32c3-qemu` and `esp32s3-qemu`):
 //!   flash plan, the board's flash chip and mode, RAM split and PSRAM,
 //!   console, reserved pins, and the run-time half shared with the other
 //!   ports (`port_common::board`); the boot-time RAM carve; and which

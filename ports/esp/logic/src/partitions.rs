@@ -4,7 +4,8 @@
 //! `--partition-table`) and the binary, `ports/esp/partitions.csv` is
 //! the checked-in copy the runners use (a tier-0 test keeps it equal), and
 //! at boot the firmware compares the table on flash with [`entries`]
-//! (step 5).
+//! (step 5). The S3 boards' 8 MiB plan (`layout::ESP_S3_8MB`, step 6) has
+//! its own copy, `ports/esp/partitions-8mb.csv` ([`file_name`]).
 //!
 //! | Region | Entry |
 //! | --- | --- |
@@ -47,6 +48,17 @@ pub const SUBTYPE_FACTORY: u8 = 0x00;
 pub const SUBTYPE_LITTLEFS: u8 = 0x83;
 /// Number of entries in the table.
 pub const COUNT: usize = 6;
+
+/// The checked-in copy of a plan's table in `ports/esp` (what the runners
+/// give espflash's `--partition-table`): `partitions.csv` for the 4 MiB
+/// plan, `partitions-<n>mb.csv` for a larger one.
+pub fn file_name(plan: &FlashPlan) -> &'static str {
+    match plan.flash_size >> 20 {
+        4 => "partitions.csv",
+        8 => "partitions-8mb.csv",
+        _ => "partitions-unknown.csv",
+    }
+}
 
 const ENTRY_MAGIC: [u8; 2] = [0xAA, 0x50];
 const MD5_MAGIC: [u8; 2] = [0xEB, 0xEB];
@@ -398,6 +410,12 @@ mod tests {
     fn the_checked_in_csv_is_generated() {
         let file = include_str!("../../partitions.csv");
         assert_eq!(file, csv_text(&entries(&layout::ESP_4MB)));
+        let file = include_str!("../../partitions-8mb.csv");
+        assert_eq!(file, csv_text(&entries(&layout::ESP_S3_8MB)));
+        assert_eq!(file_name(&layout::ESP_4MB), "partitions.csv");
+        assert_eq!(file_name(&layout::ESP_S3_8MB), "partitions-8mb.csv");
+        // The S3 plan's app partition: 1,984 KiB from 0x10000.
+        assert!(file.contains("factory, app, factory, 0x10000, 0x1F0000,\n"));
     }
 
     #[test]

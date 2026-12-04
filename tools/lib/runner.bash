@@ -395,9 +395,11 @@ demangle_report() {
             return out
         }
         # Rust v0 mangling (`_R…`; the prebuilt core and alloc of Rust 1.95 use
-        # it), read at V[P] with P advancing. Each v0_* function returns ""
-        # for what it does not decode (lifetimes, consts, closures and other
-        # special namespaces, `dyn`, `fn` types, punycode identifiers).
+        # it, and the esp toolchain, a nightly, mangles everything so: the S3
+        # firmware), read at V[P] with P advancing. Each v0_* function
+        # returns "" for what it does not decode (lifetimes, consts other
+        # than integers, special namespaces other than closures, `dyn`, `fn`
+        # types, punycode identifiers).
         # A base-62 number ending in `_` ("_" is 0, else the value of the digits
         # + 1); -1 when malformed.
         function v0_b62(   c, n, d) {
@@ -444,9 +446,24 @@ demangle_report() {
         }
         # A path. In value position (the symbol itself) generic arguments
         # print as `::<…>`, in a type as `<…>`.
-        function v0_path(in_value,   c, inner, id, t, tr, args, a) {
+        function v0_path(in_value,   c, inner, id, t, tr, args, a, n) {
             c = substr(V, P, 1)
             if (c == "C") { P++; return v0_ident() }
+            # A closure, as c++filt prints it: `{closure#N}`, N the
+            # disambiguator (0 without one).
+            if (c == "N" && substr(V, P + 1, 1) == "C") {
+                P += 2
+                if ((inner = v0_path(in_value)) == "") return ""
+                n = 0
+                if (substr(V, P, 1) == "s") {
+                    P++
+                    if ((n = v0_b62()) < 0) return ""
+                    n++
+                }
+                if (substr(V, P, 1) != "0") return ""
+                P++
+                return inner "::{closure#" n "}"
+            }
             if (c == "N") {
                 if (substr(V, P + 1, 1) !~ /^[a-z]$/) return ""
                 P += 2
@@ -473,8 +490,11 @@ demangle_report() {
                 if ((inner = v0_path(in_value)) == "") return ""
                 args = ""
                 while (substr(V, P, 1) != "E") {
-                    if (substr(V, P, 1) ~ /^[LK]?$/) return ""
-                    if ((a = v0_type()) == "") return ""
+                    if (substr(V, P, 1) ~ /^L?$/) return ""
+                    if (substr(V, P, 1) == "K") {
+                        P++
+                        if ((a = v0_const()) == "") return ""
+                    } else if ((a = v0_type()) == "") return ""
                     args = args (args == "" ? "" : ", ") a
                 }
                 P++
@@ -482,6 +502,19 @@ demangle_report() {
             }
             if (c == "B") return v0_backref(0, in_value)
             return ""
+        }
+        # A const generic argument: an integer as c++filt prints it
+        # (`2: usize`); "" for any other.
+        function v0_const(   c, neg, hx) {
+            c = substr(V, P, 1)
+            if (index("ahtmyojslxni", c) == 0 || c == "") return ""
+            P++
+            neg = ""
+            if (substr(V, P, 1) == "n") { neg = "-"; P++ }
+            if (!match(substr(V, P), /^[0-9a-f]*_/)) return ""
+            hx = substr(V, P, RLENGTH - 1)
+            P += RLENGTH
+            return neg hexval(hx) ": " V0BASIC[c]
         }
         function v0_type(   c, t, n, out) {
             c = substr(V, P, 1)
@@ -575,6 +608,11 @@ report_firmware() {
         targets="$(mktemp "${TMPDIR:-/tmp}/ram-targets.XXXXXX")"
         if ! riscv_ram_targets "$1" >"$targets"; then
             echo "# ram-func-flash-call: (no llvm-objdump: the RISC-V RAM-placement check cannot run)"
+        fi
+    elif elf_is_xtensa "$1"; then
+        targets="$(mktemp "${TMPDIR:-/tmp}/ram-targets.XXXXXX")"
+        if ! xtensa_ram_scan "$1" calls >"$targets"; then
+            echo "# ram-func-flash-call: (no .rwtext: the Xtensa RAM-placement check cannot run)"
         fi
     fi
     if ! (set -o pipefail; elf_report "$1" "$targets" | demangle_report); then
@@ -713,20 +751,115 @@ riscv_flash_jump_tables() {
     rm -f "$syms"
 }
 
+# elf_is_xtensa ELF: true for an Xtensa ELF (the ESP32-S3; readelf_cmd set).
+elf_is_xtensa() {
+    "${readelf_cmd[@]}" --file-header "$1" 2>/dev/null | grep -Eq '^[[:space:]]*Machine:[[:space:]]+Tensilica Xtensa'
+}
+
+# xtensa_ram_scan ELF MODE [NAME_ERE]: the RAM-placement facts of an
+# Xtensa ESP firmware (the ESP32-S3, ADR 0018 D12), from `.rwtext`'s bytes
+# alone: no disassembler for Xtensa is in the flake or the esp toolchain.
+# Every function in `.rwtext` (with NAME_ERE, only those whose mangled name
+# matches it) is decoded linearly from its symbol's start to its end (an
+# instruction's length follows from op0, its low four bits: 8-13 are the
+# 16-bit density instructions, the rest 24-bit). A call from IRAM
+# (`0x4037_0000`-`0x403E_0000`) can never reach flash code (`0x4200_0000`
+# on) directly (`call8` reaches ±512 KiB), so every call into flash loads
+# its target with an `l32r` (op0 1) from a literal pool in `.rwtext`:
+# address `((PC + 3) & ~3) + (imm16 - 65536) * 4`.
+#
+#   MODE calls:  prints (mangled, once each) every function in the flash
+#                instruction window `0x4200_0000`-`0x4400_0000` whose
+#                address such a literal holds (a call target, or a
+#                function pointer the RAM code passes on);
+#   MODE tables: prints every RAM function that dispatches through a table
+#                in flash: a `jx` (`0x0s00A0`) at most 8 instructions after
+#                an `l32r` of an address in the flash data window
+#                `0x3C00_0000`-`0x3E00_0000` (LLVM's jump tables sit in the
+#                function's `.rodata.<symbol>`, ports/esp/build.rs's
+#                `rwdata_hook.x` moves the interpreter loop's to RAM).
+#
+# Fails when `.rwtext` cannot be read (readelf_cmd set).
+xtensa_ram_scan() {
+    local elf="$1" mode="$2" re="${3:-.}" addr off size
+    read -r addr off size < <("${readelf_cmd[@]}" --section-headers --wide "$elf" 2>/dev/null |
+        awk '{ sub(/^[ \t]*\[[ 0-9]*\][ \t]*/, "") } $1 == ".rwtext" { print $3, $4, $5; exit }')
+    [[ -n ${size:-} ]] || return 1
+    {
+        riscv_ram_syms "$elf"
+        echo "base $((16#$addr))"
+        od -An -v -t u1 -j "$((16#$off))" -N "$((16#$size))" "$elf"
+    } | awk -v mode="$mode" -v re="$re" '
+        $1 == "func" { n++; fa[n] = $2 + 0; fn[n] = $3; fz[n] = $4 + 0; at[$2 + 0] = $3; next }
+        $1 == "sdata" { s = $2 + 0; next }
+        $1 == "edata" { e = $2 + 0; next }
+        $1 == "base" { base = $2 + 0; nb = 0; next }
+        { for (i = 1; i <= NF; i++) by[nb++] = $i + 0 }
+        function word(a,   o) {
+            o = a - base
+            if (o < 0 || o + 4 > nb) return -1
+            return by[o] + by[o + 1] * 256 + by[o + 2] * 65536 + by[o + 3] * 16777216
+        }
+        END {
+            for (i = 1; i <= n; i++) {
+                a = fa[i]
+                if (a < s || a >= e || a < base || fn[i] !~ re) continue
+                pc = a; end = a + fz[i]; k = 0; dwin = -100
+                while (pc < end && pc - base + 2 < nb) {
+                    b0 = by[pc - base]; op0 = b0 % 16
+                    len = (op0 >= 8 && op0 <= 13) ? 2 : 3
+                    if (op0 == 1) {
+                        imm = by[pc - base + 1] + by[pc - base + 2] * 256
+                        v = word(int((pc + 3) / 4) * 4 + (imm - 65536) * 4)
+                        if (mode == "calls" && v >= 1107296256 && v < 1140850688 && (v in at) && !(v in seen)) {
+                            seen[v] = 1
+                            print at[v]
+                        }
+                        if (v >= 1006632960 && v < 1040187392) dwin = k
+                    }
+                    if (mode == "tables" && b0 == 160 && by[pc - base + 2] == 0 && by[pc - base + 1] < 16 &&
+                        k - dwin <= 8 && !(fn[i] in tab)) {
+                        tab[fn[i]] = 1
+                        print fn[i]
+                    }
+                    pc += len; k++
+                }
+            }
+        }'
+}
+
+# ram_name_norm: an awk function `norm(name)` that the allow-list checks
+# compare names through, so one list serves both manglings: a method of an
+# inherent impl is `vm_core::ops::<impl vm_core::vm::Vm>::arith` in legacy
+# mangling (the stable builds) and `<vm_core::vm::Vm>::arith` in v0 (the
+# esp toolchain's S3 builds, a nightly); both become
+# `vm_core::vm::Vm::arith`, as `gc::heap::Heap::free` already is in legacy.
+# Names with generic arguments or `as` stay as they are.
+ram_name_norm='
+    function norm(s) {
+        if (match(s, /^<[^<> ]+>::/)) return substr(s, 2, RLENGTH - 4) substr(s, RLENGTH - 1)
+        if (match(s, /::<impl [^<> ]+>::/)) {
+            sub(/^.*::<impl /, "", s)
+            sub(/>::/, "::", s)
+        }
+        return s
+    }
+'
+
 # unexpected_ram_calls REPORT ALLOW: prints, once each, every
 # `# ram-func-flash-call:` target in the REPORT file that the ALLOW file
 # (one demangled name per line, `#` comments; a leading `?` marks a name
 # that only some builds call, such as only the defmt build) does not list.
 unexpected_ram_calls() {
-    awk '
+    awk "$ram_name_norm"'
         FILENAME == ARGV[1] {
-            sub(/#.*/, ""); gsub(/^[ \t]+|[ \t]+$/, ""); sub(/^\?[ \t]*/, "")
-            if ($0 != "") allow[$0] = 1
+            sub(/(^|[ \t])#.*/, ""); gsub(/^[ \t]+|[ \t]+$/, ""); sub(/^\?[ \t]*/, "")
+            if ($0 != "") allow[norm($0)] = 1
             next
         }
         /^# ram-func-flash-call: / {
             t = substr($0, length("# ram-func-flash-call: ") + 1)
-            if (!(t in allow) && !(t in seen)) { seen[t] = 1; print t }
+            if (!(norm(t) in allow) && !(t in seen)) { seen[t] = 1; print t }
         }' "$2" "$1"
 }
 
@@ -734,16 +867,16 @@ unexpected_ram_calls() {
 # the REPORT no longer calls (the list can be tightened). Names marked
 # optional (leading `?`) are not reported: another build calls them.
 stale_ram_calls() {
-    awk '
+    awk "$ram_name_norm"'
         FILENAME == ARGV[1] {
             if (/^# ram-func-flash-call: /)
-                used[substr($0, length("# ram-func-flash-call: ") + 1)] = 1
+                used[norm(substr($0, length("# ram-func-flash-call: ") + 1))] = 1
             next
         }
         {
-            sub(/#.*/, ""); gsub(/^[ \t]+|[ \t]+$/, "")
+            sub(/(^|[ \t])#.*/, ""); gsub(/^[ \t]+|[ \t]+$/, "")
             if ($0 ~ /^\?/) next
-            if ($0 != "" && !($0 in used)) print
+            if ($0 != "" && !(norm($0) in used)) print
         }' "$1" "$2"
 }
 
@@ -854,17 +987,23 @@ requirements() {
         }' "$1"
 }
 
-# unmet FILE CHIP GC_FREE MAX_DEPTH: whether the device (its chip, GC
-# heap free after boot in bytes, the max_depth its compiler accepts; an
-# empty value is unknown and satisfies everything) meets FILE's
+# unmet FILE CHIP GC_FREE MAX_DEPTH [PADS]: whether the device (its chip,
+# GC heap free after boot in bytes, the max_depth its compiler accepts,
+# and PADS `no` for a board whose pins read no level, Espressif's QEMU;
+# an empty value is unknown and satisfies everything) meets FILE's
 # requirements. Status 0: it does (no output); 1: it does not, and the
 # TAP skip reason is printed (`needs chip rp2040, this board is rp2350`);
 # 2: a tag is malformed (the message is printed). `max-depth` must match
-# exactly: the transcripts print the board's limit.
+# exactly: the transcripts print the board's limit. `pads` (no value):
+# the program reads back what a pin drives or its pull sets (the host's
+# and the QEMU tether boards' simulated pads have it; ADR 0018 D12).
 unmet() {
-    local f="$1" chip="$2" gc="$3" depth="$4" key val
+    local f="$1" chip="$2" gc="$3" depth="$4" pads="${5:-}" key val
     while read -r key val; do
         case $key in
+            pads) [[ -z $val ]] || { echo "bad requirement 'pads $val'"; return 2; }
+                [[ $pads != no ]] ||
+                { echo "needs pads, this board reads no pin level (Espressif's QEMU)"; return 1; } ;;
             chip) [[ -z $chip || "|$val|" == *"|$chip|"* ]] ||
                 { echo "needs chip $val, this board is $chip"; return 1; } ;;
             gc-free) [[ $val =~ ^[0-9]+$ ]] || { echo "bad requirement 'gc-free $val'"; return 2; }
@@ -873,7 +1012,7 @@ unmet() {
             max-depth) [[ $val =~ ^[0-9]+$ ]] || { echo "bad requirement 'max-depth $val'"; return 2; }
                 [[ -z $depth || $val == "$depth" ]] ||
                 { echo "needs max-depth $val, this board has $depth"; return 1; } ;;
-            *) echo "unknown requirement '$key $val' (chip, gc-free, max-depth)"; return 2 ;;
+            *) echo "unknown requirement '$key $val' (chip, gc-free, max-depth, pads)"; return 2 ;;
         esac
     done < <(requirements "$f")
     return 0

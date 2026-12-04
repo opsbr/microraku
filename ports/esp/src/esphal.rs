@@ -121,7 +121,7 @@ impl Uart for EspHal {}
 
 impl Mmio for EspHal {
     fn mmio_read32(&mut self, addr: u32) -> Result<u32, HalError> {
-        let map = CHIP.mmio().ok_or(HalError::Unsupported)?;
+        let map = CHIP.mmio();
         map.check(addr, Access::Read, RESERVED)?;
         // SAFETY: `check` admits only aligned addresses of this chip's
         // device registers whose reads have no side effects
@@ -130,7 +130,7 @@ impl Mmio for EspHal {
     }
 
     fn mmio_write32(&mut self, addr: u32, value: u32) -> Result<(), HalError> {
-        let map = CHIP.mmio().ok_or(HalError::Unsupported)?;
+        let map = CHIP.mmio();
         map.check(addr, Access::Write, RESERVED)?;
         let current = if map.needs_current(addr) {
             // SAFETY: a readable GPIO bit register (`OUT`, `ENABLE`), as

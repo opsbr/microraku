@@ -4,29 +4,32 @@
 //! `BadAddress` instead of faulting"; ADR 0011).
 //!
 //! One rule engine ([`MmioMap::check`], [`MmioMap::check_write`]) and one
-//! table per chip ([`ESP32C6`], [`ESP32C3`]; the S3's comes with its
-//! firmware, step 6). Pins a board reserves ([`crate::boards::Why`]: the
-//! USB-Serial-JTAG's pads, the module's flash and PSRAM, a QEMU board's
-//! UART0) and a WS2812 `LED`'s data pin are protected wherever a register
-//! names a pin: [`crate::boards::BoardDef::mmio_reserved`].
+//! table per chip ([`ESP32C6`], [`ESP32C3`], [`ESP32S3`]). Pins a board
+//! reserves ([`crate::boards::Why`]: the USB-Serial-JTAG's pads, the
+//! module's flash and PSRAM, a QEMU board's UART0, a board's own
+//! circuits), a WS2812 `LED`'s data pin, GPIOs the chip lacks (the S3's
+//! 22-25) and the S3's GPIO45 (refused as an output) are protected
+//! wherever a register names a pin: [`crate::boards::BoardDef::mmio_reserved`].
 //!
-//! | Block | C6 base | C3 base | Registers | Access |
-//! | --- | --- | --- | --- | --- |
-//! | GPIO | `0x6009_1000` | `0x6000_4000` | `OUT` `0x04`, `ENABLE` `0x20` | read; a write may not change a reserved pin's bit |
-//! | | | | `OUT_W1TS/W1TC` `0x08`/`0x0C`, `ENABLE_W1TS/W1TC` `0x24`/`0x28` | write, no reserved pin's bit set |
-//! | | | | `IN` `0x3C` | read |
-//! | | | | `FUNCy_IN_SEL_CFG` `0x154 + 4y` (y < 128) | read; write only for the input signals the chip lists, with the pad field a non-reserved GPIO |
-//! | | | | `FUNCn_OUT_SEL_CFG` `0x554 + 4n` (n a GPIO) | read; write for non-reserved n |
-//! | IO_MUX | `0x6009_0000` | `0x6000_9000` | `GPIOn` `0x04 + 4n` (n a GPIO) | read; write for non-reserved n |
-//! | LEDC | `0x6000_7000` | `0x6001_9000` | `CHn_CONF0..DUTY_R` `0x00`-`0x74` (6 channels), `TIMERn_CONF/VALUE` `0xA0`-`0xBC` (4 timers) | read, write |
-//! | SYSTIMER | `0x6000_A000` | `0x6002_3000` | `UNIT0_OP` `0x04` | write (the update trigger) |
-//! | | | | `UNIT0_VALUE_HI/LO` `0x40`/`0x44` | read |
+//! | Block | C6 base | C3 base | S3 base | Registers | Access |
+//! | --- | --- | --- | --- | --- | --- |
+//! | GPIO | `0x6009_1000` | `0x6000_4000` | `0x6000_4000` | `OUT` `0x04`, `ENABLE` `0x20` (S3 also `OUT1` `0x10`, `ENABLE1` `0x2C`: GPIO 32-48) | read; a write may not change a reserved pin's bit |
+//! | | | | | `OUT_W1TS/W1TC` `0x08`/`0x0C`, `ENABLE_W1TS/W1TC` `0x24`/`0x28` (S3 also `OUT1_*` `0x14`/`0x18`, `ENABLE1_*` `0x30`/`0x34`) | write, no reserved pin's bit set |
+//! | | | | | `IN` `0x3C` (S3 also `IN1` `0x40`) | read |
+//! | | | | | `FUNCy_IN_SEL_CFG` `0x154 + 4y` (y < 128; S3 y < 256) | read; write only for the input signals the chip lists, with the pad field a non-reserved GPIO |
+//! | | | | | `FUNCn_OUT_SEL_CFG` `0x554 + 4n` (n a GPIO) | read; write for non-reserved n |
+//! | IO_MUX | `0x6009_0000` | `0x6000_9000` | `0x6000_9000` | `GPIOn` `0x04 + 4n` (n a GPIO) | read; write for non-reserved n |
+//! | LEDC | `0x6000_7000` | `0x6001_9000` | `0x6001_9000` | `CHn_CONF0..DUTY_R` `0x00`-`0x74` (6 channels; S3 8: `0x00`-`0x9C`), `TIMERn_CONF/VALUE` `0xA0`-`0xBC` (4 timers) | read, write |
+//! | SYSTIMER | `0x6000_A000` | `0x6002_3000` | `0x6002_3000` | `UNIT0_OP` `0x04` | write (the update trigger) |
+//! | | | | | `UNIT0_VALUE_HI/LO` `0x40`/`0x44` | read |
 //!
 //! The bases and offsets are the register crates' (`esp32c6` 0.24.0,
-//! `esp32c3` 0.33.0, the versions esp-hal 1.2.3 resolves), which follow the
-//! TRMs (C6 v1.2, C3 v1.4). The C3 and C6 share the offsets and differ in
-//! bases; the C3 and S3 share bases with other layouts, so an image
-//! compiled for one chip is refused on another by `?mmio` (ADR 0014 D7).
+//! `esp32c3` 0.33.0, `esp32s3` 0.36.0, the versions esp-hal 1.2.3
+//! resolves), which follow the TRMs (C6 v1.2, C3 v1.4, S3 v1.8). The C3
+//! and C6 share the offsets and differ in bases; the C3 and S3 share bases
+//! with other layouts (the S3's second bank of pin bits, its eight LEDC
+//! channels, its 256 input signals), so an image compiled for one chip is
+//! refused on another by `?mmio` (ADR 0014 D7).
 //!
 //! **`FUNCy_IN_SEL_CFG` is indexed by the input signal, not the pin**
 //! (critic 0): allowing it per pin would let a program re-route a signal
@@ -34,7 +37,7 @@
 //! write is allowed only for the signals of user-facing peripherals in
 //! [`MmioMap::in_signals`]: none in M9 (LEDC has no inputs; PCNT and RMT
 //! inputs come with their tables), and then only with the pad field
-//! (bits 0-5 on the C6, 0-4 on the C3) naming a non-reserved GPIO.
+//! (bits 0-5 on the C6 and S3, 0-4 on the C3) naming a non-reserved GPIO.
 //!
 //! Refused (`BadAddress`): the MMU table, SPI0/SPI1 and EXTMEM (flash and
 //! cache), the watchdogs (TIMG, RTC/LP), ASSIST_DEBUG, the interrupt
@@ -72,6 +75,11 @@ enum Rule {
     /// A set or clear alias (`*_W1TS`, `*_W1TC`): write; no reserved
     /// pin's bit may be set.
     PinSetClear,
+    /// [`Rule::PinBits`] of the second bank (the S3's `OUT1`, `ENABLE1`:
+    /// bit n is GPIO 32 + n).
+    PinBitsHi,
+    /// [`Rule::PinSetClear`] of the second bank.
+    PinSetClearHi,
     /// One register per GPIO (the index): read; write for non-reserved
     /// pins.
     PerPin,
@@ -127,6 +135,29 @@ pub struct MmioMap {
     pub in_sel_pad: u32,
     blocks: [Block; 4],
 }
+
+/// The S3's GPIO matrix registers: the C3's and C6's, plus the second
+/// bank of pin bits (GPIO 32-48) and 256 input signals.
+const S3_GPIO: [Reg; 12] = [
+    one(0x04, Rule::PinBits),          // OUT
+    run(0x08, 2, Rule::PinSetClear),   // OUT_W1TS, OUT_W1TC
+    one(0x10, Rule::PinBitsHi),        // OUT1
+    run(0x14, 2, Rule::PinSetClearHi), // OUT1_W1TS, OUT1_W1TC
+    one(0x20, Rule::PinBits),          // ENABLE
+    run(0x24, 2, Rule::PinSetClear),   // ENABLE_W1TS, ENABLE_W1TC
+    one(0x2C, Rule::PinBitsHi),        // ENABLE1
+    run(0x30, 2, Rule::PinSetClearHi), // ENABLE1_W1TS, ENABLE1_W1TC
+    one(0x3C, Rule::Read),             // IN
+    one(0x40, Rule::Read),             // IN1
+    run(0x154, 256, Rule::InSel),      // FUNCy_IN_SEL_CFG
+    run(0x554, 49, Rule::PerPin),      // FUNCn_OUT_SEL_CFG
+];
+const S3_IO_MUX: [Reg; 1] = [run(0x04, 49, Rule::PerPin)];
+/// The S3's LEDC: eight channels of five registers, four timers of two.
+const S3_LEDC: [Reg; 2] = [
+    run(0x00, 40, Rule::ReadWrite),
+    run(0xA0, 8, Rule::ReadWrite),
+];
 
 /// The GPIO matrix registers, at the same offsets on the C3 and C6.
 const fn gpio_regs<const N: usize>() -> [Reg; 7] {
@@ -206,6 +237,32 @@ pub const ESP32C3: MmioMap = MmioMap {
     ],
 };
 
+/// The ESP32-S3.
+pub const ESP32S3: MmioMap = MmioMap {
+    chip: "esp32s3",
+    gpios: 49,
+    in_signals: &[],
+    in_sel_pad: 0x3F,
+    blocks: [
+        Block {
+            base: 0x6000_4000,
+            regs: &S3_GPIO,
+        },
+        Block {
+            base: 0x6000_9000,
+            regs: &S3_IO_MUX,
+        },
+        Block {
+            base: 0x6001_9000,
+            regs: &S3_LEDC,
+        },
+        Block {
+            base: 0x6002_3000,
+            regs: &SYSTIMER,
+        },
+    ],
+};
+
 /// The register at `addr`: its rule and index in its run.
 fn find(map: &MmioMap, addr: u32) -> Result<(Rule, u32), HalError> {
     if !addr.is_multiple_of(4) {
@@ -234,7 +291,7 @@ impl MmioMap {
     pub fn check(&self, addr: u32, access: Access, reserved: u64) -> Result<(), HalError> {
         let (rule, index) = find(self, addr)?;
         let ok = match (rule, access) {
-            (Rule::Write | Rule::PinSetClear, Access::Read) => false,
+            (Rule::Write | Rule::PinSetClear | Rule::PinSetClearHi, Access::Read) => false,
             (Rule::Read, Access::Write) => false,
             (Rule::PerPin, Access::Write) => reserved & (1 << index) == 0,
             (Rule::InSel, Access::Write) => self.in_signals.contains(&index),
@@ -259,9 +316,12 @@ impl MmioMap {
         self.check(addr, Access::Write, reserved)?;
         let (rule, _) = find(self, addr)?;
         let low = reserved as u32;
+        let high = (reserved >> 32) as u32;
         let ok = match rule {
             Rule::PinBits => (value ^ current) & low == 0,
             Rule::PinSetClear => value & low == 0,
+            Rule::PinBitsHi => (value ^ current) & high == 0,
+            Rule::PinSetClearHi => value & high == 0,
             Rule::InSel => {
                 let pad = value & self.in_sel_pad;
                 pad < self.gpios && reserved & (1 << pad) == 0
@@ -279,14 +339,16 @@ impl MmioMap {
     /// checked against the register's value (`OUT`, `ENABLE`): the
     /// firmware reads `current` for those only.
     pub fn needs_current(&self, addr: u32) -> bool {
-        matches!(find(self, addr), Ok((Rule::PinBits, _)))
+        matches!(find(self, addr), Ok((Rule::PinBits | Rule::PinBitsHi, _)))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::boards::{ESP32C3_QEMU, ESP32C3_RUST, ESP32C6_DEVKITC};
+    use crate::boards::{
+        ESP32C3_QEMU, ESP32C3_RUST, ESP32C6_DEVKITC, ESP32S3_DEVKITC, ESP32S3_PAPERS3,
+    };
 
     const R: Access = Access::Read;
     const W: Access = Access::Write;
@@ -447,5 +509,101 @@ mod tests {
         }
         assert_eq!(m.chip, "esp32c3");
         assert_eq!(ESP32C6.chip, "esp32c6");
+    }
+
+    #[test]
+    fn the_s3_table() {
+        let m = &ESP32S3;
+        assert_eq!(m.chip, "esp32s3");
+        let res = ESP32S3_DEVKITC.mmio_reserved();
+        // USB 19, 20; flash 26-32; PSRAM 33-37; the WS2812 on 38; GPIO
+        // 22-25 do not exist; GPIO45 is refused as an output.
+        let want = (0b11u64 << 19)
+            | (0b111_1111 << 26)
+            | (0b1_1111 << 33)
+            | (1 << 38)
+            | (0b1111 << 22)
+            | (1 << 45);
+        assert_eq!(res, want);
+        let gpio = 0x6000_4000;
+        assert_eq!(m.check(gpio + 0x3C, R, res), Ok(()));
+        assert_eq!(m.check(gpio + 0x40, R, res), Ok(()), "IN1");
+        assert_eq!(m.check(gpio + 0x40, W, res), Err(HalError::AccessDenied));
+        // The second bank: bit n is GPIO 32 + n.
+        assert_eq!(m.check_write(gpio + 0x14, 1 << (39 - 32), 0, res), Ok(()));
+        assert_eq!(
+            m.check_write(gpio + 0x14, 1 << (35 - 32), 0, res),
+            Err(HalError::AccessDenied),
+            "OUT1_W1TS of a PSRAM pin"
+        );
+        assert_eq!(
+            m.check_write(gpio + 0x30, 1 << (45 - 32), 0, res),
+            Err(HalError::AccessDenied),
+            "ENABLE1_W1TS of GPIO45"
+        );
+        assert_eq!(m.check(gpio + 0x18, R, res), Err(HalError::AccessDenied));
+        let current = 1 << (33 - 32);
+        assert_eq!(
+            m.check_write(gpio + 0x10, current | 0x80, current, res),
+            Ok(())
+        );
+        assert_eq!(
+            m.check_write(gpio + 0x10, 0x80, current, res),
+            Err(HalError::AccessDenied)
+        );
+        assert!(m.needs_current(gpio + 0x10) && m.needs_current(gpio + 0x2C));
+        // The first bank as on the C3, with the S3's pins.
+        assert_eq!(m.check_write(gpio + 0x08, 1 << 4, 0, res), Ok(()));
+        assert_eq!(
+            m.check_write(gpio + 0x08, 1 << 19, 0, res),
+            Err(HalError::AccessDenied)
+        );
+        // 256 input signals, 49 output selectors and pads.
+        assert_eq!(m.check(gpio + 0x154 + 4 * 255, R, res), Ok(()));
+        assert_eq!(m.check(gpio + 0x554 + 4 * 48, W, res), Ok(()));
+        assert_eq!(
+            m.check(gpio + 0x554 + 4 * 49, R, res),
+            Err(HalError::BadAddress)
+        );
+        assert_eq!(
+            m.check(gpio + 0x554 + 4 * 23, W, res),
+            Err(HalError::AccessDenied),
+            "GPIO23 does not exist"
+        );
+        let io_mux = 0x6000_9000;
+        assert_eq!(m.check(io_mux + 0x04 + 4 * 4, W, res), Ok(()));
+        assert_eq!(
+            m.check(io_mux + 0x04 + 4 * 35, W, res),
+            Err(HalError::AccessDenied)
+        );
+        // Eight LEDC channels.
+        let ledc = 0x6001_9000;
+        for off in [0x00, 0x74, 0x9C, 0xA0, 0xBC] {
+            assert_eq!(m.check(ledc + off, W, res), Ok(()), "{off:#x}");
+        }
+        assert_eq!(m.check(ledc + 0xC0, R, res), Err(HalError::BadAddress));
+        assert_eq!(m.check(0x6002_3000 + 0x44, R, res), Ok(()));
+        // USB_SERIAL_JTAG, ASSIST_DEBUG, EXTMEM, SYSTEM, UART0, MMU table.
+        for addr in [
+            0x6003_8000,
+            0x600C_E000,
+            0x600C_4000,
+            0x600C_0000,
+            0x6000_0000,
+            0x600C_5000,
+        ] {
+            assert_eq!(
+                m.check(addr, R, res),
+                Err(HalError::BadAddress),
+                "{addr:#x}"
+            );
+        }
+        // The PaperS3's board pins (the panel's bus) are refused too.
+        let p = ESP32S3_PAPERS3.mmio_reserved();
+        assert_eq!(
+            m.check_write(gpio + 0x08, 1 << 6, 0, p),
+            Err(HalError::AccessDenied)
+        );
+        assert_eq!(m.check_write(gpio + 0x08, 1 << 1, 0, p), Ok(()));
     }
 }

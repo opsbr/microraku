@@ -6,7 +6,13 @@
 # the 8 core crates, port-common, and board-runtime in both profiles, as
 # the dependencies of the workspace member esp-core-check (cargo refuses
 # feature flags for -p of a package outside the workspace, and `prelude`
-# is in no firmware's graph). The S3 boards themselves join in step 6.
+# is in no firmware's graph). Then the S3 firmwares (ADR 0018 step 6):
+# every S3 board's, linked with its prelude by tools/build-esp -q (the
+# post-link checks: the float helpers from compiler-builtins, RAM placement
+# and jump tables read from `.rwtext`'s literals; the app image's fit), the
+# DevKitC's tethered profile (as the C3-RUST's on the RISC-V line) and its
+# `gc-psram` build (the GC heap in PSRAM, ADR 0018 D7); and a check of its
+# `test-commands` build with the SP-monitor probe.
 #
 # Without that compiler, or with another version, it prints one skip line
 # and passes, so the gate never blocks on a 180 MB download from GitHub;
@@ -30,3 +36,14 @@ xtensa=("-Zbuild-std=core,alloc" --target xtensa-esp32s3-none-elf --quiet -p esp
 cd "$here/../ports/esp"
 "$here/esp-cargo" check "${xtensa[@]}"
 "$here/esp-cargo" check "${xtensa[@]}" --no-default-features
+# The DevKitC's `test-commands` build (tools/run-hw's overflow check), with
+# the SP-monitor probe of ADR 0018 D9 (step 10's).
+MICRORAKU_PRELUDE=none "$here/esp-cargo" check --release "${xtensa[@]:0:3}" --quiet \
+    --features board-esp32s3-devkitc,test-commands,sp-monitor-probe 2>&1 |
+    { grep -v 'MICRORAKU_PRELUDE=none' || true; }
+cd "$here/.."
+for build in esp32s3-devkitc "esp32s3-devkitc tethered" "esp32s3-devkitc psram" \
+    esp32s3-devkitc-v10 esp32s3-xiao esp32s3-papers3 esp32s3-qemu; do
+    # shellcheck disable=SC2086 # board and profile
+    "$here/build-esp" -q $build
+done

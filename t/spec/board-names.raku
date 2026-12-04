@@ -1,10 +1,12 @@
+# requires: chip rp2350|rp2040
 # The board as programs see it (ADR 0014 D6): `Board::name()`,
 # `Board::chip()` and pins named as the board names them. The host's
 # simulated board is `sim`, QEMU's `qemu`, the browser playground's
 # `playground` (ADR 0017); all have an RP2350's register map (the chip a
 # program sees) and a Pico 2's pin names. tools/run-hw
 # runs it on the boards too (`pico2`, `pico`), against the host's output,
-# so no test names the board in its description.
+# so no test names the board in its description. The ESP boards have
+# names, chips and an `LED` of their own (ADR 0018 D11): not this file's.
 use Test;
 use Board;
 plan 9;

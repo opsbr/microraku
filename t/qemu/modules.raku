@@ -1,8 +1,10 @@
+# requires: chip rp2350|rp2040
 # A program linked with its modules into one image (ADR 0013): modules from
 # t/qemu/lib (the program's project lib/), each mainline run once before
 # the program, exports used through Board and an MMIO class whose address
 # is a module's exported constant. Prints the same on the host and on the
-# M33; `# icount modules` is a ratchet in budgets.toml [qemu].
+# M33; `# icount modules` is a ratchet in budgets.toml [qemu]. Its MMIO
+# class and GPIO 25 are the RP2 chips' (an ESP board skips it).
 use Board;
 use Qemu::Regs;
 use Qemu::Blinker;

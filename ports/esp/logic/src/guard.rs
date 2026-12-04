@@ -32,6 +32,26 @@
 //! tier 2's (UNVERIFIED), as is the trigger count (`tselect` reads back
 //! what was written only for a trigger that exists; the firmware refuses
 //! to start without trigger 2).
+//!
+//! **The S3** (Xtensa, ADR 0018 D9) has no trigger CSRs. Its backstop:
+//!
+//! * **DBREAK0 on the guard's top word** ([`dbreak_word`]), through
+//!   esp-hal's public `debugger::set_stack_watchpoint` (4 bytes, stores,
+//!   precise: a debug exception before the store), free because D9's
+//!   esp-config keys keep esp-hal and esp-rtos off it. The debug exception
+//!   arrives at interrupt level 6 (the S3's debug level), which the
+//!   firmware's `level6_interrupt` takes. Being the CPU's, it is armed on
+//!   every S3 board, QEMU's included. Only a store into the guard's top
+//!   word fires it: a frame that steps over that word is left to the
+//!   region monitor.
+//! * **The ASSIST_DEBUG region-write monitor** over the whole guard
+//!   ([`region_bounds`]): an interrupt after the store, not precise, but
+//!   the guard is unused memory (`BoardDef::debug_backstop`: the boards,
+//!   not QEMU).
+//! * **The SP monitor** (`CORE_0_SP_MIN`/`SP_MAX`): esp-hal's metadata says
+//!   the S3 has none and its TRM does not document it, while its register
+//!   crate has the registers; the firmware arms it only in a probe build
+//!   (`sp-monitor-probe`, ADR 0018 step 10), with [`sp_bounds`].
 
 use crate::chip::Span;
 
@@ -94,7 +114,23 @@ pub const fn sp_bounds(stack: Span) -> (u32, u32) {
     (stack.base, stack.end())
 }
 
+/// The S3's DBREAK0 address: the guard's top word (the first one an
+/// overflowing stack stores into; the guard is 16-byte aligned on the S3).
+pub const fn dbreak_word(guard: Span) -> u32 {
+    guard.end() - 4
+}
+
+/// The S3's region monitor over the guard: `(lowest, highest)` address,
+/// both inside (ASSIST_DEBUG's `AREA_DRAM0_0_MIN`/`MAX`; whether the
+/// maximum is inclusive is UNVERIFIED, and with the highest byte given
+/// either reading covers all but at most the top byte, whose word DBREAK0
+/// watches).
+pub const fn region_bounds(guard: Span) -> (u32, u32) {
+    (guard.base, guard.end() - 1)
+}
+
 /// Whether a trap or panic is a stack overflow the backstop caught: the
+
 /// trigger fired, or the faulting address (`mtval`) or the stack pointer
 /// lies in the guard.
 pub const fn is_overflow(guard: Span, hit: bool, mtval: u32, sp: u32) -> bool {
@@ -133,6 +169,28 @@ mod tests {
                 let (lo, hi) = sp_bounds(c.stack);
                 assert_eq!(lo, c.guard.end());
                 assert_eq!(hi, b.chip.stack_top());
+            }
+        }
+    }
+
+    /// The S3's guard: DBREAK0 on its top word, the region monitor over
+    /// all of it, both inside main RAM and below the stack.
+    #[test]
+    fn the_s3_guard() {
+        for b in crate::boards::BOARDS
+            .iter()
+            .filter(|b| b.chip == crate::chip::Chip::Esp32s3)
+        {
+            for statics in [6_000, 31_240, 40 * 1024] {
+                let c = b.carve(statics).unwrap();
+                let w = dbreak_word(c.guard);
+                assert_eq!(w % 4, 0, "{}", b.name);
+                assert_eq!(w + 4, c.stack.base);
+                assert!(c.guard.contains(w));
+                let (lo, hi) = region_bounds(c.guard);
+                assert_eq!(lo, c.guard.base);
+                assert_eq!(hi, c.stack.base - 1);
+                assert!(c.guard.contains(hi));
             }
         }
     }

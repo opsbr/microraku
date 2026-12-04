@@ -77,21 +77,24 @@ The ESP port (ADR 0018, `ports/esp`; no ESP chip has run anything yet):
 which checks the three chips' tables (RAM and the reclaimed region, the
 mask-ROM windows that hold the measured ROM float routines, the MMU
 windows, GPIOs, USB and strapping pins, the `SocResetReason` codes mapped
-onto the safe-boot policy's `ResetKind`), the six board definitions (five
-boards and `esp32c3-qemu`: their `const` checks, ADR 0018 D3's values, the
+onto the safe-boot policy's `ResetKind`), the eight board definitions (six
+boards, `esp32c3-qemu` and `esp32s3-qemu`: their `const` checks, ADR 0018 D3's values, the
 Rust-heap contract, the boot-time RAM carve with D7's splits, the board
 selection `build.rs` makes), the program partition's MMU map (entries
-16-34, the app below entry 16, PSRAM after it), the partition table
+16-34, the app below entry 16; on the S3's 8 MiB plan entries 32-50 and
+PSRAM after them), the partition table
 generated from the flash plan (CSV and binary with its MD5 entry, round
 trips, ESP-IDF's own test bytes; the checked-in `ports/esp/partitions.csv`
-is the generated one, and `espflash partition-table --to-binary` turned it
+and the S3's `partitions-8mb.csv` are the generated ones, and `espflash
+partition-table --to-binary` turned the first
 into the same bytes, measured once in step 3), and the esp-config keys
 `ports/esp/.cargo/config.toml` must set (D9: esp-rtos's and esp-hal's
 stack watchpoints off, forced) with no rustflags there; since step 5 also
 the HAL pin semantics on every board (`esp_logic::pins`: the refused pins,
 the WS2812 and active-low `LED`, edges from a one-bit latch), the MMIO
-allow-lists of the C6 and C3 (`esp_logic::mmio`, with `FUNCy_IN_SEL_CFG`
-by input signal), the stack backstop's trigger values and NAPOT ranges
+allow-lists of the three chips (`esp_logic::mmio`, with `FUNCy_IN_SEL_CFG`
+by input signal; the S3's second bank of pin bits), the stack backstop's
+trigger values and NAPOT ranges, the S3's DBREAK0 word and region bounds
 (`esp_logic::guard`), the crash record's check word (`esp_logic::crash`)
 and the boot-time partition-table check. `just check` builds (links) the
 ESP firmware with its prelude (`tools/build-esp -q`) for the C6
@@ -112,24 +115,48 @@ Then `tools/check-xtensa`: with Espressif's esp toolchain
 1.97.0.0 (`nix develop .#esp`, or espup's `esp` toolchain at that
 version) it checks the 8 core crates, `port-common` and `board-runtime`
 (both profiles) for `xtensa-esp32s3-none-elf` with `-Zbuild-std` in the
-`ports/esp` workspace (as dependencies of its member `esp-core-check`);
-without it, or with another version, it prints `skipped: xtensa-esp32s3
+`ports/esp` workspace (as dependencies of its member `esp-core-check`),
+checks the DevKitC's `test-commands` build (with the SP-monitor probe),
+and builds every S3 firmware through `tools/build-esp -q` (ADR 0018 step
+6: `esp32s3-devkitc` in all three profiles, full, tethered and `psram`,
+the v1.0, the XIAO, the PaperS3 and `esp32s3-qemu`), each followed by
+`tools/check-esp-elf -q` as on RISC-V: the float helpers; the RAM code's
+flash calls against `ports/qemu/ram-func-allow.txt` and
+`ports/esp/ram-func-allow-xtensa.txt` (the loop's against ports/qemu's
+and `ram-func-allow-xtensa-loop.txt`); no jump table in flash. No Xtensa
+disassembler is in the flake or the esp toolchain, so the Xtensa checks
+decode `.rwtext` themselves (`xtensa_ram_scan` in
+`tools/lib/runner.bash`): every function linearly from its symbol (16-bit
+density instructions by their op0), every `l32r` literal that holds a
+flash function's address (from IRAM a call into flash can only go through
+one), and every `jx` shortly after an `l32r` of a flash data address (a
+jump table). The esp toolchain mangles in v0, so the allow-list checks
+compare inherent methods in one form (`<Type>::method` and legacy
+`module::<impl Type>::method` alike), and closures and integer const
+generics are demangled as c++filt prints them. The S3's app image must
+fit its 1,984 KiB app partition (the S3 boards' 8 MiB plan, D6).
+Without that toolchain, or with another version, it prints `skipped: xtensa-esp32s3
 (no esp toolchain 1.97.0.0 (8ea53bcd7): nix develop .#esp, or espup install
 --toolchain-version 1.97.0.0)` and passes, unless
 `MICRORAKU_REQUIRE_ESP=1`. The default shell never fetches that toolchain
 (180 MB from GitHub), so the gate does not depend on it.
 
-`just firmware-esp BOARD [full|tethered]` (`tools/build-esp`, ADR 0018
-step 5) does the same for a RISC-V ESP board: the ELF as
-`microraku-<board>[-tethered].elf` with its prelude, `tools/check-esp-elf`
+`just firmware-esp BOARD [full|tethered|psram]` (`tools/build-esp`, ADR
+0018 steps 5 and 6) does the same for one ESP board: the ELF as
+`microraku-<board>[-tethered|-psram].elf` with its prelude, `tools/check-esp-elf`
 (the float helpers, RAM placement, jump tables, atomics), and the app image from `espflash
-save-image` as `.bin`, which must fit the 960 KiB app partition; `xtask
-budgets` builds the C6's, the C3-RUST's (both profiles) and
-`esp32c3-qemu`'s itself. Nothing runs ESP firmware in a tier yet: the
-`esp32c3` lane on Espressif's QEMU is step 7 (step 1 ran Espressif's
-binaries on 2026-12-04; ADR 0018's status notes), the boards step 10 (`tools/run-hw` is ready
-for them since step 8: espflash, boards by MAC; docs/board.md). Where
-each of ADR 0018 D14's M9a criteria stands is in docs/milestones.md.
+save-image` as `.bin`, which must fit the app partition (960 KiB; the
+S3's 1,984 KiB); an S3 board needs the esp shell (`tools/esp-cargo`
+refuses any other compiler). `xtask budgets` builds the C6's, the
+C3-RUST's (both profiles) and `esp32c3-qemu`'s itself, and under
+`MICRORAKU_REQUIRE_ESP=1` the S3's (every board's, the DevKitC's tethered
+and `psram` ones; ADR 0018 D13), which it otherwise reports as skipped.
+ESP firmware runs in tier 1 on Espressif's QEMU since step 7 (the
+`esp32c3` and `esp32s3` firmware lanes of `just test-qemu` in the esp
+shell, "Tier 1: the ESP firmware lanes" below), and on the boards in
+step 10 (`tools/run-hw` is ready for them since step 8: espflash, boards
+by MAC; docs/board.md). Where each of ADR 0018 D14's M9a criteria stands
+is in docs/milestones.md.
 
 `just firmware BOARD [full|tethered]` (`tools/build-rp2`) builds one rp2
 firmware without a board: the ELF as `microraku-<board>[-tethered].elf`
@@ -565,7 +592,7 @@ timing. Groups for `--skip`: `cycle roast heap flash qemu`.
 | `hw.<board>.*`, `gc.<board>.*` | tier 2: the `# metric TABLE.<board>.KEY VALUE` lines of a saved `tools/run-hw` log, passed as `--hw-log FILE` (`crates/xtask/src/hwlog.rs`); one table per board definition (`[hw.pico2]`, `[hw.pico]`; ADR 0014 D8); never ratcheted, board timings are noisy. A key of a board the log has no lines for reports `not measured: no pico board in LOG`: the Pico's tables are declared with 0 (not set) until a Pico 1 is on the runner |
 | `flash.microraku_<board>[_tethered]_bytes` | the rp2 firmware ELFs, which the flash group first builds without a board (`tools/build-rp2`: the Pico 2's, and the Pico's in both size profiles) |
 | `ram.<board>[_tethered]_static_bytes`, `ram.<board>[_tethered]_thread_stack_min`, `ram.<board>[_tethered]_ram_code_bytes` | the newest `microraku-<board>[-tethered].elf` (written by `tools/build-rp2` and `tools/run-hw`) under `ports/*/target` or `$CARGO_TARGET_DIR`: `.data` + `.bss`, the thread stack from its linker symbols (`__microraku_thread_stack_bottom`/`_top`, else `_stack_end`/`_stack_start`), and the RAM-placed interpreter loop (the functions between `__sdata` and `__edata`: `vm::run_slice`, what is inlined into it, its long-branch thunks; `elf_report`'s `ram-code-bytes`; ADR 0016 D10's ratchet, the Pico 2's v8m and the Pico's v6m code); a `--hw-log`'s lines for them win |
-| `flash.microraku_<esp-board>[_tethered]_bytes`, `ram.<esp-board>[_tethered]_static_bytes`, `_thread_stack_min`, `_gc_heap_min`, `_ram_code_bytes` | the ESP firmwares (ADR 0018 D13; board names with `_` for `-`, e.g. `esp32c6_devkitc`), which the flash group first builds without a board (`tools/build-esp`: the C6, the C3-RUST in both size profiles and `esp32c3-qemu`; it fails when an app image does not fit its partition): the ELF's flash sections; the statics are main RAM up to esp-hal's `_stack_end_cpu0` (on the C3 including `.rwdata_dummy`, the shadow of the RAM code), the thread stack and the GC heap are the boot-time carve's (`esp_logic::boards::carve` from that symbol), the RAM code is `.rwtext` (`_rwtext_start` .. `_rwtext_end`: `vm::run_slice` and esp-hal's and esp-rtos's RAM functions). The S3 boards join in step 6 |
+| `flash.microraku_<esp-board>[_tethered]_bytes`, `ram.<esp-board>[_tethered]_static_bytes`, `_thread_stack_min`, `_gc_heap_min`, `_ram_code_bytes` | the ESP firmwares (ADR 0018 D13; board names with `_` for `-`, e.g. `esp32c6_devkitc`), which the flash group first builds without a board (`tools/build-esp`: the C6, the C3-RUST in both size profiles and `esp32c3-qemu`, and under `MICRORAKU_REQUIRE_ESP=1` the S3 boards, the DevKitC also tethered and `psram`, from `<target>/xtensa`; it fails when an app image does not fit its partition): the ELF's flash sections; the statics are main RAM up to esp-hal's `_stack_end_cpu0` (on the C3 including `.rwdata_dummy`, the shadow of the RAM code), the thread stack and the GC heap are the boot-time carve's (`esp_logic::boards::carve` from that symbol), the RAM code is `.rwtext` (`_rwtext_start` .. `_rwtext_end`: `vm::run_slice` and esp-hal's and esp-rtos's RAM functions). A `psram` build (`ram.<board>_psram_*`) has no `_gc_heap_min`: its carve is the Rust heap |
 | `ram.<board>_gc_free_after_boot_min`, `ram.<board>_rust_heap_idle_bytes` | a `--hw-log`: `--info`'s `heap-free-boot` and `rust-heap-idle` right after the flash (`tools/run-hw` test 2). `[ram]` figures are deterministic, so their budgets are the measured values and `--ratchet` writes them |
 
 Tier 2 (`just test-hw`, `tools/run-hw`) runs once per board definition
@@ -886,7 +913,7 @@ flash, safe boot and debug channel, `#[path]`) against its own
 (the `slli`/`ebreak`/`srai` sequence), the reset (`virt`'s test device);
 its own clock (`mtime`, never wraps), alarm (`mtimecmp`) and 16550 UART
 behind the PLIC. These lanes never run `ports/esp` code: Espressif's QEMU
-and the boards do (ADR 0018 step 7, step 10).
+(the firmware lanes below) and the boards (step 10) do.
 
 * The memory map (`ports/qemu-esp/memory.x`): the firmware at the start
   of DRAM (the reset vector of `-bios none` jumps there), the program
@@ -934,12 +961,95 @@ the C3's split `t/qemu/gc-churn.raku`, `t/spec/big-strings.raku`,
 `t/spec/recursion.raku` and `t/spec/limits.raku` are skipped by their
 `gc-free` tags.
 
+## Tier 1: the ESP firmware lanes (M9 step 7)
+
+In the esp shell (`nix develop .#esp`: Espressif's QEMU
+`esp_develop_9.2.2_20261109` as `$MICRORAKU_ESP_QEMU`, and the esp
+toolchain), `just test-qemu` ends with `tools/test-qemu-esp`: the real
+`ports/esp` firmware of the two QEMU board definitions on Espressif's
+machines (ADR 0018 D12), each driven by the whole tier-2 runner. In the
+default shell it prints one line, `1..0 # SKIP test-qemu-esp: no
+Espressif QEMU ...`, and passes; `MICRORAKU_REQUIRE_ESP=1` makes a
+missing QEMU (or, for the S3, a missing esp toolchain) a bail-out.
+
+| Lane | Machine | Firmware | Runs |
+| --- | --- | --- | --- |
+| `esp32c3` | `qemu-system-riscv32 -M esp32c3 -icount 3` | `esp32c3-qemu` (stable Rust) | `tools/run-hw`: 118 tests |
+| `esp32s3` | `qemu-system-xtensa -M esp32s3 -m 8M -global ssi_psram.is_octal=true` | `esp32s3-qemu` (esp toolchain) | `tools/run-hw`: 118 tests |
+| `esp32s3 psram` | the same | its `gc-psram` build | the GC heap is all of PSRAM; the `gc-free` programs and blink |
+
+* **How a lane runs.** `tools/test-qemu-esp LANE` builds the host tool
+  and the firmware (`tools/build-esp`: its post-link checks and app
+  image), then runs `tools/run-hw ELF` with runner `none`,
+  `MICRORAKU_HW_PORT=tcp:127.0.0.1:PORT` (QEMU's `-serial
+  tcp:…,server=on,wait=off`: UART0, the QEMU boards' console) and
+  `MICRORAKU_HW_FLASH_HOOK`, run-hw's way to "flash" a simulated board:
+  `tools/test-qemu-esp --flash STATE ELF` stops QEMU, writes the ELF's
+  merged image (`espflash save-image --merge`, the board's partition
+  table at `0x8000`, the plan's flash size: 4 MB for the C3, 8 MB for the
+  S3) over the flash file's firmware region only, so the program store
+  survives as on a board, and starts QEMU again on that file (`-drive
+  if=mtd`). The run starts with an erased store; the machine's own
+  runners.local.toml is not read (its real boards are not this run's).
+  Settings: runners.toml `[qemu.esp32c3]`, `[qemu.esp32s3]` (`icount`,
+  `timeout`).
+* **What run-hw does there.** Everything it does on a board but the
+  console's modem lines (test 9: a TCP port is no tty): the RAM figures
+  (`[ram]`, the after-boot keys of both QEMU boards included), the
+  standalone REPL on UART0 (the transcripts typed and pasted, the
+  50-line programs, Ctrl-C, over-long lines, out of memory while
+  compiling: the plain-console tests open a `tcp:` port as bash's
+  `/dev/tcp`), `-e` and the install of `examples/blink.raku`, the tier-1
+  programs against the host, the tethered REPL, packages with an
+  installed program's autorun, constant tables installed, and the
+  deliberate overflow (the `test-commands` firmware through the hook):
+  on the S3 DBREAK0 stops it ("restarted after a stack overflow");
+  Espressif's `esp32c3` has no guard that can (two triggers, no NAPOT
+  match, no ASSIST_DEBUG: `xtask board`'s `overflow_guard none`), so the
+  test is skipped there. Output the board prints while no client is
+  connected is lost (QEMU's socket), so after an install the runner
+  resets a `tcp:` board by typing `:reset` on its open console, not with
+  `--reset`.
+* **Emulated boards** (`xtask board`'s `emulated yes`): Espressif's
+  machines model no pad (`GPIO_IN` reads 0 whatever a pin drives or its
+  pull) and keep no real time, so run-hw skips `t/hw/*.raku` there (not
+  by tag) and the programs tagged `# requires: pads`. Both QEMU boards
+  have an `LED` (C3 GPIO7, S3 GPIO21: a plain output, nothing reads it),
+  so blink and the packages test run; the files that end with the LED
+  off read the same from an unmodelled pad. Their expected skips are in
+  `t/hw/expected-skips.txt` (`esp32c3-qemu`, `esp32s3-qemu`: 18 files
+  each).
+* **The `gc-psram` lane** is not a whole run-hw: Espressif's PSRAM model
+  writes about 0.6 MB/s (a 1 MB string takes 1.7 s), so
+  `t/qemu/freelist-link-wrap.raku`'s ballast of the whole 8 MiB heap is
+  one VM step of about 14 s, past the tether's 9 s for a reply, and
+  run-hw's out-of-memory flood does not exhaust the build's 209 KiB Rust
+  heap. It checks `--info` (`heap-bytes` 8,388,608) and runs, against the
+  host, the default set's programs whose `gc-free` the internal build
+  does not have, and `examples/blink.raku`.
+* **No Xtensa core lane.** ADR 0018 D12's `-M sim -cpu esp32s3` lane
+  (the VM-core suite with the S3 split) does not exist: the machine runs
+  code (it starts at the core's reset vector `0x5000_0000`, not the ELF's
+  entry, and `simcall` semihosting writes and exits), but a port needs
+  our own Xtensa assembly (`simcall`, the reset entry, the window
+  vectors), which needs `asm_experimental_arch` in a crate of ours (ADR
+  0018 D1 allows no `#![feature]` there). The `esp32s3` firmware lane
+  carries the S3's compiler check: the same tier-1 programs through the
+  tether, on the real firmware.
+* Measured on 2026-12-04 (M9 step 7): see ADR 0018's "Step 7" note
+  (times, the firmware's compile stack peaks, the after-boot `[ram]`
+  keys).
+
 **Requirement tags.** A program or transcript declares what the device
 must have in its leading comment lines: `# requires: chip rp2350` (the
-register map; the host and QEMU are `rp2350`), `# requires: gc-free N`
+register map; the host and QEMU are `rp2350`; `chip rp2350|rp2040` names
+alternatives), `# requires: gc-free N`
 (GC heap bytes free after boot, `INFO` `heap-free-boot`), `# requires:
 max-depth N` (the board compiler's `max_depth`, matched exactly: the
-transcripts print it); several may share a line, comma-separated. The
+transcripts print it), `# requires: pads` (no value, programs only:
+the program reads back what a pin drives or its pull sets; every board
+and simulated board has that but Espressif's QEMU, whose board
+definitions say `emulated`); several may share a line, comma-separated. The
 runners skip what a device does not meet, with the reason (`# SKIP needs
 gc-free 177000, this board has 79296`), and count the skips: `xtask spec`
 (the host: `rp2350`, `max_depth` 48), `tools/run-qemu` (`rp2350`; every
@@ -1009,6 +1119,7 @@ playground's console runs every board transcript in the gate too
 | 0 | `crates/port-host/tests/repl.rs`, `board_repl_with_the_picos_limits_prints_the_transcripts` | the board transcripts once more on a simulated board with the Pico's REPL and image limits (`rp2_logic::boards::PICO`: `max_depth` 20): the `-d20` variants run there, `limits.txt`/`nesting.txt` (`# requires: max-depth 32`) on the default board |
 | 0 | `ports/common/runtime/tests/console.rs` (the justfile's `unit`: board-runtime built without `standalone-repl`, with the host's prelude blob in `MICRORAKU_PRELUDE_BLOB`) | the `console` transcripts (`tethered-only.txt`: typed Raku refused with one line, the tethered `:help`, `:run`; `run-none.txt`) on the tethered-only simulator, its banner, and `HELLO`/`INFO` saying `repl` tethered-only and the chip. On a board, `--repl-transcripts` runs the `console` transcripts instead of the `board` ones when `:info` says `repl: tethered-only` |
 | 1 | `tools/test-qemu-tether`, group `repl` (checks 16-19), on both lanes | the board transcripts over the QEMU board's UART (`microraku --board PORT --repl-transcripts`), typed and pasted, those whose `# requires:` the board does not meet skipped and counted; the nesting transcript at the board's `max_depth` (32, or 20 on the v6m lane: `nesting-d20.txt`) with the stack peak, which must leave 8 KiB (the board's 2 KiB stack margin on the v6m lane) unused; a session filled to its limit, a 1 KiB class near it, a 2 KiB flood three times (the heap must not grow after the second); a `constant` far larger than the Rust heap refused, a large `note` cut and a large `say` streamed (200 KB/100 KB, or 70 KB/60 KB on the Pico's split), none a reset; Ctrl-C of the installed program and the REPL in its VM; framed mode afterwards. The board runs with `-icount shift=0` (`tether_qemu_extra`; until the M4 review it never reached QEMU and the figure was host nanoseconds), so `:info`'s `repl-compile-ns` is an instruction count: `# icount repl-compile` (typed runs of the transcripts without control keys, and without `programs*.txt`, ADR 0014's 50-line programs, which run in the second pass only) and `# icount repl-stack-peak` feed `budgets.toml [qemu]`. `MICRORAKU_QEMU_TETHER_GROUPS=repl` runs only this group (about 5 s) |
+| 1 | `tools/test-qemu-esp` (the esp shell's `just test-qemu`, ADR 0018 step 7) | `tools/run-hw`'s checks 3-6 below on the real `esp32c3-qemu` and `esp32s3-qemu` firmware on Espressif's QEMU, over UART0 on a TCP port (the plain console opened as `/dev/tcp`), with the expected skips of `t/hw/expected-skips.txt`; their `hw.<board>.*` figures printed, not budgeted |
 | 2 | `tools/run-hw` checks 3-6 (2 is the `[ram]` check), before the programs (so every tethered run after them also shows framed mode working after REPL use; about 9 s) | 3: every board transcript over the Pico 2's USB CDC console (`microraku --board PORT --repl-transcripts t/repl/*.txt`), typed and pasted; `run-blink.txt` when `examples/blink.raku` is installed (`:run`, Ctrl-C in its react, the REPL in its VM with a working `$led`), `run-none.txt` on a board without a program (check 6 runs it with blink uninstalled for the moment). `t/repl/programs*.txt` (ADR 0014's 50-line programs and dense class) run apart from the others, as check 4, after the statistics are taken, on a board reset for them: their stack peak is `hw.<board>.programs_stack_peak_bytes` (the 50-line programs' headroom), the rest printed, not budgeted. Check 3's timings and the board's `:info` become `[hw.<board>]` metrics: `repl_line_us_median`/`_max` (Enter to the next prompt, USB included, typed Raku lines of passing transcripts), `repl_compile_us_max` (compiles that ran no compile-time code), `repl_const_compile_us_max` (those that did: a constant computed while the line compiles, ADR 0016), `repl_stack_peak_bytes`, `repl_heap_peak_bytes`, `repl_rust_heap_peak_bytes`; each skipped transcript is listed with its reason. 5: what needs a real board, on the console driven from bash (`stty raw`): Ctrl-C of `sleep 30`, a 300-byte line refused, typed and inside a pasted sub (the paste's rest is discarded, none of it runs), a 2 KiB flood three times (out of memory while compiling, the Rust heap the same after the third as after the second, the session goes on). 6: `microraku --board -e` and `--install` after REPL use (`blink.raku` re-installed when it is the installed program, installed and uninstalled on a board without one; another program is left alone), with `t/repl/run-none.txt` run in between while nothing is installed. On a tethered-only firmware (`--info` repl: tethered-only, `MICRORAKU_HW_SIZE_PROFILE=tethered` or a board whose default profile is tethered) 3 runs the `console` transcripts and 4 and 5 are skipped: there is no compiler on the board |
 
 `repl-compile` is not exactly reproducible and grows with the host's

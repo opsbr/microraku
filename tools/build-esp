@@ -1,12 +1,25 @@
 #!/usr/bin/env bash
-# tools/build-esp [-q] BOARD [full|tethered]: builds the ESP firmware for one
-# board definition (ports/esp/logic, `cargo run -p xtask -- board --port
-# esp`) and size profile (default: the board's), without a board attached
-# (ADR 0018 step 5):
+# tools/build-esp [-q] [--test-commands] BOARD [full|tethered|psram]: builds the ESP firmware
+# for one board definition (ports/esp/logic, `cargo run -p xtask -- board
+# --port esp`) and size profile (default: the board's), without a board
+# attached (ADR 0018 steps 5 and 6):
 #
 #   tools/build-esp esp32c6-devkitc            # ESP32-C6-DevKitC-1
 #   tools/build-esp esp32c3-rust tethered      # without the compiler
 #   tools/build-esp esp32c3-qemu               # Espressif QEMU's esp32c3
+#   tools/build-esp esp32s3-devkitc            # ESP32-S3-DevKitC-1 (esp toolchain)
+#   tools/build-esp esp32s3-devkitc psram      # its gc-psram build (ADR 0018 D7)
+#   tools/build-esp esp32s3-qemu               # Espressif QEMU's esp32s3
+#
+# `psram` is the full profile with the `gc-psram` feature (the GC heap in
+# PSRAM), for boards whose definition has PSRAM; its files are
+# `microraku-<board>-psram.{elf,bin}`.
+#
+# --test-commands adds board-runtime's `test-commands` (the deliberate
+# stack overflow tools/run-hw's test 10 asks for; never a release build)
+# and names the copy `microraku-<board>[-tethered|-psram].overflow-test`
+# (not `.elf`: `xtask budgets` measures every `microraku-*.elf`), its app
+# image `….overflow-test.bin`.
 #
 # It builds the host `microraku` (the firmware's build.rs compiles the
 # prelude with it), then ports/esp for the board's target and feature,
@@ -18,13 +31,17 @@
 # flashes (`espflash save-image`, without --merge: the bytes that go into
 # the app partition, its flash-mapped segments padded to 64 KiB) as
 # `microraku-<board>[-tethered].bin`. The image must fit the board's app
-# partition (ADR 0018 D6: 960 KiB), else the build fails. The last lines
+# partition (ADR 0018 D6: 960 KiB; 1,984 KiB on the S3), else the build fails. The last lines
 # name the image and its size (`# app-image-bytes`). With -q (`just check`,
 # which so checks every RISC-V firmware's fit on each gate) it prints only
 # problems.
 #
-# S3 boards (step 6) need Espressif's esp toolchain; this script builds the
-# RISC-V boards (the repo's stable Rust).
+# The RISC-V boards build with the repo's stable Rust. The S3 boards
+# (`toolchain esp` in `xtask board`) build through tools/esp-cargo, which
+# refuses anything but Espressif's esp toolchain 1.97.0.0 (ADR 0018 D1: nix
+# develop .#esp, or espup), with `-Zbuild-std=core,alloc`, into
+# `<target dir>/xtensa` (a different compiler must not share the stable
+# builds' artifacts).
 #
 # Environment: MICRORAKU_HW_PROFILE / MICRORAKU_PROFILE (cargo profile,
 # default release), MICRORAKU_BIN (host microraku to use instead of
@@ -37,11 +54,16 @@ runner_tier=hw
 source "$(dirname "${BASH_SOURCE[0]}")/lib/runner.bash"
 
 quiet=false
-if [[ ${1:-} == -q ]]; then
-    quiet=true
+test_commands=false
+while [[ ${1:-} == -* ]]; do
+    case $1 in
+        -q) quiet=true ;;
+        --test-commands) test_commands=true ;;
+        *) die "usage: tools/build-esp [-q] [--test-commands] BOARD [full|tethered|psram]" ;;
+    esac
     shift
-fi
-[[ $# -ge 1 && $# -le 2 ]] || die "usage: tools/build-esp [-q] BOARD [full|tethered]"
+done
+[[ $# -ge 1 && $# -le 2 ]] || die "usage: tools/build-esp [-q] [--test-commands] BOARD [full|tethered|psram]"
 board="$1"
 require cargo
 require espflash
@@ -50,14 +72,22 @@ board_info="$(cd "$root" && cargo run --quiet -p xtask -- board --port esp "$boa
 board_value() {
     sed -n "s/^$1 //p" <<<"$board_info"
 }
-[[ $(board_value toolchain) == stable ]] ||
-    die "board $board needs Espressif's esp toolchain (ADR 0018 D1): its firmware is step 6's"
+toolchain="$(board_value toolchain)"
 size_profile="${2:-$(board_value default_profile)}"
 case $size_profile in
     full) features=(--features "$(board_value feature)"); copy="$(board_value elf)" ;;
     tethered) features=(--no-default-features --features "$(board_value feature)"); copy="$(board_value elf_tethered)" ;;
-    *) die "size profile must be full or tethered, got '$size_profile'" ;;
+    psram)
+        [[ $(board_value psram_bytes) != 0 ]] || die "board $board has no PSRAM: no psram build"
+        features=(--features "$(board_value feature),gc-psram")
+        copy="$(board_value elf_psram)"
+        ;;
+    *) die "size profile must be full, tethered or psram, got '$size_profile'" ;;
 esac
+if $test_commands; then
+    features+=(--features test-commands)
+    copy="${copy%.elf}.overflow-test"
+fi
 profile="$(tier_env PROFILE || setting profile release)"
 port_dir="$root/ports/esp"
 
@@ -71,8 +101,28 @@ fi
 [[ -x $mr ]] || die "no host microraku at $mr"
 mr="$(realpath "$mr")"
 
-MICRORAKU_BIN="$mr" build_port "$port_dir" microraku-esp "$(board_value target)" "$profile" \
-    "${features[@]}"
+target="$(board_value target)"
+case $toolchain in
+    stable)
+        MICRORAKU_BIN="$mr" build_port "$port_dir" microraku-esp "$target" "$profile" \
+            "${features[@]}"
+        ;;
+    esp)
+        # tools/esp-cargo: the esp toolchain by name (RUSTC/RUSTDOC), its own
+        # target directory, RUSTFLAGS and RUSTC_WRAPPER cleared; exit 3 and
+        # one sentence when the compiler is missing or another version.
+        target_dir="$(port_target_dir "$port_dir")/xtensa"
+        profile_dir="$profile"
+        [[ $profile == dev ]] && profile_dir=debug
+        (cd "$port_dir" && MICRORAKU_BIN="$mr" MICRORAKU_ESP_TARGET_DIR="$target_dir" \
+            "$root/tools/esp-cargo" build --quiet --profile "$profile" \
+            -Zbuild-std=core,alloc --target "$target" "${features[@]}" >&2) ||
+            die "tools/esp-cargo build failed in ports/esp (board $board)"
+        elf="$target_dir/$target/$profile_dir/microraku-esp"
+        ;;
+    *) die "board $board: unknown toolchain '$toolchain'" ;;
+esac
+
 cp "$elf" "$(dirname "$elf")/$copy"
 elf="$(dirname "$elf")/$copy"
 bin="${elf%.elf}.bin"
@@ -84,10 +134,13 @@ else
 fi
 
 # The app image espflash writes into the app partition (`--partition-table`:
-# the checked-in table of the plan; espflash refuses an image larger than
-# the factory partition, and so does this check).
+# the checked-in table of the board's plan, ports/esp/partitions.csv or on
+# the S3 partitions-8mb.csv; espflash refuses an image larger than the
+# factory partition, and so does this check; `--flash-size` is the plan's,
+# which the table must fit).
 ESPFLASH_SKIP_UPDATE_CHECK=true espflash save-image --chip "$(board_value espflash_chip)" \
-    --partition-table "$port_dir/partitions.csv" --partition-table-offset 0x8000 --flash-mode "$(board_value flash_mode)" \
+    --partition-table "$port_dir/$(board_value partition_table)" --partition-table-offset 0x8000 \
+    --flash-size "$(($(board_value flash_bytes) / 1048576))mb" --flash-mode "$(board_value flash_mode)" \
     "$elf" "$bin" >"$bin.log" 2>&1 || { cat "$bin.log" >&2; die "espflash save-image failed for $elf"; }
 $quiet || cat "$bin.log" >&2
 image_bytes="$(wc -c <"$bin")"

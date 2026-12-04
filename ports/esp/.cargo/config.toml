@@ -6,14 +6,23 @@
 #   cargo c3           # ESP32-C3-DevKit-RUST-1 (riscv32imc), release
 #   cargo c3-qemu      # Espressif QEMU's esp32c3 machine (UART0 console)
 #   cargo c6 --no-default-features   # the tethered profile
+#   tools/esp-cargo s3          # ESP32-S3-DevKitC-1 v1.1 (Xtensa)
+#   tools/esp-cargo s3-v10      # its v1.0 (the WS2812 on GPIO48)
+#   tools/esp-cargo s3-xiao     # Seeed XIAO ESP32S3
+#   tools/esp-cargo s3-papers3  # M5Stack PaperS3
+#   tools/esp-cargo s3-qemu     # Espressif QEMU's esp32s3 machine (UART0 console)
+#   tools/esp-cargo s3 --features gc-psram   # the GC heap in PSRAM
 #
 # The C6 and C3 build with the repo's stable Rust. The S3 needs Espressif's
-# esp toolchain with -Zbuild-std (ADR 0018 D1), which the justfile selects
-# by name (RUSTC/RUSTDOC); its aliases come with its firmware (step 6).
+# esp toolchain 1.97.0.0 with -Zbuild-std=core,alloc (ADR 0018 D1): its
+# aliases carry the -Z flag, so they work only under that compiler, which
+# tools/esp-cargo selects by name (RUSTC/RUSTDOC; nix develop .#esp, or
+# espup). `cargo s3` with the stable cargo fails on the -Z flag.
 #
 # `cargo run --release --target ... --features board-...` flashes over the
 # board's USB-Serial-JTAG with espflash and opens its monitor (the
-# partition table is the checked-in partitions.csv, generated from the
+# partition table is the checked-in partitions.csv, on the S3 partitions-8mb.csv
+# (ADR 0018 D6: its firmware outgrew the 4 MiB plan), generated from the
 # flash plan and checked by esp-logic's tests; --skip-update-check keeps
 # espflash off the network). Not run on a board yet. `tools/run-hw` is the
 # scripted runner (step 8); `just test-hw` calls that, never these runners
@@ -27,6 +36,12 @@
 c6 = "build --release --target riscv32imac-unknown-none-elf --features board-esp32c6-devkitc"
 c3 = "build --release --target riscv32imc-unknown-none-elf --features board-esp32c3-rust"
 c3-qemu = "build --release --target riscv32imc-unknown-none-elf --features board-esp32c3-qemu"
+s3 = "build --release -Zbuild-std=core,alloc --target xtensa-esp32s3-none-elf --features board-esp32s3-devkitc"
+s3-v10 = "build --release -Zbuild-std=core,alloc --target xtensa-esp32s3-none-elf --features board-esp32s3-devkitc-v10"
+s3-xiao = "build --release -Zbuild-std=core,alloc --target xtensa-esp32s3-none-elf --features board-esp32s3-xiao"
+s3-papers3 = "build --release -Zbuild-std=core,alloc --target xtensa-esp32s3-none-elf --features board-esp32s3-papers3"
+s3-qemu = "build --release -Zbuild-std=core,alloc --target xtensa-esp32s3-none-elf --features board-esp32s3-qemu"
+
 
 [target.riscv32imac-unknown-none-elf]
 runner = "espflash flash --skip-update-check --monitor --chip esp32c6 --partition-table partitions.csv --partition-table-offset 0x8000 --flash-mode dio"
@@ -38,7 +53,7 @@ runner = "espflash flash --skip-update-check --monitor --chip esp32c3 --partitio
 # 1.2.3's CI tests it): no Xtensa GCC in the flake.
 [target.xtensa-esp32s3-none-elf]
 linker = "rust-lld"
-runner = "espflash flash --skip-update-check --monitor --chip esp32s3 --partition-table partitions.csv --partition-table-offset 0x8000 --flash-mode dio"
+runner = "espflash flash --skip-update-check --monitor --chip esp32s3 --partition-table partitions-8mb.csv --partition-table-offset 0x8000 --flash-mode dio"
 
 # esp-config (ADR 0018 D9): esp-rtos's and esp-hal's own stack watchpoint
 # lands inside the carved GC heap, so both are off, forced so that the

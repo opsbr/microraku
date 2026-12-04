@@ -1,0 +1,109 @@
+# Flash functions that RAM code (`.rwtext`) of the S3 (Xtensa) ESP firmware
+# may call, beyond ports/qemu/ram-func-allow.txt (ADR 0018 D12).
+#
+# tools/check-esp-elf decodes every function in `.rwtext`
+# (tools/lib/runner.bash, xtensa_ram_scan: no Xtensa disassembler is at
+# hand, so it reads the `l32r` literals each RAM function loads; from IRAM
+# every call into flash goes through one) and fails on a flash function
+# that neither list names. The interpreter loop (`vm::run_slice`) calls the
+# same slow paths as on every lane, which ports/qemu's list holds (plus
+# ram-func-allow-xtensa-loop.txt); this list holds what the S3 firmware
+# adds. The esp toolchain (a nightly) mangles in v0, so inherent methods
+# read `<Type>::method` (the checks compare them with the legacy
+# `module::<impl Type>::method` of the other lists). A `#` starts a comment
+# only at the start of a line or after a blank (closures read `{closure#0}`).
+# A leading `?` marks a
+# name that not every build calls. One demangled Rust path per line.
+
+# ---- compiler-builtins' float and 64-bit helpers (ADR 0018 D8) ------------
+# From compiler-builtins, in flash, as on the RISC-V chips (the LX7's FPU
+# is single precision; Num is f64). Today the loop reaches them only
+# through `arith`.
+?__adddf3
+?__subdf3
+?__muldf3
+?__divdf3
+?__eqdf2
+?__nedf2
+?__ltdf2
+?__ledf2
+?__gtdf2
+?__gedf2
+?__unorddf2
+?__floatsidf
+?__floatdidf
+?__floatunsidf
+?__floatundidf
+?__fixdfsi
+?__fixdfdi
+?__fixunsdfsi
+?__fixunsdfdi
+?__truncdfsf2
+?__extendsfdf2
+?__divdi3
+?__moddi3
+?__udivdi3
+?__umoddi3
+
+# ---- esp-hal's and esp-rtos's own RAM code --------------------------------
+# esp-hal places its interrupt dispatch and its GPIO wake-up path, and
+# esp-rtos its scheduler and timer tick, in `.rwtext`; they call these in
+# flash. None is on the interpreter's path (interrupts, context switches,
+# the 100 Hz tick).
+esp_hal::interrupt::xtensa::rt::cpu_interrupt_nr_to_cpu_interrupt_handler
+<esp_hal::interrupt::InterruptStatus>::current
+<esp_hal::interrupt::InterruptStatusIterator as core::iter::traits::iterator::Iterator>::next
+esp_hal::interrupt::mapped_to_raw
+<esp_hal::timer::AnyTimer as esp_hal::timer::Timer>::clear_interrupt
+esp_hal::rtc_cntl::reset_reason
+<esp_hal::gpio::AnyPin>::steal
+<esp_hal::gpio::AnyPin as esp_hal::gpio::InputPin>::waker
+esp_hal::gpio::low_level::set_int_enable
+<core::array::iter::IntoIter<esp_hal::gpio::low_level::GpioBank, 2: usize> as core::iter::traits::iterator::Iterator>::next
+esp_hal::gpio::wakeup::lp_number
+esp_hal::gpio::wakeup::prepare_pad
+esp_hal::gpio::wakeup::path::shared_level::group
+esp_hal::gpio::wakeup::path::write_ext1
+esp_hal::gpio::lp_io::low_level::apply_wakeup
+esp_hal::gpio::lp_io::low_level::pad_hold
+esp_hal::gpio::lp_io::low_level::set_config
+<esp_hal::rtc_cntl::WakeupSource>::enable
+<esp_hal::rtc_cntl::WakeupSource>::disable
+<esp_sync::LockGuard<esp_sync::raw::SingleCoreInterruptLock>>::new_reentrant
+esp_rtos::now
+<esp_rtos::scheduler::GlobalState>::scheduler
+<esp_rtos::scheduler::GlobalState>::embassy_timer_queue
+<esp_rtos::scheduler::SchedulerState>::delete_marked_tasks
+<esp_rtos::scheduler::SchedulerState>::priority_of_core
+<esp_rtos::run_queue::MaxPriority>::unmark
+<esp_rtos::run_queue::RunQueue>::select_scheduler_trigger_multi_core::{closure#0}
+<core::array::iter::IntoIter<esp_hal::system::Cpu, 2: usize> as core::iter::traits::iterator::Iterator>::next
+esp_rtos::task::schedule_other_core
+esp_rtos::task::trigger_scheduler
+<esp_rtos::task::Task>::ensure_no_stack_overflow
+<esp_rtos::task::TaskQueue<esp_rtos::task::TaskReadyQueueElement>>::push
+<esp_rtos::task::TaskQueue<esp_rtos::task::TaskTimerQueueElement>>::push
+<esp_rtos::timer::TimeDriver>::arm_next_wakeup
+
+# ---- xtensa-lx-rt's default handlers ----------------------------------------
+# xtensa-lx-rt keeps its default exception and interrupt handlers in
+# `.rwtext`; they panic with the formatted frame (never reached here: the
+# port's `__user_exception` and `level6_interrupt` replace the ones that
+# matter, src/chip/esp32s3.rs), and esp-hal's `DefaultHandler` is the
+# unused levels' target.
+DefaultHandler
+<&xtensa_lx_rt::exception::context::Context as core::fmt::Debug>::fmt
+<xtensa_lx_rt::exception::ExceptionCause as core::fmt::Debug>::fmt
+<u32 as core::fmt::Debug>::fmt
+core::panicking::panic_fmt
+
+# ---- The port's crash path --------------------------------------------------
+# The port's `__user_exception` and `level6_interrupt` (in `.rwtext`, as
+# xtensa-lx-rt's vectors expect) record the crash and reset through
+# `safeboot::crash`, in flash: a crash path, once.
+microraku_esp::safeboot::crash
+
+# ---- Panics in that code ----------------------------------------------------
+esp_rtos::fmt::__unwrap_failed::<esp_rtos::fmt::NoneError>
+core::option::unwrap_failed
+?core::result::unwrap_failed

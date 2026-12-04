@@ -8,15 +8,19 @@
 //! `gc-psram` only on a board with PSRAM; anything else fails here with one
 //! sentence. `board.rs` in `OUT_DIR` (included by `main.rs`) names the
 //! board definition, the size profile (`standalone-repl` on: `full`; off:
-//! `tethered`), the chip and the board's name as a macro; the console is a
-//! `cfg` (`console_usj`, `console_uart0`) and so is the C6's DTR
-//! (`console_dtr`).
+//! `tethered`), the run-time values of the build (`RUN`: the `gc-psram`
+//! build's on an S3 board with that feature), the chip and the board's
+//! name as a macro; the console is a `cfg` (`console_usj`,
+//! `console_uart0`), and so are the C6's DTR (`console_dtr`), a BOOT
+//! button (`boot_button`) and the hardware stack backstop
+//! (`debug_backstop`).
 //!
 //! **Partition table.** The board's flash plan (`port_common::layout`) is
 //! the single source of truth for flash (ADR 0010, ADR 0018 D6):
 //! `partitions.csv` and `partitions.bin` in `OUT_DIR` are generated from it
-//! (`esp_logic::partitions`), and the checked-in `partitions.csv` the
-//! runners give espflash must equal the generated one, or the build fails
+//! (`esp_logic::partitions`), and the checked-in copy the runners give
+//! espflash (`partitions.csv`, the S3 boards' `partitions-8mb.csv`) must equal
+//! the generated one, or the build fails
 //! with one sentence. The firmware compares the table on flash with the
 //! same entries at boot.
 //!
@@ -39,8 +43,9 @@
 //! and 64-bit helpers come from compiler-builtins. `tools/check-esp-elf`
 //! checks the linked ELF for it. Link arguments are emitted here rather
 //! than as rustflags in `.cargo/config.toml`, so a `RUSTFLAGS` from the
-//! environment (the root justfile exports one for mold) cannot silently
-//! drop them.
+//! environment (the root justfile exports one for mold, tools/esp-cargo
+//! clears it for the S3) cannot silently drop them. The S3 links with the
+//! esp toolchain's `rust-lld` (`.cargo/config.toml`).
 
 use std::env;
 use std::fs;
@@ -72,21 +77,24 @@ fn main() {
     fs::write(out.join("partitions.csv"), &csv).expect("write partitions.csv");
     fs::write(out.join("partitions.bin"), partitions::binary(&entries))
         .expect("write partitions.bin");
-    let checked_in = manifest.join("partitions.csv");
+    let name = partitions::file_name(&board.link.flash);
+    let checked_in = manifest.join(name);
     println!("cargo:rerun-if-changed={}", checked_in.display());
     if fs::read_to_string(&checked_in).ok().as_deref() != Some(csv.as_str()) {
         fail(&format!(
-            "ports/esp/partitions.csv is not the table of the flash plan: replace it with {}",
+            "ports/esp/{name} is not the table of the flash plan: replace it with {}",
             out.join("partitions.csv").display()
         ));
     }
 
-    // The console, as a cfg. main.rs wires UART0 to GPIO21/20 (the C3's
-    // UART0 pins).
+    // The console, as a cfg. main.rs wires UART0 to the chip's UART0 pins
+    // (the C3's GPIO21/20, the S3's GPIO43/44).
     if let Console::Uart0 { tx, rx } = board.console {
-        if (tx, rx) != (21, 20) {
+        let (ctx, crx) = board.chip.uart0_pins();
+        if (tx, rx) != (ctx, crx) || board.chip == esp_logic::chip::Chip::Esp32c6 {
             fail(&format!(
-                "board {}: main.rs wires UART0 to GPIO21 (TX) and GPIO20 (RX), not {tx} and {rx}",
+                "board {}: main.rs wires UART0 to the C3's GPIO21/20 or the S3's GPIO43/44, \
+                 not {tx} and {rx}",
                 board.name
             ));
         }
@@ -108,16 +116,19 @@ fn main() {
         }
         Console::Uart0 { .. } => println!("cargo:rustc-cfg=console_uart0"),
     }
-    // main.rs takes the BOOT button as GPIO9 (the C3's and C6's).
+    // main.rs takes the BOOT button as the chip's (GPIO9 on the C3 and C6,
+    // GPIO0 on the S3).
     match board.boot_button {
-        Some(9) => println!("cargo:rustc-cfg=boot_button"),
+        Some(b) if b == board.chip.boot_button() => println!("cargo:rustc-cfg=boot_button"),
         Some(other) => fail(&format!(
-            "board {}: main.rs reads the BOOT button on GPIO9, not GPIO{other}",
-            board.name
+            "board {}: main.rs reads the BOOT button on GPIO{}, not GPIO{other}",
+            board.name,
+            board.chip.boot_button()
         )),
         None => {}
     }
-    fs::write(out.join("board.rs"), board_rs(board, profile)).expect("write board.rs");
+    let psram = feature("gc-psram");
+    fs::write(out.join("board.rs"), board_rs(board, profile, psram)).expect("write board.rs");
 
     // ADR 0018 D8: our rom-functions.x, found before esp-rom-sys's.
     let rom = manifest.join(format!("ld/rom-functions-{}.x", board.chip.name()));
@@ -140,13 +151,16 @@ fn main() {
     // `.cargo/config.toml`). The interpreter loop's (legacy and v0
     // mangling both carry `13microraku_esp2vm9run_slice`), and esp-hal's
     // GPIO interrupt entry (`#[ram]` in esp-hal, which on the C3 dispatches
-    // through a table: the pin edges' path). tools/check-esp-elf fails if
+    // through a table: the pin edges' path), and Embassy's `__pender`
+    // (esp-rtos, `#[ram]`, which the S3's LLVM compiles to a table: the
+    // interrupt executor's wake-up). tools/check-esp-elf fails if
     // a RAM function still dispatches through a table in flash.
     fs::write(
         out.join("rwdata_hook.x"),
         "/* ports/esp/build.rs: jump tables of RAM code, in RAM. */\n\
          *(.rodata.*13microraku_esp2vm9run_slice*)\n\
-         *(.rodata.*7esp_hal4gpio6wakeup10entry_hook*)\n",
+         *(.rodata.*7esp_hal4gpio6wakeup10entry_hook*)\n\
+         *(.rodata.__pender*)\n",
     )
     .expect("write rwdata_hook.x");
     println!("cargo:rustc-link-search={}", out.display());
@@ -204,7 +218,7 @@ fn select_board() -> &'static BoardDef {
                 let all: Vec<&str> = boards::BOARDS.iter().map(|b| b.feature).collect();
                 format!(
                     "no board selected: build with --features BOARD, one of {} \
-                     (or `cargo c6`, `cargo c3`)",
+                     (or `cargo c6`, `cargo c3`, `tools/esp-cargo s3`)",
                     all.join(", ")
                 )
             }
@@ -240,7 +254,7 @@ fn select_board() -> &'static BoardDef {
 /// `board.rs`: the board definition and size profile for the firmware
 /// (`include!`d by `main.rs`), and the board's name as a macro for
 /// `concat!`.
-fn board_rs(b: &BoardDef, profile: Profile) -> String {
+fn board_rs(b: &BoardDef, profile: Profile, psram: bool) -> String {
     let konst = b.name.to_uppercase().replace('-', "_");
     let profile = match profile {
         Profile::Full => "Full",
@@ -252,6 +266,10 @@ fn board_rs(b: &BoardDef, profile: Profile) -> String {
          pub const BOARD: esp_logic::boards::BoardDef = esp_logic::boards::{konst};\n\
          /// The size profile (`standalone-repl` on: full; off: tethered).\n\
          pub const PROFILE: esp_logic::boards::Profile = esp_logic::boards::Profile::{profile};\n\
+         /// Whether the GC heap is PSRAM (`gc-psram`).\n\
+         pub const PSRAM_GC: bool = {psram};\n\
+         /// The run-time values of this build (the `gc-psram` build's with PSRAM).\n\
+         pub const RUN: port_common::board::RunTime = *BOARD.run_of(PSRAM_GC);\n\
          /// The board's chip.\n\
          pub const CHIP: esp_logic::chip::Chip = BOARD.chip;\n\
          /// The board's name as a literal (for `concat!`).\n\

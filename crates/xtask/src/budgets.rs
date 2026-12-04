@@ -492,19 +492,60 @@ pub fn build_rp2_firmwares(root: &Path) -> Vec<Measurement> {
     out
 }
 
+/// The S3 firmwares the flash and `[ram]` budgets measure (ADR 0018 D13,
+/// step 6): every S3 board's default build, the DevKitC's tethered and
+/// `gc-psram` ones, and `esp32s3-qemu`'s `gc-psram` one (tier 1's
+/// `esp32s3 psram` lane runs it, step 7). They need Espressif's esp toolchain (tools/esp-cargo),
+/// so they count only under `MICRORAKU_REQUIRE_ESP=1` ([`esp_required`]).
+pub const ESP_S3_FIRMWARES: [(&str, Option<&str>, &str); 8] = [
+    (
+        "esp32s3-devkitc",
+        None,
+        "flash.microraku_esp32s3_devkitc_bytes",
+    ),
+    (
+        "esp32s3-devkitc",
+        Some("tethered"),
+        "flash.microraku_esp32s3_devkitc_tethered_bytes",
+    ),
+    (
+        "esp32s3-devkitc",
+        Some("psram"),
+        "flash.microraku_esp32s3_devkitc_psram_bytes",
+    ),
+    ("esp32s3-devkitc-v10", None, "flash.microraku_esp32s3_devkitc_v10_bytes"),
+    ("esp32s3-xiao", None, "flash.microraku_esp32s3_xiao_bytes"),
+    ("esp32s3-papers3", None, "flash.microraku_esp32s3_papers3_bytes"),
+    ("esp32s3-qemu", None, "flash.microraku_esp32s3_qemu_bytes"),
+    (
+        "esp32s3-qemu",
+        Some("psram"),
+        "flash.microraku_esp32s3_qemu_psram_bytes",
+    ),
+];
+
+/// Whether the S3 budget keys count (ADR 0018 D13): only under
+/// `MICRORAKU_REQUIRE_ESP=1`, where a missing or wrong esp toolchain fails
+/// instead of skipping; otherwise they are reported as not measured, so a
+/// stale S3 ELF from an earlier esp-shell build is never read as current.
+pub fn esp_required() -> bool {
+    std::env::var("MICRORAKU_REQUIRE_ESP").is_ok_and(|v| v == "1")
+}
+
 /// The ESP firmwares the flash and `[ram]` budgets measure (ADR 0018 D13),
 /// built without a board (`tools/build-esp BOARD [PROFILE]`, which also
 /// checks that each app image fits its partition): the RISC-V boards'
-/// default profiles and the C3-RUST's tethered one. The S3 boards need
-/// Espressif's esp toolchain and join with their firmware (step 6). Returns
-/// a missing measurement for each build that failed.
+/// default profiles and the C3-RUST's tethered one, and under
+/// `MICRORAKU_REQUIRE_ESP=1` the S3's ([`ESP_S3_FIRMWARES`]; without it
+/// those keys are "not measured: skipped"). Returns a missing measurement
+/// for each build that failed or was skipped.
 pub fn build_esp_firmwares(root: &Path) -> Vec<Measurement> {
     let tool = root.join("tools/build-esp");
     if !util::is_executable(&tool) {
         return Vec::new();
     }
     let mut out = Vec::new();
-    for (board, profile, key) in [
+    let mut builds = vec![
         ("esp32c6-devkitc", None, "flash.microraku_esp32c6_devkitc_bytes"),
         ("esp32c3-rust", None, "flash.microraku_esp32c3_rust_bytes"),
         (
@@ -513,7 +554,18 @@ pub fn build_esp_firmwares(root: &Path) -> Vec<Measurement> {
             "flash.microraku_esp32c3_rust_tethered_bytes",
         ),
         ("esp32c3-qemu", None, "flash.microraku_esp32c3_qemu_bytes"),
-    ] {
+    ];
+    if esp_required() {
+        builds.extend(ESP_S3_FIRMWARES);
+    } else {
+        for (_, _, key) in ESP_S3_FIRMWARES {
+            out.push(Measurement::missing(
+                key,
+                "skipped: the S3 firmware counts only under MICRORAKU_REQUIRE_ESP=1 (nix develop .#esp)",
+            ));
+        }
+    }
+    for (board, profile, key) in builds {
         let mut cmd = Command::new(&tool);
         cmd.current_dir(root).arg(board);
         if let Some(p) = profile {
@@ -559,6 +611,10 @@ pub fn measure_flash_in(root: &Path, target_dir: Option<&Path>) -> Vec<Measureme
         dirs.extend(ports.into_iter().map(|p| p.join("target")));
     }
     dirs.extend(target_dir.map(Path::to_path_buf));
+    // The esp toolchain's builds (tools/esp-cargo, tools/build-esp) have a
+    // target directory of their own inside each (`<target>/xtensa`).
+    let xtensa: Vec<PathBuf> = dirs.iter().map(|d| d.join("xtensa")).collect();
+    dirs.extend(xtensa);
 
     // (key, bytes, source, modified)
     let mut best: Vec<(String, u64, String, std::time::SystemTime)> = Vec::new();
@@ -677,20 +733,19 @@ pub fn ram_values(name: &str, bytes: &[u8]) -> Vec<(String, u64)> {
     // `microraku-<board>-tethered.elf`: the tethered size profile's own
     // split (ADR 0014 D3), as `ram.<board>_tethered_*`.
     let stem = name.strip_prefix("microraku-").unwrap_or("");
-    let (def, tethered) = match stem.strip_suffix("-tethered") {
-        Some(b) => (b, true),
-        None => (stem, false),
+    // `microraku-<board>-psram.elf`: an S3 board's `gc-psram` build (ADR
+    // 0018 D7), as `ram.<board>_psram_*`; its carve is the Rust heap, so it
+    // has no `_gc_heap_min`.
+    let (def, suffix) = match (stem.strip_suffix("-tethered"), stem.strip_suffix("-psram")) {
+        (Some(b), _) => (b, "_tethered"),
+        (None, Some(b)) => (b, "_psram"),
+        (None, None) => (stem, ""),
     };
     let esp = esp_logic::boards::by_name(def);
     if rp2_logic::boards::by_name(def).is_none() && esp.is_none() {
         return Vec::new();
     }
-    let board = if tethered {
-        format!("{def}_tethered")
-    } else {
-        def.to_string()
-    }
-    .replace('-', "_");
+    let board = format!("{def}{suffix}").replace('-', "_");
     let Ok(r) = crate::elf::ram_figures(bytes) else {
         return Vec::new();
     };
@@ -708,7 +763,9 @@ pub fn ram_values(name: &str, bytes: &[u8]) -> Vec<(String, u64)> {
             ));
             if let Some(c) = esp_logic::boards::carve(b.chip, b.link.ram, end) {
                 out.push((format!("ram.{board}_thread_stack_min"), u64::from(c.stack.size)));
-                out.push((format!("ram.{board}_gc_heap_min"), u64::from(c.heap.size)));
+                if suffix != "_psram" {
+                    out.push((format!("ram.{board}_gc_heap_min"), u64::from(c.heap.size)));
+                }
             }
         }
         (Some(_), None) => return Vec::new(),

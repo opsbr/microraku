@@ -10,22 +10,27 @@
 #    fails loudly if cargo ever stops passing the port's `-L` (and so its
 #    `rom-functions.x`) before esp-rom-sys's.
 # 2. **RAM placement** (D12): the functions in `.rwtext` (the interpreter
-#    loop `vm::run_slice`, and esp-hal's and esp-rtos's RAM functions)
-#    disassembled with llvm-objdump (tools/lib/runner.bash,
-#    riscv_ram_targets); every call into flash must be allow-listed in
-#    ports/qemu/ram-func-allow.txt (the loop's slow paths, shared with
-#    every lane) or ports/esp/ram-func-allow-rv32.txt (the ESP firmware's
-#    own, the float helpers among them). Names no longer called are
-#    reported, not failed (each chip calls a few of esp-hal's alone).
+#    loop `vm::run_slice`, and esp-hal's and esp-rtos's RAM functions):
+#    on RISC-V disassembled with llvm-objdump (tools/lib/runner.bash,
+#    riscv_ram_targets), on the S3 (Xtensa) decoded from their bytes for
+#    the `l32r` literals every call into flash goes through
+#    (xtensa_ram_scan: no Xtensa disassembler is at hand); every call into
+#    flash must be allow-listed in ports/qemu/ram-func-allow.txt (the
+#    loop's slow paths, shared with every lane) or
+#    ports/esp/ram-func-allow-<arch>.txt (`rv32`, `xtensa`: the ESP
+#    firmware's own, the float helpers among them). Names no longer called
+#    are reported, not failed (each chip calls a few of esp-hal's alone).
 # 3. **The loop's own calls** (D12): `vm::run_slice` alone may call only
 #    what every lane's loop may, ports/qemu/ram-func-allow.txt plus
-#    ports/qemu-esp/ram-func-allow.txt (RISC-V's `memcpy`), not the ESP
+#    ports/qemu-esp/ram-func-allow.txt (RISC-V's `memcpy`) or
+#    ports/esp/ram-func-allow-xtensa-loop.txt (the S3's), not the ESP
 #    list's esp-hal and esp-rtos names, so a new flash call on the hot path
 #    cannot hide behind them.
 # 4. **No jump table in flash** (docs/design.md, "Interpreter placement"):
 #    no RAM function dispatches through a table in a flash window
-#    (riscv_flash_jump_tables). The loop's tables go to RAM through
-#    ports/esp/build.rs's `rwdata_hook.x`.
+#    (riscv_flash_jump_tables; on the S3 xtensa_ram_scan's `tables`). The
+#    loop's tables (and on the S3 Embassy's `__pender`'s) go to RAM
+#    through ports/esp/build.rs's `rwdata_hook.x`.
 # 5. **No atomics on the C3** (`riscv32imc`): no AMO, LR or SC instruction
 #    (the chip traps them; the rv32imc QEMU lane traps them at run time).
 #
@@ -53,6 +58,17 @@ board_info="$(cd "$root" && cargo run --quiet -p xtask -- board --port esp "$boa
 read -r rom_lo rom_hi < <(sed -n "s/^rom_window //p" <<<"$board_info")
 target="$(sed -n "s/^target //p" <<<"$board_info")"
 [[ -n $rom_lo && -n $target ]] || die "xtask board --port esp $board: no rom_window or target"
+case $target in
+    xtensa-*) arch=xtensa ;;
+    *) arch=rv32 ;;
+esac
+esp_allow="$root/ports/esp/ram-func-allow-$arch.txt"
+# The loop's own extras beyond every lane's list (check 3), which the
+# whole of `.rwtext` may call too.
+case $arch in
+    xtensa) loop_allow="ports/esp/ram-func-allow-xtensa-loop.txt" ;;
+    *) loop_allow="ports/qemu-esp/ram-func-allow.txt" ;;
+esac
 
 nm_cmd=""
 for t in nm llvm-nm; do
@@ -91,33 +107,42 @@ if $quiet; then
 else
     report_firmware "$elf" | tee "$report"
 fi
-cat "$root/ports/qemu/ram-func-allow.txt" "$root/ports/esp/ram-func-allow-rv32.txt" >"$allow"
+cat "$root/ports/qemu/ram-func-allow.txt" "$esp_allow" "$root/$loop_allow" >"$allow"
 mapfile -t unexpected < <(unexpected_ram_calls "$report" "$allow")
-mapfile -t stale < <(stale_ram_calls "$report" "$root/ports/esp/ram-func-allow-rv32.txt")
+mapfile -t stale < <(stale_ram_calls "$report" "$esp_allow")
 if [[ ${#stale[@]} -gt 0 ]] && ! $quiet; then
-    printf '# not called by this build (ports/esp/ram-func-allow-rv32.txt): %s\n' "${stale[@]}"
+    printf "# not called by this build (ports/esp/ram-func-allow-$arch.txt): %s\n" "${stale[@]}"
 fi
 if [[ ${#unexpected[@]} -gt 0 ]]; then
-    printf '# not in ports/qemu/ram-func-allow.txt or ports/esp/ram-func-allow-rv32.txt: %s\n' "${unexpected[@]}"
+    printf "# not in ports/qemu/ram-func-allow.txt or ports/esp/ram-func-allow-$arch.txt: %s\n" "${unexpected[@]}"
     die "${#unexpected[@]} flash call(s) from RAM code are not allowed"
 fi
 
 # 3. The loop's own calls.
 readelf_cmd=()
 find_readelf || die "no readelf, llvm-readelf or Rust llvm-tools readobj"
-cat "$root/ports/qemu/ram-func-allow.txt" "$root/ports/qemu-esp/ram-func-allow.txt" >"$allow"
-loop_calls="$(riscv_ram_targets "$elf" 'vm9run_slice' | demangle_report all |
-    sed 's/^/# ram-func-flash-call: /')" || die "no llvm-objdump: the RISC-V RAM-placement check cannot run"
+if [[ $arch == xtensa ]]; then
+    loop_calls="$(xtensa_ram_scan "$elf" calls 'vm9run_slice' | demangle_report all |
+        sed 's/^/# ram-func-flash-call: /')" || die "no .rwtext: the Xtensa RAM-placement check cannot run"
+else
+    loop_calls="$(riscv_ram_targets "$elf" 'vm9run_slice' | demangle_report all |
+        sed 's/^/# ram-func-flash-call: /')" || die "no llvm-objdump: the RISC-V RAM-placement check cannot run"
+fi
+cat "$root/ports/qemu/ram-func-allow.txt" "$root/$loop_allow" >"$allow"
 [[ -n $loop_calls ]] || die "vm::run_slice calls nothing in flash: is it still in .rwtext?"
 mapfile -t unexpected < <(unexpected_ram_calls <(echo "$loop_calls") "$allow")
 if [[ ${#unexpected[@]} -gt 0 ]]; then
-    printf '# called by vm::run_slice, not in ports/qemu/ram-func-allow.txt or ports/qemu-esp/ram-func-allow.txt: %s\n' "${unexpected[@]}"
+    printf "# called by vm::run_slice, not in ports/qemu/ram-func-allow.txt or $loop_allow: %s\n" "${unexpected[@]}"
     die "${#unexpected[@]} flash call(s) from the interpreter loop are not allowed"
 fi
 $quiet || echo "# loop-flash-calls: $(grep -c . <<<"$loop_calls")"
 
 # 4. Jump tables.
-mapfile -t tables < <(riscv_flash_jump_tables "$elf" | demangle_report all)
+if [[ $arch == xtensa ]]; then
+    mapfile -t tables < <(xtensa_ram_scan "$elf" tables | demangle_report all)
+else
+    mapfile -t tables < <(riscv_flash_jump_tables "$elf" | demangle_report all)
+fi
 if [[ ${#tables[@]} -gt 0 ]]; then
     printf '# dispatches through a jump table in flash: %s\n' "${tables[@]}"
     die "${#tables[@]} RAM function(s) read a jump table through the flash cache (ports/esp/build.rs, rwdata_hook.x)"

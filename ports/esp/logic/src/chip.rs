@@ -303,13 +303,23 @@ impl Chip {
         }
     }
 
-    /// The MMIO allow-list of the chip (ADR 0018 D11): `None` for the S3,
-    /// whose table comes with its firmware (step 6).
-    pub const fn mmio(self) -> Option<&'static crate::mmio::MmioMap> {
+    /// The MMIO allow-list of the chip (ADR 0018 D11).
+    pub const fn mmio(self) -> &'static crate::mmio::MmioMap {
         match self {
-            Chip::Esp32c6 => Some(&crate::mmio::ESP32C6),
-            Chip::Esp32c3 => Some(&crate::mmio::ESP32C3),
-            Chip::Esp32s3 => None,
+            Chip::Esp32c6 => &crate::mmio::ESP32C6,
+            Chip::Esp32c3 => &crate::mmio::ESP32C3,
+            Chip::Esp32s3 => &crate::mmio::ESP32S3,
+        }
+    }
+
+    /// UART0's default TX and RX pins (the IO_MUX function the ROM and
+    /// Espressif's QEMU machines use): a QEMU board's console (C6 DS v1.6,
+    /// C3 DS v2.5, S3 DS v2.2, the "IO MUX" tables).
+    pub const fn uart0_pins(self) -> (u8, u8) {
+        match self {
+            Chip::Esp32c6 => (16, 17),
+            Chip::Esp32c3 => (21, 20),
+            Chip::Esp32s3 => (43, 44),
         }
     }
 

@@ -248,9 +248,27 @@ const _: () = PICO.validate();
 /// ESP boot chain (the ESP-IDF 2nd-stage bootloader at `0x0`, the
 /// partition table at `0x8000`, the factory app at `0x10000`, at most 960
 /// KiB) lies inside "firmware"; the other regions are partitions of an
-/// application-defined type (`esp_logic::partitions`). Boards with 8 or 16
-/// MB of flash use it too: the rest stays unused in M9.
+/// application-defined type (`esp_logic::partitions`). The C6 and C3
+/// boards with 8 MB of flash use it too: the rest stays unused in M9.
 pub const ESP_4MB: FlashPlan = RP2350;
+
+/// The ESP32-S3 boards (ADR 0018 D6's fallback, taken in step 6: the S3
+/// firmware's app image, about 1,060 KB with its prelude, outgrew
+/// `ESP_4MB`'s 960 KiB app partition): 8 MiB of flash (every S3 board
+/// here has at least 8 MB), a 2 MiB firmware region (an app partition of
+/// 1,984 KiB), two 512 KiB slots at `0x200000` and `0x280000`, headers at
+/// `0x300000`, a 128 KiB prelude at `0x302000` and 4,984 KiB of littlefs
+/// from `0x322000`. The program partition maps from MMU entry 32.
+pub const ESP_S3_8MB: FlashPlan = FlashPlan::new(
+    8 * 1024 * 1024,
+    2 * 1024 * 1024,
+    512 * 1024,
+    128 * 1024,
+    4 * 1024,
+    64 * 1024,
+    256,
+);
+const _: () = ESP_S3_8MB.validate();
 
 /// The host simulator and the end-to-end tests: 1 MiB of simulated NOR
 /// flash with the Pico 2's geometry and small slots.
@@ -281,6 +299,21 @@ mod tests {
         assert_eq!(p.littlefs.end(), 0x40_0000);
         assert_eq!(p.program_partition().size, 0x12_2000);
         assert_eq!(p.slots[0].xip_addr(0x1000_0000), 0x1010_0000);
+    }
+
+    #[test]
+    fn esp_s3_8mb_matches_the_documented_plan() {
+        let p = ESP_S3_8MB;
+        assert_eq!(p.firmware.size, 0x20_0000);
+        assert_eq!(p.slots[0].offset, 0x20_0000);
+        assert_eq!(p.slots[1].offset, 0x28_0000);
+        assert_eq!(p.headers[0].offset, 0x30_0000);
+        assert_eq!(p.prelude.offset, 0x30_2000);
+        assert_eq!(p.littlefs.offset, 0x32_2000);
+        assert_eq!(p.littlefs.size, 4_984 * 1024);
+        assert_eq!(p.littlefs.end(), 0x80_0000);
+        // The same slots and prelude as ESP_4MB, 1 MiB further on.
+        assert_eq!(p.program_partition().size, ESP_4MB.program_partition().size);
     }
 
     #[test]

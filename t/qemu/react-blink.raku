@@ -2,7 +2,8 @@
 # The tier-1 rehearsal of M2's blink: a react loop on the board's event
 # path. Supply.interval runs on a HAL timer, so every tick is the alarm
 # interrupt pushing TimerFired into the EventRing, the scheduler draining
-# it and the whenever body toggling the LED (GPIO 25). Each tick also
+# it and the whenever body toggling the LED (`'LED'`: GPIO 25 on the
+# Picos and QEMU, the board's own on an ESP board). Each tick also
 # drops an 8 KB array, so the GC runs inside the loop, with 100 KB of live
 # data to mark.
 #
@@ -20,7 +21,7 @@ sub churn($n) {
     @junk.elems
 }
 
-my $led = Pin.new(25, :out);
+my $led = Pin.new('LED', :out);
 my @live;
 @live[24_999] = 0;
 my $ticks = 0;

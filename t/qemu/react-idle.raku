@@ -1,5 +1,5 @@
 # The tier-1 event path at its leanest: a react loop whose whenever body
-# toggles the LED (GPIO 25) first and allocates almost nothing, so the
+# toggles the LED (`'LED'`: GPIO 25 on the Picos and QEMU) first and allocates almost nothing, so the
 # board is idle and the heap quiet whenever the alarm interrupt fires.
 #
 # Its ratchets (budgets.toml [qemu]) measure the event path alone:
@@ -10,7 +10,7 @@
 # react-blink.raku measures the same after a garbage-heavy body.
 use Board;
 
-my $led = Pin.new(25, :out);
+my $led = Pin.new('LED', :out);
 react {
     whenever Supply.interval(0.05) -> $n {
         $led.toggle;

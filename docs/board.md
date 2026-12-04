@@ -978,22 +978,29 @@ GPIO 2/3 (the t/hw programs then fail: they need those pins floating).
 
 ADR 0018 adds an ESP port (`ports/esp`) for the ESP32-C6, the ESP32-S3
 and the ESP32-C3. **No ESP board has been tested**: the firmware is
-built, linked and sized only. Since M9 step 5 the C6 and C3 firmware is
-the full board runtime (the console, the tether protocol, the standalone
-REPL, installs and autorun, pins, timers, the LED, MMIO, safe boot); the
-S3's comes in step 6, and the first run anywhere is Espressif QEMU's
-`esp32c3` machine (step 7). The boards are definitions in
+built, linked and sized only. Since M9 steps 5 and 6 the C6, C3 and S3
+firmware is the full board runtime (the console, the tether protocol, the
+standalone REPL, installs and autorun, pins, timers, the LED, MMIO, safe
+boot); the two QEMU boards run on Espressif's QEMU (`esp32c3` and
+`esp32s3` machines), where tier 1's firmware lanes (step 7, `just
+test-qemu` in the esp shell, `tools/test-qemu-esp`) put them through the
+whole tier-2 runner, `tools/run-hw`: the REPL, the transcripts, the
+tier-1 programs against the host, installs and autorun, packages,
+constant tables and, on the S3, the deliberate overflow (docs/testing.md,
+"Tier 1: the ESP firmware lanes"). The boards are definitions in
 `ports/esp/logic/src/boards.rs`, printed by `cargo run -p xtask -- board
 NAME` (`--port esp` lists them):
 
 | Board | Chip | Console | `LED` | `TEST0`, `TEST1` | BOOT | Flash, PSRAM |
 | --- | --- | --- | --- | --- | --- | --- |
 | `esp32c6-devkitc`: ESP32-C6-DevKitC-1-N8 v1.2 | ESP32-C6 (RV32IMAC, 160 MHz) | USB-Serial-JTAG (senses DTR) | WS2812 on GPIO8 | GPIO2, GPIO3 | GPIO9 | 8 MB |
-| `esp32s3-devkitc`: ESP32-S3-DevKitC-1-N16R8 v1.1 (step 6) | ESP32-S3 (Xtensa LX7, 240 MHz) | USB-Serial-JTAG | WS2812 on GPIO38 | GPIO4, GPIO5 | GPIO0 | 16 MB, 8 MB Octal |
-| `esp32s3-devkitc-v10`: the same board, v1.0 (step 6) | ESP32-S3 | USB-Serial-JTAG | WS2812 on GPIO48 | GPIO4, GPIO5 | GPIO0 | 16 MB, 8 MB Octal |
-| `esp32s3-xiao`: Seeed XIAO ESP32S3 (step 6) | ESP32-S3 | USB-Serial-JTAG | GPIO21, lit when low | GPIO1, GPIO2 (`D0`, `D1`) | GPIO0 | 8 MB, 8 MB Octal |
+| `esp32s3-devkitc`: ESP32-S3-DevKitC-1-N16R8 v1.1 | ESP32-S3 (Xtensa LX7, 240 MHz) | USB-Serial-JTAG | WS2812 on GPIO38 | GPIO4, GPIO5 | GPIO0 | 16 MB, 8 MB Octal |
+| `esp32s3-devkitc-v10`: the same board, v1.0 | ESP32-S3 | USB-Serial-JTAG | WS2812 on GPIO48 | GPIO4, GPIO5 | GPIO0 | 16 MB, 8 MB Octal |
+| `esp32s3-xiao`: Seeed XIAO ESP32S3 | ESP32-S3 | USB-Serial-JTAG | GPIO21, lit when low | GPIO1, GPIO2 (`D0`, `D1`) | GPIO0 | 8 MB, 8 MB Octal |
+| `esp32s3-papers3`: M5Stack PaperS3 (ESP32-S3R8) | ESP32-S3 | USB-Serial-JTAG (its USB-C) | GPIO0, lit when high | G1, G2 (the expansion port) | none | 16 MB, 8 MB Octal |
+| `esp32s3-qemu`: Espressif QEMU's `esp32s3` machine | ESP32-S3 | UART0 (GPIO43 TX, GPIO44 RX) | GPIO21 (no LED there; the machine models no pad) | GPIO4, GPIO5 | none | 8 MB image (`-m 8M`, octal, for `gc-psram`) |
 | `esp32c3-rust`: ESP32-C3-DevKit-RUST-1 | ESP32-C3 (RV32IMC, 160 MHz) | USB-Serial-JTAG | GPIO7 | GPIO3, GPIO4 | GPIO9 | 4 MB |
-| `esp32c3-qemu`: Espressif QEMU's `esp32c3` machine | ESP32-C3 | UART0 (GPIO21 TX, GPIO20 RX) | none | GPIO3, GPIO4 | none | 4 MB image |
+| `esp32c3-qemu`: Espressif QEMU's `esp32c3` machine | ESP32-C3 | UART0 (GPIO21 TX, GPIO20 RX) | GPIO7, as the RUST-1 (no LED there) | GPIO3, GPIO4 | none | 4 MB image |
 
 Pins are named `GPIO<n>` (numbers work too). Each board refuses (as
 "invalid pin number") its USB pins, its module's flash pins (on the S3
@@ -1003,35 +1010,62 @@ board's UART0 pins, and the data pin of a WS2812 `LED`. Strapping pins
 warning about them as outputs needs a warning channel the HAL does not
 have yet. The `TEST0`/`TEST1` pins of the C6 DevKitC and the XIAO come
 from CircuitPython's board files, not schematics: UNVERIFIED until a board
-is on the bench. Every board uses one 4 MiB flash plan, the Pico 2's
-(`layout::ESP_4MB`, ADR 0018 D6), as ESP-IDF partitions:
+is on the bench. The C6 and C3 boards use one 4 MiB flash plan, the
+Pico 2's (`layout::ESP_4MB`, ADR 0018 D6), as ESP-IDF partitions:
 `ports/esp/partitions.csv` (generated from the plan; espflash reads it).
+The S3's firmware outgrew that plan's 960 KiB app partition (about
+1,060 KB with its prelude), so every S3 board uses D6's fallback,
+`layout::ESP_S3_8MB`: 8 MiB with a 2 MiB firmware region (a 1,984 KiB app
+partition), the slots, headers and prelude 1 MiB further on,
+`ports/esp/partitions-8mb.csv` (`xtask board B partition_table` names a
+board's).
 The firmware refuses to start, repeating one sentence on its console,
 when the table on flash is another one ("the partition table is not
 MicroRaku's: flash the release image").
 
-Building one (the C6 and C3 with the repo's stable Rust), as `just
-budgets` does: `tools/build-esp BOARD [full|tethered]` builds the host
+Building one (the C6 and C3 with the repo's stable Rust, the S3 in `nix
+develop .#esp` with Espressif's esp toolchain), as `just budgets` does:
+`tools/build-esp BOARD [full|tethered|psram]` builds the host
 tool (for the prelude), the firmware as
-`microraku-<board>[-tethered].elf`, runs the post-link checks
+`microraku-<board>[-tethered|-psram].elf`, runs the post-link checks
 (`tools/check-esp-elf`: the float helpers come from compiler-builtins,
 not the mask ROM; RAM code's calls into flash are allow-listed) and
 writes the app image espflash flashes (`espflash save-image`) as
-`microraku-<board>[-tethered].bin`, failing when it does not fit the
-960 KiB app partition. Or by hand:
+`microraku-<board>[-tethered|-psram].bin`, failing when it does not fit
+the app partition. `psram` is an S3 board's `gc-psram` build. Or by hand:
 
 ```sh
 cd ports/esp
 cargo c6          # target/riscv32imac-unknown-none-elf/release/microraku-esp
 cargo c3          # the ESP32-C3-DevKit-RUST-1
 cargo c3-qemu     # Espressif QEMU's esp32c3 machine
+../../tools/esp-cargo s3          # in nix develop .#esp: target/xtensa/xtensa-esp32s3-none-elf/release/microraku-esp
+../../tools/esp-cargo s3-papers3  # the PaperS3 (s3-v10, s3-xiao, s3-qemu likewise)
+../../tools/esp-cargo s3 --features gc-psram   # the GC heap in PSRAM
+```
+
+Espressif QEMU runs the QEMU boards from a merged image
+(`tools/test-qemu-esp` does this for tier 1, and its `--flash STATE ELF`
+keeps the program store when it writes a new firmware; by hand):
+
+```sh
+espflash save-image --chip esp32s3 --merge --flash-size 8mb \
+  --partition-table ports/esp/partitions-8mb.csv --partition-table-offset 0x8000 \
+  --flash-mode dio microraku-esp32s3-qemu.elf s3.bin
+$MICRORAKU_ESP_QEMU/bin/qemu-system-xtensa -nographic -machine esp32s3 \
+  -drive file=s3.bin,if=mtd,format=raw -serial tcp:127.0.0.1:5555,server,nowait
+# a gc-psram build also needs: -m 8M -global ssi_psram.is_octal=true
+microraku --board tcp:127.0.0.1:5555 -e 'say 6 * 7'
 ```
 
 The prelude is part of the app image (an ESP app image holds only the
 app partition, so one `espflash flash` writes firmware and prelude
 together); the `mr_prelude` partition stays reserved. App images
-(measured 2026-12-04, M9 step 5): C6 942,528 B, C3-RUST 938,224 B (its
-tethered profile 609,088 B), `esp32c3-qemu` 938,176 B, of 983,040.
+(measured 2026-12-04, M9 step 6): C6 942,848 B, C3-RUST 938,544 B (its
+tethered profile 609,456 B), `esp32c3-qemu` 938,464 B, of 983,040; the
+S3 DevKitC 1,063,520 B (tethered 662,240, `gc-psram` 1,067,632), v1.0
+1,063,568, XIAO 1,056,976, PaperS3 1,055,904, `esp32s3-qemu` 1,059,616,
+of 2,031,616.
 
 What the ESP firmware does with the chip (ADR 0018 D5-D11; all
 UNVERIFIED on silicon):
@@ -1041,15 +1075,19 @@ UNVERIFIED on silicon):
   no host reads for 50 ms, and says `[N bytes of output dropped: no host
   was reading]` once one reads again; the VM never waits on USB. The C6
   reads the host's DTR (output is discarded while it is low, as on the
-  Picos); the C3 counts USB frames instead (bus activity, not an open
+  Picos); the C3 and S3 count USB frames instead (bus activity, not an open
   port). Every USB packet the board sends holds at most 63 bytes, so a
   reply never ends on a full 64-byte packet, which a host would hold
-  back until more output came. `esp32c3-qemu` uses UART0 at 115200 baud.
+  back until more output came. The QEMU boards use UART0 at 115200 baud.
 * **RAM**: the stack at the top of main RAM where esp-hal starts it
   (56 KiB plus the guard's rounding), an 8 KiB guard below it, and the GC
-  heap carved at boot from the end of the statics (measured: 349,456 B on
-  the C6, 219,008 B on the C3-RUST); the Rust heap is 64 KiB of the region
-  the bootloader used.
+  heap carved at boot from the end of the statics (measured: 349,408 B on
+  the C6, 218,928 B on the C3-RUST, 214,224 B on the S3 DevKitC, whose
+  RAM code takes DRAM too); the Rust heap is 64 KiB (S3: 72 KiB) of the
+  region the bootloader used. An S3 `gc-psram` build swaps them: the
+  carved region is the Rust heap and all 8 MB of PSRAM, at 40 MHz, the GC
+  heap; without working PSRAM it refuses to start ("this firmware needs
+  PSRAM; flash the build without gc-psram").
 * **Stack overflow**: the standalone REPL's stack check (ADR 0012) first;
   behind it debug trigger 2 over the guard (a store there traps before it
   happens; it covers the main task, not interrupt handlers, which only
@@ -1108,25 +1146,50 @@ figure is a build's, none a board's):
   219,008 B, stack 58,368 B. The tethered profile (no compiler on the
   board) is built too: 609,408 B. `esp32c3-qemu` is the same chip on
   Espressif QEMU's `esp32c3` machine with a UART0 console on GPIO21/20
-  (reserved there) and no LED or BOOT; it boots there into its REPL
-  (merged image with `--partition-table-offset 0x8000`), its lane is
-  step 7.
+  (reserved there), `LED` on GPIO7 (a plain output: the machine models
+  no pad) and no BOOT; tier 1's `esp32c3` firmware lane runs it
+  (`tools/test-qemu-esp esp32c3`). Espressif's machine has no stack
+  guard that can stop a Rust overflow (two triggers, no NAPOT match),
+  so its overflow test is skipped.
 * **ESP32-S3** (`esp32s3-devkitc`, `esp32s3-devkitc-v10`,
-  `esp32s3-xiao`; Xtensa LX7, Espressif's esp toolchain, 240 MHz). Board
-  definitions only: no firmware until step 6 (step 1's Xtensa run passed).
-  Reserved: GPIO19-20 (USB), 26-32 (flash), 33-37 (Octal PSRAM), GPIO45
-  as an output (a strapping pin that sets the flash voltage). Strapping:
-  0, 3, 46. `TEST0`/`TEST1`: GPIO4, GPIO5 (the XIAO: GPIO1, GPIO2).
-  `LED`: the WS2812 on GPIO38 (v1.0: GPIO48), the XIAO's GPIO21, lit
-  when low. BOOT: GPIO0. Console: the USJ without DTR (as the C3); the
-  USB-OTG console is M10's. PSRAM (8 MB Octal) as the GC heap is a
-  separate `gc-psram` build at 40 MHz until tier 2 measures it (ADR 0018
-  D7). Overflow backstop: an ASSIST_DEBUG region monitor, esp-hal's
-  4-byte DBREAK0, and a probe of the undocumented SP monitor (D9).
+  `esp32s3-xiao`, `esp32s3-papers3`, `esp32s3-qemu`; Xtensa LX7,
+  Espressif's esp toolchain, 240 MHz; since step 6). Reserved: GPIO19-20
+  (USB), 26-32 (flash), 33-37 (Octal PSRAM), GPIO45 as an output (a
+  strapping pin that sets the flash voltage); GPIO22-25 do not exist.
+  Strapping: 0, 3, 46. `TEST0`/`TEST1`: GPIO4, GPIO5 (the XIAO: GPIO1,
+  GPIO2). `LED`: the WS2812 on GPIO38 (v1.0: GPIO48), the XIAO's GPIO21,
+  lit when low. BOOT: GPIO0. Console: the USJ without DTR (as the C3);
+  the USB-OTG console is M10's. MMIO: the GPIO matrix with its second
+  bank (`OUT1`, `ENABLE1`, `IN1`: GPIO32-48), IO MUX, LEDC's eight
+  channels and SYSTIMER unit 0. The 8 MiB flash plan (above). PSRAM
+  (8 MB Octal) as the GC heap is a separate `gc-psram` build at 40 MHz
+  until tier 2 measures it (ADR 0018 D7). Overflow backstop: esp-hal's
+  4-byte DBREAK0 on the guard's top word (a debug exception, taken at
+  level 6; it fired on Espressif's QEMU), an ASSIST_DEBUG region-write
+  monitor over the guard, and, only in a build with the
+  `sp-monitor-probe` feature, the undocumented SP monitor (D9's tier-2
+  probe). RAM: GC heap 214,224 B, stack 64 KiB, 26,516 B of RAM code.
+  `esp32s3-qemu` (UART0 on GPIO43/44, `LED` on GPIO21, a plain output)
+  runs in tier 1's `esp32s3` firmware lane on Espressif's QEMU, where
+  DBREAK0 stops the deliberate overflow and the deepest compile at
+  `max_depth` 32 measured 38,341 B of the 64 KiB stack (ADR 0018 step 7).
+* **M5Stack PaperS3** (`esp32s3-papers3`, the user's board): the
+  ESP32-S3R8 with 16 MB of flash and its USB-C on the chip's
+  USB-Serial-JTAG. The e-ink panel, microSD, touch, RTC, IMU, battery and
+  power circuits take most GPIOs, which the firmware refuses (as
+  "invalid pin number"): 3-15, 17-18, 38-42, 44-45, 47-48, besides the
+  S3's USB, flash and PSRAM pins; GPIO44 is the power-off line (a low
+  pulse train switches the board off). `TEST0`/`TEST1` are G1 and G2 on
+  the expansion port (HY2.0/Grove: GND, 3V3, G1, G2): a jumper between
+  them is what the `t/hw` pin tests need. `LED` is GPIO0, lit when high
+  (M5Unified's board code; GPIO0 is also the BOOT strap). No BOOT button
+  is read: download mode comes through the USB-Serial-JTAG (espflash).
+  Free for programs besides: 16, 21 (the buzzer), 43, 46. Sources:
+  M5Stack's PaperS3 page and M5Unified, not a schematic; GPIO16's and
+  GPIO43's wiring and the LED's polarity are UNVERIFIED.
 
 The S3 needs Espressif's esp toolchain 1.97.0.0 (`nix develop .#esp`,
-ADR 0018 D1); until the user's first run of it (ADR 0018 step 1) no S3
-firmware exists. Octal-flash S3 boards (DevKitC-1-N32R8V, N32R16V,
+ADR 0018 D1). Octal-flash S3 boards (DevKitC-1-N32R8V, N32R16V,
 WROOM-2) are not supported: esp-storage has no Octal-flash code.
 
 ### An ESP board on the computer (ADR 0018 D5; none has been attached yet)
@@ -1160,7 +1223,10 @@ only (M9 step 8); no ESP board has been on this project's runner.
     ports/esp/target/riscv32imac-unknown-none-elf/release/microraku-esp32c6-devkitc.elf
   ```
 
-  (`--chip esp32c3 --flash-size 4mb` and the C3 ELF for the C3-RUST).
+  (`--chip esp32c3 --flash-size 4mb` and the C3 ELF for the C3-RUST; for
+  an S3 board `--chip esp32s3 --partition-table ports/esp/partitions-8mb.csv
+  --flash-size 16mb` (the XIAO: `8mb`) and its ELF from
+  `ports/esp/target/xtensa/xtensa-esp32s3-none-elf/release/`).
   espflash resets the chip into its ROM's download mode and back through
   the USJ itself; no button is needed. `tools/run-hw` does the same.
 * **The modem lines.** On a USJ, RTS=1 with DTR=0 holds the chip in

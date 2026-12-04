@@ -1,8 +1,10 @@
+# requires: pads
 # use Board: `$pin.pull` changes an input's pull while it keeps listening
 # (HAL `pin_pull`). A floating input follows its pull, so pulling it the
 # other way is an edge: on the host and QEMU a simulated level, on a
 # Pico 2 the real pad and GPIO interrupt (tools/run-hw runs this file there
-# too; GPIO 2 and 3 must be unconnected). Every react ends when what it
+# too; GPIO 2 and 3 must be unconnected). Espressif's QEMU models no pad
+# (`pads`, ADR 0018 D12). Every react ends when what it
 # waits for has arrived, since on a board the bodies take real time.
 use Test;
 use Board;

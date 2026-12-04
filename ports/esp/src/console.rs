@@ -30,9 +30,11 @@
 //!   number a whole wrap later keeps the last answer for one call
 //!   (`esp_logic::usj::sof_connected`).
 //!
-//! **UART0** (`esp32c3-qemu`, `cfg(console_uart0)`): GPIO21 TX, GPIO20 RX
-//! at 115200 baud, as Espressif QEMU's `esp32c3` machine wires its first
-//! serial port. Receive as above, from the RX FIFO interrupt (a full ring
+//! **UART0** (`esp32c3-qemu`, `esp32s3-qemu`; `cfg(console_uart0)`): the
+//! chip's UART0 pins (the C3's GPIO21 TX and GPIO20 RX, the S3's GPIO43
+//! and GPIO44) at 115200 baud, as Espressif QEMU's `esp32c3` and `esp32s3`
+//! machines wire their first serial port. Receive as above, from the RX
+//! FIFO interrupt (a full ring
 //! stops listening until [`Transport::read`] made room); transmit straight
 //! into the 128-byte TX FIFO, taking what fits (the runtime keeps the
 //! rest). A UART has no line state: always connected.
@@ -280,8 +282,9 @@ mod usj {
 
 #[cfg(console_uart0)]
 mod uart {
+    use esp_hal::gpio::interconnect::{PeripheralInput, PeripheralOutput};
     use esp_hal::interrupt::{InterruptHandler, Priority};
-    use esp_hal::peripherals::{GPIO20, GPIO21, UART0};
+    use esp_hal::peripherals::UART0;
     use esp_hal::uart::{Config, Uart, UartInterrupt};
     use esp_hal::Blocking;
 
@@ -326,8 +329,12 @@ mod uart {
         });
     }
 
-    /// Sets up UART0 on GPIO21 (TX) and GPIO20 (RX).
-    pub fn start(uart0: UART0<'static>, tx: GPIO21<'static>, rx: GPIO20<'static>) -> Uart0 {
+    /// Sets up UART0 on `tx` and `rx` (the chip's UART0 pins).
+    pub fn start(
+        uart0: UART0<'static>,
+        tx: impl PeripheralOutput<'static>,
+        rx: impl PeripheralInput<'static>,
+    ) -> Uart0 {
         let Ok(uart) = Uart::new(uart0, Config::default()) else {
             panic!("UART0's default configuration");
         };

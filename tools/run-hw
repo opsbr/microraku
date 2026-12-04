@@ -73,7 +73,7 @@
 #      a board at a time;
 #   3. flashes and resets it with the selected runner (probe-rs or picotool;
 #      espflash for ESP boards: `espflash flash --chip C --port TTY
-#      --partition-table ports/esp/partitions.csv --partition-table-offset 0x8000 --flash-size F
+#      --partition-table ports/esp/partitions[-8mb].csv --partition-table-offset 0x8000 --flash-size F
 #      --flash-mode dio ELF`, which resets the chip into its ROM's download
 #      mode and back through the USJ; `none` uses the firmware as it is,
 #      e.g. after a UF2 drag-and-drop, and only reboots the board with
@@ -148,10 +148,21 @@
 #      and must come back with safe boot's report (the Pico 2: "restarted
 #      after a fault", its MSPLIM fault; a Pico: "restarted after a stack
 #      overflow (likely)" after the lockup and the 8 s watchdog, E1; an ESP
-#      board: "restarted after a stack overflow", trigger 2), the
+#      board: "restarted after a stack overflow", trigger 2 or the S3's
+#      DBREAK0), the
 #      time to the reset printed as `# overflow-reset-ms`; then a
 #      requested reset clears it and the run's own firmware is flashed
-#      back. Skipped with runner `none`, which cannot flash.
+#      back. Skipped with runner `none`, which cannot flash, unless
+#      MICRORAKU_HW_FLASH_HOOK flashes the simulated board.
+# A simulated board (MICRORAKU_HW_PORT=tcp:HOST:PORT, runner `none`; the
+# Espressif QEMU lanes of tools/test-qemu-esp, ADR 0018 D12) gets the
+# plain-console tests too: its console is the same TCP port, opened as
+# bash's /dev/tcp (no terminal settings, no modem lines: test 9 is
+# skipped). An emulated board (`xtask board`'s `emulated`: Espressif's
+# QEMU) reads no pin level and keeps no real time: it skips the programs
+# tagged `# requires: pads` (by tag, so t/hw/expected-skips.txt lists
+# them) and every t/hw/*.raku (they measure real pads and real time; not
+# by tag).
 # A board whose firmware is tethered-only (`--info` repl: tethered-only,
 # the `tethered` size profile, ADR 0014 D3) runs the `console` transcripts
 # in test 3, skips the board compiler's tests 4 and 5 (none is there) and
@@ -172,13 +183,21 @@
 #   MICRORAKU_HW_PROFILE  cargo profile for the default build (or MICRORAKU_PROFILE)
 #   MICRORAKU_HW_SIZE_PROFILE  full | tethered: the firmware's size profile
 #                         (ADR 0014 D3) instead of the board definition's
-#                         default
+#                         default; psram on an ESP board with PSRAM: its
+#                         `gc-psram` build (ADR 0018 D7; its [ram] keys
+#                         are `ram.<board>_psram_*`, its expected skips
+#                         `<board>-psram`)
 #   MICRORAKU_HW_PORT     the board's port as `microraku --board` takes it
 #                         (a tty, tcp:HOST:PORT, unix:PATH), instead of the
 #                         by-id lookup; with runner `none` and a simulated
 #                         board this runs the whole runner without hardware.
 #                         Names one board: only with MICRORAKU_BOARD or a
 #                         MICRORAKU_HW_BOARDS of one definition
+#   MICRORAKU_HW_FLASH_HOOK  with runner `none`: a command that "flashes"
+#                         the simulated board, run as `HOOK ELF` wherever
+#                         a runner flashes (tools/test-qemu-esp --flash:
+#                         Espressif's QEMU restarted on the ELF's image,
+#                         the program store kept); test 10 then runs
 #   MICRORAKU_HW_BOARDS   the board definitions to run (above)
 #   MICRORAKU_BOARD       use only this [hw.boards.NAME]
 #   MICRORAKU_RUNNERS_LOCAL  the machine's runners.local.toml (default: the
@@ -537,8 +556,21 @@ size_profile="${MICRORAKU_HW_SIZE_PROFILE:-$(board_value default_profile)}"
 case $size_profile in
     full) build_features=(--features "$board_feature"); board_elf="$(board_value elf)" ;;
     tethered) build_features=(--no-default-features --features "$board_feature"); board_elf="$(board_value elf_tethered)" ;;
+    psram)
+        [[ $(board_value psram_bytes) =~ ^[1-9] ]] ||
+            die "board $hw_board: no PSRAM, so no psram size profile (full or tethered)"
+        build_features=(--features "$board_feature,gc-psram")
+        board_elf="$(board_value elf_psram)"
+        ;;
     *) die "board $hw_board: unknown size profile '$size_profile' (full or tethered)" ;;
 esac
+# Espressif's QEMU (ADR 0018 D12): no pads, no real time (above).
+emulated=""
+[[ $(board_value emulated) == yes ]] && emulated=1
+flash_hook=()
+read -ra flash_hook <<<"${MICRORAKU_HW_FLASH_HOOK:-}"
+[[ ${#flash_hook[@]} -eq 0 || $runner == none ]] ||
+    die "MICRORAKU_HW_FLASH_HOOK is for runner none (a simulated board), not $runner"
 if [[ $board_port == esp ]]; then
     # The runner of an ESP pool (ADR 0018 D12): espflash over the board's
     # USB-Serial-JTAG (picotool, the [hw] default, cannot flash an ESP
@@ -552,6 +584,9 @@ if [[ $board_port == esp ]]; then
     flash_size="$(($(board_value flash_chip_bytes) / 1048576))mb"
     flash_mode="$(board_value flash_mode)"
     port_dir="$root/ports/esp"
+    # The plan's partition table (ADR 0018 D6: partitions.csv, on the S3
+    # partitions-8mb.csv).
+    partition_table="$port_dir/$(board_value partition_table)"
     usb_prefix=""
 else
     [[ $runner != espflash ]] ||
@@ -892,7 +927,8 @@ flash_board() {
             ;;
         espflash)
             # ADR 0018 D12: espflash over the board's USB-Serial-JTAG, with
-            # the plan's partition table (ports/esp/partitions.csv) and the
+            # the plan's partition table (ports/esp/partitions.csv, the S3's
+            # partitions-8mb.csv) and the
             # board's flash; espflash's bundled ESP-IDF bootloader. It
             # resets the chip into download mode and back by its own USJ
             # sequence; nothing of ours has the port open meanwhile.
@@ -901,7 +937,7 @@ flash_board() {
                 die "no board found: $name (MAC $usb_serial) has no USB-Serial-JTAG tty" \
                     "is its USB-Serial-JTAG port (not a USB-UART bridge) connected to this host?"
             if ! espflash flash --skip-update-check --non-interactive --chip "$chip" --port "$port" \
-                --partition-table "$port_dir/partitions.csv" --partition-table-offset 0x8000 --flash-size "$flash_size" \
+                --partition-table "$partition_table" --partition-table-offset 0x8000 --flash-size "$flash_size" \
                 --flash-mode "$flash_mode" "$elf" >"$flash_log" 2>&1; then
                 cat "$flash_log" >&2
                 die "espflash could not flash board $name" \
@@ -913,6 +949,15 @@ flash_board() {
             sleep 1
             ;;
         none)
+            # A simulated board's flash hook (tools/test-qemu-esp --flash:
+            # QEMU restarted on the ELF's image, its program store kept).
+            if [[ ${#flash_hook[@]} -gt 0 ]]; then
+                if ! "${flash_hook[@]}" "$elf" >"$flash_log" 2>&1; then
+                    cat "$flash_log" >&2
+                    die "MICRORAKU_HW_FLASH_HOOK could not flash $elf: ${flash_hook[*]}"
+                fi
+                return 0
+            fi
             # Nothing to flash, but a reboot, so the REPL statistics the
             # standalone-REPL check reads from `:info` (peaks since boot) are
             # this run's alone, as after a flash. The wait below sees the
@@ -1155,12 +1200,25 @@ check_metrics() {
     done
 }
 
+# console_ok: whether the board's plain console can be opened here: a
+# tty, or a simulated board's `tcp:HOST:PORT` (its UART on QEMU's
+# `-serial tcp:`, the port the tether uses too, one connection at a time).
+console_ok() {
+    [[ -c $port || $port == tcp:* ]]
+}
+
 # console_open: the plain console as a terminal sees it (raw, no echo);
-# what the board says goes to $work/term. console_close ends it.
+# what the board says goes to $work/term. console_close ends it. A
+# `tcp:` port is bash's /dev/tcp (a byte stream: nothing to set).
 console_open() {
     : >"$work/term"
-    exec 3<>"$port" || return 1
-    stty raw -echo clocal <&3 || return 1
+    if [[ $port == tcp:* ]]; then
+        local hp="${port#tcp:}"
+        exec 3<>"/dev/tcp/${hp%:*}/${hp##*:}" || return 1
+    else
+        exec 3<>"$port" || return 1
+        stty raw -echo clocal <&3 || return 1
+    fi
     cat <&3 >>"$work/term" &
     reader_pid=$!
 }
@@ -1199,6 +1257,39 @@ console_info() {
     tr -d '\r' <"$work/term" | awk -v k="$1:" '$1 == k { v = $2 } END { print v }'
 }
 
+# console_after_reset: resets the board and opens its console for what
+# the boot prints (the banner, an installed program's output). On a tty,
+# `--reset` (reset_board), then the console as soon as the board is back
+# on USB (its USB console keeps what the board printed meanwhile). On a
+# simulated board's TCP port, whose output nobody reads is lost (QEMU's
+# socket), the console first and `:reset` typed there (ADR 0012's console
+# command), so the connection sees the whole boot. Returns 1, with a
+# problem added, when no console opens.
+console_after_reset() {
+    local i
+    if [[ $port == tcp:* ]]; then
+        if console_open 2>/dev/null; then
+            printf '\003:reset\r' >&3
+            return 0
+        fi
+        problems+=("cannot open the console at $port")
+        return 1
+    fi
+    reset_board || problems+=("$reset_problem")
+    # The board leaves USB and comes back; open its console as soon as it
+    # is there.
+    sleep 0.5
+    for ((i = 0; i < timeout_s * 10; i++)); do
+        track_port
+        if console_ok && console_open 2>/dev/null; then
+            return 0
+        fi
+        sleep 0.1
+    done
+    problems+=("no console within ${timeout_s}s of the reset")
+    return 1
+}
+
 # tap_result DESCRIPTION: prints test $n's TAP line from `problems`, then
 # $work/hw.diag; counts a failure.
 tap_result() {
@@ -1226,7 +1317,7 @@ ram_code="$(sed -n 's/^# ram-code-bytes: //p' "$report")"
 # The tethered size profile has a RAM split of its own (ADR 0014 D3).
 # Keys use underscores (`esp32c6_devkitc_static_bytes`).
 ram_board="$hw_board"
-[[ $size_profile == tethered ]] && ram_board="${hw_board}_tethered"
+[[ $size_profile == tethered || $size_profile == psram ]] && ram_board="${hw_board}_$size_profile"
 ram_board="${ram_board//-/_}"
 if [[ $board_port == esp ]]; then
     # An ESP board's ELF figures are the carve's (ADR 0018 D7, D13): the
@@ -1357,7 +1448,7 @@ was_reset=""
 if [[ -n $tethered_only ]]; then
     echo "ok $n - standalone REPL: the 50-line programs # SKIP tethered-only firmware: no compiler on the board"
 else
-    if [[ -c $port ]]; then
+    if console_ok; then
         if reboot_board; then was_reset=1; else problems+=("$reset_problem"); fi
     fi
     (cd "$root" && timeout -k 2 120 "$mr" --board "$port" --repl-transcripts t/repl/programs*.txt) \
@@ -1391,7 +1482,7 @@ start=$SECONDS
 heap=()
 if [[ -n $tethered_only ]]; then
     echo "ok $n - standalone REPL: Ctrl-C of a sleep, an over-long line, out of memory while compiling # SKIP tethered-only firmware: no compiler on the board"
-elif [[ ! -c $port ]]; then
+elif ! console_ok; then
     echo "ok $n - standalone REPL: Ctrl-C of a sleep, an over-long line, out of memory while compiling # SKIP $port is not a tty"
 elif console_open; then
     printf '\003:new\r' >&3
@@ -1446,7 +1537,12 @@ elif console_open; then
         printf 'constant S%d = "s" x %d; constant L%d = (^(%d div 8)).list; say S%d.chars + L%d.elems\r' "$k" "$k" "$k" "$k" "$k" "$k" >&3
     done
     printf 'say "alive after constants"\r' >&3
-    console_wait '^alive after constants$' 15 || problems+=("the board did not survive large constants")
+    # A board whose REPL session the constants filled (its Rust heap less
+    # the REPL's reserve: the C3's and C6's 24 KiB, ADR 0018 D7) refuses
+    # the line and asks for `:new`, which is not a reset either.
+    console_wait '^alive after constants$|filled the board.s RAM' 15 || problems+=("the board did not survive large constants")
+    tr -d '\r' <"$work/term" | grep -q "filled the board's RAM" &&
+        echo "#     the constants filled this board's REPL session (\`:new\` asked for)" >>"$work/hw.diag"
     refused=$(tr -d '\r' <"$work/term" | grep -c "too large for the board's RAM" || true)
     echo "#     constants of 1,000-19,000 bytes: $refused of 13 refused" >>"$work/hw.diag"
     printf '\003:new\r' >&3
@@ -1458,7 +1554,7 @@ elif console_open; then
 else
     problems+=("cannot open $port as a terminal")
 fi
-if [[ -c $port && -z $tethered_only ]]; then
+if console_ok && [[ -z $tethered_only ]]; then
     echo "#     $((SECONDS - start))s" >>"$work/hw.diag"
     tap_result "standalone REPL: Ctrl-C of a sleep, an over-long line, out of memory while compiling"
 fi
@@ -1524,10 +1620,17 @@ esac
 # host, so `max-depth` does not apply to them).
 req_chip="$(board_value chip)"
 req_gc_free="$(info_field "$work/info" heap-free-boot)"
+req_pads=""
+[[ -z $emulated ]] || req_pads=no
 for rel in "${programs[@]}"; do
     n=$((n + 1))
+    if [[ -n $emulated ]] && board_only "$rel"; then
+        # Not by tag: no board definition of an emulator runs them.
+        echo "ok $n - $rel # SKIP an emulated board: no real time and no pads"
+        continue
+    fi
     rc=0
-    why="$(unmet "$root/$rel" "$req_chip" "$req_gc_free" "")" || rc=$?
+    why="$(unmet "$root/$rel" "$req_chip" "$req_gc_free" "" "$req_pads")" || rc=$?
     case $rc in
         1) echo "ok $n - $rel # SKIP $why"; tag_skips+=("$rel"); continue ;;
         2) echo "not ok $n - $rel"; echo "#     $why"; failed=$((failed + 1)); continue ;;
@@ -1623,7 +1726,7 @@ cp "$root/t/pkg/app/META6.json" "$root/t/pkg/app/main.raku" "$pkg_app/"
 cat >"$pkg_app/autorun.raku" <<'EOF'
 use MicroRaku::Blinky;
 
-blink(25, :times(20), :ms(100));
+blink('LED', :times(20), :ms(100));
 say "done";
 EOF
 if ! command -v cargo >/dev/null 2>&1; then
@@ -1662,29 +1765,14 @@ else
     elif [[ $installed != blink.raku && $installed != none ]]; then
         echo "ok $n - $pkg_desc # SKIP install: the board has $installed installed"
         cat "$work/hw.diag"
-    elif [[ ! -c $port ]]; then
+    elif ! console_ok; then
         echo "ok $n - $pkg_desc # SKIP install: $port is not a tty"
         cat "$work/hw.diag"
     else
         if ! (cd "$pkg_app" && timeout -k 2 30 "$mr" --board "$port" --install autorun.raku) >"$work/inst.out" 2>&1 </dev/null; then
             problems+=("--install autorun.raku: $(head -c 200 "$work/inst.out")")
         else
-            reset_board || problems+=("$reset_problem")
-            # The board leaves USB and comes back; open its console as soon
-            # as it is there.
-            sleep 0.5
-            opened=""
-            for ((i = 0; i < timeout_s * 10; i++)); do
-                track_port
-                if [[ -c $port ]] && console_open 2>/dev/null; then
-                    opened=1
-                    break
-                fi
-                sleep 0.1
-            done
-            if [[ -z $opened ]]; then
-                problems+=("no console within ${timeout_s}s of the reset")
-            else
+            if console_after_reset; then
                 echo "#     console open $((SECONDS - start))s into the test" >>"$work/hw.diag"
                 console_wait '^done$' 15 || problems+=("the installed program printed no 'done' after the reset")
                 console_prompt 5 || problems+=("no prompt after the installed program")
@@ -1705,7 +1793,7 @@ else
                     # No REPL to continue in: typed Raku is refused.
                     repl_expect 'use MicroRaku::Blinky' 'This board is tethered-only' "typed Raku was not refused"
                 else
-                    repl_expect 'blink(25, :times(1), :ms(1))' '^blink 1: off$' "the program's import of the package is gone"
+                    repl_expect "blink('LED', :times(1), :ms(1))" '^blink 1: off$' "the program's import of the package is gone"
                     repl_expect 'use MicroRaku::Timing; pause-ms(1); say "timing linked"' '^timing linked$' "use of a module linked into the program failed"
                     repl_expect 'use MicroRaku::Nope' 'MicroRaku::Nope is not linked into this session' "use of a module that is not linked was not refused"
                     repl_expect 'use MicroRaku::Blinky:ver<0.2.0>' 'use takes no :ver, :auth or :api adverbs' "an adverb was not refused"
@@ -1761,7 +1849,7 @@ const_prog="t/hw/install/const-table.raku"
 installed="$(info_field "$work/info" installed)"
 if [[ $installed != blink.raku && $installed != none ]]; then
     echo "ok $n - $const_desc # SKIP the board has $installed installed"
-elif [[ ! -c $port ]]; then
+elif ! console_ok; then
     echo "ok $n - $const_desc # SKIP $port is not a tty"
 else
     # Two runs from RAM first, under the program's own file name, without
@@ -1793,20 +1881,7 @@ else
     elif grep -q 'warning' "$work/inst.out"; then
         problems+=("--install $const_prog warned: $(head -c 200 "$work/inst.out")")
     else
-        reset_board || problems+=("$reset_problem")
-        sleep 0.5
-        opened=""
-        for ((i = 0; i < timeout_s * 10; i++)); do
-            track_port
-            if [[ -c $port ]] && console_open 2>/dev/null; then
-                opened=1
-                break
-            fi
-            sleep 0.1
-        done
-        if [[ -z $opened ]]; then
-            problems+=("no console within ${timeout_s}s of the reset")
-        else
+        if console_after_reset; then
             # The program runs while the board comes back on USB; its
             # output waits in the console's buffer until the port opens.
             console_wait '^done$' 30 || problems+=("the installed program printed no 'done' after the reset")
@@ -1844,10 +1919,18 @@ else
                 console_wait '^repl-stack-peak' 5 || problems+=("no :info before the table lines")
                 used0=$(console_info rust-heap-used)
                 : >"$work/term"
+                # A board whose session these lines fill (the C3's and C6's
+                # 24 KiB, ADR 0018 D7) refuses the rest and asks for
+                # `:new`: the lines before count.
                 for ((k = 1; k <= 10; k++)); do
                     printf 'constant @T%d = (^256).map(* * %d); say @T%d[255]\r' "$k" "$k" "$k" >&3
-                    console_wait "^$((255 * k))\$" 10 || problems+=("table line $k printed no $((255 * k))")
+                    console_wait "^$((255 * k))\$|filled the board.s RAM" 10 || problems+=("table line $k printed no $((255 * k))")
                     console_prompt 5 || true
+                    if tr -d '\r' <"$work/term" | grep -q "filled the board's RAM"; then
+                        echo "#     the session filled the board's RAM at table line $k" >>"$work/hw.diag"
+                        ((k > 1)) || problems+=("the first table line filled the session")
+                        break
+                    fi
                 done
                 printf ':info\r' >&3
                 console_wait '^repl-stack-peak' 5 || problems+=("no :info after the table lines")
@@ -1957,21 +2040,38 @@ n=$((n + 1))
 problems=()
 : >"$work/hw.diag"
 ovf_desc="a deliberate stack overflow (a test-commands firmware) resets the board, and safe boot says so"
-if [[ $runner == none ]]; then
+if [[ $runner == none && ${#flash_hook[@]} -eq 0 ]]; then
     echo "ok $n - $ovf_desc # SKIP runner none cannot flash the test firmware"
+elif [[ $board_port == esp && $(board_value overflow_guard) == none ]]; then
+    # Espressif's QEMU `esp32c3` (ADR 0018 D9, D12): two triggers and no
+    # NAPOT match, no ASSIST_DEBUG, the PMP the bootloader's: nothing
+    # stops a Rust overflow, which runs into the statics and hangs.
+    echo "ok $n - $ovf_desc # SKIP $hw_board: no hardware stack guard (the software floor is the transcripts')"
 elif [[ $runner == probe-rs && $(board_value chip) == rp2350 ]]; then
     # A crash halts for an attached debugger on the RP2350 (DHCSR), and
     # probe-rs may leave the debugger enabled after its reset.
     echo "ok $n - $ovf_desc # SKIP runner probe-rs: a crash halts for the debugger on the RP2350"
 else
     start=$SECONDS
-    run_elf="$elf"
-    MICRORAKU_BIN="$mr" build_port "$port_dir" "microraku-$board_port" "$triple" "$profile" \
-        "${build_features[@]}" --features test-commands
-    # Not `.elf`: `xtask budgets` measures every `microraku-*.elf` copy.
-    test_elf="$(dirname "$elf")/${board_elf%.elf}.overflow-test"
-    cp "$elf" "$test_elf"
-    elf="$run_elf"
+    if [[ $board_port == esp ]]; then
+        # tools/build-esp (the S3's esp toolchain; the board's profile):
+        # `microraku-<board>[-profile].overflow-test` and its app image.
+        if test_build="$(MICRORAKU_BIN="$mr" "$root/tools/build-esp" --test-commands "$hw_board" "$size_profile" 2>"$work/test-build.err")"; then
+            test_elf="$root/$(sed -n 's/^# app-image: //p' <<<"$test_build")"
+            test_elf="${test_elf%.bin}"
+        else
+            sed 's/^/# /' "$work/test-build.err" | tail -20
+            die "tools/build-esp --test-commands $hw_board $size_profile failed"
+        fi
+    else
+        run_elf="$elf"
+        MICRORAKU_BIN="$mr" build_port "$port_dir" "microraku-$board_port" "$triple" "$profile" \
+            "${build_features[@]}" --features test-commands
+        # Not `.elf`: `xtask budgets` measures every `microraku-*.elf` copy.
+        test_elf="$(dirname "$elf")/${board_elf%.elf}.overflow-test"
+        cp "$elf" "$test_elf"
+        elf="$run_elf"
+    fi
     case $(board_value chip) in
         rp2040) want="$hw_board (restarted after a stack overflow (likely))"; min_ms=6000 ;;
         # Trigger 2 over the guard (ADR 0018 D9): recorded as an overflow.
@@ -2033,7 +2133,7 @@ fi
 # the default set.
 if [[ -n $default_set ]]; then
     skip_key="$hw_board"
-    [[ $size_profile == tethered ]] && skip_key="$hw_board-tethered"
+    [[ $size_profile == tethered || $size_profile == psram ]] && skip_key="$hw_board-$size_profile"
     expected_file="$root/t/hw/expected-skips.txt"
     mapfile -t skip_want < <(awk -v b="$skip_key" '!/^#/ && $1 == b { print $2 }' "$expected_file" | sort -u)
     mapfile -t skip_got < <(printf '%s\n' "${tag_skips[@]}" | sed '/^$/d' | sort -u)

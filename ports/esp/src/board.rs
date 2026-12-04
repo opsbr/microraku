@@ -26,8 +26,8 @@ pub const PLAN: FlashPlan = BOARD.link.flash;
 /// The runtime's settings from the board definition (ADR 0014 D3, ADR 0018
 /// D7: the REPL's and the images' limits per board).
 pub fn config(autorun: bool) -> Config {
-    const REPL: ReplLimits = BOARD.run.repl;
-    const IMAGES: ImageLimits = BOARD.run.images;
+    const REPL: ReplLimits = crate::RUN.repl;
+    const IMAGES: ImageLimits = crate::RUN.images;
     const CONFIG: Config = Config {
         max_ram_image: IMAGES.max_ram_image as usize,
         repl_budget: IMAGES.repl_budget as usize,
@@ -51,7 +51,7 @@ pub static IDENTITY: vm_core::BoardIdentity = vm_core::BoardIdentity {
 };
 
 fn pin_named(name: &str) -> Option<hal::PinId> {
-    match BOARD.pin(name)? {
+    match crate::RUN.pin(name)? {
         port_common::board::PinName::Gpio(n) => Some(hal::PinId::from(n)),
         port_common::board::PinName::Led(_) => Some(esp_logic::pins::LED_PIN),
     }
@@ -115,7 +115,7 @@ impl Platform for EspBoard {
     /// `SP − floor`, the floor the stack's carved bottom (the guard's top,
     /// ADR 0018 D9): the standalone REPL's stack check (ADR 0012).
     fn stack_free(&self) -> Option<usize> {
-        Some((heap::stack_pointer() as usize).saturating_sub(self.carve.stack.base as usize))
+        Some((crate::chip::stack_pointer() as usize).saturating_sub(self.carve.stack.base as usize))
     }
 
     fn stack_size(&self) -> Option<usize> {

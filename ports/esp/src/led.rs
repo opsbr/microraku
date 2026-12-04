@@ -28,8 +28,6 @@ use esp_hal::Blocking;
 use esp_logic::pins::LedIo;
 use port_common::board::Led;
 
-use crate::BOARD;
-
 /// The RMT channel driving the LED, once [`init`] ran on a WS2812 board.
 static CHANNEL: Mutex<RefCell<Option<Channel<'static, Blocking, Tx>>>> =
     Mutex::new(RefCell::new(None));
@@ -57,7 +55,7 @@ const RESET_GAP: PulseCode = PulseCode::new(Level::Low, 24_000, Level::Low, 0);
 /// `place-switch-tables-in-ram`; measured on the C6, 2,048 B).
 #[inline(never)]
 pub fn init(rmt: RMT<'static>) {
-    let Some(Led::Ws2812 { gpio }) = BOARD.run.led else {
+    let Some(Led::Ws2812 { gpio }) = crate::RUN.led else {
         return;
     };
     let Ok(rmt) = Rmt::new(rmt, Rate::from_mhz(80)) else {

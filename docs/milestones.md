@@ -364,7 +364,7 @@ was not included in the exported draft; this list is the working version.)
     sorts/`BTreeMap`s) before M10's USB drive, because the Pico's
     768 KiB slot has ~27 KB spare and the wasm would gain too (ADR
     0017's later work).
-- **M9:** in progress. Steps 0, 2-5, 8 and 9 of ADR 0018's plan, the fixes of
+- **M9:** in progress. Steps 0, 2-9 of ADR 0018's plan, the fixes of
   their three reviews (USB packets of at most 63 bytes, the loop's jump
   tables in RAM, `esp32c3-qemu` without the hardware backstop, `--board
   auto`'s tty lock, a failed firmware build failing the gate) and step 1
@@ -379,9 +379,29 @@ was not included in the exported draft; this list is the working version.)
   into its REPL; that run found espflash writing the partition table at
   `0xf000` (every espflash call now passes `--partition-table-offset
   0x8000`). The same smoke firmware ran on a real ESP32-S3 (the user's
-  M5Stack PaperS3) with a transcript identical to QEMU's. **The ports
-  have not run on any ESP chip yet**; the S3 steps (6, 7) and step 7's
-  Espressif QEMU lanes are next.
+  M5Stack PaperS3) with a transcript identical to QEMU's. Step 6 built
+  the S3 firmware (five boards: the DevKitC v1.1 and v1.0, the XIAO, the
+  user's PaperS3 and `esp32s3-qemu`; `gc-psram`): its app images
+  (about 1,060 KB) outgrew the 960 KiB app partition, so the S3 boards
+  use ADR 0018 D6's 8 MiB plan; `esp32s3-qemu` boots on Espressif's QEMU,
+  answers `say 6 * 7;` with 42, passes every board transcript through the
+  tether, installs and autoruns, and its deliberate overflow is caught
+  by DBREAK0; its `gc-psram` build runs with an 8 MB PSRAM GC heap. That
+  run found Espressif QEMU's cache going stale after flash writes; the
+  firmware now rewrites the written pages' MMU entries (all chips).
+  Step 7 scripted the Espressif QEMU lanes (`tools/test-qemu-esp`, at the
+  end of `just test-qemu` in the esp shell): the `esp32c3` and `esp32s3`
+  firmware run the whole tier-2 runner (`tools/run-hw` with runner
+  `none`, a flash hook restarting QEMU), 118 tests each, and the S3's
+  `gc-psram` build its own check; DBREAK0 stops the S3's deliberate
+  overflow, Espressif's `esp32c3` has no guard that can (skipped). The
+  lanes found no firmware defect but tests that only a Pico could pass
+  (GPIO 25, the Picos' names, a full REPL session); the QEMU boards got
+  an `LED`, and `# requires: pads` marks what an unmodelled pad cannot
+  run. The Xtensa `sim` lane was not built (it needs our own Xtensa
+  assembly, which D1 does not allow); the `esp32s3` firmware lane carries
+  the S3's compiler check. **The ports have not run on any ESP chip
+  yet**; step 10 is next, per board as it arrives.
   The M9a criteria of ADR 0018 D14, as of 2026-12-04:
   1. **Holds.** The repo is on Rust 1.95.0; every re-based budget has a
      dated reason (step 0, 112 keys).
@@ -391,10 +411,12 @@ was not included in the exported draft; this list is the working version.)
      and `esp32c3-qemu` on stable 1.95.0, each followed by D8's
      post-link float check and the RAM-placement checks
      (`tools/check-esp-elf`: the loop's calls, no jump table in flash, no
-     atomics on the C3). **The Xtensa half holds for the shared crates**:
-     in `nix develop .#esp`, `MICRORAKU_REQUIRE_ESP=1 just check` passes
-     with no skip line (in the default shell it prints D1's skip line);
-     the S3 boards have no firmware yet (step 6).
+     atomics on the C3). **The Xtensa half holds**: in `nix develop
+     .#esp`, `MICRORAKU_REQUIRE_ESP=1 just check` passes with no skip
+     line, building the shared crates and every S3 firmware (the five
+     boards, the DevKitC also tethered and `gc-psram`) with the Xtensa
+     post-link checks (read from `.rwtext`'s literals) and the app
+     images' fit; in the default shell it prints D1's skip line.
   3. **Holds.** In `just gate`: the `esp-logic` tests (the three chips'
      tables, board definitions, carve, MMU map, partition table, the
      esp-config key test), the board transcripts on the simulated board
@@ -404,23 +426,37 @@ was not included in the exported draft; this list is the working version.)
   4. **The rv32imac and rv32imc lanes hold** (`just test-qemu`: every
      lane's tier-1 programs, the 20 tether checks, the transcripts, with
      their expected skips; the deliberate overflow stopped by the PMP
-     guard, the software floor by check 17). **The esp-shell half waits
-     for steps 6 and 7** (step 1 ran): the `esp32c3` and
-     `esp32s3` firmware lanes on Espressif's QEMU and the Xtensa `sim`
-     lane.
+     guard, the software floor by check 17). **The esp-shell half holds
+     (step 7)**: with `MICRORAKU_REQUIRE_ESP=1` the `esp32c3` and
+     `esp32s3` firmware lanes, driven by `tools/run-hw` with runner
+     `none`, pass the tier-1 programs through the tether, the
+     transcripts, the install of `examples/blink.raku` and an installed
+     program's autorun (run-hw's packages and constant-table tests), with
+     the expected skips of `t/hw/expected-skips.txt`; the software floor
+     is the transcripts' on both; the deliberate overflow is stopped by
+     DBREAK0 on the `esp32s3` lane and by nothing on the `esp32c3`
+     machine (no guard Espressif's QEMU models: recorded, skipped). The
+     Xtensa `sim` lane does not run (written down in ADR 0018's Step 7
+     note): the `esp32s3` lane carries the compiler check.
   5. **Holds for the RISC-V boards**: the C6, C3-RUST (and its tethered
      profile) and `esp32c3-qemu` app images fit the 960 KiB app partition
      (the C6's with 40,240 B to spare), and their `[flash]`, ELF `[ram]`
      keys (statics, thread stack, GC heap, RAM code) and the RV32 `[qemu]`
-     icounts and stack peaks are in `budgets.toml`. **Waiting**: the S3
-     boards (`esp32s3-devkitc`, `-v10`, `-xiao`, `esp32s3-qemu`: step 6),
-     and the after-boot `[ram]` keys of
-     `esp32c3-qemu` and `esp32s3-qemu`, which their Espressif QEMU lanes
-     measure (step 7).
+     icounts and stack peaks are in `budgets.toml`, and so are the S3
+     firmwares' `[flash]` and ELF `[ram]` keys (counted under
+     `MICRORAKU_REQUIRE_ESP=1`; app images 1,055,904-1,067,632 B of the
+     8 MiB plan's 2,031,616), and the after-boot `[ram]` keys of
+     `esp32c3-qemu` and `esp32s3-qemu` (step 7). **Not met as written**:
+     the `-xtensa` stack budgets, which only the `sim` lane would
+     measure; the S3 firmware's own compile peak (38,341 B, board code
+     included) is recorded in `esp_logic::boards::REPL_STACK_PEAK_XTENSA`
+     and ADR 0018's Step 7 note, not budgeted.
   6. **Holds** for what is built: the docs of step 9 (AGENTS.md,
      design.md, docs/testing.md, docs/board.md's ESP sections, this
-     file). M9a is **not yet recorded as done**: criteria 2, 4 and 5 wait
-     for steps 6 and 7.
+     file, and step 7's docs/testing.md section). M9a is **not yet
+     recorded as done**: whether criterion 4's "if it runs" and criterion
+     5's `-xtensa` budgets are met by the firmware lane's figures is the
+     lead's call.
 
   **M9b ("on silicon") is UNVERIFIED for all three chips, the C6, the
   S3 and the C3**: no ESP board is attached (only a Pico 2), so none of

@@ -1,0 +1,12 @@
+# Flash functions the interpreter loop (`vm::run_slice`) of the S3 (Xtensa)
+# firmware may call beyond ports/qemu/ram-func-allow.txt, every lane's
+# (ADR 0018 D12; ports/qemu-esp/ram-func-allow.txt is the RISC-V lanes'
+# counterpart). tools/check-esp-elf checks the loop's own calls against
+# these two lists alone, so a new flash call on the hot path cannot hide
+# behind ram-func-allow-xtensa.txt's esp-hal and esp-rtos names.
+
+# The esp toolchain's LLVM keeps `Result::map` of `vm.arith(..).map(|v|
+# set!(a, v))` out of line (the RISC-V and Arm builds inline it): it runs
+# after `arith`, itself a flash call on ports/qemu's list, so it adds no
+# flash access to an instruction that did not have one.
+<core::result::Result<vm_core::value::Value, vm_core::native::Ctl>>::map::<(), vm_core::interp::run_impl::{closure#2}>

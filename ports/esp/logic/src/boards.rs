@@ -16,7 +16,17 @@
 //! the GC heap is carved at boot from `_stack_end_cpu0` up to a guard
 //! below the stack ([`carve`]). The RISC-V stacks and `max_depth` are
 //! fixed by tier 1's stack peaks (step 4: [`REPL_STACK_PEAK_RV32`]); the
-//! S3's stay ESTIMATEs until step 7.
+//! S3's stack is checked against its firmware's own peak on Espressif's
+//! QEMU (step 7: [`REPL_STACK_PEAK_XTENSA`]), its margin is still an
+//! ESTIMATE.
+//!
+//! The M5Stack PaperS3 (`esp32s3-papers3`, step 6) was checked against
+//! M5Stack's PaperS3 page (`docs.m5stack.com/en/core/PaperS3`: the e-ink
+//! bus, microSD, the touch, RTC and IMU I2C bus, the buzzer, the battery
+//! ADC, USB detection and the expansion port's G1/G2) and M5Unified's board
+//! code (`m5stack/M5Unified`, `src/M5Unified.inl` and
+//! `src/utility/Power_Class.inl`: I2C on 41/42, the power-off line on
+//! GPIO44, the charge state on GPIO4, the LED on GPIO0), not a schematic.
 //!
 //! The boards' `TEST0`/`TEST1`, LED and pin numbers were checked against
 //! the boards' documents in step 3: the ESP32-C3-DevKit-RUST-1's README
@@ -102,6 +112,9 @@ pub enum Why {
     Psram,
     /// The UART0 console of a QEMU board.
     Console,
+    /// The board's own circuits (a display bus, a touch or I2C bus, an SD
+    /// card, power control): driving one could hang or power off the board.
+    Board,
 }
 
 /// A run of GPIOs a board refuses.
@@ -214,12 +227,22 @@ pub struct BoardDef {
     /// The BOOT button (the safe-boot gesture), if the board has one.
     pub boot_button: Option<u8>,
     /// Whether the firmware arms the hardware stack backstop (ADR 0018
-    /// D9): debug trigger 2 over the guard and the ASSIST_DEBUG SP monitor.
-    /// On the boards, yes; on `esp32c3-qemu` no: Espressif QEMU's harts
-    /// have two triggers and no ASSIST_DEBUG, and a firmware that armed
-    /// them would refuse to start there. The software floor runs on every
-    /// board.
+    /// D9): on RISC-V debug trigger 2 over the guard and the ASSIST_DEBUG
+    /// SP monitor; on the S3 the ASSIST_DEBUG region-write monitor over the
+    /// guard (its DBREAK0 on the guard's top word is the CPU's and is armed
+    /// on every S3 board). On the boards, yes; on the QEMU boards no:
+    /// Espressif QEMU's RISC-V harts have two triggers, and neither machine
+    /// has ASSIST_DEBUG, so a firmware that armed them would refuse to
+    /// start there (or write registers nothing models). The software floor
+    /// runs on every board.
     pub debug_backstop: bool,
+    /// Whether the board is Espressif's QEMU (ADR 0018 D12, step 7): no
+    /// pads (`GPIO_IN` reads 0 whatever a pin drives or its pull, and no
+    /// pin interrupt fires), no real time and no USB. `tools/run-hw` reads
+    /// it (`xtask board`'s `emulated`): such a board does not meet a
+    /// program's `# requires: pads`, and the board-only programs
+    /// `t/hw/*.raku`, which measure real pads and real time, are skipped.
+    pub emulated: bool,
     /// Run-time part (the internal-RAM build).
     pub run: RunTime,
 }
@@ -247,6 +270,21 @@ pub const GUARD: u32 = 8 * 1024;
 /// them); tier 1's tether board carves with this allowance, so a program
 /// that fits there fits the firmware.
 pub const STATIC_ALLOWANCE: u32 = 40 * 1024;
+
+/// The S3's static allowance: its IRAM and DRAM are one SRAM, so the RAM
+/// code and the vectors (`.rwdata_dummy`) count as statics too. Step 6's
+/// firmware measured 50,804-57,300 B (`[ram]` `esp32s3_*_static_bytes`,
+/// the `gc-psram` build the most); 64 KiB leaves room.
+pub const STATIC_ALLOWANCE_XTENSA: u32 = 64 * 1024;
+
+/// The static allowance of an architecture ([`STATIC_ALLOWANCE`] on RISC-V,
+/// [`STATIC_ALLOWANCE_XTENSA`] on the S3).
+pub const fn static_allowance(arch: Arch) -> u32 {
+    match arch {
+        Arch::RiscV => STATIC_ALLOWANCE,
+        Arch::Xtensa => STATIC_ALLOWANCE_XTENSA,
+    }
+}
 
 /// The smallest GC heap a board may carve with [`STATIC_ALLOWANCE`] of
 /// statics: the 62,000 B a booted VM uses plus 64 KiB.
@@ -297,6 +335,18 @@ pub const REPL_STACK_PEAK_RV32: u32 = 34_525;
 // ratchets the peak itself).
 const _: () = assert!(REPL_STACK_PEAK_RV32 <= 7_400 + 920 * 32);
 
+/// The deepest compile at `max_depth` 32 on the S3, bytes: the
+/// `esp32s3-qemu` firmware's own (`:info` repl-stack-peak after the
+/// t/repl transcripts, its nesting and limits files included, on
+/// Espressif's QEMU `esp32s3`: tier 1's firmware lane, ADR 0018 step 7,
+/// 2026-12-04), so the board's code (esp-hal, esp-rtos, Embassy, the UART0
+/// console) is in it; the `esp32c3-qemu` firmware's is 34,061. ×1.04 of
+/// the M33's shape at 32, inside D7's ×1.3 ESTIMATE, which the check
+/// below keeps (the Xtensa lane on the `sim` machine, which would measure
+/// the VM-core suite's peaks and the margin, does not exist: step 7).
+pub const REPL_STACK_PEAK_XTENSA: u32 = 38_341;
+const _: () = assert!(REPL_STACK_PEAK_XTENSA <= (7_400 + 920 * 32) * 130 / 100);
+
 /// What a board's own code adds to the QEMU board's stack peak: the Pico
 /// 2's compile peak on hardware (`[hw.pico2] repl_stack_peak_bytes`,
 /// 42,544 B: USB, the Embassy executor, the board's HAL) less its QEMU
@@ -314,8 +364,11 @@ const RAM_RV32: RamSplit = RamSplit {
     rust_heap: 64 * 1024,
 };
 
-/// The S3's: a 64 KiB stack (ESTIMATE: ×1.3 plus window spills), a 72 KiB
-/// Rust heap (73,728 of the reclaimed 73,744 B).
+/// The S3's: a 64 KiB stack (D7's ESTIMATE, ×1.3 plus window spills; the
+/// firmware's measured compile peak, [`REPL_STACK_PEAK_XTENSA`], and the 8
+/// KiB margin leave 19,003 B of it unused: tier 2 decides whether it
+/// shrinks, once a board's USB console and the margin are measured), a 72
+/// KiB Rust heap (73,728 of the reclaimed 73,744 B).
 const RAM_S3: RamSplit = RamSplit {
     stack: 64 * 1024,
     guard: GUARD,
@@ -350,7 +403,7 @@ const S3_OCTAL: &[Reserved] = &[
 ];
 
 /// An S3 board with 8 MB of Octal PSRAM at 40 MHz.
-const fn octal_8mb(test: [u8; 2], led: Led) -> Psram {
+const fn octal_8mb(test: [u8; 2], led: Option<Led>, bootsel: &'static str) -> Psram {
     Psram {
         kind: PsramKind::Octal,
         bytes: 8 * 1024 * 1024,
@@ -361,10 +414,10 @@ const fn octal_8mb(test: [u8; 2], led: Led) -> Psram {
                 ..REPL_S3
             },
             images: IMAGES_LARGE,
-            led: Some(led),
+            led,
             pins: pins(48, test),
             clock_hz: 240_000_000,
-            bootsel: BOOTSEL,
+            bootsel,
         },
     }
 }
@@ -391,6 +444,7 @@ pub const ESP32C6_DEVKITC: BoardDef = BoardDef {
     ],
     boot_button: Some(9),
     debug_backstop: true,
+    emulated: false,
     run: run(
         REPL_RV32,
         Some(Led::Ws2812 { gpio: 8 }),
@@ -401,24 +455,25 @@ pub const ESP32C6_DEVKITC: BoardDef = BoardDef {
 const _: () = ESP32C6_DEVKITC.validate();
 
 /// Espressif ESP32-S3-DevKitC-1-N16R8 v1.1: 16 MB Quad flash, 8 MB Octal
-/// PSRAM, the WS2812 on GPIO38. Its firmware is ADR 0018 step 6 (the esp
-/// toolchain); the definition is checked here already.
+/// PSRAM, the WS2812 on GPIO38. Built with the esp toolchain (ADR 0018
+/// step 6) on the 8 MiB flash plan (`layout::ESP_S3_8MB`).
 pub const ESP32S3_DEVKITC: BoardDef = BoardDef {
     name: "esp32s3-devkitc",
     feature: "board-esp32s3-devkitc",
     chip: Chip::Esp32s3,
     default_profile: Profile::Full,
     link: LinkTime {
-        flash: layout::ESP_4MB,
+        flash: layout::ESP_S3_8MB,
         flash_bytes: 16 * 1024 * 1024,
         flash_mode: FlashMode::Dio,
         ram: RAM_S3,
-        psram: Some(octal_8mb([4, 5], Led::Ws2812 { gpio: 38 })),
+        psram: Some(octal_8mb([4, 5], Some(Led::Ws2812 { gpio: 38 }), BOOTSEL)),
     },
     console: Console::UsbSerialJtag { senses_dtr: false },
     reserved: S3_OCTAL,
     boot_button: Some(0),
     debug_backstop: true,
+    emulated: false,
     run: run(
         REPL_S3,
         Some(Led::Ws2812 { gpio: 38 }),
@@ -434,7 +489,7 @@ pub const ESP32S3_DEVKITC_V10: BoardDef = BoardDef {
     name: "esp32s3-devkitc-v10",
     feature: "board-esp32s3-devkitc-v10",
     link: LinkTime {
-        psram: Some(octal_8mb([4, 5], Led::Ws2812 { gpio: 48 })),
+        psram: Some(octal_8mb([4, 5], Some(Led::Ws2812 { gpio: 48 }), BOOTSEL)),
         ..ESP32S3_DEVKITC.link
     },
     run: RunTime {
@@ -447,30 +502,33 @@ const _: () = ESP32S3_DEVKITC_V10.validate();
 
 /// Seeed XIAO ESP32S3: the S3R8 package (8 MB flash, 8 MB Octal PSRAM),
 /// one USB-C port on the native PHY (UNVERIFIED), a plain LED on GPIO21
-/// that lights when the pin is low. Its silkscreen names (`D0`-`D10`) come
-/// with the S3 firmware (step 6); `GPIO<n>` works now.
+/// that lights when the pin is low. Its silkscreen names (`D0`-`D10`) need
+/// aliases in `port_common::board::Pins` (not yet: step 6 left them);
+/// `GPIO<n>` works.
 pub const ESP32S3_XIAO: BoardDef = BoardDef {
     name: "esp32s3-xiao",
     feature: "board-esp32s3-xiao",
     chip: Chip::Esp32s3,
     default_profile: Profile::Full,
     link: LinkTime {
-        flash: layout::ESP_4MB,
+        flash: layout::ESP_S3_8MB,
         flash_bytes: 8 * 1024 * 1024,
         flash_mode: FlashMode::Dio,
         ram: RAM_S3,
         psram: Some(octal_8mb(
             [1, 2],
-            Led::Gpio {
+            Some(Led::Gpio {
                 gpio: 21,
                 active_low: true,
-            },
+            }),
+            BOOTSEL,
         )),
     },
     console: Console::UsbSerialJtag { senses_dtr: false },
     reserved: S3_OCTAL,
     boot_button: Some(0),
     debug_backstop: true,
+    emulated: false,
     run: run(
         REPL_S3,
         Some(Led::Gpio {
@@ -482,6 +540,105 @@ pub const ESP32S3_XIAO: BoardDef = BoardDef {
     ),
 };
 const _: () = ESP32S3_XIAO.validate();
+
+/// M5Stack PaperS3 (the user's board, ADR 0018 "First silicon"): the
+/// ESP32-S3R8 package (8 MB Octal PSRAM inside, GPIO 33-37 taken), 16 MB
+/// flash, a 4.7" e-ink panel on a parallel bus, its USB-C on the chip's own
+/// USB-Serial-JTAG (`303a:1001`, no USB-UART chip; measured on the user's
+/// board, chip revision v0.2). Most GPIOs belong to the board and are
+/// refused ([`Why::Board`]): the panel's data bus and strobes (6-15, 17,
+/// 18) and its power (45), microSD (38-40, 47), the I2C bus of the touch,
+/// RTC and IMU (41, 42) and the touch interrupt (48), the battery ADC (3),
+/// the charge state (4), USB detection (5) and the power-off line (44,
+/// UART0's RX pad: a low pulse train powers the board off). The
+/// expansion port's G1 and G2 are `TEST0`/`TEST1` (a jumper between them is
+/// what the `t/hw` pin tests need). `LED` is the LED on GPIO0, lit when
+/// high (M5Unified's `Light_PWM`, not inverted); GPIO0 is the BOOT strap,
+/// so the board has no BOOT button the firmware reads (download mode comes
+/// through the USB-Serial-JTAG). Left to programs besides: 16, 21 (the
+/// buzzer), 43 (UART0's TX pad) and 46 (a strapping pin). UNVERIFIED:
+/// GPIO16's and GPIO43's wiring, the LED's polarity on the board (from
+/// M5Unified, not a schematic), whether a BOOT button exists on the board,
+/// and that driving GPIO0 never disturbs a reset.
+pub const ESP32S3_PAPERS3: BoardDef = BoardDef {
+    name: "esp32s3-papers3",
+    feature: "board-esp32s3-papers3",
+    chip: Chip::Esp32s3,
+    default_profile: Profile::Full,
+    link: LinkTime {
+        flash: layout::ESP_S3_8MB,
+        flash_bytes: 16 * 1024 * 1024,
+        flash_mode: FlashMode::Dio,
+        ram: RAM_S3,
+        psram: Some(octal_8mb([1, 2], Some(PAPERS3_LED), BOOTSEL)),
+    },
+    console: Console::UsbSerialJtag { senses_dtr: false },
+    reserved: &[
+        res(3, 15, Why::Board),
+        res(17, 18, Why::Board),
+        res(19, 20, Why::Usb),
+        res(26, 32, Why::Flash),
+        res(33, 37, Why::Psram),
+        res(38, 42, Why::Board),
+        res(44, 45, Why::Board),
+        res(47, 48, Why::Board),
+    ],
+    boot_button: None,
+    debug_backstop: true,
+    emulated: false,
+    run: run(REPL_S3, Some(PAPERS3_LED), pins(48, [1, 2]), 240_000_000),
+};
+const _: () = ESP32S3_PAPERS3.validate();
+
+/// The PaperS3's LED: GPIO0, lit when high.
+const PAPERS3_LED: Led = Led::Gpio {
+    gpio: 0,
+    active_low: false,
+};
+
+/// Espressif QEMU's `esp32s3` machine (ADR 0018 D12): the S3 split, a
+/// UART0 console on GPIO43 (TX) and GPIO44 (RX), `LED` on GPIO21 (a plain
+/// output: the machine models no pad, so `examples/blink.raku` runs
+/// and installs there, step 7) and no button, the
+/// DevKitC's module pins reserved, an 8 MB `-drive if=mtd` image (the S3
+/// boards' 8 MiB plan); its `gc-psram` build is for `-m 8M`
+/// (whether Espressif's QEMU models Octal PSRAM there is the S3 firmware
+/// lane's question, step 7).
+pub const ESP32S3_QEMU: BoardDef = BoardDef {
+    name: "esp32s3-qemu",
+    feature: "board-esp32s3-qemu",
+    chip: Chip::Esp32s3,
+    default_profile: Profile::Full,
+    link: LinkTime {
+        flash: layout::ESP_S3_8MB,
+        flash_bytes: 8 * 1024 * 1024,
+        flash_mode: FlashMode::Dio,
+        ram: RAM_S3,
+        psram: Some(octal_8mb([4, 5], Some(QEMU_S3_LED), NO_BOOTLOADER)),
+    },
+    console: Console::Uart0 { tx: 43, rx: 44 },
+    reserved: &[
+        res(19, 20, Why::Usb),
+        res(26, 32, Why::Flash),
+        res(33, 37, Why::Psram),
+        res(43, 44, Why::Console),
+    ],
+    boot_button: None,
+    debug_backstop: false,
+    emulated: true,
+    run: RunTime {
+        bootsel: NO_BOOTLOADER,
+        ..run(REPL_S3, Some(QEMU_S3_LED), pins(48, [4, 5]), 240_000_000)
+    },
+};
+const _: () = ESP32S3_QEMU.validate();
+
+/// `esp32s3-qemu`'s `LED`: GPIO21, lit when high (no LED is there; the
+/// pin exists on every S3 module and straps nothing).
+const QEMU_S3_LED: Led = Led::Gpio {
+    gpio: 21,
+    active_low: false,
+};
 
 /// Espressif ESP32-C3-DevKit-RUST-1 (or RUST-2): 4 MB flash, a plain LED
 /// on GPIO7 (its WS2812 is GPIO2, not driven as `LED`), USJ on GPIO18/19.
@@ -501,6 +658,7 @@ pub const ESP32C3_RUST: BoardDef = BoardDef {
     reserved: &[res(12, 17, Why::Flash), res(18, 19, Why::Usb)],
     boot_button: Some(9),
     debug_backstop: true,
+    emulated: false,
     run: run(
         REPL_RV32,
         Some(Led::Gpio {
@@ -514,7 +672,9 @@ pub const ESP32C3_RUST: BoardDef = BoardDef {
 const _: () = ESP32C3_RUST.validate();
 
 /// Espressif QEMU's `esp32c3` machine (ADR 0018 D12): the C3 split, a
-/// UART0 console on GPIO21 (TX) and GPIO20 (RX), no LED and no button.
+/// UART0 console on GPIO21 (TX) and GPIO20 (RX), `LED` on GPIO7 as on the
+/// RUST-1 (a plain output: the machine models no pad; step 7) and no
+/// button.
 /// The first ESP firmware that runs anywhere (tier 1, step 7).
 pub const ESP32C3_QEMU: BoardDef = BoardDef {
     name: "esp32c3-qemu",
@@ -536,20 +696,31 @@ pub const ESP32C3_QEMU: BoardDef = BoardDef {
     ],
     boot_button: None,
     debug_backstop: false,
+    emulated: true,
     run: RunTime {
         bootsel: NO_BOOTLOADER,
-        ..run(REPL_RV32, None, pins(21, [3, 4]), 160_000_000)
+        ..run(
+            REPL_RV32,
+            Some(Led::Gpio {
+                gpio: 7,
+                active_low: false,
+            }),
+            pins(21, [3, 4]),
+            160_000_000,
+        )
     },
 };
 const _: () = ESP32C3_QEMU.validate();
 
 /// Every board, in the order the tools list them (ADR 0018 D2's chip
-/// order). `esp32s3-qemu` joins in step 6.
-pub static BOARDS: [BoardDef; 6] = [
+/// order, each chip's QEMU board last).
+pub static BOARDS: [BoardDef; 8] = [
     ESP32C6_DEVKITC,
     ESP32S3_DEVKITC,
     ESP32S3_DEVKITC_V10,
     ESP32S3_XIAO,
+    ESP32S3_PAPERS3,
+    ESP32S3_QEMU,
     ESP32C3_RUST,
     ESP32C3_QEMU,
 ];
@@ -613,6 +784,21 @@ pub const fn carve(chip: Chip, split: RamSplit, stack_end: u32) -> Option<Carve>
 }
 
 impl BoardDef {
+    /// The hardware that stops a Rust stack overflow (ADR 0018 D9): what
+    /// `tools/run-hw`'s deliberate overflow (a `test-commands` firmware,
+    /// test 10) can show. DBREAK0 on every S3 board (the CPU's, armed on
+    /// Espressif's QEMU too, where it works: step 6), trigger 2 on the
+    /// RISC-V boards with the backstop, nothing on Espressif's `esp32c3`
+    /// (two triggers, no NAPOT match, no ASSIST_DEBUG), whose test 10 is
+    /// skipped.
+    pub const fn overflow_guard(&self) -> Option<&'static str> {
+        match (self.chip, self.debug_backstop) {
+            (Chip::Esp32s3, _) => Some("DBREAK0"),
+            (_, true) => Some("trigger 2"),
+            (_, false) => None,
+        }
+    }
+
     /// The board's carve with `static_bytes` of statics from the start of
     /// main RAM.
     pub const fn carve(&self, static_bytes: u32) -> Option<Carve> {
@@ -667,6 +853,18 @@ impl BoardDef {
         if let Some(Led::Ws2812 { gpio }) = self.run.led {
             mask |= 1 << gpio;
         }
+        // GPIOs the chip lacks (the S3's 22-25), and the S3's GPIO45,
+        // which the chip refuses as an output.
+        let mut n = 0;
+        while n < self.chip.gpios() {
+            if !self.chip.has_gpio(n) {
+                mask |= 1 << n;
+            }
+            n += 1;
+        }
+        if let Some(n) = self.chip.refused_output() {
+            mask |= 1 << n;
+        }
         mask
     }
 
@@ -706,11 +904,18 @@ impl BoardDef {
                 senses_dtr == matches!(chip, Chip::Esp32c6),
                 "only the C6's USB-Serial-JTAG senses DTR"
             ),
-            Console::Uart0 { tx, rx } => assert!(
-                matches!(self.reserved(tx), Some(Why::Console))
-                    && matches!(self.reserved(rx), Some(Why::Console)),
-                "the UART0 console's pins are reserved"
-            ),
+            Console::Uart0 { tx, rx } => {
+                assert!(
+                    matches!(self.reserved(tx), Some(Why::Console))
+                        && matches!(self.reserved(rx), Some(Why::Console)),
+                    "the UART0 console's pins are reserved"
+                );
+                let (ctx, crx) = chip.uart0_pins();
+                assert!(
+                    tx == ctx && rx == crx,
+                    "the UART0 console is on the chip's UART0 pins"
+                );
+            }
         }
         if let Some(b) = self.boot_button {
             assert!(b == chip.boot_button(), "the BOOT button is the chip's");
@@ -730,8 +935,9 @@ impl BoardDef {
         // board's own code adds, and the margin. The compile peak: the
         // M33's shape (~7.4 KB + 0.92 KB per level, ADR 0014), which on
         // RV32 tier 1 measured at max_depth 32 (REPL_STACK_PEAK_RV32, at
-        // most the shape's 36,840); on Xtensa ×1.3 (ADR 0018 D7, ESTIMATE
-        // until step 7).
+        // most the shape's 36,840); on Xtensa ×1.3 (ADR 0018 D7), which
+        // covers the S3 firmware's measured peak (REPL_STACK_PEAK_XTENSA,
+        // step 7) with board code and all.
         let r = &self.run.repl;
         let shape = 7_400 + 920 * r.max_depth;
         let peak = match chip.arch() {
@@ -748,7 +954,7 @@ impl BoardDef {
         );
         self.run.check_rust_heap(split.rust_heap, true);
         self.run.check_rust_heap(split.rust_heap, false);
-        let carved = match self.carve(STATIC_ALLOWANCE) {
+        let carved = match self.carve(static_allowance(chip.arch())) {
             Some(c) => c,
             None => panic!("nothing left to carve"),
         };
@@ -903,7 +1109,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn six_boards_by_name() {
+    fn eight_boards_by_name() {
         let names: std::vec::Vec<&str> = BOARDS.iter().map(|b| b.name).collect();
         assert_eq!(
             names,
@@ -912,6 +1118,8 @@ mod tests {
                 "esp32s3-devkitc",
                 "esp32s3-devkitc-v10",
                 "esp32s3-xiao",
+                "esp32s3-papers3",
+                "esp32s3-qemu",
                 "esp32c3-rust",
                 "esp32c3-qemu"
             ]
@@ -920,7 +1128,15 @@ mod tests {
             assert_eq!(by_name(b.name), Some(b));
             assert_eq!(b.feature, ["board-", b.name].concat());
             assert_eq!(b.default_profile, Profile::Full);
-            assert!(b.link.flash == layout::ESP_4MB, "{}", b.name);
+            // ADR 0018 D6: the 4 MiB plan, and on the S3 (whose app image
+            // outgrew its 960 KiB app partition, step 6) the 8 MiB one.
+            let plan = match b.chip {
+                Chip::Esp32s3 => layout::ESP_S3_8MB,
+                _ => layout::ESP_4MB,
+            };
+            assert!(b.link.flash == plan, "{}", b.name);
+            assert!(b.link.flash_bytes >= plan.flash_size, "{}", b.name);
+
             assert_eq!(b.link.flash_mode, FlashMode::Dio);
         }
         assert!(by_name("pico2").is_none());
@@ -964,19 +1180,77 @@ mod tests {
         assert_eq!(c3.console, Console::UsbSerialJtag { senses_dtr: false });
         let q = ESP32C3_QEMU;
         assert_eq!(q.console, Console::Uart0 { tx: 21, rx: 20 });
-        assert_eq!(q.run.led, None);
+        assert_eq!(
+            q.run.led,
+            Some(Led::Gpio {
+                gpio: 7,
+                active_low: false
+            })
+        );
         assert_eq!(q.boot_button, None);
-        // Espressif QEMU has two triggers and no ASSIST_DEBUG.
+        // Espressif QEMU's RISC-V harts have two triggers, and neither
+        // machine has ASSIST_DEBUG.
         assert!(!q.debug_backstop);
-        assert!(BOARDS.iter().filter(|b| b.name != q.name).all(|b| b.debug_backstop));
+        let sq = ESP32S3_QEMU;
+        assert!(!sq.debug_backstop);
+        assert_eq!(sq.console, Console::Uart0 { tx: 43, rx: 44 });
+        assert_eq!(sq.run.led, Some(QEMU_S3_LED));
+        assert_eq!(sq.boot_button, None);
+        assert_eq!(sq.run.pins.test, [4, 5]);
+        assert_eq!(sq.reserved(43), Some(Why::Console));
+        assert_eq!(sq.reserved(35), Some(Why::Psram));
+        assert_eq!(sq.link.psram.map(|p| p.run.bootsel), Some(NO_BOOTLOADER));
+        assert!(BOARDS
+            .iter()
+            .filter(|b| !b.name.ends_with("-qemu"))
+            .all(|b| b.debug_backstop && !b.emulated));
+        assert!(q.emulated && sq.emulated);
+        // The deliberate overflow's guard (tools/run-hw's test 10): none
+        // on Espressif's `esp32c3`, DBREAK0 on its `esp32s3`.
+        assert_eq!(q.overflow_guard(), None);
+        assert_eq!(sq.overflow_guard(), Some("DBREAK0"));
+        assert_eq!(ESP32C3_RUST.overflow_guard(), Some("trigger 2"));
+        assert_eq!(ESP32S3_XIAO.overflow_guard(), Some("DBREAK0"));
         assert_eq!(q.run.bootsel, NO_BOOTLOADER);
         for b in &BOARDS {
             assert_eq!(b.run.clock_hz, b.chip.max_clock_hz());
             assert_eq!(b.run.images.max_ram_image, 16 * 1024, "{}", b.name);
             assert_eq!(b.run.repl.max_depth, 32);
-            if b.name != "esp32c3-qemu" {
+            if !b.name.ends_with("-qemu") {
                 assert_eq!(b.run.bootsel, BOOTSEL);
+            } else {
+                assert_eq!(b.run.bootsel, NO_BOOTLOADER);
             }
+            if let Console::Uart0 { tx, rx } = b.console {
+                assert_eq!((tx, rx), b.chip.uart0_pins(), "{}", b.name);
+            }
+        }
+    }
+
+    /// The PaperS3 (M5Stack's page and M5Unified, see the module docs).
+    #[test]
+    fn the_papers3() {
+        let p = ESP32S3_PAPERS3;
+        assert_eq!(p.chip, Chip::Esp32s3);
+        assert_eq!(p.link.flash_bytes, 16 << 20);
+        assert_eq!(p.link.psram.map(|x| x.bytes), Some(8 << 20));
+        assert_eq!(p.console, Console::UsbSerialJtag { senses_dtr: false });
+        assert_eq!(p.run.pins.test, [1, 2]);
+        assert_eq!(p.pin("TEST0"), Some(PinName::Gpio(1)));
+        assert_eq!(p.pin("LED"), Some(PinName::Gpio(0)));
+        assert_eq!(p.boot_button, None);
+        // The panel (data bus 6-15, SPV 17, CKV 18, power 45), microSD
+        // (38-40, 47), I2C (41, 42), the touch INT (48), battery ADC (3),
+        // charge state (4), USB detect (5), power off (44).
+        for n in [
+            3, 4, 5, 6, 10, 15, 17, 18, 38, 39, 40, 41, 42, 44, 45, 47, 48,
+        ] {
+            assert_eq!(p.reserved(n), Some(Why::Board), "GPIO{n}");
+        }
+        assert_eq!(p.reserved(35), Some(Why::Psram));
+        assert_eq!(p.reserved(19), Some(Why::Usb));
+        for n in [0, 1, 2, 16, 21, 43, 46] {
+            assert_eq!(p.reserved(n), None, "GPIO{n}");
         }
     }
 
@@ -991,7 +1265,8 @@ mod tests {
         assert_eq!(ESP32C3_RUST.pin("LED"), Some(PinName::Gpio(7)));
         assert_eq!(ESP32C3_RUST.pin("GPIO21"), Some(PinName::Gpio(21)));
         assert_eq!(ESP32C3_RUST.pin("GPIO22"), None);
-        assert_eq!(ESP32C3_QEMU.pin("LED"), None);
+        assert_eq!(ESP32C3_QEMU.pin("LED"), Some(PinName::Gpio(7)));
+        assert_eq!(ESP32S3_QEMU.pin("LED"), Some(PinName::Gpio(21)));
         assert_eq!(ESP32S3_DEVKITC.pin("GPIO48"), Some(PinName::Gpio(48)));
         assert!(matches!(ESP32S3_XIAO.pin("LED"), Some(PinName::Led(_))));
     }
@@ -1062,7 +1337,8 @@ mod tests {
         assert_eq!(ESP32C6_DEVKITC.run_of(true), &ESP32C6_DEVKITC.run);
         assert_eq!(p.run.images.max_ram_image, 32 * 1024);
         assert_eq!(p.run.repl.heap_reserve, 48 * 1024);
-        let carved = s3.carve(STATIC_ALLOWANCE).unwrap().heap.size;
+        let carved = s3.carve(STATIC_ALLOWANCE_XTENSA).unwrap().heap.size;
+
         assert!(carved - RUST_HEAP_IDLE - 32 * 1024 >= RUST_HEAP_LIMIT);
     }
 
@@ -1081,11 +1357,11 @@ mod tests {
         assert_eq!(select(with(&["esp32c6"]), IMAC), Err(SelectError::NoBoard));
         assert_eq!(
             select(with(&["board-esp32c6-devkitc", "board-esp32c3-rust"]), IMAC),
-            Err(SelectError::TwoBoards(&BOARDS[0], &BOARDS[4]))
+            Err(SelectError::TwoBoards(&BOARDS[0], &BOARDS[6]))
         );
         assert_eq!(
             select(with(&["board-esp32c3-rust"]), IMAC),
-            Err(SelectError::WrongTarget(&BOARDS[4]))
+            Err(SelectError::WrongTarget(&BOARDS[6]))
         );
         assert_eq!(
             select(with(&["board-esp32c6-devkitc", "esp32c3"]), IMAC),

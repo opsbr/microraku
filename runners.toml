@@ -57,6 +57,19 @@ tether_pin_tolerance_ms = 100
 [qemu.rv32]
 icount = "shift=8,sleep=off"
 
+# The ESP firmware lanes of tier 1 (ADR 0018 D12, tools/test-qemu-esp): the
+# real ports/esp firmware of the QEMU boards on Espressif's QEMU (nix
+# develop .#esp), driven by tools/run-hw over UART0 in real time. `icount`
+# is QEMU's -icount value ("" for none); `timeout` is run-hw's seconds for
+# a boot and `--info` (MICRORAKU_HW_TIMEOUT).
+[qemu.esp32c3]
+icount = "3"
+timeout = 60
+
+[qemu.esp32s3]
+icount = ""
+timeout = 60
+
 # Tier 2: real boards (a Pico 2, a Pico; ADR 0014 D8).
 [hw]
 runner = "picotool"        # picotool (USB: a board running microraku is sent `bootsel`;

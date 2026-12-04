@@ -166,6 +166,25 @@ mod tests {
         assert!(psram_last_entry(Chip::Esp32s3, &plan, 8 << 20) < Chip::Esp32s3.mmu_entries());
     }
 
+    /// The S3 boards' 8 MiB plan (step 6): the map from entry 32 (the app
+    /// may take entries 0-31), PSRAM after it on entries 51-178
+    /// (`0x3C33_0000`).
+    #[test]
+    fn the_s3_plan() {
+        let plan = layout::ESP_S3_8MB;
+        check(Chip::Esp32s3, &plan);
+        let m = program_map(Chip::Esp32s3, &plan);
+        assert_eq!((m.first, m.last(), m.count), (32, 50, 19));
+        assert_eq!(m.vaddr, 0x3C20_0000);
+        assert_eq!(app(&plan).size, 1_984 * 1024);
+        assert_eq!(app_last_entry(&plan), 31);
+        assert_eq!(psram_last_entry(Chip::Esp32s3, &plan, 8 << 20), 178);
+        assert_eq!(
+            Chip::Esp32s3.flash_window() + (m.last() + 1) * MMU_PAGE,
+            0x3C33_0000
+        );
+    }
+
     #[test]
     fn other_plans() {
         // ADR 0018 D6's S3 fallback: a 2 MiB firmware region; the app ends

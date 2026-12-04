@@ -1,6 +1,7 @@
-//! The stack backstop of the C6 and C3 (ADR 0018 D9), behind ADR 0012's
-//! software floor (the runtime's stack check against the carve's stack
-//! bottom, `Platform::stack_free`):
+//! The RISC-V chips' pieces (the C6 and C3, ADR 0018 D3's `chip/riscv.rs`):
+//! the stack pointer, WFI, the exception handler, and the stack backstop
+//! (ADR 0018 D9), behind ADR 0012's software floor (the runtime's stack
+//! check against the carve's stack bottom, `Platform::stack_free`):
 //!
 //! * **Debug trigger 2** over the carved guard: a NAPOT store match whose
 //!   action is a breakpoint exception, precise (the store does not
@@ -33,6 +34,45 @@ use esp_hal::peripherals::ASSIST_DEBUG;
 use esp_logic::boards::Carve;
 #[cfg(debug_backstop)]
 use esp_logic::guard::{self, TCONTROL_MTE, TDATA1_HIT, TDATA1_STORE_NAPOT, TRIGGER};
+use port_common::safeboot::Cause;
+
+use crate::safeboot::crash;
+
+/// The stack pointer.
+#[inline(always)]
+pub fn stack_pointer() -> u32 {
+    let sp: u32;
+    // SAFETY: reads a register.
+    unsafe { core::arch::asm!("mv {0}, sp", out(reg) sp, options(nomem, nostack)) };
+    sp
+}
+
+/// Waits for an interrupt (`wfi`), inside the caller's critical section: a
+/// pending interrupt ends it even with `mstatus.MIE` clear, and its handler
+/// runs when the critical section ends (`crate::timers::sleep`).
+#[inline(always)]
+pub fn wait_for_interrupt() {
+    // SAFETY: `wfi` only waits for an interrupt.
+    unsafe { core::arch::asm!("wfi", options(nomem, nostack)) };
+}
+
+/// The exception handler (esp-hal's trap entry calls it for every
+/// exception; its own, which formats the trap frame, is off): a store
+/// into the stack guard (trigger 2's breakpoint, or a fault address or SP
+/// inside the guard) is a stack overflow, anything else a fault.
+#[unsafe(no_mangle)]
+extern "C" fn ExceptionHandler(_trap_frame: *const u8) -> ! {
+    let mtval: u32;
+    // SAFETY: reads a CSR.
+    unsafe { core::arch::asm!("csrr {0}, mtval", out(reg) mtval, options(nomem, nostack)) };
+    let sp = stack_pointer();
+    let hit = trigger_hit();
+    if esp_logic::guard::is_overflow(crate::heap::guard(), hit, mtval, sp) {
+        crash(Cause::Overflow, "stack overflow")
+    } else {
+        crash(Cause::Fault, "fault")
+    }
+}
 
 /// Set once trigger 2 is armed: [`reassert`] keeps `tcontrol.mte` on.
 #[cfg(debug_backstop)]
@@ -83,8 +123,10 @@ pub fn arm(carve: &Carve, assist: ASSIST_DEBUG<'static>) -> Result<(), &'static 
             );
         }
         if !guard::trigger_took(t1, t2, tdata2) {
-            return Err("debug trigger 2 does not hold the stack guard (a debugger may own it): \
-                        power-cycle the board");
+            return Err(
+                "debug trigger 2 does not hold the stack guard (a debugger may own it): \
+                        power-cycle the board",
+            );
         }
         ARMED.store(true, Ordering::Relaxed);
     }
@@ -146,8 +188,5 @@ pub fn trigger_hit() -> bool {
 /// The SP monitor's interrupt: SP left the carved stack.
 #[cfg(debug_backstop)]
 extern "C" fn sp_monitor() {
-    crate::safeboot::crash(
-        port_common::safeboot::Cause::Overflow,
-        "stack overflow (SP monitor)",
-    )
+    crash(Cause::Overflow, "stack overflow (SP monitor)")
 }

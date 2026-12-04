@@ -98,7 +98,8 @@ pub fn feed() {
             w.feed();
         }
     });
-    crate::guard::reassert();
+    crate::chip::reassert();
+
     static STABLE: AtomicBool = AtomicBool::new(false);
     if !STABLE.load(Ordering::Relaxed) && clock::raw_us() >= STABLE_US {
         STABLE.store(true, Ordering::Relaxed);
@@ -114,10 +115,11 @@ pub fn boot() -> Decision {
     d
 }
 
-/// The safe-boot gesture (ADR 0018 D10): a BOOT press (GPIO9, low while
+/// The safe-boot gesture (ADR 0018 D10): a BOOT press (GPIO9 on the C3
+/// and C6, GPIO0 on the S3; low while
 /// pressed) during the second after boot skips autorun once.
 #[cfg(boot_button)]
-pub fn gesture(d: Decision, boot: esp_hal::peripherals::GPIO9<'static>) -> Decision {
+pub fn gesture(d: Decision, boot: impl esp_hal::gpio::InputPin + 'static) -> Decision {
     use esp_hal::gpio::{Input, InputConfig, Pull};
     if !d.autorun {
         return d;
@@ -170,7 +172,7 @@ pub fn board_info(d: &Decision) -> BoardInfo {
         name: board_name(d),
         firmware: env!("CARGO_PKG_VERSION"),
         identity: &crate::board::IDENTITY,
-        bootsel: crate::BOARD.run.bootsel,
+        bootsel: crate::RUN.bootsel,
     }
 }
 
@@ -283,27 +285,9 @@ pub fn refuse(mut link: Console, why: &str) -> ! {
     }
 }
 
-/// The exception handler (esp-hal's trap entry calls it for every
-/// exception; its own, which formats the trap frame, is off): a store
-/// into the stack guard (trigger 2's breakpoint, or a fault address or SP
-/// inside the guard) is a stack overflow, anything else a fault.
-#[unsafe(no_mangle)]
-extern "C" fn ExceptionHandler(_trap_frame: *const u8) -> ! {
-    let mtval: u32;
-    // SAFETY: reads a CSR.
-    unsafe { core::arch::asm!("csrr {0}, mtval", out(reg) mtval, options(nomem, nostack)) };
-    let sp = crate::heap::stack_pointer();
-    let hit = crate::guard::trigger_hit();
-    if esp_logic::guard::is_overflow(crate::heap::guard(), hit, mtval, sp) {
-        crash(Cause::Overflow, "stack overflow")
-    } else {
-        crash(Cause::Fault, "fault")
-    }
-}
-
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    let sp = crate::heap::stack_pointer();
+    let sp = crate::chip::stack_pointer();
     if crate::heap::guard().contains(sp) {
         crash(Cause::Overflow, "stack overflow")
     }

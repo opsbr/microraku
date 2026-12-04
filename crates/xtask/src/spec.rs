@@ -83,13 +83,16 @@ pub fn unmet(path: &Path, chip: &str, max_depth: u32) -> Option<String> {
         for tag in tags.split(',') {
             let mut w = tag.split_whitespace();
             match (w.next(), w.next()) {
-                (Some("chip"), Some(c)) if c != chip => {
+                (Some("chip"), Some(c)) if !c.split('|').any(|alt| alt == chip) => {
                     return Some(format!("needs chip {c}, the host is {chip}"))
                 }
                 (Some("max-depth"), Some(d)) if d != depth => {
                     return Some(format!("needs max-depth {d}, the host has {depth}"))
                 }
                 (Some("chip" | "max-depth" | "gc-free"), Some(_)) => {}
+                // The host's and the playground's pads are simulated
+                // (hal-fake): a pin reads what it drives or its pull sets.
+                (Some("pads"), None) => {}
                 _ => return Some(format!("bad requirement '{}'", tag.trim())),
             }
         }
@@ -669,6 +672,13 @@ exit $code"#,
             f("d.raku", "# requires: max-depth 20\n").as_deref(),
             Some("needs max-depth 20, the host has 48")
         );
+        assert_eq!(
+            f("h.raku", "# requires: chip rp2350|rp2040, pads\nsay 1\n"),
+            None
+        );
+        assert!(f("i.raku", "# requires: pads yes\n")
+            .unwrap()
+            .starts_with("bad requirement"));
         // Tags after the leading comments are not read.
         assert_eq!(f("e.raku", "say 1;\n# requires: chip rp2040\n"), None);
         assert!(f("g.raku", "# requires: colour red\n").unwrap().starts_with("bad requirement"));

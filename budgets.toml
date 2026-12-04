@@ -698,20 +698,77 @@ microraku_pico2_tethered_bytes = 446596
 # functions in a critical section, 63-byte USJ packets, the crash path's
 # bounded wait, trigger 2's read-back, the WS2812 reset gap: 939,692 ->
 # 940,108 (+416); app image 942,528 -> 942,800 B.
-microraku_esp32c6_devkitc_bytes = 940108
+# Raised on 2026-12-04 by M9 step 6 (ADR 0018 status notes): after every
+# flash write the touched pages' MMU entries are rewritten before the
+# cache invalidation (`refresh_in_ram`; Espressif QEMU's cache model
+# copies a page only when its MMU entry changes, so an install was refused
+# there): 940,108 -> 940,210 (+102).
+microraku_esp32c6_devkitc_bytes = 940210
 # Raised on 2026-12-04 by the M9a review fixes, as
 # microraku_esp32c6_devkitc_bytes (plus esp-hal's GPIO interrupt entry's
 # jump table in RAM): 935,612 -> 936,216 (+604); app image 938,224 ->
 # 938,496 B.
-microraku_esp32c3_rust_bytes = 936216
+# Raised on 2026-12-04 by M9 step 6 (ADR 0018 status notes): after every
+# flash write the touched pages' MMU entries are rewritten before the
+# cache invalidation (`refresh_in_ram`; Espressif QEMU's cache model
+# copies a page only when its MMU entry changes, so an install was refused
+# there): 936,216 -> 936,346 (+130).
+microraku_esp32c3_rust_bytes = 936346
 # Raised on 2026-12-04 by the M9a review fixes, as
 # microraku_esp32c3_rust_bytes: 582,544 -> 583,178 (+634); app image 609,088
 # -> 609,408 B.
-microraku_esp32c3_rust_tethered_bytes = 583178
+# Raised on 2026-12-04 by M9 step 6 (ADR 0018 status notes): after every
+# flash write the touched pages' MMU entries are rewritten before the
+# cache invalidation (`refresh_in_ram`; Espressif QEMU's cache model
+# copies a page only when its MMU entry changes, so an install was refused
+# there): 583,178 -> 583,308 (+130).
+# Raised on 2026-12-04 by M9 step 7: the board definition's new
+# `emulated` field (`esp_logic::boards::BoardDef`, kept in flash by the
+# pin bank's static): 583,308 -> 583,324 (+16).
+microraku_esp32c3_rust_tethered_bytes = 583324
 # Raised on 2026-12-04 by the M9a review fixes, as
 # microraku_esp32c3_rust_bytes (no hardware backstop code on this board):
 # 935,578 -> 936,068 (+490); app image 938,176 -> 938,416 B.
-microraku_esp32c3_qemu_bytes = 936068
+# Raised on 2026-12-04 by M9 step 6 (ADR 0018 status notes): after every
+# flash write the touched pages' MMU entries are rewritten before the
+# cache invalidation (`refresh_in_ram`; Espressif QEMU's cache model
+# copies a page only when its MMU entry changes, so an install was refused
+# there): 936,068 -> 936,198 (+130).
+# Raised on 2026-12-04 by M9 step 7: the board has an `LED` now (GPIO7, a
+# plain output, so tier 1's lanes run blink and the packages test), and
+# the board definition its `emulated` field: 936,198 -> 936,240 (+42).
+microraku_esp32c3_qemu_bytes = 936240
+# The S3 firmwares (ADR 0018 step 6, D13), built by `xtask budgets` only
+# under MICRORAKU_REQUIRE_ESP=1 in `nix develop .#esp` (otherwise "not
+# measured: skipped"): esp 1.97.0.0, `-Zbuild-std=core,alloc`,
+# `opt-level = "s"`, rust-lld; the ELF's flash sections, prelude included.
+# About 13% above the C6 (`.text` 846 KB against 746 KB). Their app images
+# outgrew the 4 MiB plan's 960 KiB partition, so the S3 boards use
+# `layout::ESP_S3_8MB` (a 1,984 KiB app partition, D6's fallback): app
+# images DevKitC 1,063,520 B, v1.0 1,063,568, XIAO 1,056,976, PaperS3
+# 1,055,904, esp32s3-qemu 1,059,616, the DevKitC's tethered build 662,240
+# and its gc-psram build 1,067,632, of 2,031,616. Exact, measured
+# 2026-12-04; built, not run on an S3 (esp32s3-qemu boots on Espressif's
+# QEMU).
+microraku_esp32s3_devkitc_bytes = 1063415
+microraku_esp32s3_devkitc_tethered_bytes = 657663
+# Raised on 2026-12-04 by M9 step 7: the board definition's new
+# `emulated` field (`esp_logic::boards::BoardDef`): 1,067,523 -> 1,067,539
+# (+16).
+microraku_esp32s3_devkitc_psram_bytes = 1067539
+# esp32s3-qemu's `gc-psram` build, first recorded 2026-12-04 by M9 step 7
+# (tier 1's `esp32s3 psram` lane, tools/test-qemu-esp; built and measured
+# under MICRORAKU_REQUIRE_ESP=1 as the other S3 firmwares).
+microraku_esp32s3_qemu_psram_bytes = 1063555
+# Raised on 2026-12-04 by M9 step 7, as
+# microraku_esp32s3_devkitc_psram_bytes: 1,063,459 -> 1,063,475 (+16).
+microraku_esp32s3_devkitc_v10_bytes = 1063475
+microraku_esp32s3_xiao_bytes = 1056867
+microraku_esp32s3_papers3_bytes = 1055791
+# Raised on 2026-12-04 by M9 step 7: the board has an `LED` now (GPIO21,
+# a plain output, for tier 1's lane) and the definition its `emulated`
+# field: 1,059,507 -> 1,059,543 (+36).
+microraku_esp32s3_qemu_bytes = 1059543
 
 [heap]
 peak_bytes_max = 0         # 0 = not measured yet
@@ -1429,46 +1486,117 @@ pico_rust_heap_idle_bytes = 0
 # Raised on 2026-12-04 by the M9a review fixes: vm::run_slice's six jump
 # tables (640 B, `rwdata_hook.x`) and constant pools now in .data: 34,864 ->
 # 35,560 (+696).
-esp32c6_devkitc_static_bytes = 35560
+# Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
+# and the MMU entry writes in .rwtext): 35,560 -> 35,616 (+56).
+esp32c6_devkitc_static_bytes = 35616
 esp32c6_devkitc_thread_stack_min = 58896
 # Lowered on 2026-12-04 by the M9a review fixes: the carve starts after the
 # statics (esp32c6_devkitc_static_bytes): 350,160 -> 349,456 (-704).
-esp32c6_devkitc_gc_heap_min = 349456
+# Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
+# and the MMU entry writes in .rwtext): 349,456 -> 349,408 (-48).
+esp32c6_devkitc_gc_heap_min = 349408
 # Raised on 2026-12-04 by the M9a review fixes: the MMU map and cache
 # invalidation run from RAM (`map_in_ram`, `invalidate_in_ram`): 18,334 ->
 # 18,390 (+56).
-esp32c6_devkitc_ram_code_bytes = 18390
+# Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
+# and the MMU entry writes in .rwtext): 18,390 -> 18,438 (+48).
+esp32c6_devkitc_ram_code_bytes = 18438
 # Raised on 2026-12-04 by the M9a review fixes: the loop's jump tables and
 # esp-hal's GPIO interrupt entry's in .data, and .rwdata_dummy's shadow of
 # the larger RAM code: 34,168 -> 34,936 (+768).
-esp32c3_rust_static_bytes = 34936
+# Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
+# and the MMU entry writes in .rwtext): 34,936 -> 35,024 (+88).
+esp32c3_rust_static_bytes = 35024
 esp32c3_rust_thread_stack_min = 58368
 # Lowered on 2026-12-04 by the M9a review fixes, as
 # esp32c3_rust_static_bytes: 219,776 -> 219,008 (-768).
-esp32c3_rust_gc_heap_min = 219008
+# Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
+# and the MMU entry writes in .rwtext): 219,008 -> 218,928 (-80).
+esp32c3_rust_gc_heap_min = 218928
 # Raised on 2026-12-04 by the M9a review fixes, as
 # esp32c6_devkitc_ram_code_bytes: 18,880 -> 18,994 (+114).
-esp32c3_rust_ram_code_bytes = 18994
+# Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
+# and the MMU entry writes in .rwtext): 18,994 -> 19,072 (+78).
+esp32c3_rust_ram_code_bytes = 19072
 # Raised on 2026-12-04 by the M9a review fixes, as
 # esp32c3_rust_static_bytes: 32,264 -> 33,040 (+776).
-esp32c3_rust_tethered_static_bytes = 33040
+# Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
+# and the MMU entry writes in .rwtext): 33,040 -> 33,128 (+88).
+esp32c3_rust_tethered_static_bytes = 33128
 esp32c3_rust_tethered_thread_stack_min = 58368
 # Lowered on 2026-12-04 by the M9a review fixes, as
 # esp32c3_rust_gc_heap_min: 221,680 -> 220,912 (-768).
-esp32c3_rust_tethered_gc_heap_min = 220912
+# Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
+# and the MMU entry writes in .rwtext): 220,912 -> 220,816 (-96).
+esp32c3_rust_tethered_gc_heap_min = 220816
 # Raised on 2026-12-04 by the M9a review fixes, as
 # esp32c3_rust_ram_code_bytes: 18,880 -> 18,994 (+114).
-esp32c3_rust_tethered_ram_code_bytes = 18994
+# Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
+# and the MMU entry writes in .rwtext): 18,994 -> 19,072 (+78).
+esp32c3_rust_tethered_ram_code_bytes = 19072
 # Raised on 2026-12-04 by the M9a review fixes, as
 # esp32c3_rust_static_bytes: 33,280 -> 34,056 (+776).
-esp32c3_qemu_static_bytes = 34056
+# Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
+# and the MMU entry writes in .rwtext): 34,056 -> 34,136 (+80).
+esp32c3_qemu_static_bytes = 34136
 esp32c3_qemu_thread_stack_min = 58368
 # Lowered on 2026-12-04 by the M9a review fixes, as
 # esp32c3_rust_gc_heap_min: 220,672 -> 219,888 (-784).
-esp32c3_qemu_gc_heap_min = 219888
+# Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
+# and the MMU entry writes in .rwtext): 219,888 -> 219,808 (-80).
+esp32c3_qemu_gc_heap_min = 219808
 # Raised on 2026-12-04 by the M9a review fixes, as
 # esp32c3_rust_ram_code_bytes: 19,012 -> 19,126 (+114).
-esp32c3_qemu_ram_code_bytes = 19126
+# Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
+# and the MMU entry writes in .rwtext): 19,126 -> 19,204 (+78).
+esp32c3_qemu_ram_code_bytes = 19204
+# The S3 firmwares' (ADR 0018 step 6), as the RISC-V keys above, only
+# under MICRORAKU_REQUIRE_ESP=1. The statics include `.rwdata_dummy`
+# (32,660 B: the S3's IRAM and DRAM are one SRAM, so the RAM code and the
+# vectors take DRAM too), well above D7's 31,240 B ESTIMATE; the GC heap is
+# so about 214 KB, not D7's 236,792 B. The stack is the 64 KiB asked (the
+# S3's guard needs no 8 KiB alignment). A gc-psram build's carve is its
+# Rust heap: no `_gc_heap_min`. Exact, measured 2026-12-04.
+esp32s3_devkitc_static_bytes = 53796
+esp32s3_devkitc_thread_stack_min = 65536
+esp32s3_devkitc_gc_heap_min = 214224
+esp32s3_devkitc_ram_code_bytes = 26516
+esp32s3_devkitc_tethered_static_bytes = 51872
+esp32s3_devkitc_tethered_thread_stack_min = 65536
+esp32s3_devkitc_tethered_gc_heap_min = 216160
+esp32s3_devkitc_tethered_ram_code_bytes = 26516
+esp32s3_devkitc_psram_static_bytes = 57300
+esp32s3_devkitc_psram_thread_stack_min = 65536
+esp32s3_devkitc_psram_ram_code_bytes = 29413
+esp32s3_devkitc_v10_static_bytes = 53796
+esp32s3_devkitc_v10_thread_stack_min = 65536
+esp32s3_devkitc_v10_gc_heap_min = 214224
+esp32s3_devkitc_v10_ram_code_bytes = 26516
+esp32s3_xiao_static_bytes = 51348
+esp32s3_xiao_thread_stack_min = 65536
+esp32s3_xiao_gc_heap_min = 216672
+esp32s3_xiao_ram_code_bytes = 26516
+esp32s3_papers3_static_bytes = 51348
+esp32s3_papers3_thread_stack_min = 65536
+esp32s3_papers3_gc_heap_min = 216672
+esp32s3_papers3_ram_code_bytes = 26516
+esp32s3_qemu_static_bytes = 50804
+esp32s3_qemu_thread_stack_min = 65536
+esp32s3_qemu_gc_heap_min = 217216
+esp32s3_qemu_ram_code_bytes = 26631
+# Its `gc-psram` build (M9 step 7, as microraku_esp32s3_qemu_psram_bytes).
+esp32s3_qemu_psram_static_bytes = 54308
+esp32s3_qemu_psram_thread_stack_min = 65536
+esp32s3_qemu_psram_ram_code_bytes = 29528
+# The after-boot keys of the two QEMU boards, first recorded 2026-12-04 by
+# M9 step 7 from tier 1's firmware lanes on Espressif's QEMU
+# (tools/test-qemu-esp: run-hw's test 2, `--info` right after the first
+# boot; the same in two C3 runs): the GC heap free after the prelude
+# loaded and the Rust heap a booted VM keeps (the Pico 2's 12,232 too).
+esp32c3_qemu_gc_free_after_boot_min = 155312
+esp32c3_qemu_rust_heap_idle_bytes = 12232
+esp32s3_qemu_gc_free_after_boot_min = 152752
+esp32s3_qemu_rust_heap_idle_bytes = 12232
 
 [qemu]
 # Exact guest instruction counts on the Cortex-M33 (`# icount` lines of

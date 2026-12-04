@@ -1,0 +1,354 @@
+#!/usr/bin/env bash
+# Tier 1's ESP firmware lanes (ADR 0018 D12, M9 step 7): the real
+# ports/esp firmware of a QEMU board definition on Espressif's QEMU,
+# driven by the whole tier-2 runner (tools/run-hw with runner `none`).
+# Prints TAP (run-hw's).
+#
+#   tools/test-qemu-esp                  every lane below, in turn (`just test-qemu`)
+#   tools/test-qemu-esp esp32c3          board esp32c3-qemu on `-M esp32c3`
+#   tools/test-qemu-esp esp32s3          board esp32s3-qemu on `-M esp32s3`
+#   tools/test-qemu-esp esp32s3 psram    its `gc-psram` build (8 MiB PSRAM GC heap)
+#   tools/test-qemu-esp --flash STATE ELF   the flash hook run-hw calls (below)
+#
+# Needs Espressif's QEMU (`$MICRORAKU_ESP_QEMU/bin/qemu-system-riscv32`,
+# `-xtensa`: nix develop .#esp), and for the S3 lane Espressif's esp
+# toolchain (tools/lib/esp-toolchain.bash). Without them it prints a TAP
+# skip-all line (`1..0 # SKIP ...`) and passes; MICRORAKU_REQUIRE_ESP=1
+# makes that a failure (exit 2), as for `just check`'s Xtensa line.
+#
+# What it does:
+#   1. builds the host `microraku` and the board's firmware with
+#      tools/build-esp (its post-link checks and app image);
+#   2. runs `tools/run-hw ELF` with MICRORAKU_HW_RUNNER=none,
+#      MICRORAKU_HW_BOARDS=<board>, MICRORAKU_HW_PORT=tcp:127.0.0.1:PORT
+#      and MICRORAKU_HW_FLASH_HOOK="tools/test-qemu-esp --flash STATE", so
+#      every "flash" of the run (the first, the overflow test's
+#      test-commands firmware and the flash back) is this script's
+#      `--flash`: QEMU stopped, the ELF's merged image (`espflash
+#      save-image --merge`, the board's partition table at 0x8000, the
+#      plan's flash size) written over the flash file's firmware region
+#      (bootloader, partition table and app; the program store after it
+#      is kept, as espflash keeps it on a board), and QEMU started again
+#      on that file (`-drive if=mtd`) with UART0 on `-serial
+#      tcp:127.0.0.1:PORT,server=on,wait=off`. The flash file starts
+#      erased, so the run begins with nothing installed.
+# run-hw then checks what it checks on a board (tools/run-hw's header):
+# the RAM figures against budgets.toml [ram], the standalone REPL's
+# transcripts typed and pasted on UART0, the 50-line programs, Ctrl-C,
+# over-long lines and out-of-memory while compiling, `-e` and the install
+# of examples/blink.raku, the tier-1 programs against the host (the
+# board's expected skips: t/hw/expected-skips.txt), the tethered REPL,
+# packages with an installed program's autorun after a reset, constant
+# tables installed, and a deliberate stack overflow (the software floor;
+# on the S3 also DBREAK0) with safe boot's report. An emulated board skips
+# t/hw/*.raku and the `# requires: pads` programs, and the console's
+# modem lines (test 9: a TCP port is no tty).
+#
+# Settings: runners.toml [qemu.esp32c3] and [qemu.esp32s3] (`icount`:
+# QEMU's -icount value, "" for none; `timeout`: seconds for a boot and
+# `--info`, run-hw's MICRORAKU_HW_TIMEOUT). MICRORAKU_BIN, CARGO_TARGET_DIR
+# and MICRORAKU_HW_PROFILE apply as in tools/run-hw. QEMU's own output
+# (the ROM's and bootloader's lines go to UART0, so it is QEMU's
+# warnings only) is in STATE/qemu.log, printed on failure.
+set -euo pipefail
+
+runner_name="test-qemu-esp"
+runner_tier=qemu
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/runner.bash source-path=SCRIPTDIR
+source "$here/lib/runner.bash"
+# shellcheck source=lib/esp-toolchain.bash source-path=SCRIPTDIR
+source "$here/lib/esp-toolchain.bash"
+
+usage="usage: tools/test-qemu-esp esp32c3|esp32s3 [full|psram], or --flash STATE ELF"
+
+# lane LANE: sets board, chip, qemu (the emulator and its machine options)
+# for esp32c3 or esp32s3.
+lane() {
+    case $1 in
+        esp32c3)
+            board=esp32c3-qemu
+            qemu_bin=qemu-system-riscv32
+            qemu_machine=(-M esp32c3)
+            ;;
+        esp32s3)
+            board=esp32s3-qemu
+            qemu_bin=qemu-system-xtensa
+            # The machine's PSRAM: 8 MiB, Octal as on the S3R8 and N*R8
+            # modules (without is_octal the model is Quad and a gc-psram
+            # firmware refuses to start, ADR 0018 D7).
+            # shellcheck disable=SC2054 # the commas belong to QEMU option values
+            qemu_machine=(-M esp32s3 -m 8M -global ssi_psram.is_octal=true)
+            ;;
+        *) die "$usage" ;;
+    esac
+    qemu_table="qemu.$1"
+}
+
+# board_value KEY: KEY of the board definition (`xtask board`).
+board_value() {
+    sed -n "s/^$1 //p" <<<"$board_info"
+}
+
+# qemu_start STATE: starts QEMU on STATE/flash.bin, detached (its pid in
+# STATE/qemu.pid), from the command line in STATE/qemu.cmd. Every file
+# descriptor but 0-2 is closed for it: run-hw's board lock must not live
+# on in QEMU.
+qemu_start() {
+    local state="$1" pid
+    local -a cmd
+    mapfile -t cmd <"$state/qemu.cmd"
+    (
+        for fd in /proc/self/fd/*; do
+            fd="${fd##*/}"
+            ((fd > 2)) && eval "exec $fd>&-" 2>/dev/null
+        done
+        exec "${cmd[@]}" </dev/null >>"$state/qemu.log" 2>&1
+    ) &
+    pid=$!
+    echo "$pid" >"$state/qemu.pid"
+    # QEMU listens on its UART's port before the guest runs; a QEMU that
+    # exits at once (a bad option, the port taken) says so here.
+    local i
+    for ((i = 0; i < 100; i++)); do
+        kill -0 "$pid" 2>/dev/null || { tail -n 5 "$state/qemu.log" >&2; return 1; }
+        (exec 3<>"/dev/tcp/127.0.0.1/$(<"$state/port")") 2>/dev/null && return 0
+        sleep 0.05
+    done
+    echo "QEMU does not listen on port $(<"$state/port")" >&2
+    return 1
+}
+
+# qemu_stop STATE: stops STATE's QEMU (SIGKILL: a power cut; the flash file
+# has every write already) and waits until it is gone.
+qemu_stop() {
+    local pid i
+    [[ -f $1/qemu.pid ]] || return 0
+    pid="$(<"$1/qemu.pid")"
+    kill -KILL "$pid" 2>/dev/null || true
+    for ((i = 0; i < 100; i++)); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.05
+    done
+    rm -f "$1/qemu.pid"
+}
+
+# ---- the flash hook --------------------------------------------------------------
+
+if [[ ${1:-} == --flash ]]; then
+    [[ $# -eq 3 ]] || die "$usage"
+    state="$2"
+    elf="$3"
+    [[ -f $state/lane && -f $elf ]] || die "--flash: no lane state in $state, or no ELF $elf"
+    lane "$(<"$state/lane")"
+    board_info="$(<"$state/board")"
+    qemu_stop "$state"
+    # The ELF's merged image: what `espflash flash` writes, from offset 0
+    # (bootloader, partition table at 0x8000, the app at 0x10000), padded
+    # to the plan's flash size.
+    ESPFLASH_SKIP_UPDATE_CHECK=true espflash save-image --chip "$(board_value espflash_chip)" --merge \
+        --partition-table "$root/ports/esp/$(board_value partition_table)" --partition-table-offset 0x8000 \
+        --flash-size "$(($(board_value flash_bytes) / 1048576))mb" --flash-mode "$(board_value flash_mode)" \
+        "$elf" "$state/image.bin" >"$state/save-image.log" 2>&1 ||
+        { cat "$state/save-image.log" >&2; die "espflash save-image --merge failed for $elf"; }
+    if [[ -f $state/flash.bin ]]; then
+        # The firmware region only: the program store after it is kept.
+        dd if="$state/image.bin" of="$state/flash.bin" bs=65536 \
+            count=$(($(board_value firmware_bytes) / 65536)) conv=notrunc status=none
+    else
+        # Erased beyond the firmware: nothing installed yet.
+        cp "$state/image.bin" "$state/flash.bin"
+    fi
+    rm -f "$state/image.bin"
+    qemu_start "$state" || die "QEMU did not start (log: $state/qemu.log)"
+    exit 0
+fi
+
+# ---- every lane ---------------------------------------------------------------------
+
+if [[ $# -eq 0 ]]; then
+    # One skip line when Espressif's QEMU is absent (the default shell);
+    # otherwise each lane in turn (the S3's skip alone without the esp
+    # toolchain), each its own TAP stream; fails if any lane failed.
+    if [[ -z ${MICRORAKU_ESP_QEMU:-} && ${MICRORAKU_REQUIRE_ESP:-} != 1 ]]; then
+        echo "1..0 # SKIP test-qemu-esp: no Espressif QEMU, MICRORAKU_ESP_QEMU is not set (nix develop .#esp)"
+        exit 0
+    fi
+    worst=0
+    for l in esp32c3 esp32s3 "esp32s3 psram"; do
+        rc=0
+        # shellcheck disable=SC2086 # lane and profile
+        "${BASH_SOURCE[0]}" $l || rc=$?
+        ((rc > worst)) && worst=$rc
+    done
+    exit "$worst"
+fi
+
+# ---- a lane ------------------------------------------------------------------------
+
+[[ $# -ge 1 && $# -le 2 ]] || die "$usage"
+lane_name="$1"
+lane "$lane_name"
+size_profile="${2:-full}"
+case $size_profile in
+    full | psram) ;;
+    *) die "$usage" ;;
+esac
+
+# skip WHY [HINT]: the lane cannot run here: a TAP skip-all, or with
+# MICRORAKU_REQUIRE_ESP=1 a bail-out.
+skip() {
+    local hint="${2:-nix develop .#esp}"
+    if [[ ${MICRORAKU_REQUIRE_ESP:-} == 1 ]]; then
+        die "$lane_name: $1, and MICRORAKU_REQUIRE_ESP=1 ($hint)"
+    fi
+    echo "1..0 # SKIP test-qemu-esp $lane_name: $1 ($hint)"
+    exit 0
+}
+
+qemu_dir="${MICRORAKU_ESP_QEMU:-}"
+[[ -n $qemu_dir ]] || skip "no Espressif QEMU (MICRORAKU_ESP_QEMU is not set)"
+[[ -x $qemu_dir/bin/$qemu_bin ]] || skip "no $qemu_bin in MICRORAKU_ESP_QEMU=$qemu_dir"
+if [[ $lane_name == esp32s3 ]] && ! esp_resolve; then
+    skip "$esp_why" "$esp_hint"
+fi
+require cargo espflash
+
+board_info="$(cd "$root" && cargo run --quiet -p xtask -- board --port esp "$board")" ||
+    die "xtask board --port esp $board failed"
+
+if [[ -n ${MICRORAKU_BIN:-} ]]; then
+    mr="$MICRORAKU_BIN"
+else
+    (cd "$root" && cargo build --quiet --profile test-fast -p port-host >&2) ||
+        die "cargo build -p port-host failed"
+    mr="$(port_target_dir "$root")/test-fast/microraku"
+fi
+mr="$(realpath "$mr")"
+
+build="$(MICRORAKU_BIN="$mr" "$root/tools/build-esp" "$board" "$size_profile" 2>"${TMPDIR:-/tmp}/test-qemu-esp-build.$$")" || {
+    sed 's/^/# /' "${TMPDIR:-/tmp}/test-qemu-esp-build.$$" | tail -30
+    rm -f "${TMPDIR:-/tmp}/test-qemu-esp-build.$$"
+    die "tools/build-esp $board $size_profile failed"
+}
+rm -f "${TMPDIR:-/tmp}/test-qemu-esp-build.$$"
+bin="$(sed -n 's/^# app-image: //p' <<<"$build")"
+[[ -n $bin ]] || die "tools/build-esp printed no app image"
+elf="$root/${bin%.bin}.elf"
+
+state="$(mktemp -d "${TMPDIR:-/tmp}/test-qemu-esp.XXXXXX")"
+cleanup() {
+    qemu_stop "$state"
+    rm -rf "$state"
+}
+trap cleanup EXIT
+echo "$lane_name" >"$state/lane"
+printf '%s\n' "$board_info" >"$state/board"
+: >"$state/qemu.log"
+
+# A free port for UART0 (QEMU's server socket; a run that loses the race
+# fails at its first start).
+port=""
+for _ in $(seq 20); do
+    p=$((20000 + RANDOM % 40000))
+    if ! (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
+        port="$p"
+        break
+    fi
+done
+[[ -n $port ]] || die "no free TCP port for QEMU's UART0"
+echo "$port" >"$state/port"
+
+icount="$(toml_get "$qemu_table" icount || echo "")"
+timeout_s="$(toml_get "$qemu_table" timeout || echo 120)"
+cmd=("$qemu_dir/bin/$qemu_bin" "${qemu_machine[@]}" -nographic -monitor none
+    -drive "file=$state/flash.bin,if=mtd,format=raw"
+    -serial "tcp:127.0.0.1:$port,server=on,wait=off,nodelay=on")
+[[ -z $icount ]] || cmd+=(-icount "$icount")
+printf '%s\n' "${cmd[@]}" >"$state/qemu.cmd"
+echo "# test-qemu-esp: $board ($size_profile) on $qemu_bin ${qemu_machine[*]}${icount:+ -icount $icount}, UART0 on tcp:127.0.0.1:$port"
+
+# psram_check: the `gc-psram` build (ADR 0018 D7): it boots on the
+# machine's 8 MiB Octal PSRAM with all of it as the GC heap (`--info`
+# heap-bytes), and runs, through the tether against the host, every
+# program of run-hw's default set that asks for more GC heap than the
+# internal-RAM build has free (`# requires: gc-free N` above it: the files
+# the full lane skips) plus examples/blink.raku. Not the whole run-hw:
+# Espressif's PSRAM model writes about 0.6 MB/s (a 1 MB string takes
+# 1.7 s), so t/qemu/freelist-link-wrap.raku's ballast of the whole heap is
+# one VM step of about 14 s, past the tether's 9 s for a reply, and the
+# REPL flood of run-hw's test 5 does not run out of a 209 KiB Rust heap.
+psram_check() {
+    local n=0 failed=0 info rel host_status board_status internal_free need
+    local -a progs=()
+    "$here/test-qemu-esp" --flash "$state" "$elf" || die "QEMU did not start (log: $state/qemu.log)"
+    local deadline=$((SECONDS + timeout_s))
+    info=""
+    while ((SECONDS < deadline)); do
+        info="$(timeout -k 2 10 "$mr" --board "tcp:127.0.0.1:$port" --info 2>/dev/null)" && break
+        info=""
+        sleep 0.5
+    done
+    # The internal-RAM build's GC heap free after boot (budgets.toml [ram]).
+    internal_free="$(sed -n 's/^esp32s3_qemu_gc_free_after_boot_min = \([0-9]*\).*/\1/p' "$root/budgets.toml")"
+    while read -r rel; do
+        [[ $rel == t/hw/* ]] && continue
+        need="$(requirements "$root/$rel" | awk '$1 == "gc-free" { print $2 }')"
+        [[ -n $need && $need -gt ${internal_free:-0} ]] && progs+=("$rel")
+    done < <(MICRORAKU_HW_BOARDS="$board" "$root/tools/run-hw" --list | grep -v ' # SKIP ')
+    progs+=(examples/blink.raku)
+    echo "1..$((1 + ${#progs[@]}))"
+    n=1
+    local heap
+    heap="$(awk '$1 == "heap-bytes" { print $2 }' <<<"$info")"
+    if [[ -z $info ]]; then
+        echo "not ok 1 - the gc-psram build answers --info"
+        echo "Bail out! test-qemu-esp: no --info within ${timeout_s}s"
+        tail -n 15 "$state/qemu.log" | sed 's/^/#   /'
+        exit 2
+    elif [[ $heap != "$(board_value psram_bytes)" ]]; then
+        echo "not ok 1 - the GC heap is all of PSRAM"
+        echo "#     heap-bytes ${heap:-?}, PSRAM $(board_value psram_bytes)"
+        failed=1
+    else
+        echo "ok 1 - the GC heap is all of PSRAM ($heap bytes)"
+    fi
+    sed 's/^/# info: /' <<<"$info" | grep -E 'info: (heap-bytes|heap-free-boot|rust-heap-bytes|rust-heap-idle) '
+    for rel in "${progs[@]}"; do
+        n=$((n + 1))
+        host_status=0
+        board_status=0
+        (cd "$root" && timeout -k 2 120 "$mr" "$rel") >"$state/host.out" 2>/dev/null || host_status=$?
+        local start=$SECONDS
+        (cd "$root" && timeout -k 2 120 "$mr" --board "tcp:127.0.0.1:$port" "$rel") \
+            >"$state/board.out" 2>"$state/board.err" </dev/null || board_status=$?
+        if cmp -s "$state/host.out" "$state/board.out" && [[ $host_status -eq $board_status ]]; then
+            echo "ok $n - $rel"
+            echo "#     $((SECONDS - start))s on the board"
+        else
+            echo "not ok $n - $rel"
+            echo "#     exit status: host $host_status, board $board_status"
+            diff "$state/host.out" "$state/board.out" | head -6 | sed 's/^/#     /' || true
+            sed 's/^/#     board stderr: /' "$state/board.err" | head -5
+            failed=$((failed + 1))
+        fi
+    done
+    [[ $failed -eq 0 ]] || { echo "# test-qemu-esp: FAILED ($failed of $n)"; exit 1; }
+    exit 0
+}
+[[ $size_profile != psram ]] || psram_check
+
+# The machine's runners.local.toml names its real boards, which this run
+# must not look for (nor lock): runners.toml alone.
+status=0
+env -u MICRORAKU_BOARD MICRORAKU_RUNNERS_LOCAL="$state/no-runners.local.toml" \
+    MICRORAKU_BIN="$mr" MICRORAKU_HW_RUNNER=none MICRORAKU_HW_BOARDS="$board" \
+    MICRORAKU_HW_SIZE_PROFILE="$size_profile" MICRORAKU_HW_TIMEOUT="$timeout_s" \
+    MICRORAKU_HW_PORT="tcp:127.0.0.1:$port" \
+    MICRORAKU_HW_FLASH_HOOK="$here/test-qemu-esp --flash $state" \
+    "$root/tools/run-hw" "$elf" || status=$?
+if [[ $status -ne 0 && -s $state/qemu.log ]]; then
+    echo "# QEMU's log (last lines):"
+    tail -n 15 "$state/qemu.log" | sed 's/^/#   /'
+fi
+exit "$status"

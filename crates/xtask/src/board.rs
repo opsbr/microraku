@@ -159,9 +159,18 @@ fn esp_pairs(b: &esp::BoardDef) -> Vec<(&'static str, String)> {
         ("default_profile", b.default_profile.name().to_string()),
         ("elf", elf_name(b.name, false)),
         ("elf_tethered", elf_name(b.name, true)),
-        // The plan's size (4 MiB on every ESP board) and the board's flash
-        // chip (espflash --flash-size), mode (--flash-mode).
+        // The `gc-psram` build's ELF (S3 boards with PSRAM; tools/build-esp
+        // BOARD psram).
+        ("elf_psram", elf_name(b.name, false).replace(".elf", "-psram.elf")),
+        // The plan's size (4 MiB on the C6 and C3, 8 MiB on the S3, ADR
+        // 0018 D6) and its partition table in ports/esp (espflash
+        // --partition-table), the board's flash chip (--flash-size) and
+        // mode (--flash-mode).
         ("flash_bytes", b.link.flash.flash_size.to_string()),
+        (
+            "partition_table",
+            esp_logic::partitions::file_name(&b.link.flash).to_string(),
+        ),
         ("flash_chip_bytes", b.link.flash_bytes.to_string()),
         ("flash_mode", b.link.flash_mode.name().to_string()),
         ("firmware_bytes", b.link.flash.firmware.size.to_string()),
@@ -196,6 +205,18 @@ fn esp_pairs(b: &esp::BoardDef) -> Vec<(&'static str, String)> {
         (
             "boot_button",
             b.boot_button.map_or("none".to_string(), |g| g.to_string()),
+        ),
+        // Espressif's QEMU (ADR 0018 D12): no pads, no real time
+        // (tools/run-hw: `# requires: pads` unmet, t/hw skipped).
+        (
+            "emulated",
+            if b.emulated { "yes" } else { "no" }.to_string(),
+        ),
+        // What stops the deliberate overflow (ADR 0018 D9; run-hw's test
+        // 10 is skipped with `none`).
+        (
+            "overflow_guard",
+            b.overflow_guard().unwrap_or("none").replace(' ', "-"),
         ),
         // The mask ROM's instruction window, `0x<first> 0x<end>`: the
         // post-link check (tools/check-esp-elf, ADR 0018 D8) fails a float
@@ -292,11 +313,12 @@ mod tests {
         assert_eq!(
             run(Some("esp"), &[]).unwrap(),
             "esp32c6-devkitc esp32c6\nesp32s3-devkitc esp32s3\nesp32s3-devkitc-v10 esp32s3\n\
-             esp32s3-xiao esp32s3\nesp32c3-rust esp32c3\nesp32c3-qemu esp32c3\n"
+             esp32s3-xiao esp32s3\nesp32s3-papers3 esp32s3\nesp32s3-qemu esp32s3\n\
+             esp32c3-rust esp32c3\nesp32c3-qemu esp32c3\n"
         );
         let listed = run(None, &[]).unwrap();
         assert!(listed.starts_with("pico rp2040\npico2 rp2350\nesp32c6-devkitc esp32c6\n"));
-        assert_eq!(listed.lines().count(), 8);
+        assert_eq!(listed.lines().count(), 10);
         assert!(run(Some("nrf"), &[])
             .unwrap_err()
             .contains("ports: rp2, esp"));
@@ -306,7 +328,7 @@ mod tests {
         let mut names: Vec<&str> = all().iter().map(|b| b.name()).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 8);
+        assert_eq!(names.len(), 10);
     }
 
     #[test]
@@ -362,6 +384,18 @@ mod tests {
             "xtensa-esp32s3-none-elf\n"
         );
         assert_eq!(get("esp32s3-devkitc", "psram_bytes"), "8388608\n");
+        assert_eq!(get("esp32s3-devkitc", "partition_table"), "partitions-8mb.csv\n");
+        assert_eq!(get("esp32c6-devkitc", "partition_table"), "partitions.csv\n");
+        assert_eq!(get("esp32s3-devkitc", "app_bytes"), "2031616\n");
+        assert_eq!(
+            get("esp32s3-devkitc", "elf_psram"),
+            "microraku-esp32s3-devkitc-psram.elf\n"
+        );
+        assert_eq!(get("esp32s3-papers3", "test_pins"), "1 2\n");
+        assert_eq!(get("esp32s3-papers3", "led"), "gpio 0\n");
+        assert_eq!(get("esp32s3-qemu", "console"), "uart0\n");
+        assert_eq!(get("esp32s3-qemu", "flash_chip_bytes"), "8388608\n");
+
         assert_eq!(get("esp32s3-xiao", "led"), "gpio-active-low 21\n");
         assert_eq!(get("esp32c3-rust", "led"), "gpio 7\n");
         assert_eq!(get("esp32c3-rust", "test_pins"), "3 4\n");
@@ -370,7 +404,13 @@ mod tests {
         assert_eq!(get("esp32c3-rust", "rom_window"), "0x40000000 0x40060000\n");
         assert_eq!(get("esp32c3-rust", "main_ram"), "0x3fc80000 0x3fcce400\n");
         assert_eq!(get("esp32c3-qemu", "console"), "uart0\n");
-        assert_eq!(get("esp32c3-qemu", "led"), "none\n");
+        assert_eq!(get("esp32c3-qemu", "led"), "gpio 7\n");
+        assert_eq!(get("esp32s3-qemu", "led"), "gpio 21\n");
+        assert_eq!(get("esp32c3-qemu", "emulated"), "yes\n");
+        assert_eq!(get("esp32c3-rust", "emulated"), "no\n");
+        assert_eq!(get("esp32c3-qemu", "overflow_guard"), "none\n");
+        assert_eq!(get("esp32s3-qemu", "overflow_guard"), "DBREAK0\n");
+        assert_eq!(get("esp32c6-devkitc", "overflow_guard"), "trigger-2\n");
         assert_eq!(get("esp32c3-qemu", "boot_button"), "none\n");
         assert_eq!(get("esp32c3-qemu", "gc_heap"), "carved\n");
         assert_eq!(get("esp32c3-qemu", "stack"), "57344\n");

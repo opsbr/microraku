@@ -43,9 +43,12 @@ default:
 # (D6: `espflash save-image`); the C6's `test-commands` build tools/run-hw
 # flashes for its overflow check; and the Xtensa line
 # (tools/check-xtensa): the shared crates for the ESP32-S3 with Espressif's
-# esp toolchain from ports/esp, or one skip line when that compiler is
-# absent or another version (nix develop .#esp has it;
-# MICRORAKU_REQUIRE_ESP=1 makes the skip a failure).
+# esp toolchain from ports/esp, then every S3 board's firmware through
+# tools/build-esp -q (the DevKitC also tethered and with gc-psram; the
+# Xtensa post-link checks read `.rwtext`'s literals) and its test-commands
+# build, or one skip line when that compiler is absent or another version
+# (nix develop .#esp has it; MICRORAKU_REQUIRE_ESP=1 makes the skip a
+# failure).
 check:
     cargo check --workspace --all-targets --quiet
     cargo check -p port-host --features incremental --all-targets --quiet
@@ -187,7 +190,14 @@ difftest:
 # there (what a Pico runs must fit its split); then the RISC-V lanes (ADR
 # 0018 D12, ports/qemu-esp on upstream QEMU's virt): the same as rv32imac
 # code with the ESP32-C6's split and settings, and as rv32imc code (no
-# atomics: any traps) with the ESP32-C3's.
+# atomics: any traps) with the ESP32-C3's. Then, in the esp shell (nix
+# develop .#esp: Espressif's QEMU and the esp toolchain), the ESP firmware
+# lanes (ADR 0018 D12, tools/test-qemu-esp): the real ports/esp firmware
+# of board esp32c3-qemu on Espressif's `esp32c3` machine and of
+# esp32s3-qemu on its `esp32s3` machine, each driven by the whole tier-2
+# runner (tools/run-hw, runner none, its flash hook restarting QEMU), and
+# the S3's gc-psram build on the machine's 8 MiB PSRAM; elsewhere one skip
+# line (MICRORAKU_REQUIRE_ESP=1 makes it a failure).
 test-qemu:
     tools/run-qemu
     tools/test-run-qemu
@@ -198,6 +208,7 @@ test-qemu:
     MICRORAKU_QEMU_TARGET=riscv32imac-unknown-none-elf tools/test-qemu-tether
     MICRORAKU_QEMU_TARGET=riscv32imc-unknown-none-elf tools/run-qemu
     MICRORAKU_QEMU_TARGET=riscv32imc-unknown-none-elf tools/test-qemu-tether
+    tools/test-qemu-esp
 
 # Tier 2: real hardware, one board at a time.
 test-hw:
@@ -211,9 +222,11 @@ firmware board profile="":
 
 # An ESP firmware without a board (ADR 0018): ELF, the post-link checks
 # (float helpers, RAM placement), the app image espflash flashes and its
-# fit in the app partition, for a RISC-V board definition (esp32c6-devkitc,
-# esp32c3-rust, esp32c3-qemu) and size profile, e.g.
-# `just firmware-esp esp32c3-rust tethered`.
+# fit in the app partition, for a board definition (esp32c6-devkitc,
+# esp32c3-rust, esp32c3-qemu; the S3's esp32s3-devkitc, -devkitc-v10,
+# -xiao, -papers3 and -qemu need Espressif's esp toolchain: nix develop
+# .#esp) and size profile (full, tethered, or psram: an S3 board's
+# gc-psram build), e.g. `just firmware-esp esp32c3-rust tethered`.
 firmware-esp board profile="":
     tools/build-esp {{board}} {{profile}}
 

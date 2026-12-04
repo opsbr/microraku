@@ -84,7 +84,39 @@ impl RegIo {
 }
 
 fn mask(pin: u8) -> u32 {
-    1 << pin
+    1 << (pin % 32)
+}
+
+/// Whether `pin`'s bit is in the second bank (GPIO 32-48: the S3's
+/// `OUT1`, `ENABLE1`, `IN1` and their aliases; the C3 and C6 have fewer
+/// than 32 GPIOs).
+#[cfg_attr(not(feature = "esp32s3"), allow(dead_code))]
+fn high_bank(pin: u8) -> bool {
+    pin >= 32
+}
+
+/// Sets (`on`) or clears `pin`'s bit through a W1TS/W1TC pair of the
+/// GPIO block, `$set`/`$clr` for GPIO 0-31, `$set1`/`$clr1` for 32-48.
+macro_rules! w1 {
+    ($pin:expr, $on:expr, $set:ident, $clr:ident, $set1:ident, $clr1:ident) => {{
+        let g = GPIO::regs();
+        let m = mask($pin);
+        // SAFETY: W1TS/W1TC change exactly the bits written.
+        #[cfg(feature = "esp32s3")]
+        if high_bank($pin) {
+            if $on {
+                g.$set1().write(|w| unsafe { w.bits(m) });
+            } else {
+                g.$clr1().write(|w| unsafe { w.bits(m) });
+            }
+            return;
+        }
+        if $on {
+            g.$set().write(|w| unsafe { w.bits(m) });
+        } else {
+            g.$clr().write(|w| unsafe { w.bits(m) });
+        }
+    }};
 }
 
 /// A `Flex` on GPIO `pin`, routed to the GPIO function with its input
@@ -115,13 +147,14 @@ impl PinIo for RegIo {
     }
 
     fn set_output_enable(&mut self, pin: u8, on: bool) {
-        let g = GPIO::regs();
-        // SAFETY: W1TS/W1TC change exactly the bits written.
-        if on {
-            g.enable_w1ts().write(|w| unsafe { w.bits(mask(pin)) });
-        } else {
-            g.enable_w1tc().write(|w| unsafe { w.bits(mask(pin)) });
-        }
+        w1!(
+            pin,
+            on,
+            enable_w1ts,
+            enable_w1tc,
+            enable1_w1ts,
+            enable1_w1tc
+        )
     }
 
     fn set_pull(&mut self, pin: u8, pull: Pull) {
@@ -132,16 +165,14 @@ impl PinIo for RegIo {
     }
 
     fn write(&mut self, pin: u8, high: bool) {
-        let g = GPIO::regs();
-        // SAFETY: W1TS/W1TC change exactly the bits written.
-        if high {
-            g.out_w1ts().write(|w| unsafe { w.bits(mask(pin)) });
-        } else {
-            g.out_w1tc().write(|w| unsafe { w.bits(mask(pin)) });
-        }
+        w1!(pin, high, out_w1ts, out_w1tc, out1_w1ts, out1_w1tc)
     }
 
     fn latch(&self, pin: u8) -> bool {
+        #[cfg(feature = "esp32s3")]
+        if high_bank(pin) {
+            return GPIO::regs().out1().read().bits() & mask(pin) != 0;
+        }
         GPIO::regs().out().read().bits() & mask(pin) != 0
     }
 
@@ -157,6 +188,10 @@ impl PinIo for RegIo {
 
 /// The pad level of `pin` (`GPIO_IN`).
 fn level(pin: u8) -> bool {
+    #[cfg(feature = "esp32s3")]
+    if high_bank(pin) {
+        return GPIO::regs().in1().read().bits() & mask(pin) != 0;
+    }
     GPIO::regs().in_().read().bits() & mask(pin) != 0
 }
 
