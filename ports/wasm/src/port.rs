@@ -10,7 +10,7 @@ use port_common::layout::SIM;
 use crate::flash::MemFlash;
 use crate::js;
 use crate::panel::Panel;
-use crate::platform::{ClockMode, WebPlatform, WebTransport};
+use crate::platform::{self as plat, ClockMode, WebPlatform, WebTransport};
 
 /// The GC heap: the Pico 2's (D7).
 pub const GC_HEAP: usize = 320 * 1024;
@@ -107,17 +107,25 @@ impl Port {
         js::write(1, &out);
     }
 
-    /// Console bytes from the page (keys, a paste, Ctrl-C = 0x03).
-    pub fn input(&mut self, bytes: &[u8]) {
-        self.rt().parts_mut().transport.push_input(bytes);
+    /// Console bytes from the page (keys, a paste, Ctrl-C = 0x03); returns
+    /// how many the board took (at most [`plat::INPUT_CAP`] wait at once:
+    /// the rest is dropped).
+    pub fn input(&mut self, bytes: &[u8]) -> usize {
+        let p = self.rt().parts_mut();
+        // The board has work: the next `wake_in_us` must not say "only
+        // input wakes it" (the Worker would never step it).
+        p.platform.begin_step();
+        p.transport.push_input(bytes)
     }
 
-    /// Runs [`Runtime::step`] until the board has nothing to do or
-    /// `budget_us` of page time passed (D3), pegging the clock before each
+    /// Runs [`Runtime::step`] until the board has nothing to do,
+    /// `budget_us` of page time passed or about [`plat::STEP_OUTPUT`]
+    /// bytes of output were written (D3), pegging the clock before each
     /// step (D4), feeding the panel and handing the output to the page
     /// after each.
     pub fn step(&mut self, budget_us: u64) -> StepState {
         let start = js::now();
+        let written = plat::output_total();
         loop {
             {
                 let p = self.rt().parts_mut();
@@ -136,7 +144,9 @@ impl Port {
             if self.rt().parts_mut().platform.blocked() {
                 return StepState::Idle;
             }
-            if js::now().saturating_sub(start) >= budget_us {
+            if js::now().saturating_sub(start) >= budget_us
+                || plat::output_total() - written >= plat::STEP_OUTPUT
+            {
                 return StepState::More;
             }
         }
@@ -169,6 +179,9 @@ impl Port {
         let rt = self.rt.take().expect("runtime");
         let mut parts = rt.into_parts();
         parts.hal = parts.platform.fresh_hal();
+        // The fresh HAL's clock starts at 0 now, not at the old offset
+        // (which would count the whole uptime as skipped, D4).
+        parts.platform.restart_clock();
         parts.platform.generation = parts.platform.generation.wrapping_add(1);
         parts.config.autorun = true;
         self.rt = Some(Runtime::new(parts));
@@ -193,6 +206,7 @@ impl Port {
         if self.busy() {
             return 2;
         }
+        self.rt().parts_mut().platform.begin_step();
         let r = self.rt().run_source(name, src);
         self.flush();
         i32::from(r.is_err())
@@ -203,6 +217,7 @@ impl Port {
         if self.busy() {
             return 2;
         }
+        self.rt().parts_mut().platform.begin_step();
         let r = self.rt().install_source(name, src);
         self.flush();
         i32::from(r.is_err())

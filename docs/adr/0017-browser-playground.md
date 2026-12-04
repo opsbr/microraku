@@ -302,7 +302,10 @@ executes WFI. In the page it must not block the Worker, or input
   a slice (the board runtime's output pump and `wait_for_poll` would
   otherwise spin for `HOST_STALL_US`, 2 s, since JS cannot drain
   mid-step), and `mr_step` hands it to `js_write` after every slice, so
-  the wasm holds at most one slice's output. The Worker forwards it in
+  the wasm holds at most one slice's output. (Amended by the review
+  fixes, status notes 2026-12-04: one slice could write megabytes and
+  trap the 1 MiB Rust heap; the transport now hands output over at
+  64 KiB and a slice and a step end after about 256 KiB.) The Worker forwards it in
   messages of at most 64 KiB and stops stepping while more than 1 MiB is
   unacknowledged by the page; the page acks what it has rendered. A
   `say` flood (≈ 24 MB/s on the host, measured) then runs at the
@@ -1208,3 +1211,145 @@ Cloudflare free tier; picoperl's figures.
 * Not verified: anything in a browser (step 7). In particular, a soft
   keyboard's Backspace on the empty hidden textarea may send no event
   that reaches the board. Hardware Backspace is a keydown and works.
+
+**2026-12-04, review fixes (ABI 3).** Three reviews of steps 1-6
+(the wasm runtime, the web page, the process) reported 8 major and 22
+minor problems and 3 nits (Stop not cancelling a queued Run twice);
+each was checked against the code, and the runtime and page ones were
+reproduced with the reviewers' probes before the fix (the path-dependent
+size was taken from the review's measurement); each fix has a regression
+test (host tests in
+`ports/wasm/tests/port.rs`, the Worker checks, the new terminal checks,
+xtask unit tests) unless it says otherwise.
+
+* **Output was not bounded per slice** (D3 said the wasm holds at most
+  one slice's output; one slice of 20,000 instructions could write
+  megabytes: `my $s = 'x' x 1000; say $s for ^1000` trapped the 1 MiB
+  Rust heap, so did compile-time `say` loops). Now
+  `WebTransport::write` hands output to the page at 64 KiB (also inside
+  a compile), `WebPlatform::run_slice` runs a slice in pieces of 1,000
+  instructions and ends it once it has written 256 KiB, and `Port::step`
+  ends its step at 256 KiB too. Measured: 2,000 lines of 1,000
+  characters peak at 211,186 B of Rust heap, the Worker holds at most
+  286,572 B of output per step (D3's "one step's output": 256 KiB plus
+  what one 1,000-instruction piece writes), and 200,000 compile-time
+  `say`s end normally.
+* **The clock after `:reset` and at an idle prompt.** `reboot` kept the
+  old offset, so the new HAL's clock started at up to 1 s and the
+  uptime counted as "paused" (`restart_clock`). Found while testing that
+  fix: the Worker never steps a board that waits for input only, so any
+  key after more than 1 s at the prompt also counted as a paused clock
+  (D4's cap). The cap exists because catching up runs the missed timers;
+  a board that blocked with no deadline and nothing scheduled in the HAL
+  has none, so the next peg moves its clock all the way and counts
+  nothing (`input_only`). A starved board with a timer still catches up
+  at most 1 s.
+* **Large input** trapped instead of refusing (an unbounded input queue,
+  a second copy of the source, `compile_program` ignoring `heap::arm`'s
+  answer, the Worker treating a refused `mr_alloc` as a crash). Now the
+  transport queues at most 64 KiB (the rest dropped, the page says how
+  much; the line editor refuses such a line anyway), the source is
+  borrowed, not copied, `compile_program` reports out of memory when the
+  guard cannot be armed (`board-runtime`, so the firmwares' build of it
+  changed; their `run_source` is not linked), and a refused buffer is a
+  note and an exit 1. Measured: a 360 KB program gets `Out of memory
+  while compiling`, a 2 MB one a note, a 600 KB paste a note; the REPL
+  goes on. Removing the copy also lowered every compile peak: the
+  largest is now 197,146 B above idle (was 210,440), and 59 of 68
+  programs fit a Pico 2 (was 58; `mmio.raku` fits now).
+* **Stop did not cancel a queued Run**, and a Stop's power cycle sent it
+  again. Stop now drops the Worker's queued request and the page's
+  pending one; a Stop's power cycle re-sends nothing.
+* **The scheduler.** A Run, Install or Reset started from `afterStep`
+  left the board marked as blocked, so nothing stepped it until another
+  message came (a hidden tab acks nothing): `Port::run`, `install` and
+  `input` now clear `blocked`. `sleep Inf` (deadline `u64::MAX`) wrapped
+  to "wake now" and polled 116,802 times a second: `wake_in_us` is in
+  `f64` and answers −1 past 2^53 µs, and `worker.js` caps `setTimeout`
+  at 2^31 − 1 ms (a longer sleep wakes early and sleeps again). Every
+  ninth consecutive tick goes through a zero timer, so the page's
+  messages get a turn even where posted messages are batched: with it,
+  the scheduler's Worker checks also pass on node's own MessageChannel,
+  which they now run on too (the shim's `setImmediate` channel stays the
+  default; browsers' behaviour is still for step 7).
+* **Fast-forward deadlocked** a program waiting for a button. The page's
+  fast-forward is a new clock mode (`mr_set_clock(2)`): virtual time,
+  but a wait that nothing scheduled can end waits for the page instead
+  of being a deadlock. `test-wasm`'s spec run keeps mode 1, the host's
+  semantics.
+* **The page's idle Rust heap was 79,504 B, not 13,600 B**: the Worker
+  allocated its panel and flash-log buffers on the guarded heap. They
+  are statics now (`mr_buffer`): 13,600 B at the prompt, as measured
+  for D7.
+* **The ABI** checks every buffer against linear memory (an error code,
+  not a trap or a stray write), `mr_boot` frees its buffer on every
+  path, and `mr_run`/`mr_install` answer 3 before boot or for a bad
+  buffer. An allocation the guarded heap refuses is reported on fd 3
+  (`out of Rust heap (N bytes requested, U of S in use)`), which the
+  page shows when a trap follows in the same call: std's alloc-error
+  abort skips the panic hook, so such a crash said only "unreachable".
+  The `#debug` trap is now `mr_panic`, a real panic, so the Worker checks
+  see the panic hook's message reach the crash notice end to end.
+* **The page:** an outcome that arrives while a Run waits to start (the
+  interrupted program's) is not shown; a crash's power cycle keeps the
+  output flushed before it; the crash-loop guard counts crashes until a
+  board has been up 5 s (it reset on every `ready` and could never
+  fire); the watchdog moves its deadlines on by the gap when the page
+  itself was blocked over 300 ms (D5's "a janked main thread cannot
+  cause a false power cycle"); the terminal wraps a line at 4,096
+  columns and renders at most 128 KiB per frame, acknowledging only
+  that; Ctrl-U goes to the board, Ctrl-C/D/U also match by `e.code`
+  (non-Latin layouts), and a soft keyboard's Backspace on the empty
+  textarea goes through `beforeinput` (UNVERIFIED in a browser); the
+  site's version adds a hash of its contents, so two dirty builds never
+  share URLs; the examples menu filters by the page's `max-depth` 32,
+  not the host's 48.
+* **Process:** the gate's wasm transcripts can be listed as flaky
+  (`repl:wasm:<file> (typed|pasted)`); `test-wasm` sets
+  `MICRORAKU_WASM` to the wasm it built for every child; the console's
+  socket falls back to `/tmp` when `TMPDIR` is too long for `sun_path`,
+  and a `listen` error is a setup error, not "the board crashed"; the
+  prelude blob is written by xtask to `target/wasm/prelude.mrpl` only
+  when it changes and `build.rs` reruns on that file, so a change to a
+  host-only crate no longer relinks the wasm (`test-wasm --gate`'s
+  build: 0.9 s after touching `crates/pkg`, 8.3 s after touching
+  `crates/vm-core`).
+* **Size is path-dependent.** The process review measured the same
+  commit at 1,086,557, 1,086,226 and 1,086,566 B raw and 437,841,
+  437,786 and 437,829 B gzipped in three checkouts: remapping removes
+  the paths' bytes but not every effect of the path (the cause was not
+  identified; crate metadata hashes changing LTO's layout is the likely
+  one). D8's reason for remapping holds only to a few hundred bytes, so
+  `xtask budgets` gives the two `[wasm]` keys a tolerance of 512 B and
+  128 B. The fixes above grew the wasm to **1,087,936 B and 438,429 B
+  gzipped** (+1,379 and +588; `[wasm]` raised with a dated comment).
+* **D8's ceilings, the arithmetic for the decision.** The wasm is
+  39,360 B raw and 28,829 B gzipped over them. Step 4's third option
+  (the test exports behind a feature: −18,218 B and −6,557 B) does not
+  get under either ceiling on its own (about 1,069,700 B and 431,900 B).
+  Only a raise or a size pass of at least those amounts does; the
+  decision stays the maintainer's.
+* **Not changed** (a review nit): Reset at an idle prompt still sends
+  Ctrl-C before `:reset`, so the console shows `^C` and a fresh prompt
+  first. The Ctrl-C is what discards half-typed input, which the page
+  cannot see; a board user typing `:reset` after Ctrl-C sees the same.
+* **Recorded, not a code change:** the page lives in `web/` at the
+  repository root, not in `ports/wasm/web/` as D1's tree drew it: it is
+  the site's source, which `xtask playground` copies, and no Rust crate
+  reads it.
+* Verified on the final tree: `just gate` (the wasm part: 64 spec
+  files, 43 + 1 transcript runs), `just spec-stress` (67 files),
+  `just test-qemu` (251 ok in both lanes), `just test-wasm` (everything
+  but the two size checks: 18 + 4 Worker checks, 3 terminal checks;
+  37.9 s), `just playground` (the wasm 1,087,936 B, gzip 438,429 B; the
+  page without it 71,994 B), `just budgets` (no regression; the
+  `[flash]` sizes unchanged, `microraku_pico2_bytes` 727,388 B: the
+  `compile_program` change is not linked into the firmwares). `just
+  test-hw` on the Pico 2, three runs: each 116 of 117 (5 skipped for
+  the RP2040), each failure a `--reset` of the board not answered in
+  time: the packages check's `--reset` in the first run, check 4's
+  `--info` after its reset in the next two; a `--reset` then `--info`
+  by hand worked three times in three, and the firmware's size is
+  unchanged. Recorded as a USB reset flake of this machine, not
+  explained. `xtask budgets --hw-log` of the first and the third run:
+  no `[hw.pico2]`/`[gc.pico2]` regression.

@@ -831,7 +831,13 @@ impl<P: Platform> Runtime<P> {
     fn compile_program(&mut self, name: &str, src: &str) -> Result<Vec<u8>, String> {
         let h = heap::usage();
         let free = h.size.saturating_sub(h.used);
-        heap::arm(heap::COMPILE_RESERVE);
+        if !heap::arm(heap::COMPILE_RESERVE) {
+            // Already within the reserve (a large source buffer): an
+            // unguarded compile would abort on the first allocation that
+            // does not fit, so it is out of memory now.
+            heap::disarm();
+            return Err(oom_message(name, free));
+        }
         stack_guard::set_tripped(false);
         stack_guard::set_low(usize::MAX);
         let floor = crate::stackfloor::floor_of(&self.plat, self.config.stack_margin);

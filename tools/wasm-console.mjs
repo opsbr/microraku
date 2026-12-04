@@ -71,8 +71,10 @@ const sched = new Scheduler(board, {
 });
 
 process.on('uncaughtException', (e) => {
-  // A trap (a Rust panic): the hook has written the message on stderr.
-  process.stderr.write(`wasm-console: the board crashed: ${e.message}\n`);
+  // A trap (a Rust panic): the hook has written the message on stderr; an
+  // allocation that failed said so on fd 3 (board.refusal).
+  const why = board.refusal ? `${e.message} (${board.refusal})` : e.message;
+  process.stderr.write(`wasm-console: the board crashed: ${why}\n`);
   process.exit(3);
 });
 
@@ -98,6 +100,12 @@ if (socketPath) {
     };
     c.on('close', gone);
     c.on('error', gone);
+  });
+  server.on('error', (e) => {
+    // A setup error (a socket path that is too long, a directory that does
+    // not exist), not a crash of the board.
+    process.stderr.write(`wasm-console: cannot listen on ${socketPath}: ${e.message}\n`);
+    process.exit(2);
   });
   server.listen(socketPath, () => process.stderr.write(`wasm-console: listening on ${socketPath}\n`));
   const quit = () => {

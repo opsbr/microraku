@@ -3,20 +3,33 @@
 // sequences ignored. Output is never interpreted as HTML: every line is a
 // DOM node whose text is set with `textContent`.
 //
-// * Rendering happens at most once per animation frame; the bytes of a
-//   frame are acknowledged (the Worker's backpressure) once they are on
-//   the screen. The scrollback keeps the last 5,000 lines.
+// * Rendering happens at most once per animation frame and takes at most
+//   128 KiB of output per frame (the rest waits for the next one); the
+//   bytes of a frame are acknowledged (the Worker's backpressure) once
+//   they are on the screen. The scrollback keeps the last 5,000 lines; a
+//   line longer than 4,096 columns wraps there (so `loop { print "x" }`
+//   cannot grow one line without bound).
 // * The output region is `role="log"` (not announced itself); completed
 //   lines are announced through a separate polite live region at most
 //   once a second, the last few at a time.
 // * Input goes through a visually hidden <textarea>, so soft keyboards
 //   open on phones and IME composition works: text and composition
 //   results go to the board as UTF-8, keydown only for control keys
-//   (Enter, Backspace, Up/Down, Ctrl-D; Ctrl-C copies when output is
-//   selected and interrupts otherwise). A paste goes as bytes.
+//   (Enter, Backspace, the arrows, Ctrl-D, Ctrl-U; Ctrl-C copies when
+//   output is selected and interrupts otherwise; Ctrl-letters are also
+//   matched by their key's position, for non-Latin layouts), and a
+//   soft keyboard's Backspace through `beforeinput`. A paste goes as
+//   bytes.
 
 const SCROLLBACK = 5000;
+// Columns after which a line wraps.
+const WRAP = 4096;
+// Output bytes rendered per animation frame at most.
+const FRAME_BYTES = 128 * 1024;
 const ANNOUNCE_MS = 1000;
+// Ctrl-letter keys sent to the board, by key and by position (e.code).
+const CTRL_KEYS = { c: '\x03', d: '\x04', u: '\x15' };
+const CTRL_CODES = { KeyC: 'c', KeyD: 'd', KeyU: 'u' };
 const ANNOUNCE_LINES = 5;
 
 const enc = new TextEncoder();
@@ -117,7 +130,12 @@ export class Terminal {
     const stick = this.atBottom();
     const done = []; // strings, or {note, kind}
     const acks = [];
-    for (const item of this.queue) {
+    let bytes = 0;
+    let n = 0;
+    // At most FRAME_BYTES of output a frame (at least one item): the rest
+    // is not acknowledged yet, so the board waits for it (backpressure).
+    for (; n < this.queue.length; n++) {
+      const item = this.queue[n];
       if (item.note !== undefined) {
         if (this.cur.length) done.push(this.cur.join(''));
         this.cur = [];
@@ -125,11 +143,14 @@ export class Terminal {
         done.push(item);
         this.afterNote = true;
       } else {
+        if (n > 0 && bytes + item.bytes.length > FRAME_BYTES) break;
+        bytes += item.bytes.length;
         this.feed(this.decoder.decode(item.bytes, { stream: true }), done);
         if (item.ack) acks.push(item.ack);
       }
     }
-    this.queue = [];
+    this.queue = this.queue.slice(n);
+    if (this.queue.length) this.schedule();
     // Only the last SCROLLBACK lines can be on the screen.
     const fresh = done.length > SCROLLBACK ? done.slice(done.length - SCROLLBACK) : done;
     if (fresh.length) {
@@ -184,19 +205,25 @@ export class Terminal {
         if (this.col > 0) this.col -= 1;
       } else if (ch === '\t') {
         const n = 8 - (this.col % 8);
-        for (let i = 0; i < n; i++) this.put(' ');
+        for (let i = 0; i < n; i++) this.put(' ', done);
       } else if (c === 0x1b) {
         this.esc = 1;
       } else if (c < 0x20 || c === 0x7f) {
         // Other control characters are not shown.
       } else {
-        this.put(ch);
+        this.put(ch, done);
         this.afterNote = false;
       }
     }
   }
 
-  put(ch) {
+  put(ch, done) {
+    if (this.col >= WRAP) {
+      // A soft wrap: the line so far is finished on the screen.
+      done.push(this.cur.join(''));
+      this.cur = [];
+      this.col = 0;
+    }
     while (this.cur.length < this.col) this.cur.push(' ');
     this.cur[this.col] = ch;
     this.col += 1;
@@ -254,11 +281,16 @@ export class Terminal {
       let seq = null;
       const k = e.key;
       if (e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
-        if (k === 'c' || k === 'C') {
+        // By key, else by position (a Cyrillic layout's Ctrl+С is KeyC).
+        const lower = k.length === 1 ? k.toLowerCase() : '';
+        const letter = CTRL_KEYS[lower] !== undefined ? lower : CTRL_CODES[e.code];
+        if (letter === 'c') {
           if (hasSelectionIn(this.screen)) return; // copy
-          seq = '\x03';
-        } else if (k === 'd' || k === 'D') {
-          seq = '\x04';
+          seq = CTRL_KEYS.c;
+        } else if (letter) {
+          // Ctrl-D, and Ctrl-U (erase the line; a browser's view-source
+          // otherwise).
+          seq = CTRL_KEYS[letter];
         }
       } else if (!e.ctrlKey && !e.altKey && !e.metaKey) {
         if (k === 'Enter') seq = '\r';
@@ -285,12 +317,17 @@ export class Terminal {
       ta.value = '';
       this.send(e.data || '');
     });
-    ta.addEventListener('input', (e) => {
+    // A soft keyboard's Backspace often has no keydown with a key (229):
+    // the textarea is empty, so it comes as a deletion request.
+    ta.addEventListener('beforeinput', (e) => {
       if (this.composing || e.isComposing) return;
       if (e.inputType === 'deleteContentBackward' && !ta.value) {
+        e.preventDefault();
         this.send('\x7f');
-        return;
       }
+    });
+    ta.addEventListener('input', (e) => {
+      if (this.composing || e.isComposing) return;
       const v = ta.value;
       ta.value = '';
       this.send(v.replace(/\r?\n/g, '\r'));

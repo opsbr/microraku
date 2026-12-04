@@ -4,8 +4,9 @@
 //! **Build** ([`build`]): `cargo rustc --release --target
 //! wasm32-unknown-unknown --lib --crate-type cdylib` in `ports/wasm`, with
 //! `RUSTFLAGS` set to the path remapping (which also drops the justfile's
-//! exported mold link flags, which break a wasm link), `MICRORAKU_BIN` the
-//! host build that compiles the embedded prelude; then `wasm-opt` with the
+//! exported mold link flags, which break a wasm link), `MICRORAKU_PRELUDE`
+//! the prelude blob the host build compiled ([`prelude_blob`], rewritten
+//! only when it changes); then `wasm-opt` with the
 //! features named (a stripped `target_features` section would otherwise
 //! break it) into `target/wasm/microraku.wasm`. The build fails if the
 //! wasm contains a builder's absolute path ([`absolute_paths`]). Without
@@ -21,7 +22,8 @@
 //!   run_board`) against `tools/wasm-console.mjs` serving the board on a
 //!   socket (real time); those that need an installed program
 //!   (`# installed: NAME`) again on a board that installed
-//!   `examples/NAME` from source;
+//!   `examples/NAME` from source (`FLAKY` instead of `FAIL` when listed in
+//!   `flaky-tests.txt` as `repl:wasm:<file> (typed|pasted)`);
 //! * examples: `examples/*.raku` print what the host prints, with the same
 //!   exit status;
 //! * real time: `sleep 0.2` takes 0.2–2 s, a Stop of `loop { }` prints
@@ -33,11 +35,23 @@
 //!   Worker's globals) and `web/control.js` as the page: `mr_step` calls
 //!   while a program sleeps and 100 keys arrive, a 5 s toggle loop's Rust
 //!   heap peak and duty, a 1 M-line `say` flood's unacknowledged output,
-//!   the Stop handshake, a Run during a running job, the power cycle after
-//!   a Stop of compile-time code, and an installed program surviving a
-//!   trap through the flash mirror;
+//!   the Stop handshake, a Run during a running job (and one while the
+//!   page renders nothing), Stop cancelling a queued Run, the power cycle
+//!   after a Stop of compile-time code, a flood of long lines, a large
+//!   paste and programs too large for the board, long sleeps that must not
+//!   poll, Reset not counting as a paused clock, the idle Rust heap,
+//!   fast-forward waiting for a button, a crash keeping its output, a
+//!   blocked page not causing a power cycle, a crash loop halting, and an
+//!   installed program surviving a panic through the flash mirror; then
+//!   the scheduler's checks again with node's own MessageChannel;
+//! * terminal: `tools/wasm-term-check.mjs` runs `web/term.js` against a
+//!   DOM stub (long lines wrap, at most 128 KiB rendered and acknowledged
+//!   per frame, the control keys by key and by position);
 //! * compile peaks (D7): the guarded Rust heap's peak while each spec file
 //!   and example compiles on the board, against the Pico 2's contract.
+//!
+//! Every child process gets `MICRORAKU_WASM` set to the wasm just built,
+//! so a stale value in the environment cannot make it test another file.
 //!
 //! Output follows the crate's conventions (`FAIL`, `# ` summaries); the
 //! size and the times of each part are printed, the ceilings of D8
@@ -133,9 +147,41 @@ fn cargo_home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/nonexistent-cargo-home"))
 }
 
+/// The prelude blob the wasm embeds, compiled by `host` into
+/// `target/wasm/prelude.mrpl`, which is rewritten only when its bytes
+/// change: `ports/wasm/build.rs` reruns on that file
+/// (`MICRORAKU_PRELUDE`), not on the host binary, so a change to a crate
+/// the wasm does not contain (one that only relinks the host tool) does
+/// not relink the wasm.
+pub fn prelude_blob(root: &Path, host: &Path) -> Result<PathBuf, String> {
+    let dir = root.join("target/wasm");
+    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let new = dir.join("prelude.mrpl.new");
+    let st = Command::new(host)
+        .args(["--compile-prelude", "--blob", "-o"])
+        .arg(&new)
+        .status()
+        .map_err(|e| format!("{}: {e}", host.display()))?;
+    if !st.success() {
+        return Err(format!(
+            "{} --compile-prelude --blob failed",
+            host.display()
+        ));
+    }
+    let dst = dir.join("prelude.mrpl");
+    let bytes = fs::read(&new).map_err(|e| format!("{}: {e}", new.display()))?;
+    if fs::read(&dst).ok().as_deref() == Some(&bytes[..]) {
+        let _ = fs::remove_file(&new);
+    } else {
+        fs::rename(&new, &dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+    }
+    Ok(dst)
+}
+
 /// Builds the wasm as D8 says (see the module docs).
 pub fn build(root: &Path, host: &Path) -> Result<WasmBuild, String> {
     let port = root.join("ports/wasm");
+    let blob = prelude_blob(root, host)?;
     let st = Command::new("cargo")
         .args([
             "rustc",
@@ -149,8 +195,8 @@ pub fn build(root: &Path, host: &Path) -> Result<WasmBuild, String> {
         ])
         .current_dir(&port)
         .env("RUSTFLAGS", remap_flags(root, &cargo_home()))
-        .env("MICRORAKU_BIN", host)
-        .env_remove("MICRORAKU_PRELUDE")
+        .env("MICRORAKU_PRELUDE", &blob)
+        .env_remove("MICRORAKU_BIN")
         .env_remove("CARGO_TARGET_DIR")
         .status()
         .map_err(|e| format!("cargo: {e}"))?;
@@ -279,6 +325,9 @@ pub fn test_wasm(o: &TestOptions) -> i32 {
         }
     };
     let build_s = t_build.elapsed().as_secs_f64();
+    // Every node tool this run starts reads this wasm, not one a stale
+    // MICRORAKU_WASM names.
+    std::env::set_var("MICRORAKU_WASM", &w.path);
     match (w.optimised, w.gzip_bytes) {
         (true, Some(gz)) if o.gate => println!("# wasm: {} B, gzip {gz} B", w.bytes),
         (true, Some(gz)) => {
@@ -367,8 +416,9 @@ pub fn test_wasm(o: &TestOptions) -> i32 {
     // Real time.
     failed += real_time(o, &tool);
 
-    // The page's Worker and its controller (D9).
+    // The page's Worker and its controller (D9), and its terminal.
     failed += worker_checks(o);
+    failed += term_checks(o);
 
     // Compile peaks (D7).
     let mut peak_files = files;
@@ -425,9 +475,34 @@ fn transcripts(o: &TestOptions, host: &Path) -> u32 {
     failed
 }
 
-/// The socket a console listens on, unique per process and pass.
+/// The socket a console listens on, unique per process and pass: in the
+/// temporary directory, or in `/tmp` when that path would not fit a Unix
+/// socket's 108-byte `sun_path` (a long `TMPDIR`).
 fn socket_path(tag: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("microraku-wasm-{}-{tag}.sock", std::process::id()))
+    socket_in(
+        &std::env::temp_dir(),
+        &format!("microraku-wasm-{}-{tag}.sock", std::process::id()),
+    )
+}
+
+/// `dir/name`, or `/tmp/name` when that is too long for a socket.
+pub fn socket_in(dir: &Path, name: &str) -> PathBuf {
+    let p = dir.join(name);
+    if p.as_os_str().len() < 100 {
+        p
+    } else {
+        Path::new("/tmp").join(name)
+    }
+}
+
+/// The flaky-list id of a `--repl-transcripts` TAP line's description
+/// (`values.txt (typed)` or `values.txt (pasted): why`): the part up to
+/// and with the `(typed)`/`(pasted)`.
+pub fn transcript_id(rest: &str) -> &str {
+    match rest.find("): ") {
+        Some(i) => &rest[..=i],
+        None => rest,
+    }
 }
 
 /// Starts `tools/wasm-console.mjs` on a socket; waits for the socket.
@@ -491,7 +566,7 @@ fn transcript_pass(o: &TestOptions, host: &Path, files: &[PathBuf], install: Opt
     let _ = child.kill();
     let _ = child.wait();
     let _ = fs::remove_file(&sock);
-    let (mut ok, mut skip, mut bad) = (0, 0, 0);
+    let (mut ok, mut skip, mut bad, mut flaky) = (0, 0, 0, 0);
     let mut lines = out.stdout.lines().peekable();
     while let Some(l) = lines.next() {
         if l.starts_with("ok ") {
@@ -501,11 +576,17 @@ fn transcript_pass(o: &TestOptions, host: &Path, files: &[PathBuf], install: Opt
                 ok += 1;
             }
         } else if let Some(rest) = l.strip_prefix("not ok ") {
-            bad += 1;
-            println!(
-                "FAIL repl:wasm:{}",
-                rest.split_once(" - ").map_or(rest, |x| x.1)
-            );
+            let rest = rest.split_once(" - ").map_or(rest, |x| x.1);
+            // Real time: a transcript may be listed as flaky (AGENTS.md).
+            if o.flaky
+                .matches("repl", &format!("wasm:{}", transcript_id(rest)))
+            {
+                flaky += 1;
+                println!("FLAKY repl:wasm:{rest}");
+            } else {
+                bad += 1;
+                println!("FAIL repl:wasm:{rest}");
+            }
             while let Some(d) = lines.peek().filter(|d| d.starts_with("#   ")) {
                 println!("    {}", &d[4..]);
                 lines.next();
@@ -513,8 +594,8 @@ fn transcript_pass(o: &TestOptions, host: &Path, files: &[PathBuf], install: Opt
         }
     }
     let what = install.map_or(String::new(), |_| format!(" (with {tag} installed)"));
-    println!("# transcripts{what}: {ok} ok, {bad} failed, {skip} skipped");
-    if !out.success() && bad == 0 {
+    println!("# transcripts{what}: {ok} ok, {bad} failed, {flaky} flaky, {skip} skipped");
+    if !out.success() && bad == 0 && flaky == 0 {
         println!(
             "FAIL repl:wasm{what}  {}: {}",
             out.describe_exit(),
@@ -642,20 +723,63 @@ fn real_time(o: &TestOptions, tool: &Path) -> u32 {
     failed
 }
 
+/// The scheduler's checks that run a second time with node's own
+/// MessageChannel (`--native-channel`): the shim's `setImmediate` channel
+/// is not the primitive the page uses, so worker.js's fairness timer is
+/// what these exercise.
+pub const NATIVE_CHANNEL_CHECKS: &[&str] = &[
+    "keys-during-sleep",
+    "toggle-heap-and-duty",
+    "flood-backpressure",
+    "run-while-running",
+];
+
 /// The Worker checks of D9: `node tools/wasm-worker-check.mjs` runs
 /// `web/worker.js` under `worker_threads` and `web/control.js` as the page
-/// would; returns failures (`FLAKY` instead of `FAIL` when listed in
-/// `flaky-tests.txt` as `wasm:worker:<name>`).
+/// would, all of them through the shim's channel, then
+/// [`NATIVE_CHANNEL_CHECKS`] through node's own; returns failures (`FLAKY`
+/// instead of `FAIL` when listed in `flaky-tests.txt` as
+/// `wasm:worker:<name>`, or `wasm:worker-native:<name>`).
 fn worker_checks(o: &TestOptions) -> u32 {
+    let mut failed = 0;
+    for native in [false, true] {
+        let mut c = Command::new("node");
+        c.arg(o.root.join("tools/wasm-worker-check.mjs"));
+        if native {
+            c.arg("--native-channel").args(NATIVE_CHANNEL_CHECKS);
+        }
+        c.current_dir(&o.root);
+        let out = runner::run_split(c, o.timeout * 4);
+        let group = if native { "worker-native" } else { "worker" };
+        let (n, report) = parse_worker_checks(&out.stdout, &o.flaky, group);
+        print!("{report}");
+        failed += n;
+        if n == 0 && !out.success() && !out.stdout.contains("not ok ") {
+            println!(
+                "FAIL wasm:{group}  {}: {}",
+                out.describe_exit(),
+                out.stderr.trim()
+            );
+            failed += 1;
+        }
+    }
+    failed
+}
+
+/// The terminal's checks: `node tools/wasm-term-check.mjs` runs
+/// `web/term.js` against a DOM stub (a long line wraps, a frame renders at
+/// most 128 KiB and acknowledges only that, the control keys); returns
+/// failures (`wasm:term:<name>` in `flaky-tests.txt` makes one `FLAKY`).
+fn term_checks(o: &TestOptions) -> u32 {
     let mut c = Command::new("node");
-    c.arg(o.root.join("tools/wasm-worker-check.mjs"))
+    c.arg(o.root.join("tools/wasm-term-check.mjs"))
         .current_dir(&o.root);
-    let out = runner::run_split(c, o.timeout * 4);
-    let (failed, report) = parse_worker_checks(&out.stdout, &o.flaky);
+    let out = runner::run_split(c, o.timeout);
+    let (failed, report) = parse_worker_checks(&out.stdout, &o.flaky, "term");
     print!("{report}");
     if failed == 0 && !out.success() && !out.stdout.contains("not ok ") {
         println!(
-            "FAIL wasm:worker  {}: {}",
+            "FAIL wasm:term  {}: {}",
             out.describe_exit(),
             out.stderr.trim()
         );
@@ -665,19 +789,20 @@ fn worker_checks(o: &TestOptions) -> u32 {
 }
 
 /// The report of `tools/wasm-worker-check.mjs`'s output in this crate's
-/// conventions, and the number of failures that count.
-pub fn parse_worker_checks(stdout: &str, flaky: &IdList) -> (u32, String) {
+/// conventions (ids `wasm:<group>:<name>`), and the number of failures
+/// that count.
+pub fn parse_worker_checks(stdout: &str, flaky: &IdList, group: &str) -> (u32, String) {
     let mut failed = 0;
     let mut report = String::new();
     for l in stdout.lines() {
         if let Some(rest) = l.strip_prefix("not ok ") {
             let rest = rest.split_once(" - ").map_or(rest, |x| x.1);
             let (name, why) = rest.split_once(": ").unwrap_or((rest, ""));
-            if flaky.matches("wasm", &format!("worker:{name}")) {
-                report.push_str(&format!("FLAKY wasm:worker:{name}  {why}\n"));
+            if flaky.matches("wasm", &format!("{group}:{name}")) {
+                report.push_str(&format!("FLAKY wasm:{group}:{name}  {why}\n"));
             } else {
                 failed += 1;
-                report.push_str(&format!("FAIL wasm:worker:{name}  {why}\n"));
+                report.push_str(&format!("FAIL wasm:{group}:{name}  {why}\n"));
             }
         } else if l.starts_with("# ") {
             report.push_str(l);
@@ -821,11 +946,34 @@ mod tests {
     }
 
     #[test]
+    fn transcript_ids_for_the_flaky_list() {
+        assert_eq!(transcript_id("react.txt (typed)"), "react.txt (typed)");
+        assert_eq!(
+            transcript_id("keys.txt (pasted): line 3 differs (x): y"),
+            "keys.txt (pasted)"
+        );
+        let flaky = IdList::parse("repl:wasm:react.txt (typed)  # real time\n");
+        assert!(flaky.matches(
+            "repl",
+            &format!("wasm:{}", transcript_id("react.txt (typed)"))
+        ));
+        assert!(!flaky.matches("repl", "wasm:react.txt (pasted)"));
+    }
+
+    #[test]
+    fn a_socket_path_fits_sun_path() {
+        let short = socket_in(Path::new("/run/x"), "a.sock");
+        assert_eq!(short, Path::new("/run/x/a.sock"));
+        let long = socket_in(Path::new(&format!("/t/{}", "d".repeat(120))), "a.sock");
+        assert_eq!(long, Path::new("/tmp/a.sock"));
+    }
+
+    #[test]
     fn parses_worker_checks() {
         let out = "ok 1 - a\n# a: 3 steps\nnot ok 2 - flood: 2 MiB unacknowledged\n\
                    not ok 3 - slow: late\nnoise\n";
         let flaky = IdList::parse("wasm:worker:slow\n");
-        let (n, r) = parse_worker_checks(out, &flaky);
+        let (n, r) = parse_worker_checks(out, &flaky, "worker");
         assert_eq!(n, 1);
         assert_eq!(
             r,

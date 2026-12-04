@@ -322,15 +322,169 @@ fn event_scripts_apply_to_the_next_program() {
 #[test]
 fn name_and_source_split_at_the_first_nul() {
     use microraku_wasm::name_and_source;
-    assert_eq!(
-        name_and_source(b"a.raku\0say 1"),
-        ("a.raku".to_string(), "say 1".to_string())
+    use std::borrow::Cow;
+    let (n, s) = name_and_source(b"a.raku\0say 1");
+    assert_eq!((&*n, &*s), ("a.raku", "say 1"));
+    assert!(matches!(s, Cow::Borrowed(_)), "valid UTF-8 is not copied");
+    let (n, s) = name_and_source(b"say 1");
+    assert_eq!((&*n, &*s), (microraku_wasm::DEFAULT_NAME, "say 1"));
+}
+
+#[test]
+fn reset_restarts_the_clock_without_counting_a_pause() {
+    let mut p = boot();
+    js::set_now_us(Some(1e9));
+    p.set_clock(ClockMode::Real);
+    // The board idles for 5 s of page time, stepped as the Worker would.
+    for i in 1..=50 {
+        js::set_now_us(Some(1e9 + f64::from(i) * 100_000.0));
+        p.step(8_000);
+    }
+    out();
+    let skipped = p.skipped_us();
+    p.input(b":reset\r");
+    let mut s = StepState::More;
+    for _ in 0..100 {
+        s = p.step(8_000);
+        if s == StepState::Reset {
+            break;
+        }
+    }
+    assert_eq!(s, StepState::Reset);
+    js::set_now_us(Some(1e9 + 5_100_000.0));
+    p.step(8_000);
+    out();
+    assert_eq!(p.skipped_us(), skipped, "a reset is not a paused clock");
+    assert!(
+        p.hal_now_us() <= 100_000,
+        "the new HAL's clock starts at the reset: {}",
+        p.hal_now_us()
+    );
+    js::set_now_us(None);
+}
+
+#[test]
+fn idling_at_the_prompt_is_not_a_paused_clock() {
+    let mut p = boot();
+    js::set_now_us(Some(2e9));
+    p.set_clock(ClockMode::Real);
+    assert_eq!(p.step(8_000), StepState::Idle);
+    assert_eq!(p.wake_in_us(), -1.0, "only input wakes it");
+    let skipped = p.skipped_us();
+    let before = p.hal_now_us();
+    // An hour at the prompt (the Worker does not step an idle board).
+    js::set_now_us(Some(2e9 + 3.6e9));
+    line(&mut p, "1");
+    assert!(
+        p.hal_now_us() - before >= 3_600_000_000,
+        "{}",
+        p.hal_now_us() - before
     );
     assert_eq!(
-        name_and_source(b"say 1"),
-        (
-            microraku_wasm::DEFAULT_NAME.to_string(),
-            "say 1".to_string()
-        )
+        p.skipped_us(),
+        skipped,
+        "nothing was due: the clock just moves"
     );
+    js::set_now_us(None);
+}
+
+#[test]
+fn sleep_inf_waits_for_input_only() {
+    let mut p = boot();
+    assert_eq!(p.run("inf.raku", "say 'a'; sleep Inf"), 0);
+    let mut t = String::new();
+    assert_eq!(
+        run_until(&mut p, &mut t, |s| s.contains("a\n")),
+        StepState::Idle
+    );
+    // Not a wake-up "now" (a deadline of u64::MAX wrapped as an i64).
+    assert_eq!(p.wake_in_us(), -1.0);
+    p.input(&[3]);
+    run_until(&mut p, &mut t, |s| s.ends_with("> "));
+}
+
+#[test]
+fn work_given_between_steps_wakes_an_idle_board() {
+    let mut p = boot();
+    assert_eq!(p.step(8_000), StepState::Idle);
+    assert_eq!(p.wake_in_us(), -1.0);
+    // A Run (or input) after an idle step: the Worker must step again.
+    assert_eq!(p.run("r.raku", "say 'ran'"), 0);
+    assert_eq!(p.wake_in_us(), 0.0);
+    let mut t = String::new();
+    run_until(&mut p, &mut t, |s| s.contains("ran\n") && s.ends_with("> "));
+    assert_eq!(p.step(8_000), StepState::Idle);
+    p.input(b"say 2\r");
+    assert_eq!(p.wake_in_us(), 0.0);
+    run_until(&mut p, &mut t, |s| s.contains("2\n> "));
+}
+
+#[test]
+fn one_step_hands_out_a_bounded_amount_of_output() {
+    use microraku_wasm::platform::{OUT_HANDOFF, STEP_OUTPUT};
+    let mut p = boot();
+    assert_eq!(
+        p.run("f.raku", "my $s = 'x' x 1000; say $s for ^2000; say 'end'"),
+        0
+    );
+    let mut most = 0;
+    let mut text = String::new();
+    let end = Instant::now() + Duration::from_secs(20);
+    while !text.contains("end\r\n") {
+        assert!(
+            Instant::now() < end,
+            "timed out: {:?}",
+            &text[text.len().saturating_sub(300)..]
+        );
+        p.step(8_000);
+        let b = js::take_written(1);
+        most = most.max(b.len());
+        text.push_str(&String::from_utf8_lossy(&b));
+    }
+    assert_eq!(text.matches(&"x".repeat(1000)).count(), 2000);
+    // A step ends once about STEP_OUTPUT was written (plus what the last
+    // sub-budget wrote: here a few lines).
+    assert!(
+        (most as u64) < STEP_OUTPUT + 64 * 1024,
+        "one step wrote {most} B"
+    );
+    assert!(most > OUT_HANDOFF, "{most}");
+}
+
+#[test]
+fn the_input_queue_is_bounded() {
+    use microraku_wasm::platform::INPUT_CAP;
+    let mut p = boot();
+    let big = vec![b'#'; INPUT_CAP + 1000];
+    assert_eq!(p.input(&big), INPUT_CAP);
+    assert_eq!(p.input(b"more"), 0, "full until the board reads");
+}
+
+#[test]
+fn fast_forward_waits_for_a_button_instead_of_a_deadlock() {
+    let mut p = boot();
+    p.set_clock(ClockMode::FastForward);
+    let src = "use Board; my $b = Pin.new(15, :in, :pull-up); sleep 100; \
+               react { whenever $b.falling { say 'pressed'; done } }";
+    let start = Instant::now();
+    assert_eq!(p.run("ff.raku", src), 0);
+    let mut t = String::new();
+    // The sleep jumps; then the react waits for the page.
+    let mut s = StepState::More;
+    for _ in 0..1000 {
+        s = p.step(8_000);
+        t.push_str(&out());
+        if s == StepState::Idle {
+            break;
+        }
+    }
+    assert_eq!(s, StepState::Idle, "{t:?}");
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert!(!t.contains("deadlock"), "{t:?}");
+    assert_eq!(p.wake_in_us(), -1.0);
+    assert_eq!(p.pin_input(15, false), 0);
+    run_until(&mut p, &mut t, |s| {
+        s.contains("pressed\n") && s.ends_with("> ")
+    });
+    assert_eq!(p.outcome(), i32::from(outcome::OK));
 }

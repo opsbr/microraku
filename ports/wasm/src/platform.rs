@@ -3,12 +3,14 @@
 //! | Runtime part | Here |
 //! | --- | --- |
 //! | HAL | `hal-fake` ([`FakeHal`]): tracing and the pin-write log off, its clock pegged to the page's or virtual ([`ClockMode`]) |
-//! | Transport | [`WebTransport`]: an input queue the page fills between steps, an output buffer the port drains after every slice; it accepts everything (D3: JS cannot drain mid-step, so the runtime must never wait for room) |
+//! | Transport | [`WebTransport`]: an input queue the page fills between steps (at most [`INPUT_CAP`] bytes: the rest is dropped, as a board's receive buffer drops what does not fit), an output buffer the port drains after every slice; it accepts everything (D3: JS cannot drain mid-step, so the runtime must never wait for room), and hands what it holds to the page whenever it reaches [`OUT_HANDOFF`], so the Rust heap never holds more |
+//! | `run_slice` | the slice in pieces of [`SUB_BUDGET`] instructions; it ends early once the slice has written [`STEP_OUTPUT`] bytes, so one `mr_step` hands the page a bounded amount of output (backpressure, D3) |
 //! | Flash | [`MemFlash`] over a static region |
-//! | `wait` | never blocks (D3): in real time it pegs the clock, answers what is due, else records the wake-up time and returns early, which `Platform`'s contract allows; in virtual time it jumps the clock as on the host |
+//! | `wait` | never blocks (D3): in real time it pegs the clock, answers what is due, else records the wake-up time and returns early, which `Platform`'s contract allows; in virtual time it jumps the clock as on the host; in fast-forward too, but a wait that nothing scheduled can end waits for input or a button instead of being a deadlock |
 //! | `idle` | records "only input can wake it" |
 //! | `program_start` | a fresh `hal-fake` HAL (as each `microraku FILE` has one: `now` counts from the program's start, pins unconfigured), with the event script `mr_load_events` gave |
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 
 use board_runtime::{BoardInfo, Platform, RtHal, Transport};
@@ -22,6 +24,38 @@ use crate::js;
 /// How far the HAL clock catches up with the page's in one go (D4): a
 /// starved Worker (a background tab, a sleeping laptop) skips the rest.
 pub const CATCH_UP_US: u64 = 1_000_000;
+
+/// Input bytes the transport queues; the rest of a larger paste is
+/// dropped (the line editor's own limit is far smaller).
+pub const INPUT_CAP: usize = 64 * 1024;
+
+/// Output the transport holds before it hands it to the page at once
+/// (`js_write`), even inside a slice or a compile: the Rust heap never
+/// holds more than this of console output.
+pub const OUT_HANDOFF: usize = 64 * 1024;
+
+/// Output after which a slice, and `Port::step`, end early: one `mr_step`
+/// hands the page about this much at most (plus what one [`SUB_BUDGET`]
+/// writes), so the Worker's backpressure holds (D3).
+pub const STEP_OUTPUT: u64 = 256 * 1024;
+
+/// The instructions a slice runs between two looks at its output.
+pub const SUB_BUDGET: u32 = 1_000;
+
+/// Page time beyond which a wake-up is "never" (`sleep Inf`): 2^53 µs,
+/// where an `f64` stops counting microseconds exactly (285 years).
+pub const NEVER_US: f64 = 9_007_199_254_740_992.0;
+
+thread_local! {
+    /// Console bytes written so far; see [`output_total`].
+    static WRITTEN: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Console bytes the transport has accepted on this thread so far (a
+/// counter that only grows; a slice and a step compare two readings).
+pub fn output_total() -> u64 {
+    WRITTEN.with(|w| w.get())
+}
 
 /// The page's board as programs see it (ADR 0014 D6): `Board::name()` is
 /// `playground`, the chip `hal-fake`'s register map (`rp2350`), the pins
@@ -38,8 +72,13 @@ pub enum ClockMode {
     /// The HAL clock follows the page's (`sleep 0.5` takes half a second).
     Real,
     /// `hal-fake`'s virtual clock, as on the host: waits jump to the
-    /// deadline, and a wait nothing can end is a deadlock.
+    /// deadline, and a wait nothing can end is a deadlock (`just
+    /// test-wasm`'s spec run, so its output equals `microraku FILE`'s).
     Virtual,
+    /// The page's fast-forward: virtual time, but a wait that nothing
+    /// scheduled can end waits for the console or a panel button (the
+    /// page can still give one) instead of ending as a deadlock.
+    FastForward,
 }
 
 /// The host link of the page: the console's bytes.
@@ -50,9 +89,12 @@ pub struct WebTransport {
 }
 
 impl WebTransport {
-    /// Queues bytes typed or pasted in the page.
-    pub fn push_input(&mut self, bytes: &[u8]) {
-        self.input.extend(bytes.iter().copied());
+    /// Queues bytes typed or pasted in the page, up to [`INPUT_CAP`]
+    /// queued; returns how many it took (the rest is dropped).
+    pub fn push_input(&mut self, bytes: &[u8]) -> usize {
+        let n = bytes.len().min(INPUT_CAP.saturating_sub(self.input.len()));
+        self.input.extend(bytes[..n].iter().copied());
+        n
     }
 
     /// True when input is waiting.
@@ -77,6 +119,12 @@ impl Transport for WebTransport {
 
     fn write(&mut self, buf: &[u8]) -> usize {
         self.output.extend_from_slice(buf);
+        WRITTEN.with(|w| w.set(w.get() + buf.len() as u64));
+        if self.output.len() >= OUT_HANDOFF {
+            // Handed over now (and the buffer freed): a slice or a
+            // compile-time `say` loop must not fill the Rust heap.
+            js::write(1, &self.take_output());
+        }
         buf.len()
     }
 }
@@ -95,6 +143,11 @@ pub struct WebPlatform {
     wake_at: Option<u64>,
     /// Microseconds of page time skipped by the catch-up cap, in total.
     skipped_us: u64,
+    /// The board last blocked waiting for input only (no deadline, nothing
+    /// scheduled in the HAL): until it runs again nothing can happen, so
+    /// the next [`peg`](Self::peg) moves the clock all the way, with no
+    /// catch-up work and nothing counted as skipped.
+    input_only: bool,
     /// The HAL's configuration for every fresh HAL.
     pub hal_config: FakeConfig,
     /// The event script for the next program's HAL (`mr_load_events`).
@@ -114,6 +167,7 @@ impl WebPlatform {
             blocked: false,
             wake_at: None,
             skipped_us: 0,
+            input_only: false,
             hal_config,
             script: None,
             generation: 0,
@@ -141,6 +195,14 @@ impl WebPlatform {
         }
         let now = hal.now_us();
         let mut target = self.target();
+        if core::mem::take(&mut self.input_only) {
+            // Idle at a prompt (or waiting for a button) for a minute is
+            // not a paused clock: no timer was due meanwhile.
+            if target > now {
+                hal.advance_to(target);
+            }
+            return;
+        }
         if target > now + CATCH_UP_US {
             let skip = target - (now + CATCH_UP_US);
             self.offset += skip as i64;
@@ -160,7 +222,14 @@ impl WebPlatform {
         self.mode = mode;
     }
 
-    /// Starts a step: nothing has blocked yet.
+    /// A fresh HAL's clock (at 0) starts now: from here on page time is
+    /// HAL time, and nothing counts as skipped.
+    pub fn restart_clock(&mut self) {
+        self.offset = js::now() as i64;
+    }
+
+    /// Starts a step, or the board got work between steps (input, a Run):
+    /// nothing has blocked yet.
     pub fn begin_step(&mut self) {
         self.blocked = false;
     }
@@ -178,11 +247,18 @@ impl WebPlatform {
             return 0.0;
         }
         match (self.wake_at, self.mode) {
-            (None, _) | (Some(_), ClockMode::Virtual) => -1.0,
             (Some(w), ClockMode::Real) => {
-                let at = w as i64 + self.offset;
-                ((at as f64) - js::now_us()).max(0.0)
+                // In f64: `sleep Inf` has the deadline u64::MAX, which
+                // wraps as an i64 (and the Worker would poll without
+                // pause).
+                let at = w as f64 + self.offset as f64;
+                if at >= NEVER_US {
+                    -1.0
+                } else {
+                    (at - js::now_us()).max(0.0)
+                }
             }
+            _ => -1.0,
         }
     }
 
@@ -199,6 +275,7 @@ impl WebPlatform {
     fn block(&mut self, at: Option<u64>) -> Wake {
         self.blocked = true;
         self.wake_at = at;
+        self.input_only = at.is_none();
         // An early return: `Platform::wait` may return before its deadline.
         Wake::Deadline
     }
@@ -217,7 +294,20 @@ impl Platform for WebPlatform {
     type Flash = MemFlash;
 
     fn run_slice(vm: &mut Vm, hal: &mut RtHal<'_, Self>, budget: u32) -> Status {
-        vm_core::run_loop(vm, hal, budget)
+        // In pieces, so a `say` loop cannot write megabytes in one slice
+        // (D3: one step hands the page about STEP_OUTPUT at most). A slice
+        // that ends early is one whose budget ran out, which every caller
+        // handles.
+        let start = output_total();
+        let mut left = budget;
+        loop {
+            let b = left.min(SUB_BUDGET);
+            let s = vm_core::run_loop(vm, hal, b);
+            left -= b;
+            if !matches!(s, Status::Yielded) || left == 0 || output_total() - start >= STEP_OUTPUT {
+                return s;
+            }
+        }
     }
 
     fn wait(
@@ -235,6 +325,12 @@ impl Platform for WebPlatform {
             // As the host: the clock jumps; nothing can arrive inside a
             // step, so a wait nothing can end is a deadlock.
             ClockMode::Virtual => hal.wait_for_event(deadline),
+            // The page's fast-forward: the clock jumps, but when nothing is
+            // scheduled the board waits for the page (a key, a button).
+            ClockMode::FastForward => match hal.wait_for_event(deadline) {
+                Wake::Exhausted => self.block(None),
+                w => w,
+            },
             ClockMode::Real => {
                 self.peg(hal);
                 if hal.queued_events() > 0 {
@@ -290,6 +386,6 @@ impl Platform for WebPlatform {
             let _ = hal.load_script(s);
         }
         self.generation = self.generation.wrapping_add(1);
-        self.offset = js::now() as i64;
+        self.restart_clock();
     }
 }

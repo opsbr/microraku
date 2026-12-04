@@ -8,8 +8,9 @@
 //! modules included, carries `?v=<VERSION>` and a browser never mixes a
 //! cached file with a new one), `examples.js` (the examples the page's
 //! board can run, as a JS module), `microraku.wasm` and `VERSION` (`git
-//! describe --always --dirty`). URLs are relative, so the directory works
-//! under any path. Then it checks that every `?v=` URL names a file of the
+//! describe --always --dirty` and a hash of the site's contents, so two
+//! builds of an edited tree that differ get different URLs). URLs are
+//! relative, so the directory works under any path. Then it checks that every `?v=` URL names a file of the
 //! site, and prints the sizes.
 
 use std::fs;
@@ -58,12 +59,30 @@ pub fn version(root: &Path) -> String {
     }
 }
 
+/// A short hash of the site's contents (FNV-1a, 64 bits, as 12 hex
+/// digits): the version's second half, so builds of the same commit with
+/// different files (`-dirty`) never share a cached URL.
+pub fn content_hash(parts: &[&[u8]]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for p in parts {
+        for &b in p.iter().chain(&[0u8]) {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    format!("{:012x}", h >> 16)
+}
+
+/// The page's board: an RP2350 with the Pico 2's `max_depth` (ADR 0017 D7).
+pub const BOARD_MAX_DEPTH: u32 = 32;
+
 /// `examples.js`: `export const EXAMPLES = [{name, source}, ...];` for the
-/// examples whose `# requires:` the page's board (an RP2350) meets.
+/// examples whose `# requires:` the page's board (an RP2350 compiling with
+/// `max_depth` 32) meets.
 pub fn examples_module(files: &[PathBuf]) -> Result<String, String> {
     let mut items = Vec::new();
     for f in files {
-        if spec::host_unmet(f).is_some() {
+        if spec::unmet(f, "rp2350", BOARD_MAX_DEPTH).is_some() {
             continue;
         }
         let name = f
@@ -122,7 +141,6 @@ pub fn build_site(root: &Path) -> Result<Site, String> {
         fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let version = version(root);
     let web = root.join("web");
     let mut names = Vec::new();
     for entry in fs::read_dir(&web).map_err(|e| format!("{}: {e}", web.display()))? {
@@ -132,24 +150,39 @@ pub fn build_site(root: &Path) -> Result<Site, String> {
         }
     }
     names.sort();
-    let mut texts = Vec::new();
+    let mut sources = Vec::new();
     for name in &names {
         let src = web.join(name);
-        let dst = dir.join(name);
-        if is_text(name) {
-            let text = fs::read_to_string(&src).map_err(|e| format!("{}: {e}", src.display()))?;
-            let text = stamp(&text, &version);
-            fs::write(&dst, &text).map_err(|e| format!("{}: {e}", dst.display()))?;
-            texts.push((name.clone(), text));
-        } else {
-            fs::copy(&src, &dst).map_err(|e| format!("{}: {e}", src.display()))?;
-        }
+        sources.push(fs::read(&src).map_err(|e| format!("{}: {e}", src.display()))?);
     }
     let examples = util::collect_files(&[root.join("examples")], &["raku"])
         .map_err(|e| format!("examples: {e}"))?;
     let ex = examples_module(&examples)?;
+    let wasm_bytes = fs::read(&w.path).map_err(|e| format!("{}: {e}", w.path.display()))?;
+    let mut parts: Vec<&[u8]> = Vec::new();
+    for (name, bytes) in names.iter().zip(&sources) {
+        parts.push(name.as_bytes());
+        parts.push(bytes);
+    }
+    parts.push(ex.as_bytes());
+    parts.push(&wasm_bytes);
+    let version = format!("{}-{}", version(root), content_hash(&parts));
+    let mut texts = Vec::new();
+    for (name, bytes) in names.iter().zip(&sources) {
+        let dst = dir.join(name);
+        if is_text(name) {
+            let text =
+                String::from_utf8(bytes.clone()).map_err(|_| format!("web/{name}: not UTF-8"))?;
+            let text = stamp(&text, &version);
+            fs::write(&dst, &text).map_err(|e| format!("{}: {e}", dst.display()))?;
+            texts.push((name.clone(), text));
+        } else {
+            fs::write(&dst, bytes).map_err(|e| format!("{}: {e}", dst.display()))?;
+        }
+    }
     fs::write(dir.join("examples.js"), &ex).map_err(|e| e.to_string())?;
-    fs::copy(&w.path, dir.join("microraku.wasm")).map_err(|e| format!("microraku.wasm: {e}"))?;
+    fs::write(dir.join("microraku.wasm"), &wasm_bytes)
+        .map_err(|e| format!("microraku.wasm: {e}"))?;
     fs::write(dir.join("VERSION"), format!("{version}\n")).map_err(|e| e.to_string())?;
 
     // Every versioned URL names a file of the site.
@@ -236,6 +269,15 @@ mod tests {
     }
 
     #[test]
+    fn content_hashes_differ_by_content_and_split() {
+        let a = content_hash(&[b"worker.js", b"x"]);
+        assert_eq!(a.len(), 12);
+        assert_eq!(a, content_hash(&[b"worker.js", b"x"]));
+        assert_ne!(a, content_hash(&[b"worker.js", b"y"]));
+        assert_ne!(a, content_hash(&[b"worker.j", b"sx"]));
+    }
+
+    #[test]
     fn stamps_the_version() {
         assert_eq!(stamp("a.js?v=@VERSION@ b", "1-g2"), "a.js?v=1-g2 b");
     }
@@ -245,11 +287,18 @@ mod tests {
         let dir = util::testutil::TempDir::new("playground-examples");
         let a = dir.write("a.raku", "say \"hi\\n\";\n");
         let b = dir.write("b.raku", "# requires: chip rp2040\nsay 1;\n");
-        let m = examples_module(&[a, b]).unwrap();
+        let c = dir.write("c.raku", "# requires: max-depth 48\nsay 1;\n");
+        let d = dir.write("d.raku", "# requires: max-depth 32\nsay 2;\n");
+        let m = examples_module(&[a, b, c, d]).unwrap();
         assert!(
-            m.contains(r#"[{"name":"a.raku","source":"say \"hi\\n\";\n"}]"#),
+            m.contains(r#"[{"name":"a.raku","source":"say \"hi\\n\";\n"},"#),
             "{m}"
         );
         assert!(!m.contains("b.raku"), "an RP2040-only example is left out");
+        assert!(
+            !m.contains("c.raku"),
+            "the page's board compiles at most 32 levels"
+        );
+        assert!(m.contains("d.raku"), "{m}");
     }
 }

@@ -9,17 +9,27 @@
 //   {stopped, seq} once nothing runs. Without that answer within 1 s the
 //   board is power-cycled: the Worker terminated, a new one given the
 //   compiled module and the mirrored flash, autorun off (a safe boot).
+//   Stop also cancels a Run or Install that has not started: nothing runs
+//   after a Stop, not even after its power cycle.
 // * Run, Install, Reset: one message each; the Worker stops what runs,
 //   then starts it and answers {started, seq}. Not started within 1 s:
-//   power cycle, then the same request again (once).
+//   power cycle, then the same request again (once). The outcome of the
+//   program a Run interrupted is not shown (it is not the one asked for).
 // * A trap in the Worker (a Rust panic is `unreachable`): power cycle,
-//   with the panic's message.
+//   with the panic's message; the output the board wrote before it stays.
+// * The watchdog compares performance.now() deltas; a main thread that was
+//   blocked (a dialog) moves the deadlines on by the gap, so an answer
+//   that waited behind the block is not taken for a missing one.
 // * Flash: the Worker forwards the sectors the board wrote; the mirror
 //   (an erased 1 MiB that the first boot fills with the prelude) is what
 //   a power cycle boots from, so an installed program survives it.
 
 export const FLASH_SIZE = 1024 * 1024;
 export const TIMEOUT_MS = 1000;
+/** A board that ran this long after `ready` is up: its crash counts anew. */
+export const STABLE_MS = 5000;
+/** A watchdog gap longer than this means the main thread was blocked. */
+const JANK_MS = 300;
 
 const NOTICE_STOP =
   'the board did not stop within 1 s (compile-time code cannot be interrupted here); it was restarted (safe boot)';
@@ -54,6 +64,8 @@ export class BoardLink {
     this.watchdog = null;
     this.halted = false;
     this.cycles = 0;
+    this.readyAt = null;
+    this.lastCheck = null;
   }
 
   emit(name, ...args) {
@@ -97,6 +109,10 @@ export class BoardLink {
   stop() {
     const seq = this.newEpoch();
     this.post({ type: 'stop', seq });
+    // A queued Run or Install is cancelled (the Worker drops it too), and
+    // nothing is sent again after a power cycle.
+    this.pendingOp = null;
+    this.resend = null;
     this.pendingStop = { seq, t: now() };
     this.arm();
     return seq;
@@ -166,7 +182,7 @@ export class BoardLink {
     switch (m.type) {
       case 'ready':
         this.booted = true;
-        this.cycles = 0;
+        this.readyAt = now();
         this.emit('ready');
         if (this.resend) {
           const r = this.resend;
@@ -185,7 +201,12 @@ export class BoardLink {
         this.applyFlash(m.bytes);
         break;
       case 'outcome':
-        this.emit('outcome', { exit: m.exit, outcome: m.outcome });
+        // While a Run, Install or Reset waits to start, an outcome is the
+        // interrupted program's: not the one the page now shows as running.
+        if (!this.pendingOp) this.emit('outcome', { exit: m.exit, outcome: m.outcome });
+        break;
+      case 'note':
+        this.emit('note', m.text, 'note');
         break;
       case 'stopped':
         if (this.pendingStop && this.pendingStop.seq === m.seq) this.pendingStop = null;
@@ -244,7 +265,17 @@ export class BoardLink {
       return;
     }
     const detail = panic ? `${NOTICE_CRASH}: ${panic}` : `${NOTICE_CRASH} (${message})`;
-    this.powerCycle(detail, false, null);
+    // Crashes count until a board has stayed up for STABLE_MS: one that
+    // keeps crashing right after it came up is given up, not restarted
+    // for ever.
+    if (this.readyAt === null || now() - this.readyAt < STABLE_MS) this.cycles += 1;
+    else this.cycles = 1;
+    if (this.cycles > 3) {
+      this.halt('the board keeps crashing at start-up; reload the page');
+      return;
+    }
+    // The output the board wrote before the trap is kept (not discarded).
+    this.powerCycle(detail, false, null, false);
   }
 
   halt(text) {
@@ -255,19 +286,18 @@ export class BoardLink {
     this.emit('failed', text);
   }
 
-  /** terminate(), a new Worker from the compiled module, boot from the mirror. */
-  powerCycle(notice, autorun, resend) {
-    this.cycles += 1;
-    if (this.cycles > 3) {
-      this.halt('the board keeps crashing at start-up; reload the page');
-      return;
-    }
+  /**
+   * terminate(), a new Worker from the compiled module, boot from the
+   * mirror. `discard`: throw away output not rendered yet (a Stop's cycle;
+   * not a crash's, whose last output explains it).
+   */
+  powerCycle(notice, autorun, resend, discard = true) {
     if (this.worker) this.worker.terminate();
     this.worker = null;
     this.pendingStop = null;
     this.pendingOp = null;
     this.resend = resend;
-    this.emit('discard');
+    if (discard) this.emit('discard');
     this.emit('note', notice, 'power');
     this.emit('reset');
     this.start(autorun);
@@ -276,6 +306,7 @@ export class BoardLink {
   /** The 1 s watchdog of D5 (by performance.now() deltas). */
   arm() {
     if (this.watchdog !== null) return;
+    this.lastCheck = now();
     this.watchdog = setInterval(() => this.check(), 100);
     if (this.watchdog && this.watchdog.unref) this.watchdog.unref();
   }
@@ -287,9 +318,19 @@ export class BoardLink {
 
   check() {
     const t = now();
+    const gap = t - (this.lastCheck ?? t);
+    this.lastCheck = t;
+    if (gap > JANK_MS) {
+      // The page itself was blocked: an answer may be waiting behind the
+      // block, so the deadlines move on by the gap (D5: a janked main
+      // thread cannot cause a power cycle).
+      if (this.pendingStop) this.pendingStop.t += gap;
+      if (this.pendingOp) this.pendingOp.t += gap;
+      return;
+    }
     if (this.pendingStop && t - this.pendingStop.t >= TIMEOUT_MS) {
-      const op = this.pendingOp;
-      this.powerCycle(NOTICE_STOP, false, op && !op.retried && op.kind !== 'reset' ? op : null);
+      // Stop cancelled any pending Run: nothing is sent again.
+      this.powerCycle(NOTICE_STOP, false, null);
     } else if (this.pendingOp && t - this.pendingOp.t >= TIMEOUT_MS) {
       const op = this.pendingOp;
       if (op.kind === 'reset') {

@@ -60,7 +60,15 @@ pub fn file_args(path: &Path) -> Vec<String> {
 /// register map (hal-fake) and compiles 48 levels deep; its GC heap fits
 /// every program. `None` when it can.
 pub fn host_unmet(path: &Path) -> Option<String> {
+    unmet(path, "rp2350", 48)
+}
+
+/// Why a board with `chip`'s register map that compiles `max_depth`
+/// levels deep cannot run a file, from its `# requires:` tags (as
+/// [`host_unmet`]; the browser playground's board is `rp2350`, 32).
+pub fn unmet(path: &Path, chip: &str, max_depth: u32) -> Option<String> {
     let src = std::fs::read_to_string(path).ok()?;
+    let depth = max_depth.to_string();
     for line in src.lines() {
         let line = line.trim();
         if line.is_empty() {
@@ -75,11 +83,11 @@ pub fn host_unmet(path: &Path) -> Option<String> {
         for tag in tags.split(',') {
             let mut w = tag.split_whitespace();
             match (w.next(), w.next()) {
-                (Some("chip"), Some(chip)) if chip != "rp2350" => {
-                    return Some(format!("needs chip {chip}, the host is rp2350"))
+                (Some("chip"), Some(c)) if c != chip => {
+                    return Some(format!("needs chip {c}, the host is {chip}"))
                 }
-                (Some("max-depth"), Some(d)) if d != "48" => {
-                    return Some(format!("needs max-depth {d}, the host has 48"))
+                (Some("max-depth"), Some(d)) if d != depth => {
+                    return Some(format!("needs max-depth {d}, the host has {depth}"))
                 }
                 (Some("chip" | "max-depth" | "gc-free"), Some(_)) => {}
                 _ => return Some(format!("bad requirement '{}'", tag.trim())),

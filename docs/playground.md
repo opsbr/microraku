@@ -29,11 +29,12 @@ blob that the wasm embeds), then the wasm as D8 describes:
 
 It then copies `web/` into a freshly emptied `target/playground/` and
 writes `examples.js`, `microraku.wasm` and `VERSION` (`git describe
---always --dirty`). Every URL in the site is relative and carries
-`?v=<VERSION>`, including the `import`s between the modules and the
-Worker's URL. So the directory works under any path, and after a redeploy a
-browser never mixes a cached file with a new one. The build checks that
-every such URL names a file of the site.
+--always --dirty`, then a 12-digit hash of the site's contents, so two
+builds of an edited tree that differ never share a version). Every URL in
+the site is relative and carries `?v=<VERSION>`, including the `import`s
+between the modules and the Worker's URL. So the directory works under any
+path, and after a redeploy a browser never mixes a cached file with a new
+one. The build checks that every such URL names a file of the site.
 
 A server is needed even locally: a module Worker and the wasm cannot load
 from `file://`. Any static server works if it sends `.wasm` as
@@ -50,7 +51,7 @@ from `file://`. Any static server works if it sends `.wasm` as
 | `term.js` | the console |
 | `panel.js` | the board drawing and the pin readouts |
 | `editor.js` | the program editor |
-| `examples.js` | `examples/*.raku`, except those a Pico 2 cannot run (`# requires: chip rp2040`) |
+| `examples.js` | `examples/*.raku`, except those the page's board cannot run (`# requires: chip rp2040`, or a `max-depth` other than 32) |
 | `microraku.wasm` | the board |
 | `favicon.svg`, `VERSION` | |
 
@@ -70,7 +71,9 @@ is set with `textContent`, and nothing evaluates user data.
   (Ctrl-C). The console shows a `── run NAME ──` line, drawn by the page,
   not printed by the board.
 - **Stop** (Ctrl+. or Cmd+. anywhere): Ctrl-C on the board's console. The
-  program prints `Interrupted`, and the REPL session survives.
+  program prints `Interrupted`, and the REPL session survives. Stop also
+  cancels a Run or Install that has not started yet: nothing runs after a
+  Stop.
 - **Install** compiles the program and installs it in the board's flash.
   It then runs at power-up (Reset) and when you type `:run`. The console
   says `installed NAME (N bytes)`.
@@ -78,16 +81,28 @@ is set with `textContent`, and nothing evaluates user data.
 - **Fast-forward**: virtual time. `sleep` and timers jump to their
   deadline, as `microraku FILE` does on the host, so a 10-second blink
   ends at once. Off (the default), the board's clock follows real time.
+  Unlike the host, a program that waits for something nothing scheduled
+  can bring (a `react` on a pin's edges, `await` of a promise the
+  console must keep) waits for the console or a panel button instead of
+  ending with `deadlock`.
 - **The exit status** of the last program (`exit 0 (finished)`, `exit 130
-  (interrupted)`, ...) is shown next to the buttons.
+  (interrupted)`, ...) is shown next to the buttons. A program that a Run
+  interrupted does not show its status: the label belongs to the new one.
 - **Console**: the board's own REPL. Click the console to type.
   - Enter runs a line. Up and Down recall lines. Ctrl-C interrupts, but
     copies instead when console text is selected. Ctrl-D starts a new
-    session. A paste is sent as typed bytes.
+    session, and Ctrl-U erases the line. On a non-Latin keyboard layout
+    these Ctrl keys work by the key's position. A paste is sent as typed
+    bytes; the board's input queue takes 64 KiB at a time, and the console
+    says how many bytes of a larger paste it dropped (the line editor
+    refuses a line that long anyway).
   - `:help` lists the REPL's commands.
   - Typing goes through a hidden text field, so phone keyboards and IME
     input (Japanese, ...) work.
-  - The console keeps the last 5,000 lines.
+  - The console keeps the last 5,000 lines, and wraps a line at 4,096
+    columns. It renders at most 128 KiB of output per animation frame;
+    the board waits for it (backpressure), so a `say` flood runs at the
+    console's speed and loses nothing.
   - For screen readers, completed lines are announced at most once a
     second, the last few at a time.
 - **Board**: a Pico 2 drawn in SVG. A pin is highlighted once the program
@@ -122,8 +137,11 @@ dialect). The differences:
   (about 100 µs in Chrome and 1 ms in Firefox without cross-origin
   isolation, which a static host cannot turn on), so short sleeps and
   short `now` differences are quantised. A tab that the browser starves
-  (hidden, frozen, a sleeping laptop) catches up at most 1 s. The rest of
-  the gap is skipped, and the status line says `clock paused N s`.
+  (hidden, frozen, a sleeping laptop) while the program waits for a timer
+  catches up at most 1 s. The rest of the gap is skipped, and the status
+  line says `clock paused N s`. A board that waited for input only (the
+  REPL prompt, a `react` on a button) just moves its clock on: nothing
+  was due. Reset starts the new board's clock at 0.
 - **Compile-time code cannot be interrupted.** On a board, Ctrl-C ends
   `BEGIN { loop { } }` and keeps the REPL session. In the page the
   compile runs inside one call into the wasm, so Stop cannot reach it.
@@ -134,8 +152,15 @@ dialect). The differences:
   Compile-time `sleep` busy-waits in real time.
 - **A crash** (a Rust panic or another wasm trap) power-cycles the board
   the same way: `the board crashed and was restarted (safe boot)`, with
-  the panic's message. Autorun is off afterwards, like a board's safe
-  boot.
+  the panic's message, or `out of Rust heap (N bytes requested, ...)`
+  when an allocation failed. What the board printed before the crash
+  stays on the console. Autorun is off afterwards, like a board's safe
+  boot. A board that crashes again within 5 s of coming up, four times in
+  a row, is not restarted again: the page says to reload it.
+- **Programs too large for the board** get a message, not a crash: a
+  program whose compile does not fit the Rust heap gets the board's `Out
+  of memory while compiling` report (exit 1), and one whose text does not
+  even fit (megabytes) a note that the board has no room for it.
 - **Run starts a fresh session**, as `EXEC` of a program and `microraku
   --board FILE` do on a board, so the REPL's variables are gone
   afterwards.
@@ -143,27 +168,29 @@ dialect). The differences:
   survives Reset, Stop and crashes, but not a reload of the page.
 - **The Rust heap is 1 MiB, not 128 KiB.** The page compiles whole
   programs on the board, which a Pico 2 does only line by line in its
-  REPL. These spec files need more Rust heap to compile than a Pico 2
-  leaves (128 KiB − 12,232 B idle − the 8 KiB compile reserve =
-  110,648 B; measured by `just test-wasm` at M8 step 4, bytes above idle):
+  REPL. The page's board uses 13,600 B of it at the prompt (the Pico 2:
+  12,232 B). These spec files need more Rust heap to compile than a
+  Pico 2 leaves (128 KiB − 12,232 B idle − the 8 KiB compile reserve =
+  110,648 B; measured by `just test-wasm`, bytes above idle, the source's
+  buffer included; 2026-12-04, after the review fixes stopped copying the
+  source):
 
   | File | Bytes |
   | --- | --- |
-  | `t/spec/long-literals.raku` | 210,440 |
-  | `t/spec/constant-tables.raku` | 200,736 |
-  | `t/spec/gather-take.raku` | 160,442 |
-  | `t/spec/int64.raku` | 157,610 |
-  | `t/spec/constants.raku` | 144,462 |
-  | `t/spec/react.raku` | 140,549 |
-  | `t/spec/long-literals-bare.raku` | 139,549 |
-  | `t/spec/lazy.raku` | 135,562 |
-  | `t/spec/supply.raku` | 132,589 |
-  | `t/spec/mmio.raku` | 118,002 |
+  | `t/spec/long-literals.raku` | 197,146 |
+  | `t/spec/constant-tables.raku` | 193,841 |
+  | `t/spec/gather-take.raku` | 152,693 |
+  | `t/spec/int64.raku` | 148,423 |
+  | `t/spec/constants.raku` | 138,017 |
+  | `t/spec/react.raku` | 133,814 |
+  | `t/spec/lazy.raku` | 129,328 |
+  | `t/spec/long-literals-bare.raku` | 128,400 |
+  | `t/spec/supply.raku` | 126,118 |
 
   They run on a Pico 2 through `microraku --board`, which compiles on the
-  host. The other 58 spec files and all the examples fit. Whether the
-  page should take the Pico 2's 128 KiB instead (fidelity over these
-  programs) is ADR 0017's open question 1.
+  host. The other 55 spec files and all 4 examples fit (59 of the 68
+  programs measured). Whether the page should take the Pico 2's 128 KiB
+  instead (fidelity over these programs) is ADR 0017's open question 1.
 - **`use`** finds the prelude's modules only (`Test`, `Board`). `use lib`,
   a project's `lib/` and packages need files that the page does not have.
 - **Devices**: only what `Board` has, which is `Pin` (outputs, inputs,
@@ -176,15 +203,25 @@ dialect). The differences:
 
 ## Size
 
-The wasm is **1,086,557 B** after `wasm-opt`, and **437,841 B**
-gzipped (2026-12-04). Both are **over** ADR 0017's design ceilings of
-1 MiB and 400 KiB, so `just test-wasm` reports `FAIL wasm:size` and
-`FAIL wasm:size-gzip` until the ceilings are raised or the wasm shrinks;
-that decision is open.
+The wasm is **1,087,936 B** after `wasm-opt`, and **438,429 B**
+gzipped (2026-12-04, after the M8 review fixes). Both are **over** ADR
+0017's design ceilings of 1,048,576 B and 409,600 B, by 39,360 B raw and
+28,829 B gzipped, so `just test-wasm` reports `FAIL wasm:size` and `FAIL
+wasm:size-gzip` until the ceilings are raised or the wasm shrinks; that
+decision is open. The options and what each buys:
+
+| Option | Raw | gzip | Gets under the ceilings? |
+| --- | --- | --- | --- |
+| Raise the ceilings to the measured size | — | — | yes, by definition |
+| Leave the test exports out of the site's build (the event-script parser behind `mr_load_events`, measured at step 4) | −18,218 B → about 1,069,700 B | −6,557 B → about 431,900 B | **no**, neither (and `just test-wasm` would test another build) |
+| A size pass (`core::fmt` in the compiler's messages, generic instantiations: sorts, `BTreeMap`s) | at least −39,360 B needed | at least −28,829 B needed | only if it finds that much; it would shrink the firmwares too |
 
 `budgets.toml` `[wasm]` keeps the size as a ratchet: `just budgets` builds
-the wasm itself and measures it. The page's other files add 65 KB
-(examples included).
+the wasm itself and measures it. The size depends a few hundred bytes on
+where the checkout is (the same commit measured 1,086,226–1,086,566 B in
+three checkouts), so `xtask budgets` allows these two keys 512 B and
+128 B over their budget. The page's other files add 72 KB (examples
+included).
 
 ## Tests
 
@@ -195,7 +232,10 @@ the wasm itself and measures it. The page's other files add 65 KB
 - the real-time checks;
 - the page's own `worker.js` and `control.js` under node's
   `worker_threads`: the scheduler, backpressure, Stop, queued Run, the
-  power cycle and the flash mirror;
+  power cycle and the flash mirror, large input, long sleeps, Reset,
+  fast-forward, crashes; the scheduler's checks also with node's own
+  MessageChannel;
+- `term.js` against a DOM stub: wrapping, the per-frame limit, the keys;
 - the compile peaks.
 
 The spec and transcript parts are also in the gate. Browsers are checked

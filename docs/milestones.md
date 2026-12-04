@@ -254,14 +254,15 @@ was not included in the exported draft; this list is the working version.)
   children first (format 1.3, unreleased). UNVERIFIED: everything that
   needs an RP2040 (`[gc.pico]`, `[hw.pico]` are 0, not measured).
 
-- **M8:** built and tested on 2026-12-04 (ADR 0017 steps 1-6); the
-  by-hand browser check (step 7) is open. The playground is a Pico 2 in a
-  tab: the board runtime with `hal-fake` in `ports/wasm`, a Web Worker
-  (`web/worker.js`) that steps it without ASYNCIFY, and a page with the
-  editor, the board's console and an SVG board panel
-  (`docs/playground.md`). `just playground` builds `target/playground/`
-  and `just playground-serve` serves it on 127.0.0.1; nothing is
-  published (the maintainer's step).
+- **M8:** built and tested on 2026-12-04 (ADR 0017 steps 1-6), then
+  reviewed (the wasm runtime, the page, the process) and fixed the same
+  day (ABI 3; ADR 0017's status notes); the by-hand browser check (step
+  7) is open. The playground is a Pico 2 in a tab: the board runtime
+  with `hal-fake` in `ports/wasm`, a Web Worker (`web/worker.js`) that
+  steps it without ASYNCIFY, and a page with the editor, the board's
+  console and an SVG board panel (`docs/playground.md`). `just
+  playground` builds `target/playground/` and `just playground-serve`
+  serves it on 127.0.0.1; nothing is published (the maintainer's step).
   - Met: `just test-wasm` passes everything but its size checks:
     - spec: 64 of 67 `t/spec` files (the 3 module tests are in
       `wasm-skip.txt`);
@@ -269,36 +270,55 @@ was not included in the exported draft; this list is the working version.)
       blink installed;
     - examples: 3 as on the host;
     - the real-time checks;
-    - the Worker checks:
-      - 101 `mr_step` calls for 100 keys during `sleep 1`;
-      - a 5 s toggle loop at an 83,692 B Rust heap peak with GP25's duty
-        at 49.9-50.5 %;
-      - a 1 M-line `say` flood at at most 1,048,576 B unacknowledged;
-      - the Stop handshake; Run during a running job;
+    - the Worker checks (18, and the scheduler's 4 again on node's own
+      MessageChannel):
+      - 100 keys during `sleep 1` cost 101-123 `mr_step` calls (bound
+        205);
+      - a 5 s toggle loop at a 17,721 B Rust heap peak with GP25's
+        median duty 50.0 %;
+      - a 1 M-line `say` flood at at most 1,048,576 B unacknowledged,
+        and 2,000 lines of 1,000 characters at a 211,186 B Rust heap
+        peak;
+      - the Stop handshake, Run during a running job (also with a page
+        that acknowledges nothing), Stop cancelling a queued Run;
       - the power cycle 1.0 s after a Stop of `BEGIN { loop { } }`;
-      - an installed program surviving a trap through the flash mirror
-        and autorunning after Reset.
+      - a 600 KB paste, a 360 KB and a 2 MB program: messages, no
+        crash;
+      - `sleep Inf` not polling, Reset not counted as a paused clock,
+        13,600 B of Rust heap at the prompt, fast-forward waiting for a
+        button, a crash keeping its output, a blocked page not
+        power-cycling, a crash loop halting;
+      - an installed program surviving a panic (its message in the
+        notice) through the flash mirror and autorunning after Reset.
+    - the terminal checks (`web/term.js` on a DOM stub: wrapping, at
+      most 128 KiB a frame, the control keys).
     - The spec and transcript parts are in the gate. The wasm has no
       absolute paths.
-  - **Not met: the size ceilings of D8.** The wasm is 1,086,557 B after
-    `wasm-opt` and 437,841 B gzipped, against 1 MiB and 400 KiB; it grew
-    22.6 % with M6-M7 against the firmwares' 11-12 %. `[wasm]` in
-    `budgets.toml` holds it as a ratchet until the maintainer raises the
-    ceilings or a size pass shrinks it.
+  - **Not met: the size ceilings of D8.** The wasm is 1,087,936 B after
+    `wasm-opt` and 438,429 B gzipped, against 1,048,576 B and 409,600 B
+    (39,360 B and 28,829 B over); it grew 22.6 % with M6-M7 against the
+    firmwares' 11-12 %, and the review fixes added 1,379 B. Leaving the
+    test exports out (−18 KB / −6.5 KB) would not get under either
+    ceiling: a raise or a size pass is the maintainer's decision.
+    `[wasm]` in `budgets.toml` holds the size as a ratchet (with a
+    512 B / 128 B tolerance: the size depends a little on the
+    checkout's path).
   - Decided by the measured rules: the page keeps a 1 MiB Rust heap
-    (10 of 68 programs need more than a Pico 2 leaves to compile on the
+    (9 of 68 programs need more than a Pico 2 leaves to compile on the
     board); the spec and transcript parts of `test-wasm` joined
     `just test-host`.
   - UNVERIFIED until step 7 (by hand, in Chrome and Firefox):
     - blink, button presses (mouse, touch, keyboard), mmio-blink;
     - Stop of a busy loop, Run during a running job, Install + Reset +
-      autorun, a forced trap (`#debug` shows a button for it);
+      autorun, a forced panic (`#debug` shows a button for it);
     - 100 × `sleep 0.001` in under 0.3 s (timer clamping);
-    - a `say` flood;
+    - a `say` flood, and one long line (`loop { print "x" }`);
     - a keyboard-only and a screen-reader pass;
-    - the phone-width layout with the soft keyboard;
-    - Japanese IME input at the REPL;
+    - the phone-width layout with the soft keyboard and its Backspace;
+    - Japanese IME input at the REPL; Ctrl-U; Ctrl-C on a non-Latin
+      layout;
     - that a browser interleaves the Worker's MessageChannel ticks with
-      the page's messages (node does not: its test shim models it).
+      the page's messages (node does not; the test shim models it, and
+      worker.js's zero-timer tick covers a browser that does not).
 - **M9-M10:** designed on 2026-12-03 (ADR 0018 for M9, 0019 for M10;
   each accepted after review). Not started.

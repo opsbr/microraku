@@ -15,7 +15,7 @@ language scope lives in `PROFILE.md`.
 ## Entry commands
 
 ```
-just check        # cargo check: host + every core crate for the embedded targets
+just check        # cargo check: host + every core crate for the embedded targets and wasm32 (+ ports/wasm)
 just test-host    # tier 0: unit tests + spec tests + fudged roast subset + difftests (+ spec and difftests in the image-object stress mode) + the playground's spec/transcripts
 just test-qemu    # tier 1: VM core on Cortex-M33 (QEMU mps2-an505), size and icount; then as thumbv6m code with the Pico's split
 just test-hw      # tier 2: real boards, a Pico 2 and a Pico (per-board locks, runs serially)
@@ -96,7 +96,9 @@ feature outside the profile, changing the bytecode format, the value tag scheme
 - `t/repl/*.txt`: REPL transcripts; the host REPL (`microraku --repl-echo`),
   the board's standalone REPL and the tethered REPL must print each one byte
   for byte (`crates/port-host/tests/repl.rs`; `MICRORAKU_REPL_SHOW=1` prints
-  what they printed, to write a new one). `# targets: console` ones are for
+  what they printed, to write a new one), and so must the browser
+  playground's console for every board transcript (`just wasm-spec`, in
+  the gate, in real time). `# targets: console` ones are for
   the plain console of a tethered-only board (`ports/common/runtime/tests/console.rs`).
 
 - Roast: fudged with `#?microraku skip|todo` directives (see `xtask fudge`);

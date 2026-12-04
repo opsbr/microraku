@@ -2204,8 +2204,18 @@ freelist-link-wrap-gc-overflows-v6m = 0
 # wasm 22.6 % since the probe (status notes of ADR 0017, step 4). Raising
 # the ceilings or a size pass is the user's decision (D8); these ratchets
 # keep it from growing meanwhile.
-playground_wasm_bytes = 1086557
-playground_wasm_gzip_bytes = 437841
+# Raised on 2026-12-04 (M8 review fixes, ABI 3): 1,086,557 -> 1,087,936 B
+# (+1,379) and 437,841 -> 438,429 B (+588). The fixes add code: every ABI
+# buffer checked against linear memory, slices run in 1,000-instruction
+# pieces with an output bound, the fast-forward clock mode, the "out of
+# Rust heap" report on fd 3, `mr_buffer` and `mr_panic`.
+# `xtask budgets` lets these two exceed their budget by 512 B and 128 B
+# (`budgets::tolerance`): the same commit measured 1,086,226-1,086,566 B
+# and 437,786-437,841 B in three checkouts at different paths (the M8
+# review, 2026-12-04), so another worktree's build must not count as a
+# regression.
+playground_wasm_bytes = 1087936
+playground_wasm_gzip_bytes = 438429
 
 [cycle]
 incremental_test_seconds_max = 10

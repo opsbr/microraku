@@ -323,8 +323,11 @@ transcript parts are also in the gate (`just wasm-spec`, `xtask test-wasm
 --gate`, skipped with a note when node is not on `PATH`). Node (the
 flake's) is a test runtime only: no npm, no packages.
 
-1. **Build** (D8): the host `microraku` (test-fast, for the prelude blob),
-   then `cargo rustc --release --target wasm32-unknown-unknown --lib
+1. **Build** (D8): the host `microraku` (test-fast), which compiles the
+   prelude blob into `target/wasm/prelude.mrpl` (rewritten only when its
+   bytes change, and given to `ports/wasm/build.rs` as
+   `MICRORAKU_PRELUDE`, so a change that only relinks the host tool does
+   not relink the wasm), then `cargo rustc --release --target wasm32-unknown-unknown --lib
    --crate-type cdylib` in `ports/wasm` with `RUSTFLAGS` set to
    `--remap-path-prefix=<checkout>=microraku
    --remap-path-prefix=<CARGO_HOME>=cargo` (which also drops the
@@ -332,7 +335,9 @@ flake's) is a test runtime only: no npm, no packages.
    `target/wasm/microraku.wasm`. It fails if the wasm contains `/home/`,
    `/tmp/` or `/nix/store/`. Its size and `gzip -9n` size are printed and
    checked against D8's ceilings (1,048,576 B and 409,600 B; not in the
-   gate part).
+   gate part). Every node tool the run starts gets `MICRORAKU_WASM` set to
+   this file, so a stale value in the environment cannot test another
+   wasm.
 2. **Spec**: every `t/spec` file but those in `wasm-skip.txt` (the module
    tests: no module files in the page) through the spec runner with
    `tools/microraku-wasm` as the binary, in virtual time, in parallel.
@@ -350,7 +355,12 @@ flake's) is a test runtime only: no npm, no packages.
    typed and pasted, through `tether::transcript::run_board`; those with
    `# installed: NAME` once more on a board that installed `examples/NAME`
    from source (`--install`). Without `--socket` the console is a
-   terminal for the board (Ctrl-] quits).
+   terminal for the board (Ctrl-] quits). The socket is in the temporary
+   directory, or in `/tmp` when that path would be too long for a Unix
+   socket. These runs are in **real time** (the page's clock; blink would
+   end before its Ctrl-C in virtual time), unlike the simulator's in tier
+   0, so a run may be listed in `flaky-tests.txt` as
+   `repl:wasm:<file> (typed)` or `repl:wasm:<file> (pasted)`.
 4. **Examples**: `examples/*.raku` (with their `.events`) print what the
    host prints, with its exit status.
 5. **Real time** (wall-clock bounds; list a flaky one in `flaky-tests.txt`
@@ -358,13 +368,22 @@ flake's) is a test runtime only: no npm, no packages.
    (Ctrl-C) of `loop { }` prints `Interrupted` with exit 130 (`stop-loop`),
    a 1 s toggle loop keeps the Rust heap's peak under 256 KiB
    (`toggle-heap`).
-6. **Worker** (D9): `node tools/wasm-worker-check.mjs [NAME...]` runs the
-   page's own `web/worker.js` under node's `worker_threads`
-   (`tools/wasm-worker-shim.mjs` gives it a Worker's globals and a
-   MessageChannel that interleaves with the page's messages as a
-   browser's does; node's own hands a port up to 1,000 messages per turn)
-   and `web/control.js` as the page, acknowledging output as a terminal
-   would. The checks:
+6. **Worker** (D9): `node tools/wasm-worker-check.mjs [--native-channel]
+   [NAME...]` runs the page's own `web/worker.js` under node's
+   `worker_threads` and `web/control.js` as the page, acknowledging
+   output as a terminal would. `tools/wasm-worker-shim.mjs` gives the
+   Worker a Worker's globals and, by default, a MessageChannel built on
+   `setImmediate`: it interleaves the Worker's ticks with the page's
+   messages in posting order, which is how browsers are expected to run
+   posted-message tasks (UNVERIFIED until the by-hand browser check;
+   node's own channel hands a port up to 1,000 messages per turn). The
+   shim therefore changes the primitive the page uses; `worker.js` sends
+   every ninth consecutive tick through a zero timer so that the page's
+   messages get a turn even with an unfair channel, and the scheduler's
+   checks (`keys-during-sleep`, `toggle-heap-and-duty`,
+   `flood-backpressure`, `run-while-running`) run a second time with
+   `--native-channel`, node's own (ids `wasm:worker-native:<name>`). The
+   checks:
    - `keys-during-sleep`: at most 2 `mr_step` calls per key, plus the
      wake-up, while `sleep 1` runs and 100 keys arrive;
    - `toggle-heap-and-duty`: a 5 s toggle loop keeps the Rust heap peak
@@ -375,14 +394,47 @@ flake's) is a test runtime only: no npm, no packages.
      and every line arrives;
    - `stop-when-idle`: Stop at the prompt is answered at once;
    - `run-while-running`: Run during `loop { }` interrupts it and runs
-     the new program, without a power cycle;
+     the new program, without a power cycle; only the new program's
+     outcome reaches the page;
+   - `queued-run-without-acks`: the same with a page that renders and
+     acknowledges nothing (a hidden tab): the Worker starts the queued
+     Run by itself;
    - `compile-time-loop-power-cycle`: Stop of `BEGIN { loop { } }`
      power-cycles the board after 1 s;
-   - `install-survives-a-crash`: a program installed before a wasm trap
-     runs by `:run` after the safe boot, and by autorun after Reset.
+   - `stop-cancels-a-queued-run`: Stop right after a Run queued behind a
+     running job, or behind compile-time code (a power cycle), runs
+     nothing;
+   - `slice-flood`: 2,000 lines of 1,000 characters keep the Rust heap
+     under 256 KiB and the Worker's held output under 512 KiB;
+   - `big-input`: a 600 KB paste is cut to the board's 64 KiB queue with a
+     note, a 360 KB program gets `Out of memory while compiling`, a 2 MB
+     one a note that the board has no room, and the REPL goes on;
+   - `long-sleeps-do-not-poll`: `sleep Inf` and `sleep 3_000_000` step
+     the board at most 5 times a second;
+   - `reset-is-not-a-pause`: Reset after 2.5 s at the prompt posts no
+     `paused`, and the new board's `now` starts near 0;
+   - `idle-rust-heap`: the page's board uses at most 20,000 B of Rust heap
+     at its prompt;
+   - `fast-forward-button`: in fast-forward a `react` on a pin waits for a
+     panel press instead of a deadlock;
+   - `crash-keeps-output`: the output before a crash is not discarded;
+   - `jank-is-not-a-missing-answer`: a page blocked for 1.5 s right after
+     a Stop does not power-cycle the board;
+   - `crash-loop-halts`: four crashes in a row right after start-up end in
+     "the board keeps crashing at start-up", not a restart loop;
+   - `install-survives-a-crash`: a program installed before a panic
+     (`mr_panic`, whose message must reach the crash notice) runs by
+     `:run` after the safe boot, and by autorun after Reset.
 
-   List a flaky one in `flaky-tests.txt` as `wasm:worker:<name>`.
-7. **Compile peaks** (D7): each spec file and example compiled in a fresh
+   List a flaky one in `flaky-tests.txt` as `wasm:worker:<name>` (or
+   `wasm:worker-native:<name>`).
+7. **Terminal**: `node tools/wasm-term-check.mjs` runs `web/term.js`
+   against a DOM stub: 10 MiB of one line wraps at 4,096 columns, a frame
+   renders and acknowledges at most 128 KiB, and Ctrl-C/D/U (by key and,
+   for non-Latin layouts, by `e.code`), Enter, Backspace, the arrows and
+   a soft keyboard's `beforeinput` Backspace reach the board. Flaky ids:
+   `wasm:term:<name>`.
+8. **Compile peaks** (D7): each spec file and example compiled in a fresh
    board; the guarded Rust heap's peak above idle (the source's buffer
    included), and which would not fit a Pico 2's Rust heap (128 KiB minus
    `[ram] pico2_rust_heap_idle_bytes` minus the compile guard's 8 KiB).
@@ -394,7 +446,9 @@ times.
 static site `target/playground/` (`docs/playground.md`), and `xtask
 budgets` builds it again for `[wasm]` (`playground_wasm_bytes` and
 `playground_wasm_gzip_bytes`, the `wasm` group; `--skip wasm` leaves it
-out).
+out). Those two keys may exceed their budgets by 512 B and 128 B
+(`budgets::tolerance`): the size depends a few hundred bytes on the
+checkout's path.
 
 ## Budgets: `xtask budgets`
 
@@ -785,7 +839,9 @@ exactly as a terminal shows it, input after its `> `/`* ` prompt; `> ^C`,
 (`:run`): a board with another one skips it (`# SKIP`), and the simulator,
 which has none, runs only those for `none`. The simulator's clock is
 virtual (a `sleep` ends at once), so a transcript must not depend on real
-time; what does is checked by `tools/run-hw` (check 5 below).
+time; what does is checked by `tools/run-hw` (check 5 below). The
+playground's console runs every board transcript in the gate too
+(`just wasm-spec`), in real time (see "The browser playground" above).
 
 | Tier | Where | What |
 | --- | --- | --- |

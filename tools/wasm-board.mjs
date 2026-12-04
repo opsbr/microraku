@@ -15,7 +15,10 @@ import { performance } from 'node:perf_hooks';
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /** The ABI version this file speaks (`mr_abi`). */
-export const ABI = 2;
+export const ABI = 3;
+
+/** The board's input queue (`platform::INPUT_CAP`): input goes in pieces this size. */
+export const INPUT_PIECE = 64 * 1024;
 
 /** `mr_step`'s answers. */
 export const MORE = 0;
@@ -51,12 +54,17 @@ export class Board {
   static async create(module, onWrite) {
     const b = new Board();
     b.onWrite = onWrite;
+    // fd 3: the Rust heap refused an allocation; kept (as the page keeps
+    // it) to explain a trap that follows, not printed.
+    b.refusal = null;
     const imports = {
       env: {
         js_now_us: () => performance.now() * 1000,
         js_write: (fd, ptr, len) => {
           // Copied: the memory may grow (and move) before the callee looks.
-          b.onWrite(fd, new Uint8Array(b.x.memory.buffer, ptr, len).slice());
+          const bytes = new Uint8Array(b.x.memory.buffer, ptr, len).slice();
+          if (fd === 3) b.refusal = new TextDecoder().decode(bytes);
+          else b.onWrite(fd, bytes);
         },
       },
     };
@@ -103,8 +111,16 @@ export class Board {
     }
   }
 
+  /** Console bytes, in pieces; returns how many the board took (the rest is dropped). */
   input(bytes) {
-    if (bytes.length) this.with(bytes, (p, n) => this.x.mr_input(p, n));
+    let took = 0;
+    for (let i = 0; i < bytes.length; i += INPUT_PIECE) {
+      const piece = bytes.subarray(i, i + INPUT_PIECE);
+      const n = this.with(piece, (p, len) => this.x.mr_input(p, len));
+      took += Math.max(0, n);
+      if (n < piece.length) break;
+    }
+    return took;
   }
   step(ms = 8) {
     return this.x.mr_step(ms);
@@ -115,7 +131,7 @@ export class Board {
   busy() {
     return this.x.mr_busy() !== 0;
   }
-  /** 0 started, 1 failed (the console says why), 2 busy. */
+  /** 0 started, 1 failed (the console says why), 2 busy, 3 not booted or a bad buffer. */
   run(name, src) {
     return this.with(enc.encode(`${name}\0${src}`), (p, n) => this.x.mr_run(p, n));
   }
@@ -127,7 +143,7 @@ export class Board {
     const v = this.x.mr_outcome();
     return v < 0 ? null : { exit: v >> 8, outcome: v & 0xff };
   }
-  /** 0 real time, 1 virtual. */
+  /** 0 real time, 1 virtual (a deadlock ends the program), 2 fast-forward (the page's). */
   setClock(mode) {
     this.x.mr_set_clock(mode);
   }

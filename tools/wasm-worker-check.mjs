@@ -6,12 +6,14 @@
 // script plays the page: it renders nothing, but acknowledges output as a
 // terminal would, asks for panel frames and presses the buttons.
 //
-//   node tools/wasm-worker-check.mjs [NAME...]
+//   node tools/wasm-worker-check.mjs [--native-channel] [NAME...]
 //
 // Prints TAP-like lines (`ok N - NAME`, `not ok N - NAME: why`) and `#`
 // metrics; exits 1 when a check failed. The wasm is $MICRORAKU_WASM, else
 // target/wasm/microraku.wasm (`xtask test-wasm` builds it). Real time:
-// about 15 s.
+// about 25 s. The shim replaces the Worker's MessageChannel with one on
+// setImmediate unless --native-channel (node's own, whose batching only
+// worker.js's fairness timer keeps from starving the page's messages).
 
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
@@ -23,6 +25,9 @@ const { BoardLink } = await import(pathToFileURL(path.join(ROOT, 'web/control.js
 const SHIM = new URL('./wasm-worker-shim.mjs', import.meta.url);
 const SCRIPT = pathToFileURL(path.join(ROOT, 'web/worker.js')).href;
 const MiB = 1 << 20;
+const argv = process.argv.slice(2);
+const nativeChannel = argv.includes('--native-channel');
+const enc = new TextEncoder();
 
 let module;
 try {
@@ -33,7 +38,7 @@ try {
 }
 
 function makeWorker() {
-  const w = new Worker(SHIM, { workerData: { script: SCRIPT } });
+  const w = new Worker(SHIM, { workerData: { script: SCRIPT, nativeChannel } });
   const a = {
     onmessage: null,
     onerror: null,
@@ -49,7 +54,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** The page, minus the DOM. */
 class Page {
-  /** @param {{perFrame?: number}} o perFrame: bytes the "terminal" renders per 16 ms frame */
+  /**
+   * @param {{perFrame?: number, virtual?: boolean}} o perFrame: bytes the
+   *   "terminal" renders per 16 ms frame (0: a hidden tab, nothing); virtual:
+   *   fast-forward
+   */
   constructor(o = {}) {
     this.perFrame = o.perFrame ?? Infinity;
     this.text = '';
@@ -63,11 +72,15 @@ class Page {
     this.notes = [];
     this.outcomes = [];
     this.frames = [];
+    this.paused = [];
+    this.failed = [];
+    this.discards = 0;
     this.readies = 0;
     this.decoder = new TextDecoder();
     this.link = new BoardLink({
       module,
       makeWorker,
+      virtual: !!o.virtual,
       on: {
         output: (bytes, ack) => {
           this.received += bytes.length;
@@ -78,7 +91,10 @@ class Page {
           // What was not rendered is thrown away (and never acked).
           for (const q of this.queue) this.received -= q.bytes.length;
           this.queue = [];
+          this.discards += 1;
         },
+        paused: (us) => this.paused.push(us),
+        failed: (t) => this.failed.push(t),
         note: (text, kind) => {
           this.notes.push({ text, kind, t: performance.now() });
           this.text += `\n[${kind}] ${text}\n`;
@@ -90,11 +106,17 @@ class Page {
         },
       },
     });
+    this.t0 = performance.now();
     this.render = setInterval(() => this.frame(), 16);
     this.link.start(true);
   }
 
   /** A terminal frame: renders (and acks) up to perFrame bytes. */
+  /** What is queued and not rendered, as text. */
+  queuedText() {
+    return Buffer.concat(this.queue.map((q) => Buffer.from(q.bytes))).toString('utf8');
+  }
+
   frame() {
     let budget = this.perFrame;
     while (this.queue.length && budget >= this.queue[0].bytes.length) {
@@ -231,12 +253,32 @@ check('run-while-running', async (p, note) => {
   const t0 = performance.now();
   p.link.run('second.raku', 'say "second"');
   await p.waitFor('second', () => p.text.includes('second\r\n'), 2000);
-  await p.waitFor('the outcome', () => p.outcomes.length >= 2, 2000);
+  await p.waitFor('the outcome', () => p.outcomes.length >= 1, 2000);
+  await sleep(100);
   note(`Run during a running job: the second program printed after ${Math.round(performance.now() - t0)} ms`);
   if (!p.text.includes('Interrupted')) throw new Error('no Interrupted');
   if (!p.notes.some((n) => n.text === '── run second.raku ──')) throw new Error('no separator');
-  if (p.outcomes[0].exit !== 130 || p.outcomes[1].exit !== 0) throw new Error(`outcomes ${JSON.stringify(p.outcomes)}`);
+  // Only the second program's outcome reaches the page: the interrupted
+  // one's would show as the result of the Run.
+  if (p.outcomes.length !== 1 || p.outcomes[0].exit !== 0) throw new Error(`outcomes ${JSON.stringify(p.outcomes)}`);
   if (p.powerNotes().length) throw new Error('power-cycled');
+});
+
+check('queued-run-without-acks', async (p, note) => {
+  // A hidden tab renders nothing and acks nothing: a Run queued behind a
+  // running job still starts when the job has stopped (the Worker steps
+  // the board again by itself).
+  await p.prompt();
+  p.perFrame = 0;
+  p.link.run('busy.raku', 'loop { }');
+  await p.waitFor('the first run', () => p.notes.length === 1);
+  await sleep(200);
+  const t0 = performance.now();
+  p.link.run('second.raku', 'say "second"');
+  await p.waitFor('the second outcome', () => p.outcomes.length >= 1, 1500);
+  note(`Run behind a running job, nothing rendered: done after ${Math.round(performance.now() - t0)} ms`);
+  if (p.outcomes[0].exit !== 0) throw new Error(`outcomes ${JSON.stringify(p.outcomes)}`);
+  if (!p.queuedText().includes('second\r\n')) throw new Error('no output');
 });
 
 check('compile-time-loop-power-cycle', async (p, note) => {
@@ -254,6 +296,163 @@ check('compile-time-loop-power-cycle', async (p, note) => {
   await p.waitFor('the prompt', () => p.text.endsWith('> '), 3000);
   note(`Stop of BEGIN { loop { } }: power cycle after ${Math.round(dt)} ms: ${JSON.stringify(p.powerNotes()[0].text)}`);
   if (dt < 950 || dt > 2500) throw new Error(`power cycle after ${dt} ms`);
+});
+
+check('stop-cancels-a-queued-run', async (p, note) => {
+  // Stop right after a Run that waits behind a running job: nothing runs.
+  await p.prompt();
+  p.link.run('busy.raku', 'loop { }');
+  await p.waitFor('the first run', () => p.notes.length === 1);
+  await sleep(200);
+  p.link.run('second.raku', 'say "SECOND RAN"');
+  p.link.stop();
+  await sleep(800);
+  // And behind compile-time code (which ends in a power cycle): the
+  // power cycle does not send the Run again.
+  p.link.run('begin.raku', 'BEGIN { loop { } }');
+  await p.waitFor('the BEGIN run', () => p.notes.length === 2);
+  await sleep(200);
+  p.link.run('third.raku', 'say "THIRD RAN"');
+  await sleep(300);
+  p.link.stop();
+  await p.waitFor('the power cycle', () => p.powerNotes().length > 0, 3000);
+  await p.waitFor('the new board', () => p.readies >= 2, 3000);
+  await sleep(1500);
+  note(`notes: ${JSON.stringify(p.notes.map((n) => n.text))}`);
+  if (p.text.includes('SECOND RAN') || p.text.includes('THIRD RAN')) throw new Error('a cancelled Run ran');
+});
+
+check('slice-flood', async (p, note) => {
+  // Long lines in a tight loop: each step hands out a bounded amount, so
+  // the Rust heap stays far from its 1 MiB (it trapped at about 2,000
+  // lines of 1,000 characters before).
+  p.perFrame = 512 * 1024;
+  await p.prompt();
+  await p.link.stats();
+  p.link.run('f.raku', "my $s = 'x' x 1000; say $s for ^2000; say 'END'");
+  await p.waitFor('END', () => p.text.includes('END\r\n'), 10000);
+  const s = await p.link.stats();
+  note(`2,000 lines of 1,000 characters: Rust heap peak ${s.heapPeak} B, held in the Worker at most ${s.maxHeld} B`);
+  if (p.powerNotes().length) throw new Error(`power-cycled: ${p.powerNotes()[0].text}`);
+  if (s.heapPeak > 256 * 1024) throw new Error(`Rust heap peak ${s.heapPeak} B`);
+  if (s.maxHeld > 512 * 1024) throw new Error(`the Worker held ${s.maxHeld} B`);
+});
+
+check('big-input', async (p, note) => {
+  // A 600 KB paste and programs too large for the board: messages, not
+  // crashes.
+  await p.prompt();
+  p.link.input(enc.encode('#' + 'y'.repeat(600_000)));
+  await p.waitFor('the dropped-input note', () => p.notes.some((n) => n.text.includes('dropped')), 3000);
+  p.link.input(Uint8Array.of(3));
+  await p.waitFor('the prompt', () => p.text.endsWith('> '), 5000);
+  const big = '$x += 1;\n'.repeat(40_000); // 360 KB of code
+  p.link.run('big.raku', `my $x = 0;\n${big}say $x;`);
+  await p.waitFor('the big run', () => p.outcomes.length >= 1 && p.text.endsWith('> '), 10000);
+  const oom = p.text.includes('Out of memory while compiling');
+  p.link.run('huge.raku', '#' + 'z'.repeat(2_000_000) + '\nsay 1');
+  await p.waitFor('the huge run', () => p.outcomes.length >= 2, 10000);
+  await sleep(200);
+  note(`600 KB paste: ${JSON.stringify(p.notes.find((n) => n.text.includes('dropped')).text)}; 360 KB program: ` +
+    `${oom ? 'out of memory while compiling' : JSON.stringify(p.text.slice(-120))} (exit ${p.outcomes[0].exit}); 2 MB program: ` +
+    `${JSON.stringify(p.notes.at(-1).text)}`);
+  if (p.powerNotes().length) throw new Error(`power-cycled: ${p.powerNotes()[0].text}`);
+  if (!oom || p.outcomes[0].exit !== 1) throw new Error('no out-of-memory report for the 360 KB program');
+  if (p.outcomes[1].exit !== 1 || !p.notes.at(-1).text.includes('no room')) throw new Error(`2 MB: ${JSON.stringify(p.notes.at(-1))}`);
+  // The board never saw the 2 MB program: it is still at its prompt.
+  p.link.input(enc.encode('say 6 * 7\r'));
+  await p.waitFor('the REPL after it', () => p.text.includes('42\r\n'), 3000);
+});
+
+check('long-sleeps-do-not-poll', async (p, note) => {
+  await p.prompt();
+  const counts = [];
+  for (const src of ['sleep Inf', 'sleep 3_000_000']) {
+    p.link.run('s.raku', src);
+    await p.waitFor('the run', () => p.notes.length === counts.length + 1);
+    await sleep(100);
+    const base = (await p.link.stats()).steps;
+    await sleep(1000);
+    counts.push((await p.link.stats()).steps - base);
+    p.link.stop();
+    await p.waitFor('stopped', () => p.link.pendingStop === null, 2000);
+  }
+  note(`mr_step calls in 1 s of sleep Inf: ${counts[0]}, of sleep 3_000_000: ${counts[1]}`);
+  if (counts.some((c) => c > 5)) throw new Error(`${counts} steps`);
+});
+
+check('reset-is-not-a-pause', async (p, note) => {
+  await p.prompt();
+  await sleep(2500);
+  p.link.reset();
+  await p.waitFor('the reset', () => p.notes.some((n) => n.text === '── reset ──'), 2000);
+  await sleep(500);
+  p.link.input(enc.encode('say now < 2\r'));
+  await p.waitFor('the answer', () => /(True|False)\r\n> $/.test(p.text), 2000);
+  note(`paused notices after a Reset at 2.5 s: ${JSON.stringify(p.paused)}; now after it ${p.text.includes('True\r\n> ') ? '< 2 s' : '>= 2 s'}`);
+  if (p.paused.length) throw new Error(`paused ${p.paused}`);
+  if (!p.text.endsWith('True\r\n> ')) throw new Error('the clock did not restart');
+});
+
+check('idle-rust-heap', async (p, note) => {
+  await p.prompt();
+  const s = await p.link.stats();
+  note(`the page's board at its prompt: Rust heap ${s.heapUsed} B in use`);
+  // The page's scratch buffers are statics, not on the 1 MiB heap.
+  if (s.heapUsed > 20_000) throw new Error(`${s.heapUsed} B`);
+});
+
+check('fast-forward-button', async (p, note) => {
+  // Fast-forward: a react waiting for a pin waits for the panel instead
+  // of ending as a deadlock.
+  await p.prompt();
+  p.link.setVirtual(true);
+  p.link.run('btn.raku', 'use Board; my $b = Pin.new(15, :in, :pull-up); sleep 50; react { whenever $b.falling { say "pressed"; done } }');
+  await p.waitFor('the run', () => p.notes.length === 1);
+  await sleep(300);
+  if (p.text.includes('deadlock')) throw new Error('deadlock');
+  p.link.pin(15, 0);
+  await p.waitFor('pressed', () => p.text.includes('pressed\r\n'), 2000);
+  await p.waitFor('the outcome', () => p.outcomes.length >= 1, 2000);
+  note(`fast-forward: sleep 50 jumped, the button press ended the react (exit ${p.outcomes[0].exit})`);
+  if (p.outcomes[0].exit !== 0) throw new Error(`exit ${p.outcomes[0].exit}`);
+});
+
+check('crash-keeps-output', async (p, note) => {
+  // A crash's power cycle keeps the output the board wrote before it.
+  await p.prompt();
+  p.perFrame = 0;
+  p.link.input(enc.encode('say "LAST WORDS"\r'));
+  await sleep(300);
+  p.link.trap();
+  await p.waitFor('the crash notice', () => p.powerNotes().length > 0, 3000);
+  note(`the unrendered output after the crash ends ${JSON.stringify(p.queuedText().slice(-30))}`);
+  if (!p.queuedText().includes('LAST WORDS')) throw new Error('discarded');
+});
+
+check('jank-is-not-a-missing-answer', async (p, note) => {
+  // A Stop answered while the page's main thread was blocked for 1.5 s
+  // (a dialog): no power cycle.
+  await p.prompt();
+  p.link.stop();
+  const end = performance.now() + 1500;
+  while (performance.now() < end) {} // the page is blocked
+  await sleep(600);
+  note(`Stop during 1.5 s of a blocked page: ${p.powerNotes().length} power cycles`);
+  if (p.powerNotes().length) throw new Error('power-cycled');
+});
+
+check('crash-loop-halts', async (p, note) => {
+  // A board that crashes right after it came up, again and again, is
+  // given up after three power cycles (not restarted for ever).
+  await p.prompt();
+  for (let i = 0; i < 4; i++) {
+    const r = p.readies;
+    p.link.trap();
+    if (i < 3) await p.waitFor('the restart', () => p.readies > r, 3000);
+  }
+  await p.waitFor('the halt', () => p.failed.length > 0, 3000);
+  note(`after 4 crashes in a row: ${JSON.stringify(p.failed[0])}`);
 });
 
 check('install-survives-a-crash', async (p, note) => {
@@ -277,10 +476,12 @@ check('install-survives-a-crash', async (p, note) => {
   await p.waitFor('autorun after Reset', () => p.text.slice(mark).includes('hello from flash'), 4000);
   note(`crash: ${JSON.stringify(crash)}; the installed program ran by :run after the safe boot and by autorun after Reset`);
   if (!crash.startsWith('the board crashed and was restarted (safe boot)')) throw new Error(`notice ${crash}`);
+  // The panic's message reached the notice (the hook, fd 2).
+  if (!crash.includes('a deliberate panic')) throw new Error(`no panic message: ${crash}`);
   if (p.powerNotes().length !== 1) throw new Error('Reset power-cycled');
 });
 
-const only = process.argv.slice(2);
+const only = argv.filter((a) => !a.startsWith('--'));
 let n = 0;
 let failed = 0;
 const tAll = performance.now();
@@ -300,5 +501,7 @@ for (const c of checks) {
   }
   for (const s of notes) console.log(`# ${s}`);
 }
-console.log(`# worker checks: ${n - failed} of ${n} ok in ${((performance.now() - tAll) / 1000).toFixed(1)} s`);
+console.log(
+  `# worker checks${nativeChannel ? " (node's own MessageChannel)" : ''}: ${n - failed} of ${n} ok in ${((performance.now() - tAll) / 1000).toFixed(1)} s`,
+);
 process.exit(failed ? 1 : 0);

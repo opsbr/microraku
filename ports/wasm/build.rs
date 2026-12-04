@@ -6,13 +6,15 @@
 //! programs (`--compile-prelude --blob`), found as `ports/rp2/build.rs`
 //! finds it:
 //!
-//! 1. `MICRORAKU_BIN`, if set (`xtask test-wasm` and `xtask playground`
-//!    set it to the host build they just made);
+//! 1. `MICRORAKU_BIN`, if set;
 //! 2. else the newest of `$CARGO_TARGET_DIR/{release,test-fast,debug}/microraku`
 //!    (relative to the repository root) and
 //!    `<repo>/target/{release,test-fast,debug}/microraku`.
 //!
-//! `MICRORAKU_PRELUDE=<file.mrpl>` uses a prebuilt blob instead, and
+//! `MICRORAKU_PRELUDE=<file.mrpl>` uses a prebuilt blob instead (`xtask
+//! test-wasm`, `budgets` and `playground` pass `target/wasm/prelude.mrpl`,
+//! which they rewrite only when it changes, so a change that only relinks
+//! the host tool does not relink the wasm), and
 //! `MICRORAKU_PRELUDE=none` builds without one (`cargo check` and the host
 //! tests, which load the blob from `MICRORAKU_PRELUDE_BLOB` at run time;
 //! such a wasm boots and says that its prelude is missing).

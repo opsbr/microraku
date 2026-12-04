@@ -149,21 +149,43 @@ fn zero_is_unset(key: &str) -> bool {
         && !key.contains("idle_overruns")
 }
 
+/// How far a `Max` key may exceed its budget and still be `ok`: the
+/// `[wasm]` sizes depend a few hundred bytes on the checkout's path (the
+/// same commit measured 1,086,226-1,086,566 B raw and 437,786-437,841 B
+/// gzipped in three checkouts, 2026-12-04, ADR 0017's status notes), so
+/// one worktree's `just budgets` must not fail against another's figure.
+pub fn tolerance(key: &str) -> f64 {
+    match key {
+        "wasm.playground_wasm_bytes" => 512.0,
+        "wasm.playground_wasm_gzip_bytes" => 128.0,
+        _ => 0.0,
+    }
+}
+
 fn row(key: &str, budget: Option<f64>, m: Option<&Measurement>) -> Row {
     let dir = direction(key);
     let budget = budget.filter(|b| !(dir == Direction::Max && *b == 0.0 && zero_is_unset(key)));
     let measured = m.and_then(|m| m.value);
-    let note = m.map_or_else(|| "no measurement".to_string(), |m| m.note.clone());
+    let mut note = m.map_or_else(|| "no measurement".to_string(), |m| m.note.clone());
     let status = match (budget, measured) {
         (_, None) => Status::NotMeasured,
         (None, Some(_)) => Status::NoBudget,
         (Some(b), Some(v)) => {
+            let tol = tolerance(key);
             let worse = match dir {
-                Direction::Max => v > b,
+                Direction::Max => v > b + tol,
                 Direction::Min => v < b,
             };
             if worse {
                 Status::Regressed
+            } else if dir == Direction::Max && v > b {
+                let within = format!("within the {} B checkout-path tolerance", fmt_num(tol));
+                note = if note.is_empty() {
+                    within
+                } else {
+                    format!("{note}; {within}")
+                };
+                Status::Ok
             } else if v == b {
                 Status::Ok
             } else {
@@ -933,6 +955,31 @@ mod tests {
         assert!(out.ends_with(
             "# budgets: 1 ok, 2 improved, 1 regressed, 2 without budget, 1 not measured\n"
         ));
+    }
+
+    #[test]
+    fn wasm_sizes_have_a_checkout_path_tolerance() {
+        let doc = toml::parse(
+            "[wasm]\nplayground_wasm_bytes = 1000000\nplayground_wasm_gzip_bytes = 400000\n",
+        )
+        .unwrap();
+        let st = |raw: f64, gz: f64| {
+            let rows = compare(
+                &doc,
+                &[
+                    Measurement::value("wasm.playground_wasm_bytes", raw, ""),
+                    Measurement::value("wasm.playground_wasm_gzip_bytes", gz, ""),
+                ],
+            );
+            (rows[0].status, rows[1].status, rows[0].note.clone())
+        };
+        let (a, b, note) = st(1_000_009.0, 400_100.0);
+        assert_eq!((a, b), (Status::Ok, Status::Ok));
+        assert!(note.contains("tolerance"), "{note}");
+        let (a, b, _) = st(1_000_513.0, 400_129.0);
+        assert_eq!((a, b), (Status::Regressed, Status::Regressed));
+        let (a, _, _) = st(999_000.0, 400_000.0);
+        assert_eq!(a, Status::Improved);
     }
 
     #[test]
