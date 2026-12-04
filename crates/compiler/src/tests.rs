@@ -812,3 +812,26 @@ fn abi_and_mmio_metadata() {
     let decl = "class SIO is repr('MMIO') is address(0xD000_0000) { has uint32 $.cpuid }";
     assert_eq!(read(&compile(decl, UnitKind::Program, None, Some("rp2350"))).1.as_deref(), Some("rp2350"));
 }
+
+#[test]
+fn long_literal_lists_compile() {
+    // ADR 0016 F6: more than 200 elements are built in chunks, so any
+    // length fits in the 255 registers of a frame.
+    let join = |f: &dyn Fn(usize) -> String, n: usize, sep: &str| {
+        (0..n).map(f).collect::<Vec<_>>().join(sep)
+    };
+    let ints = join(&|i| alloc::format!("{i}"), 1000, ", ");
+    let words = join(&|i| alloc::format!("w{i}"), 1000, " ");
+    let pairs = join(&|i| alloc::format!("{i} => 1"), 300, ", ");
+    for src in [
+        alloc::format!("say ({ints});"),
+        alloc::format!("say [{ints}];"),
+        alloc::format!("my @a = {ints}; say @a;"),
+        alloc::format!("say <{words}>;"),
+        alloc::format!("say %({pairs});"),
+    ] {
+        compile_ok(&src);
+    }
+    let d = disasm_of(&alloc::format!("say ({ints});"));
+    assert_eq!(d.matches("NEWLIST").count(), 1 + 1000usize.div_ceil(64), "{d}");
+}

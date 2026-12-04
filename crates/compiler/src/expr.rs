@@ -11,6 +11,13 @@ use crate::func::{Compiler, Loc, Reg};
 use crate::scan::lex_name;
 use crate::{CResult, CompileError, ConstVal};
 
+/// Lists longer than this are built in chunks instead of with one
+/// `NEWLIST` over consecutive registers (a frame has 255).
+const LONG_LIST: usize = 200;
+
+/// The elements per `NEWLIST` when a long list is built in chunks.
+const LIST_CHUNK: usize = 64;
+
 /// The opcode of a builtin binary operator, if it has one.
 pub(crate) fn binop_code(op: BinOp) -> Option<Op> {
     use BinOp::*;
@@ -284,6 +291,15 @@ impl Compiler<'_> {
                     Some(Expr {
                         kind: ExprKind::List(items),
                         ..
+                    }) if items.len() > LONG_LIST => {
+                        // As one list argument (F6).
+                        let v = self.alloc(span)?;
+                        self.list(items, Op::NewList, Some(v), span)?;
+                        self.emit_abc(Op::NewHash, d, v, 1);
+                    }
+                    Some(Expr {
+                        kind: ExprKind::List(items),
+                        ..
                     }) => {
                         let base = self.alloc_n(items.len(), span)?;
                         for (i, it) in items.iter().enumerate() {
@@ -420,6 +436,22 @@ impl Compiler<'_> {
             self.word_value(&ws[0], d, span)?;
             return Ok(d);
         }
+        if ws.len() > LONG_LIST {
+            // Very long word lists: in chunks, as `list` does (F6).
+            self.emit_abc(Op::NewList, d, 0, 0);
+            for chunk in ws.chunks(LIST_CHUNK) {
+                let mark = self.mark();
+                let t = self.alloc(span)?;
+                let base = self.alloc_n(chunk.len(), span)?;
+                for (i, w) in chunk.iter().enumerate() {
+                    self.word_value(w, base + i as u8, span)?;
+                }
+                self.emit_abc(Op::NewList, t, base, chunk.len() as u8);
+                self.append_chunk(d, t, span)?;
+                self.release(mark);
+            }
+            return Ok(d);
+        }
         let base = self.alloc_n(ws.len(), span)?;
         for (i, w) in ws.iter().enumerate() {
             self.word_value(w, base + i as u8, span)?;
@@ -430,13 +462,17 @@ impl Compiler<'_> {
 
     fn list(&mut self, items: &[Expr], op: Op, dest: Option<Reg>, span: Span) -> CResult<Reg> {
         let d = self.target(dest, span)?;
-        if items.len() > 200 {
-            // Very long literal lists: build incrementally.
+        if items.len() > LONG_LIST {
+            // Very long literal lists: an empty list or Array, then each
+            // chunk built as a List and appended as a Slip, its registers
+            // released before the next (F6, ADR 0016).
             self.emit_abc(op, d, 0, 0);
-            let t = self.alloc(span)?;
-            for it in items {
-                self.list_elem(it, t)?;
-                self.append_value(d, t, span)?;
+            for chunk in items.chunks(LIST_CHUNK) {
+                let mark = self.mark();
+                let t = self.alloc(span)?;
+                self.list(chunk, Op::NewList, Some(t), span)?;
+                self.append_chunk(d, t, span)?;
+                self.release(mark);
             }
             return Ok(d);
         }
@@ -446,6 +482,13 @@ impl Compiler<'_> {
         }
         self.emit_abc(op, d, base, items.len() as u8);
         Ok(d)
+    }
+
+    /// Appends the elements of the List in `t` to the list being built in
+    /// `d` (`t` becomes a Slip).
+    fn append_chunk(&mut self, d: Reg, t: Reg, span: Span) -> CResult<()> {
+        self.emit_abc(Op::Slip, t, t, 0);
+        self.append_value(d, t, span)
     }
 
     // ---- variables -----------------------------------------------------------------
