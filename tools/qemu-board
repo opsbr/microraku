@@ -20,7 +20,9 @@
 #
 # The board's debug channel (boot lines, traces) prints here. Builds like
 # tools/test-qemu-tether (MICRORAKU_BIN, MICRORAKU_QEMU_PROFILE,
-# CARGO_TARGET_DIR apply).
+# CARGO_TARGET_DIR apply); MICRORAKU_QEMU_TARGET picks the lane (the
+# RISC-V ones boot ports/qemu-esp's board with the C6's or C3's settings
+# on `virt`, ADR 0018 D12).
 set -euo pipefail
 
 runner_name="qemu-board"
@@ -56,7 +58,7 @@ tether_build "$mr" "$profile" "$stage"
 [[ -n $flash ]] || flash="$stage/qemu-board.flash"
 [[ -f $flash ]] || flash_erase "$flash"
 
-require qemu-system-arm
+require "$qemu_system"
 [[ -n $port ]] || {
     for _ in 1 2 3 4 5 6 7 8; do
         port=$((20000 + RANDOM % 40000))
@@ -67,12 +69,22 @@ semi="enable=on,target=native,arg=microraku"
 for a in "${args[@]}"; do
     semi+=",arg=$a"
 done
+# The machine: the AN505, or on the RISC-V lanes `virt` with the file as
+# all of its RAM (tools/lib/qemu-tether.bash: a power-on clears the RAM
+# part).
+if qemu_is_riscv "$tether_triple"; then
+    power_on_ram "$flash" || die "could not reset the RAM part of $flash"
+    # shellcheck disable=SC2054 # the commas belong to QEMU option values
+    machine=(-M virt,memory-backend=qflash "${qemu_machine_args[@]:2}")
+else
+    machine=(-M "mps2-an505,memory-backend=qflash")
+fi
 echo "qemu-board: flash $flash"
 echo "qemu-board: connect with: microraku --board tcp:127.0.0.1:$port"
 echo "qemu-board: Ctrl-C powers the board off"
-exec qemu-system-arm \
+exec "$qemu_system" \
     -object "memory-backend-file,id=qflash,size=$tether_flash_bytes,mem-path=$flash,share=on" \
-    -M "mps2-an505,memory-backend=qflash" \
+    "${machine[@]}" \
     -nographic -monitor none \
     -serial "tcp:127.0.0.1:$port,server=on,wait=off,nodelay=on" \
     -semihosting-config "$semi" \

@@ -10,8 +10,8 @@
 
 use core::cell::Cell;
 
-use cortex_m_semihosting::hio::{self, HostStream};
-use cortex_m_semihosting::nr;
+use crate::arch::semihosting::hio::{self, HostStream};
+use crate::arch::semihosting::nr;
 use critical_section::Mutex;
 use port_common::tap::{write_u64, Sink};
 
@@ -154,7 +154,8 @@ pub fn args() -> Args {
     // SAFETY: `block` describes `buf`, which outlives the call; the host
     // writes at most `buf.len()` bytes into it and the length into
     // `block[1]`.
-    let r = unsafe { cortex_m_semihosting::syscall1(nr::GET_CMDLINE, block.as_mut_ptr() as usize) };
+    let r =
+        unsafe { crate::arch::semihosting::syscall1(nr::GET_CMDLINE, block.as_mut_ptr() as usize) };
     if r != 0 {
         return a;
     }

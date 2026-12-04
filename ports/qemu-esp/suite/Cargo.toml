@@ -1,0 +1,25 @@
+[package]
+name = "microraku-qemu-esp-suite"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+license = "Artistic-2.0"
+description = "MicroRaku RISC-V tier-1 program partition: ports/qemu's suite crate linked at the virt map's PROGRAM region"
+publish = false
+# ports/qemu's data-only suite crate, built here so its ELF is a RISC-V
+# one at this workspace's PROGRAM region: its build script reads the
+# memory map of the package's own workspace (`../memory.x`).
+build = "../../qemu/suite/build.rs"
+
+[[bin]]
+name = "microraku-qemu-esp-suite"
+path = "../../qemu/suite/src/main.rs"
+test = false
+bench = false
+
+[build-dependencies]
+port-common = { path = "../../common" }
+hal-fake = { path = "../../../crates/hal-fake" }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

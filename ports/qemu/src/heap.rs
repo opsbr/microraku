@@ -70,12 +70,13 @@ unsafe impl GlobalAlloc for Tracking {
         let p = unsafe { self.heap.alloc(layout) };
         if !p.is_null() {
             let used = self.heap.used();
-            // ARMv6-M has no atomic read-modify-write (the v6m lane); a
+            // ARMv6-M and riscv32imc have no atomic read-modify-write (the
+            // v6m lane, ports/qemu-esp's C3 lane: `cfg(no_rmw)`); a
             // plain load and store is enough, since only thread mode
             // allocates.
-            #[cfg(not(v6m))]
+            #[cfg(not(no_rmw))]
             self.peak.fetch_max(used, Ordering::Relaxed);
-            #[cfg(v6m)]
+            #[cfg(no_rmw)]
             if used > self.peak.load(Ordering::Relaxed) {
                 self.peak.store(used, Ordering::Relaxed);
             }
@@ -112,11 +113,12 @@ static INITIALISED: AtomicBool = AtomicBool::new(false);
 static GC_TAKEN: AtomicBool = AtomicBool::new(false);
 
 /// Sets `flag` and returns its old value: `swap(true)`, or the same in a
-/// critical section on the v6m lane (ARMv6-M has no atomic swap).
+/// critical section without atomic read-modify-write (`cfg(no_rmw)`:
+/// ARMv6-M, riscv32imc).
 pub(crate) fn take(flag: &AtomicBool) -> bool {
-    #[cfg(not(v6m))]
+    #[cfg(not(no_rmw))]
     return flag.swap(true, Ordering::AcqRel);
-    #[cfg(v6m)]
+    #[cfg(no_rmw)]
     critical_section::with(|_| {
         let was = flag.load(Ordering::Acquire);
         flag.store(true, Ordering::Release);

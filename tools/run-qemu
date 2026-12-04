@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tier-1 runner: run Raku programs on the microraku VM on a Cortex-M33 under
-# QEMU and print TAP on stdout.
+# QEMU (or, by MICRORAKU_QEMU_TARGET, on ARMv6-M code there or on a RISC-V
+# hart of QEMU's `virt`) and print TAP on stdout.
 #
 #   tools/run-qemu [FILE.raku...]       build everything, run the given programs
 #                                       (default: t/qemu/*.raku plus the spec
@@ -68,15 +69,23 @@
 #                           measurements: `incremental`, `incremental-run`,
 #                           the prototype of ADR 0015 D8; default none)
 #   MICRORAKU_QEMU_TARGET   the lane: thumbv8m.main-none-eabihf (default, the
-#                           M33) or thumbv6m-none-eabi (ARMv6-M code, the
+#                           M33), thumbv6m-none-eabi (ARMv6-M code, the
 #                           RP2040's, with unaligned accesses trapped; metric
-#                           keys `<key>-v6m`; ADR 0014 D8)
+#                           keys `<key>-v6m`; ADR 0014 D8), or
+#                           riscv32imac-unknown-none-elf /
+#                           riscv32imc-unknown-none-elf (the ESP32-C6's and
+#                           -C3's instruction sets on QEMU's `virt`,
+#                           ports/qemu-esp; keys `<key>-rv32`,
+#                           `<key>-rv32imc`; runners.toml [qemu.rv32];
+#                           ADR 0018 D12)
 #   MICRORAKU_BIN           host microraku to use instead of building port-host
 #   CARGO_TARGET_DIR        where the builds go (default: each workspace's target/)
 #
-# Tools are called by name from PATH: cargo, qemu-system-arm, timeout, cmp,
-# and readelf (or llvm-readelf, or the Rust toolchain's llvm-tools) for the
-# size report. Symbol names are demangled in awk (tools/lib/runner.bash).
+# Tools are called by name from PATH: cargo, qemu-system-arm (or
+# qemu-system-riscv32), timeout, cmp, and readelf (or llvm-readelf, or the
+# Rust toolchain's llvm-tools) for the size report; on the RISC-V lanes
+# llvm-objdump (on PATH or in the Rust toolchain's llvm-tools) for the
+# RAM-placement check. Symbol names are demangled in awk (tools/lib/runner.bash).
 set -euo pipefail
 
 runner_name="run-qemu"
@@ -87,35 +96,45 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/runner.bash"
 pick_runner qemu qemu
 timeout_s="$(tier_env TIMEOUT || setting timeout 180)"
 profile="$(tier_env PROFILE || setting profile release)"
-machine="$(setting machine mps2-an505)"
-icount="$(setting icount shift=0)"
 rust_heap_limit="${MICRORAKU_QEMU_RUST_HEAP_LIMIT:-$(setting rust_heap_limit 0)}"
 
 [[ $timeout_s =~ ^[0-9]+$ ]] || die "timeout must be whole seconds, got '$timeout_s'"
 [[ $rust_heap_limit =~ ^[0-9]+$ ]] ||
     die "rust_heap_limit must be a byte count, got '$rust_heap_limit'"
 
-port_dir="$root/ports/qemu"
-# The lane (ADR 0014 D8): the M33's own code, or ARMv6-M code (the
-# RP2040's instruction set) on the same machine. The v6m lane's metric
-# keys get a `-v6m` suffix (budgets.toml [qemu]). Its RAM-placed loop may
-# call other helpers (Thumb-1 libcalls): ram-func-allow-v6m.txt, if it
-# exists, is its allow-list; today both lanes' loops call the same set.
+# The lane (ADR 0014 D8, ADR 0018 D12): the M33's own code, or ARMv6-M
+# code (the RP2040's instruction set) on the same machine, or the
+# ESP32-C6's or -C3's on a RISC-V hart of `virt` (ports/qemu-esp, whose
+# settings are runners.toml's [qemu.rv32]). A lane's metric keys get its
+# suffix (`-v6m`, `-rv32`, `-rv32imc`; budgets.toml [qemu]). Its
+# RAM-placed loop may call other helpers (Thumb-1 libcalls):
+# ram-func-allow<lane>.txt, if it exists, is its allow-list, else the
+# port's ram-func-allow.txt; today both Arm lanes' loops call the same set.
 triple="$(qemu_target)"
 lane="$(qemu_lane "$triple")"
-allow_file="$port_dir/ram-func-allow$lane.txt"
-[[ -f $allow_file ]] || allow_file="$port_dir/ram-func-allow.txt"
+qemu_port "$triple"
+port_dir="$qemu_port_dir"
+icount="$(lane_setting icount shift=0)"
+# The RISC-V lanes' loop is the same Rust: it calls the same slow paths
+# (ports/qemu's list) plus what ports/qemu-esp/ram-func-allow.txt adds.
+extra_allow=()
+if qemu_is_riscv "$triple"; then
+    allow_file="$root/ports/qemu/ram-func-allow.txt"
+    extra_allow+=("$port_dir/ram-func-allow.txt")
+else
+    allow_file="$port_dir/ram-func-allow$lane.txt"
+    [[ -f $allow_file ]] || allow_file="$port_dir/ram-func-allow.txt"
+fi
 # The incremental prototype's builds (ADR 0015 D8) may call its barrier's
 # slow path too: ram-func-allow-incremental.txt, added to the list.
-extra_allow=""
-[[ -n ${MICRORAKU_QEMU_FEATURES:-} ]] && extra_allow="$port_dir/ram-func-allow-incremental.txt"
+[[ -n ${MICRORAKU_QEMU_FEATURES:-} ]] && extra_allow+=("$root/ports/qemu/ram-func-allow-incremental.txt")
 spec_list="${MICRORAKU_QEMU_SPEC_LIST:-$root/t/qemu/spec-list.txt}"
 
 # Programs packed into the suite (all of them must report).
 staged=()
 
 # Programs left out by their `# requires:` tags (ADR 0014 D8), with the
-# reason. Both lanes are an RP2350's register map (the simulated board)
+# reason. Every lane is an RP2350's register map (the simulated board)
 # with the M33 suite firmware's 320 KiB GC heap, so only `chip rp2040`
 # programs are left out; `max-depth` is the board compiler's limit, and
 # these programs are compiled on the host.
@@ -419,12 +438,12 @@ if [[ -z $firmware_elf ]]; then
     # the prelude ELF are tools/test-qemu-tether's).
     feature_args=()
     [[ -n ${MICRORAKU_QEMU_FEATURES:-} ]] &&
-        feature_args=(--features "$(sed 's/\([^,]*\)/microraku-qemu\/\1/g' <<<"$MICRORAKU_QEMU_FEATURES")")
+        feature_args=(--features "$(sed "s/\\([^,]*\\)/$qemu_bin\\/\\1/g" <<<"$MICRORAKU_QEMU_FEATURES")")
     MICRORAKU_QEMU_SUITE="$stage/manifest" \
-        build_port "$port_dir" microraku-qemu "$triple" "$profile" \
-        --workspace --bin microraku-qemu --bin microraku-qemu-suite "${feature_args[@]}"
+        build_port "$port_dir" "$qemu_bin" "$triple" "$profile" \
+        --workspace --bin "$qemu_bin" --bin "$qemu_bin-suite" "${feature_args[@]}"
     firmware_elf="$elf"
-    suite_elf="$(dirname "$elf")/microraku-qemu-suite"
+    suite_elf="$(dirname "$elf")/$qemu_bin-suite"
 fi
 
 # ---- size report -------------------------------------------------------------
@@ -432,9 +451,16 @@ fi
 report="$(mktemp "${TMPDIR:-/tmp}/run-qemu-report.XXXXXX")"
 log="$(mktemp "${TMPDIR:-/tmp}/run-qemu.XXXXXX")"
 trap 'rm -f "$log" "$report" "${combined_allow:-}"' EXIT
-if [[ -n $extra_allow && -f $extra_allow && -f $allow_file ]]; then
+allow_name="${allow_file#"$root"/}"
+for f in "${extra_allow[@]}"; do
+    allow_name+=" + ${f#"$root"/}"
+done
+if [[ ${#extra_allow[@]} -gt 0 && -f $allow_file ]]; then
+    for f in "${extra_allow[@]}"; do
+        [[ -f $f ]] || die "no allow-list ${f#"$root"/}"
+    done
     combined_allow="$(mktemp "${TMPDIR:-/tmp}/run-qemu-allow.XXXXXX")"
-    cat "$allow_file" "$extra_allow" >"$combined_allow"
+    cat "$allow_file" "${extra_allow[@]}" >"$combined_allow"
     allow_file="$combined_allow"
 fi
 
@@ -483,20 +509,20 @@ elif [[ -f $allow_file ]]; then
         echo "# ram-func-allow: no longer called, can be removed: $t"
     done
     if [[ ${#unexpected[@]} -gt 0 ]]; then
-        runner_failures+=("${#unexpected[@]} flash call(s) from the RAM-placed interpreter loop are not in ${allow_file#"$root"/}")
+        runner_failures+=("${#unexpected[@]} flash call(s) from the RAM-placed interpreter loop are not in $allow_name")
     fi
 else
-    runner_failures+=("no allow-list ${allow_file#"$root"/} for the RAM-placed loop's flash calls")
+    runner_failures+=("no allow-list $allow_name for the RAM-placed loop's flash calls")
 fi
 [[ -n ${stage:-} && $rust_heap_limit -gt 0 ]] &&
     echo "# host-rust-heap-limit: $rust_heap_limit"
 
 # ---- run ---------------------------------------------------------------------
 
-require qemu-system-arm timeout
+require "$qemu_system" timeout
 # shellcheck disable=SC2054 # the commas belong to QEMU option values
 qemu_args=(
-    -M "$machine"
+    "${qemu_machine_args[@]}"
     -nographic -monitor none -serial none
     -semihosting-config enable=on,target=native
 )
@@ -509,8 +535,9 @@ qemu_args+=(-kernel "$firmware_elf")
 set +e
 # On the v6m lane every `# icount KEY N` becomes `# icount KEY-v6m N`
 # (budgets.toml [qemu]), and the GC interval log's `# gc-trace KEY` and
-# `# gc-interval KEY` lines (ADR 0015 D9) name KEY-v6m too.
-timeout --foreground -k 5 "$timeout_s" qemu-system-arm "${qemu_args[@]}" </dev/null |
+# `# gc-interval KEY` lines (ADR 0015 D9) name KEY-v6m too; likewise
+# `-rv32`, `-rv32imc` on the RISC-V lanes.
+timeout --foreground -k 5 "$timeout_s" "$qemu_system" "${qemu_args[@]}" </dev/null |
     sed -u "s/^# \(icount\|gc-trace\|gc-interval\|inc\) \([^ ]*\) /# \1 \2$lane /" | tee "$log"
 status=${PIPESTATUS[0]}
 set -e

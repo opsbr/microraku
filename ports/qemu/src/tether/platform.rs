@@ -29,7 +29,7 @@ use crate::stackmeter;
 use crate::uart::{self, Uart0};
 
 /// The board's name in `HELLO`, the banner and `INFO`.
-pub const BOARD_NAME: &str = "qemu-an505";
+pub const BOARD_NAME: &str = crate::arch::machine_name!();
 
 /// The QEMU board.
 pub struct Qemu {

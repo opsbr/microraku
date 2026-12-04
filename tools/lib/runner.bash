@@ -245,7 +245,11 @@ find_readelf() {
 #   `__*LongThunk_<target>`; GNU ld: `<target>_veneer`). Every one is a flash
 #   (XIP cache) access on the interpreter's hot path; the targets follow as
 #   `# ram-func-flash-call: <symbol>` lines (mangled here; report_firmware
-#   demangles them). Indirect calls are not counted.
+#   demangles them). Indirect calls are not counted. RISC-V has no thunks:
+#   a call from RAM to flash is an `auipc`/`jalr` pair to the function
+#   itself, so report_firmware finds those by disassembly
+#   (riscv_ram_targets) and passes them as TARGETS, a file of mangled
+#   names, one per line.
 # - ram-data-bss-bytes: `.data` + `.bss`, the statics without the static
 #   heaps in `.uninit` (budgets.toml [ram] <board>_static_bytes).
 # - ram-thread-stack-bytes: the stack thread mode runs on (the runtime,
@@ -255,7 +259,8 @@ find_readelf() {
 #   <board>_thread_stack_min). Absent when the ELF has neither pair.
 # - sections: NAME=BYTES for every allocated, non-empty section.
 elf_report() {
-    "${readelf_cmd[@]}" --section-headers --program-headers --symbols --wide "$1" 2>/dev/null | awk '
+    "${readelf_cmd[@]}" --section-headers --program-headers --symbols --wide "$1" 2>/dev/null |
+        awk -v targets_file="${2:-}" '
         function hex(s,   i, n) {
             sub(/^0[xX]/, "", s)
             n = 0
@@ -309,6 +314,12 @@ elf_report() {
                 else continue
                 calls++
                 targets = targets "# ram-func-flash-call: " t "\n"
+            }
+            if (targets_file != "") {
+                while ((getline t < targets_file) > 0) {
+                    calls++
+                    targets = targets "# ram-func-flash-call: " t "\n"
+                }
             }
             print "# flash-bytes: " flash
             print "# ram-static-bytes: " ram
@@ -549,12 +560,82 @@ demangle_report() {
 # ram-func-flash-calls, sections), which budgets and humans read.
 report_firmware() {
     local -a readelf_cmd
+    local targets=""
     echo "# firmware: ${1#"$root"/}"
     if ! find_readelf; then
         echo "# size: unknown (no readelf, llvm-readelf or Rust llvm-tools found)"
-    elif ! (set -o pipefail; elf_report "$1" | demangle_report); then
+        return 0
+    fi
+    if elf_is_riscv "$1"; then
+        targets="$(mktemp "${TMPDIR:-/tmp}/ram-targets.XXXXXX")"
+        if ! riscv_ram_targets "$1" >"$targets"; then
+            echo "# ram-func-flash-call: (no llvm-objdump: the RISC-V RAM-placement check cannot run)"
+        fi
+    fi
+    if ! (set -o pipefail; elf_report "$1" "$targets" | demangle_report); then
         echo "# size: unknown (could not read the ELF program headers)"
     fi
+    [[ -z $targets ]] || rm -f "$targets"
+}
+
+# elf_is_riscv ELF: true for a RISC-V ELF (readelf_cmd set).
+elf_is_riscv() {
+    "${readelf_cmd[@]}" --file-header "$1" 2>/dev/null | grep -Eq '^[[:space:]]*Machine:[[:space:]]+RISC-V'
+}
+
+# riscv_ram_targets ELF: the functions outside RAM that the RAM-placed
+# functions of a RISC-V ELF call or jump to (mangled, once each): the
+# functions between `__sdata` and `__edata` disassembled with llvm-objdump
+# (on PATH, or the Rust toolchain's llvm-tools), every `jal`/`jalr`/`j`/
+# `jr` whose target llvm-objdump names (`<symbol>` or `<symbol+0x…>`; an
+# `auipc`/`jalr` pair is resolved to its target), kept when that symbol's
+# address is outside the RAM range (ADR 0018 D12). Indirect calls through
+# a register are not named, so not counted, as on Arm. Fails without
+# llvm-objdump (readelf_cmd set).
+riscv_ram_targets() {
+    local objdump syms lo hi
+    objdump="$(command -v llvm-objdump || sysroot_llvm_tool objdump)" || return 1
+    syms="$(mktemp "${TMPDIR:-/tmp}/ram-syms.XXXXXX")"
+    "${readelf_cmd[@]}" --symbols --wide "$1" 2>/dev/null | awk '
+        function hex(s,   i, n) {
+            sub(/^0[xX]/, "", s)
+            n = 0
+            for (i = 1; i <= length(s); i++)
+                n = n * 16 + index("0123456789abcdef", tolower(substr(s, i, 1))) - 1
+            return n
+        }
+        # readelf prints symbol sizes in decimal, or in hex when they are large.
+        function num(s) { return s ~ /^0[xX]/ ? hex(s) : s + 0 }
+        /^[[:space:]]*[0-9]+:/ {
+            if ($8 == "__sdata") print "sdata", hex($2)
+            else if ($8 == "__edata") print "edata", hex($2)
+            else if ($4 == "FUNC") print "func", hex($2), $8, num($3)
+        }' >"$syms"
+    # Each RAM function by its address range: a symbol inside one (the
+    # linker's `__global_pointer$` lies 2 KiB into `.data`) must not end
+    # its disassembly, as `--disassemble-symbols` would.
+    while read -r lo hi; do
+        "$objdump" -d --no-show-raw-insn --start-address="$lo" --stop-address="$hi" "$1" 2>/dev/null
+    done < <(awk '
+        $1 == "sdata" { s = $2 } $1 == "edata" { e = $2 }
+        $1 == "func" { a[++n] = $2; z[n] = $4 }
+        END { for (i = 1; i <= n; i++) if (a[i] >= s && a[i] < e) printf "0x%x 0x%x\n", a[i], a[i] + z[i] }' "$syms") |
+        awk '
+            FILENAME == ARGV[1] {
+                if ($1 == "sdata") s = $2
+                else if ($1 == "edata") e = $2
+                else if ($1 == "func") a[$3] = $2
+                next
+            }
+            $2 ~ /^(jal|jalr|j|jr|c\.j|c\.jal)$/ && match($0, /<[^>]+>$/) {
+                t = substr($0, RSTART + 1, RLENGTH - 2)
+                sub(/\+0x[0-9a-f]+$/, "", t)
+                if ((t in a) && (a[t] < s || a[t] >= e) && !(t in seen)) {
+                    seen[t] = 1
+                    print t
+                }
+            }' "$syms" -
+    rm -f "$syms"
 }
 
 # unexpected_ram_calls REPORT ALLOW: prints, once each, every
@@ -610,20 +691,72 @@ tap_verdict() {
 
 # qemu_target: the tier-1 lane's target triple, from MICRORAKU_QEMU_TARGET
 # (default: the M33's thumbv8m.main-none-eabihf; thumbv6m-none-eabi runs
-# the RP2040's instruction set on the same machine, ADR 0014 D8).
+# the RP2040's instruction set on the same machine, ADR 0014 D8;
+# riscv32imac-unknown-none-elf and riscv32imc-unknown-none-elf run the
+# ESP32-C6's and -C3's on QEMU's `virt`, ports/qemu-esp, ADR 0018 D12).
 qemu_target() {
     local t="${MICRORAKU_QEMU_TARGET:-thumbv8m.main-none-eabihf}"
     case $t in
-        thumbv8m.main-none-eabihf | thumbv6m-none-eabi) echo "$t" ;;
-        *) die "MICRORAKU_QEMU_TARGET must be thumbv8m.main-none-eabihf or thumbv6m-none-eabi, got '$t'" ;;
+        thumbv8m.main-none-eabihf | thumbv6m-none-eabi | \
+            riscv32imac-unknown-none-elf | riscv32imc-unknown-none-elf) echo "$t" ;;
+        *) die "MICRORAKU_QEMU_TARGET must be thumbv8m.main-none-eabihf, thumbv6m-none-eabi, riscv32imac-unknown-none-elf or riscv32imc-unknown-none-elf, got '$t'" ;;
     esac
 }
 
 # qemu_lane TRIPLE: the lane's suffix for metric keys and file names:
-# empty for the M33, `-v6m` for ARMv6-M code.
+# empty for the M33, `-v6m` for ARMv6-M code, `-rv32` for rv32imac (the
+# C6's), `-rv32imc` for rv32imc (the C3's) (budgets.toml [qemu], ADR 0018
+# D13).
 qemu_lane() {
-    [[ $1 == thumbv6m-* ]] && echo "-v6m"
+    case $1 in
+        thumbv6m-*) echo "-v6m" ;;
+        riscv32imac-*) echo "-rv32" ;;
+        riscv32imc-*) echo "-rv32imc" ;;
+    esac
     return 0
+}
+
+# qemu_is_riscv TRIPLE: true for the RISC-V lanes.
+qemu_is_riscv() {
+    [[ $1 == riscv32* ]]
+}
+
+# qemu_port TRIPLE: sets the lane's port workspace and firmware names:
+# qemu_port_dir, qemu_bin (the suite firmware; its suite ELF is
+# `$qemu_bin-suite`), qemu_tether_bin and qemu_prelude_bin; the emulator
+# (qemu_system) and the machine's options before `-kernel`
+# (qemu_machine_args, without `-icount`); qemu_table, the runners.toml
+# table of the lane's settings (`qemu` or `qemu.rv32`, whose keys win
+# over [qemu]'s); qemu_machine_name, the tether board's name in `HELLO`.
+qemu_port() {
+    if qemu_is_riscv "$1"; then
+        qemu_port_dir="$root/ports/qemu-esp"
+        qemu_bin=microraku-qemu-esp
+        qemu_system=qemu-system-riscv32
+        qemu_table=qemu.rv32
+        qemu_machine_name=qemu-virt
+        # rv32imac runs as QEMU's rv32 (a superset); rv32imc without the A
+        # extension, so an atomic read-modify-write traps (Zawrs needs A).
+        local cpu=rv32
+        [[ $1 == riscv32imc-* ]] && cpu=rv32,a=false,zawrs=false
+        # shellcheck disable=SC2054 # the commas belong to QEMU option values
+        qemu_machine_args=(-M virt -m 16M -bios none -cpu "$cpu")
+    else
+        qemu_port_dir="$root/ports/qemu"
+        qemu_bin=microraku-qemu
+        qemu_system=qemu-system-arm
+        qemu_table=qemu
+        qemu_machine_name=qemu-an505
+        qemu_machine_args=(-M "$(setting machine mps2-an505)")
+    fi
+    qemu_tether_bin="$qemu_bin-tether"
+    qemu_prelude_bin="$qemu_bin-prelude"
+}
+
+# lane_setting KEY DEFAULT: KEY from the lane's runners.toml table
+# (qemu_table, set by qemu_port), else from [qemu], else DEFAULT.
+lane_setting() {
+    toml_get "$qemu_table" "$1" || setting "$1" "$2"
 }
 
 # requirements FILE: the device requirements a program or transcript

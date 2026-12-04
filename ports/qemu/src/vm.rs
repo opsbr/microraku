@@ -56,7 +56,7 @@ pub fn ram_func_ok() -> bool {
     let start = core::ptr::addr_of!(__sdata) as usize;
     let end = core::ptr::addr_of!(__edata) as usize;
     // Clear the Thumb bit to get the code address.
-    let addr = (run_slice as usize) & !1;
+    let addr = (run_slice as *const () as usize) & !1;
     (start..end).contains(&addr)
 }
 
@@ -92,9 +92,8 @@ impl Session {
         });
         vm.board = &crate::board::IDENTITY;
         // The idle collector's pause prediction before any pause (ADR 0015
-        // D5): about 3 instructions of marking per live byte (react-blink,
-        // ADR 0015 step 1) at 128 ns of virtual time each.
-        vm.gc_mark_ns_per_byte = 380;
+        // D5), from the lane's virtual time per instruction.
+        vm.gc_mark_ns_per_byte = cycles::GC_MARK_NS_PER_BYTE;
         builtins::install(&mut vm);
         Some(Session {
             vm: ManuallyDrop::new(vm),

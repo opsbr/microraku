@@ -30,6 +30,8 @@ extern crate alloc;
 #[allow(dead_code)]
 #[path = "../alarm.rs"]
 mod alarm;
+#[path = "../arch.rs"]
+mod arch;
 #[allow(dead_code)]
 #[path = "../board.rs"]
 mod board;
@@ -176,7 +178,7 @@ mod vectors {
                 t.add(i).write_volatile(flash.add(i).read_volatile());
             }
             t.add(16 + crate::uart::Irq::Uart0Rx as usize)
-                .write_volatile(crate::uart::interrupt as usize);
+                .write_volatile(crate::uart::interrupt as *const () as usize);
             cortex_m::asm::dsb();
             VTOR.write_volatile(t as u32);
             cortex_m::asm::dsb();

@@ -31,15 +31,8 @@ const PAINT: u32 = 0x5AC3_5AC3;
 /// `paint` itself.
 const MARGIN: usize = 256;
 
-/// The stack pointer of the code running now (thread mode: PSP on the
-/// split layout, else MSP).
-#[inline(always)]
-pub fn sp() -> usize {
-    let sp: usize;
-    // SAFETY: reads the stack pointer register; no memory access.
-    unsafe { core::arch::asm!("mov {}, sp", out(reg) sp, options(nomem, nostack)) };
-    sp
-}
+/// The stack pointer of the code running now (`crate::arch::sp`).
+pub use crate::arch::sp;
 
 fn bottom() -> usize {
     // Linker symbol: only its address is meaningful.

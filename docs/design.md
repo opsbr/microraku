@@ -228,7 +228,7 @@ Testing has three tiers. More than 90% of agent iterations run on tier 0 (host);
 | Tier | Runs on | Typical time | What it guarantees | When |
 | --- | --- | --- | --- | --- |
 | 0: Host | `port-host` + `hal-fake` (x86\_64) | Milliseconds to seconds | Semantics, roast subset, GC, react behaviour | After every edit (just gate) |
-| 1: QEMU | VM core only on `qemu-system-arm -M mps2-an505` (Cortex-M33), heap sized like the RP2350; then the same as ARMv6-M code (the RP2040's, unaligned accesses trapped), the tether board with the Pico's RAM split and settings (ADR 0014 D8) | Seconds | Thumb build, code size, stack depth, instruction counts, both lanes | Before each commit |
+| 1: QEMU | VM core only on `qemu-system-arm -M mps2-an505` (Cortex-M33), heap sized like the RP2350; then the same as ARMv6-M code (the RP2040's, unaligned accesses trapped), the tether board with the Pico's RAM split and settings (ADR 0014 D8); then as rv32imac and rv32imc code (the ESP32-C6's and -C3's, atomics trapped on the latter) on upstream `qemu-system-riscv32 -M virt`, the tether board with the C6's and the C3's splits and settings (`ports/qemu-esp`, ADR 0018 D12) | Seconds to minutes | Thumb and RV32 builds, code size, stack depth, instruction counts, every lane | Before each commit |
 | 2: Hardware | Pico 2 (RP2350) and Pico (RP2040) boards, one pool per board definition, flashed with picotool (BOOTSEL) or `probe-rs` through a Raspberry Pi Debug Probe (`tools/run-hw`, ADR 0014 D8) | Minutes | Interrupts, timing, USB CDC, XIP speed, the RP2040's boot ROM doubles and lockup recovery | Through a queue; before merge and nightly |
 
 **Roast with fudging**
@@ -252,6 +252,7 @@ Testing has three tiers. More than 90% of agent iterations run on tier 0 (host);
 **Tier 1 details**
 
 - Peripherals stay on the fake HAL. The point is that the VM core runs on an M33 and fits the budgets, and, on the thumbv6m lane (ADR 0014 D8), that the same code built for ARMv6-M (the RP2040's Cortex-M0+) runs with unaligned accesses trapped, the tether board with the Pico's RAM split running every t/qemu, t/spec and examples program it must.
+- The RISC-V lanes (ADR 0018 D12) are stand-ins for the ESP32-C6 and -C3 cores, as the AN505 is for the RP2350's: `ports/qemu-esp` compiles `ports/qemu`'s machine-neutral modules (suite runner, simulated board, HAL, tether platform, flash, safe boot) against its own start-up, traps, clock (`mtime`), alarm (`mtimecmp`), semihosting and 16550 UART on `virt`, as rv32imac (`-cpu rv32`) and rv32imc (`-cpu rv32,a=false,zawrs=false`, so an atomic traps), with `-icount shift=8,sleep=off`; the tether board runs with the C6's or the C3's board definition and carve (`esp-logic`), its stack guard a locked PMP region standing in for the chips' debug trigger. They never run `ports/esp` code: the firmware lanes on Espressif's QEMU and the boards do.
 - `-icount` makes instruction counts deterministic, so performance regressions in the benchmark set show up without noise.
 
 **Tier 2 operation**
@@ -282,7 +283,7 @@ Most development is done by coding agents, so the entry points and pass/fail cri
 ```
 just check        # cargo check (type errors only)
 just test-host    # tier 0: unit tests + fudged roast subset + differential tests
-just test-qemu    # tier 1: VM core on M33, size and instruction counts
+just test-qemu    # tier 1: VM core on M33, thumbv6m and RV32 lanes; size and instruction counts
 just test-hw      # tier 2: real hardware, each board definition's pool in turn (board locks, runs serially)
 just budgets      # measure ratchet metrics and print the diff
 just gate         # check + test-host; what every harness hook calls

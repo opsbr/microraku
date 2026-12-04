@@ -526,9 +526,10 @@ timing. Groups for `--skip`: `cycle roast heap flash qemu`.
 | `flash.vm_bytes_max` | the `# flash-bytes` line of `tools/run-qemu` (`PT_LOAD` file sizes of the firmware it just built and ran: VM core only) when the qemu group runs; otherwise the ELF sections that occupy flash (`SHF_ALLOC`, not `NOBITS`) of the newest `microraku-qemu`, `vm` or `*-vm` under `ports/*/target/<triple>/{size,release}/` or `$CARGO_TARGET_DIR/<triple>/{size,release}/` |
 | `flash.vm_compiler_bytes_max` | the `# tether-flash-bytes` line of `tools/test-qemu-tether` (the tether firmware: VM, board runtime, parser, compiler); otherwise the newest `microraku-qemu-tether`, `vm-compiler` or `*-vm-compiler` ELF, as above |
 | `flash.vm_bytes_v6m_max`, `flash.vm_compiler_bytes_v6m_max` | the same two firmwares on the thumbv6m lane (ADR 0014 D8; see "Tier 1: two lanes" below): the lines of runs with `MICRORAKU_QEMU_TARGET=thumbv6m-none-eabi`, or the ELFs under a `thumbv6m-none-eabi` target directory |
+| `flash.vm_bytes_rv32_max`, `flash.vm_compiler_bytes_rv32_max`, `flash.vm_bytes_rv32imc_max`, `flash.vm_compiler_bytes_rv32imc_max` | `ports/qemu-esp`'s two firmwares on the RISC-V lanes (ADR 0018 D13; see "Tier 1: the RISC-V lanes" below): runs with `MICRORAKU_QEMU_TARGET=riscv32imac-unknown-none-elf` (`_rv32`, the C6's ISA) and `riscv32imc-unknown-none-elf` (`_rv32imc`, the C3's), or the ELFs under those target directories |
 | `flash.<name>_bytes` | other firmware ELFs, reported without a budget |
-| `qemu.<bench>` | `# icount <bench> <n>` TAP comments printed by `tools/run-qemu` (or read from `--qemu-log`): exact instruction counts of the `t/qemu` programs and `vm-boot`, and of the tier-1 event path, `<program>-event-poll-max` (alarm interrupt to the scheduler's drain), `<program>-event-latency-max` (alarm interrupt to the first pin write of a `whenever` body) and `<program>-gc-max-pause` (ADR 0006, "The board's event path"), with `<program>-gc-max-mark` and `<program>-gc-overflows` (ADR 0015 D9), and `<program>-heap-added` for a program with `# qemu-flags: heap` (the GC heap it left in use above the booted VM's: `const-table`, a constant table in the image, ADR 0016; `const-table` and `const-table-heap` are D10's benchmark, 10,000 reads from the image table and from a heap copy); `repl-compile` and `repl-stack-peak` from the `repl` group of `tools/test-qemu-tether`. The thumbv6m lane's keys end in `-v6m`, plus `stack-peak-v6m` (the tethered run path of every t/qemu, t/spec and examples program on the Pico's split, the tether's `board` group), `heap-free-boot-v6m_min` (the GC heap free after boot on the Pico's split: D3's floor and the `gc-free` tags) and `rust-heap-idle-v6m` (the Rust heap in use after boot; tether check 1 also fails when it exceeds `port_common::board::RUST_HEAP_IDLE`, the figure the boards' Rust-heap contracts are validated with); `xtask budgets` runs both lanes |
-| `qemu.<bench>-mmu-1m_min` | MMU at 1M instructions of virtual time, permille (a minimum), computed by `xtask budgets` (`crates/xtask/src/mmu.rs`) from the `# gc-trace` and `# gc-interval` lines `tools/run-qemu` prints for every t/qemu program that collected (ADR 0015 D9); `-mmu-1m-v6m_min` on the thumbv6m lane. `xtask mmu FILE` prints the MMU and BMU curve of a log |
+| `qemu.<bench>` | `# icount <bench> <n>` TAP comments printed by `tools/run-qemu` (or read from `--qemu-log`): exact instruction counts of the `t/qemu` programs and `vm-boot`, and of the tier-1 event path, `<program>-event-poll-max` (alarm interrupt to the scheduler's drain), `<program>-event-latency-max` (alarm interrupt to the first pin write of a `whenever` body) and `<program>-gc-max-pause` (ADR 0006, "The board's event path"), with `<program>-gc-max-mark` and `<program>-gc-overflows` (ADR 0015 D9), and `<program>-heap-added` for a program with `# qemu-flags: heap` (the GC heap it left in use above the booted VM's: `const-table`, a constant table in the image, ADR 0016; `const-table` and `const-table-heap` are D10's benchmark, 10,000 reads from the image table and from a heap copy); `repl-compile` and `repl-stack-peak` from the `repl` group of `tools/test-qemu-tether`. The thumbv6m lane's keys end in `-v6m`, plus `stack-peak-v6m` (the tethered run path of every t/qemu, t/spec and examples program on the Pico's split, the tether's `board` group), `heap-free-boot-v6m_min` (the GC heap free after boot on the Pico's split: D3's floor and the `gc-free` tags) and `rust-heap-idle-v6m` (the Rust heap in use after boot; tether check 1 also fails when it exceeds `port_common::board::RUST_HEAP_IDLE`, the figure the boards' Rust-heap contracts are validated with). The RISC-V lanes' keys end in `-rv32` (rv32imac, the C6's split) and `-rv32imc` (the C3's), with the same board keys (`stack-peak-`, `heap-free-boot-…_min`, `rust-heap-idle-`, ADR 0018 D13: `rust_heap_idle` per architecture); `xtask budgets` runs every lane |
+| `qemu.<bench>-mmu-1m_min` | MMU at 1M instructions of virtual time, permille (a minimum), computed by `xtask budgets` (`crates/xtask/src/mmu.rs`) from the `# gc-trace` and `# gc-interval` lines `tools/run-qemu` prints for every t/qemu program that collected (ADR 0015 D9); `-mmu-1m-v6m_min` on the thumbv6m lane, `-mmu-1m-rv32_min` and `-mmu-1m-rv32imc_min` on the RISC-V lanes. `xtask mmu FILE` prints the MMU and BMU curve of a log |
 | `qemu.<bench>-alloc-max`, `-alloc-sweep-max` | react-blink and gc-churn: the longest allocation search off the fast path and the most lazy sweeping inside one allocation, in instructions, timed by the heap while the suite traces them (ADR 0015 D9) |
 | `qemu.gc-idle-idle-share_min` | permille of `t/qemu/gc-idle.raku`'s collections made at idle (`GC::idle` on), from its GC log (`-idle-share-v6m_min` on the v6m lane) |
 | `hw.<board>.*`, `gc.<board>.*` | tier 2: the `# metric TABLE.<board>.KEY VALUE` lines of a saved `tools/run-hw` log, passed as `--hw-log FILE` (`crates/xtask/src/hwlog.rs`); one table per board definition (`[hw.pico2]`, `[hw.pico]`; ADR 0014 D8); never ratcheted, board timings are noisy. A key of a board the log has no lines for reports `not measured: no pico board in LOG`: the Pico's tables are declared with 0 (not set) until a Pico 1 is on the runner |
@@ -829,6 +830,72 @@ fit its split fails tier 1; check 1 fails when an `INFO` key is missing
 (the M5 REPL keys once fell off page 0) or when the booted Rust heap
 exceeds `RUST_HEAP_IDLE`.
 
+## Tier 1: the RISC-V lanes (M9)
+
+`just test-qemu` then runs tier 1 twice more (ADR 0018 D12), as
+stand-ins for the ESP32-C6 and -C3 cores: `ports/qemu-esp` on upstream
+`qemu-system-riscv32 -M virt -m 16M -bios none`, built for
+`riscv32imac-unknown-none-elf` (`-cpu rv32`, the C6's instruction set;
+keys `-rv32`) and `riscv32imc-unknown-none-elf` (`-cpu
+rv32,a=false,zawrs=false`, the C3's: any atomic read-modify-write traps;
+keys `-rv32imc`), chosen with `MICRORAKU_QEMU_TARGET` like the v6m lane,
+with runners.toml's `[qemu.rv32]` (`icount = "shift=8,sleep=off"`: the
+CLINT's `mtime` counts every 100 ns, so 256 ns per instruction keeps the
+counts exact). The port compiles `ports/qemu`'s machine-neutral modules
+(the suite runner, simulated board, HAL, VM session, tether platform,
+flash, safe boot and debug channel, `#[path]`) against its own
+`src/arch.rs`: start-up and the trap entry, `wfi`, RISC-V semihosting
+(the `slli`/`ebreak`/`srai` sequence), the reset (`virt`'s test device);
+its own clock (`mtime`, never wraps), alarm (`mtimecmp`) and 16550 UART
+behind the PLIC. These lanes never run `ports/esp` code: Espressif's QEMU
+and the boards do (ADR 0018 step 7, step 10).
+
+* The memory map (`ports/qemu-esp/memory.x`): the firmware at the start
+  of DRAM (the reset vector of `-bios none` jumps there), the program
+  partition, 1 MiB of RAM, then the tether's emulated flash (QFLASH, 4
+  MiB at offset 8 MiB). The tether lanes back all of DRAM with the flash
+  file; `tools/lib/qemu-tether.bash` zeroes all but QFLASH before every
+  boot, as a power-on clears SRAM (a reset keeps it, the safe-boot word
+  included).
+* The suite firmware keeps the M33 suite firmware's 512 KiB (its 320 KiB
+  GC and 80 KiB Rust heaps), so instruction counts compare with the
+  M33's; an 8 KiB guard sits between the statics and the stack.
+* The tether firmware runs with the board definition's settings
+  (`esp32c6-devkitc`, `esp32c3-rust`: `max_depth` 32, a 6 KiB stack
+  margin, 16 KiB RAM images) and its carve (`build.rs`,
+  `layout-tether.x`, with `esp_logic::boards::STATIC_ALLOWANCE` of
+  statics): the GC heap (C6 344,064 B, C3 212,992 B), the 8 KiB guard,
+  the stack (56 KiB plus the guard's rounding at the chip's stack top:
+  58,896 and 58,368 B), and a 64 KiB Rust heap as a static.
+* The guard (both firmwares) is PMP entry 0, NAPOT, no access, locked,
+  so machine-mode code that touches it takes a precise access fault:
+  the stand-in for the boards' NAPOT debug trigger (ADR 0018 D9), which
+  upstream QEMU does not model. The trap entry moves the stack pointer
+  to the stack's top before the report (`Bail out! trap: stack
+  overflow`). Check 20's deliberate overflow ends there; the software
+  floor (the standalone REPL's stack check, ADR 0012) is check 17's.
+* The RAM-placement check: RISC-V has no linker thunks, so
+  `tools/lib/runner.bash` (riscv_ram_targets) disassembles the functions
+  between `__sdata` and `__edata` with llvm-objdump (the Rust
+  toolchain's llvm-tools), by address range, and lists the calls and
+  jumps that leave RAM; they are checked against
+  `ports/qemu/ram-func-allow.txt` plus `ports/qemu-esp/ram-func-allow.txt`
+  (`memcpy`).
+
+Measured on 2026-12-04 (M9 step 4): every lane passes the 98 tier-1
+programs and the 20 tether checks; the suite firmware's flash 436,904 B
+(rv32imac) and 436,928 B (rv32imc) against the M33's 365,836, the loop
+in RAM 14,960 B calling 77 flash functions (the M33's: 14,366 B, 76
+thunks): the callees of ports/qemu's list but two of its optional ones,
+plus `memcpy`; the tether
+firmware 827,308 B. GC heap free after boot 277,648 B (C6) and
+148,592 B (C3); idle Rust heap 12,971 B on both (the Thumb figure
+12,973: `RUST_HEAP_IDLE` holds); the deepest compile at `max_depth` 32
+34,525 B on both (the M33's 35,333), the tethered run path 16,244 B. On
+the C3's split `t/qemu/gc-churn.raku`, `t/spec/big-strings.raku`,
+`t/spec/recursion.raku` and `t/spec/limits.raku` are skipped by their
+`gc-free` tags.
+
 **Requirement tags.** A program or transcript declares what the device
 must have in its leading comment lines: `# requires: chip rp2350` (the
 register map; the host and QEMU are `rp2350`), `# requires: gc-free N`
@@ -837,8 +904,8 @@ max-depth N` (the board compiler's `max_depth`, matched exactly: the
 transcripts print it); several may share a line, comma-separated. The
 runners skip what a device does not meet, with the reason (`# SKIP needs
 gc-free 177000, this board has 79296`), and count the skips: `xtask spec`
-(the host: `rp2350`, `max_depth` 48), `tools/run-qemu` (`rp2350`; both
-lanes keep the M33's 320 KiB GC heap), `tools/test-qemu-tether` check 4
+(the host: `rp2350`, `max_depth` 48), `tools/run-qemu` (`rp2350`; every
+lane keeps the M33's 320 KiB GC heap), `tools/test-qemu-tether` check 4
 and `--repl-transcripts` (the board's `:info`: `heap-free-boot`,
 `repl-max-depth`), `tools/run-hw` (the board definition's chip, `--info`).
 A malformed or unknown tag is a failure. The `gc-free` values are each

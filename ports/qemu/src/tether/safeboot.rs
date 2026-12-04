@@ -17,6 +17,8 @@ use core::ptr::addr_of_mut;
 
 use port_common::safeboot::{self, Cause, Decision, LastReset, ResetKind};
 
+use crate::arch::machine_name;
+
 /// The scratch word (see the module docs).
 #[link_section = ".uninit.microraku.safeboot"]
 static mut SCRATCH: MaybeUninit<u32> = MaybeUninit::uninit();
@@ -45,14 +47,14 @@ pub fn boot() -> Decision {
 /// boot follows a crash or skips autorun, as the Pico's does.
 pub fn board_name(d: &Decision) -> &'static str {
     match (d.autorun, d.last) {
-        (false, _) => {
-            "qemu-an505 (safe boot: autorun skipped after 3 crash resets; \
+        (false, _) => machine_name!(
+            " (safe boot: autorun skipped after 3 crash resets; \
              `microraku --board PORT --uninstall` removes the program)"
-        }
-        (true, LastReset::Panic) => "qemu-an505 (restarted after a panic)",
-        (true, LastReset::Fault) => "qemu-an505 (restarted after a fault)",
-        (true, LastReset::Watchdog) => "qemu-an505 (restarted after a hang: watchdog)",
-        (true, LastReset::Overflow) => "qemu-an505 (restarted after a stack overflow)",
+        ),
+        (true, LastReset::Panic) => machine_name!(" (restarted after a panic)"),
+        (true, LastReset::Fault) => machine_name!(" (restarted after a fault)"),
+        (true, LastReset::Watchdog) => machine_name!(" (restarted after a hang: watchdog)"),
+        (true, LastReset::Overflow) => machine_name!(" (restarted after a stack overflow)"),
         (true, LastReset::Clean | LastReset::BrownOut) => crate::platform::BOARD_NAME,
     }
 }
@@ -63,5 +65,5 @@ pub fn reset_with(cause: Cause) -> ! {
     let (_, crashes) = safeboot::parse(read());
     let keep = if cause == Cause::Requested { 0 } else { crashes };
     write(safeboot::record(cause, keep));
-    cortex_m::peripheral::SCB::sys_reset()
+    crate::arch::sys_reset()
 }

@@ -12,6 +12,7 @@
 extern crate alloc;
 
 mod alarm;
+mod arch;
 mod board;
 mod console;
 mod cycles;

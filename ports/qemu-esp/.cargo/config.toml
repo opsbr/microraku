@@ -1,0 +1,18 @@
+# Tier-1 firmwares for the ESP32-C6 and -C3 cores (ADR 0018 D12) on
+# upstream QEMU's `virt` machine. Two targets, so no `[build] target`:
+# pass `--target riscv32imac-unknown-none-elf` (the C6 lane) or
+# `--target riscv32imc-unknown-none-elf` (the C3 lane).
+#
+# `cargo run --release --target ...` boots the suite firmware alone and
+# prints its smoke tests' TAP over semihosting (no suite loaded: skipped).
+# `MICRORAKU_QEMU_TARGET=<target> tools/run-qemu` is the full equivalent,
+# and `just test-qemu` runs both lanes; the tether firmware needs a flash
+# file, a TCP port and the prelude ELF (`tools/test-qemu-tether`). Linker
+# scripts come from build.rs, not rustflags, so they survive a RUSTFLAGS
+# set in the environment.
+
+[target.riscv32imac-unknown-none-elf]
+runner = "qemu-system-riscv32 -M virt -m 16M -bios none -cpu rv32 -nographic -monitor none -serial none -semihosting-config enable=on,target=native -icount shift=8,sleep=off -kernel"
+
+[target.riscv32imc-unknown-none-elf]
+runner = "qemu-system-riscv32 -M virt -m 16M -bios none -cpu rv32,a=false,zawrs=false -nographic -monitor none -serial none -semihosting-config enable=on,target=native -icount shift=8,sleep=off -kernel"

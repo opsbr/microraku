@@ -2066,3 +2066,117 @@ ran anything):
   esp binaries) took each path: the skip line naming a wrong version, a
   missing directory, and, with the pinned commit, the two `esp-cargo
   check` calls with `RUSTC` set, `RUSTFLAGS` empty and `target/xtensa`.
+
+**Step 4** (2026-12-04, `ports/qemu-esp`, the RISC-V lanes of tier 1; no
+ESP chip ran anything, and nothing of Espressif's was executed):
+
+* Landed: the `ports/qemu-esp` workspace (`microraku-qemu-esp`, its
+  `suite` and `prelude` members), built for `riscv32imac-unknown-none-elf`
+  (`-cpu rv32`, keys `-rv32`) and `riscv32imc-unknown-none-elf` (`-cpu
+  rv32,a=false,zawrs=false`, keys `-rv32imc`) on upstream
+  `qemu-system-riscv32 -M virt -m 16M -bios none`, with runners.toml's
+  `[qemu.rv32] icount = "shift=8,sleep=off"` (calibrated at boot: 256 ns
+  per instruction, counts exact). It compiles `ports/qemu`'s
+  machine-neutral modules (suite runner, simulated board, HAL, VM session,
+  the tether's platform, flash, safe boot and debug channel) through
+  `#[path]` against its own `src/arch.rs`; `ports/qemu` gained an
+  `arch.rs` of re-exports for that (`wfi`, semihosting, the reset, the
+  stack pointer, the machine's name), `cfg(no_rmw)` in `heap.rs` (the
+  v6m lane and rv32imc), and suite/prelude build scripts that read the
+  `memory.x` of the package's own workspace. Its own parts: start-up and
+  the trap entry (an exception moves `sp` to the stack's top before the
+  report), the critical section (`mstatus.MIE`), RISC-V semihosting
+  (`slli`/`ebreak`/`srai`, about 60 lines with the `hio`/`debug` subset
+  the shared files use), the clock (`mtime` through the `time`/`timeh`
+  CSRs, 100 ns counts), the alarm (`mtimecmp`), the 16550 UART behind the
+  PLIC, and the stack guard. The tether firmware runs with
+  `esp32c6-devkitc`'s settings (rv32imac) or `esp32c3-rust`'s (rv32imc)
+  and their carve. `just test-qemu` runs both lanes (`tools/run-qemu`,
+  `tools/test-qemu-tether`; `tools/qemu-board` too), `xtask budgets`
+  measures them.
+* Measured: every lane passes the 98 tier-1 programs (one expected skip,
+  `chip rp2040`) and the 20 tether checks (check 4 runs every t/qemu,
+  t/spec and examples program on the board's split, as on the v6m lane;
+  the C3's split skips `gc-churn`, `big-strings`, `recursion` and
+  `limits` by their `gc-free` tags, the transcripts the depth-20 and
+  RP2040 ones). Suite firmware 436,904 B (rv32imac) and 436,928 B
+  (rv32imc), the M33's 365,836 (+19%); tether firmware 827,308 B, the
+  M33's 686,912 (+20%). GC heap free after boot 277,648 B (C6), 148,592 B
+  (C3); idle Rust heap 12,971 B on both (Thumb: 12,973, so
+  `RUST_HEAP_IDLE` holds for RISC-V and stays one figure); the deepest
+  compile at `max_depth` 32 34,525 B on both lanes (the M33: 35,333); the
+  tethered run path 16,244 B; `repl-compile` 25.06M instructions (the
+  M33's 24.11M). The RAM-placed loop is 14,960 B and calls 77 flash
+  functions: ports/qemu's allow-list but two of its optional entries
+  (`set_field`, `root_overflow`), plus `memcpy`.
+* **Stacks and `max_depth` (D7's "decided by tier 1"):** the compile peak
+  on RV32 is ×0.98 of the M33's, not D7's ×1.0-1.25. With what a board's
+  own code adds on the Pico 2 (its hardware compile peak 42,544 B less its
+  QEMU lane's 35,333: 7,211 B) and the 6 KiB margin it needs 47,880 B, so
+  the C6's and C3's 56 KiB stacks and `max_depth` 32 stay as decided
+  (9 KB to spare; 48 KiB would not hold that, and anything smaller waits
+  for tier 2's own figure). `esp_logic::boards` now checks every RISC-V
+  board against the measured peak (`REPL_STACK_PEAK_RV32`,
+  `BOARD_STACK_EXTRA`) instead of the ×1.25 factor; the S3 keeps ×1.3
+  until step 7.
+* **Differs from the plan:**
+  * No `riscv` or `riscv-rt` crate (D4 allowed both): start-up and traps
+    are 40 lines of assembly in `src/arch.rs`, which also keeps the
+    exception path's stack switch in our hands. The workspace's crates
+    are `ports/qemu`'s (`embedded-alloc`, `critical-section`) and the
+    repo's own.
+  * The memory map puts the firmware at the start of DRAM: with `-bios
+    none`, QEMU 11.1.2's reset vector jumps to `0x8000_0000`, not to the
+    ELF's entry (measured: an entry at `0x8040_0000` executed zeros).
+  * The program store is RAM-backed (D12: "RAM-backed or `-drive
+    if=pflash`"): the flash file backs all of `virt`'s 16 MiB DRAM, the
+    emulated NOR (`QFLASH`) is 4 MiB at offset 8 MiB, and the harness
+    zeroes the rest of the file before every boot, as a power-on clears
+    SRAM (`virt` has no second memory a file can back). `virt`'s CFI
+    pflash (256 KiB erase blocks) was not tried: the flash plan erases
+    4 KiB sectors.
+  * The clock is `mtime`, not `minstret` (D12; `minstret` stays
+    UNVERIFIED and unused): the lane follows the M33's rule, counts of a
+    timer whose period is under half an instruction.
+  * The guard: both firmwares lock PMP entry 0 over an 8 KiB NAPOT range
+    below the stack (no access), a precise fault like the boards' trigger
+    2, which upstream QEMU does not model. Tether check 20 (the deliberate
+    overflow) ends there (`Bail out! trap: stack overflow`, then safe
+    boot's report); the software floor is check 17's (nesting past
+    `max_depth`), as on every lane.
+  * The tether's split is the board's carve with
+    `esp_logic::boards::STATIC_ALLOWANCE` (40 KiB) of statics, not D7's
+    31,240 B ESTIMATE, so a program that fits tier 1 fits a firmware with
+    up to 40 KiB of statics: GC heaps 344,064 B (C6) and 212,992 B (C3);
+    stacks 58,896 and 58,368 B (56 KiB plus the guard's rounding at each
+    chip's stack top, placed at the same offset modulo 8 KiB). The suite
+    firmware keeps the M33's 512 KiB, as the v6m lane does.
+  * The RAM-placement check for RISC-V (D12) is in `tools/lib/runner.bash`
+    (`riscv_ram_targets`): llvm-objdump over each RAM function's address
+    range. `--disassemble-symbols` was tried first and stopped at
+    `__global_pointer$`, 2 KiB into `.data`, which hid 60 of the 77
+    callees. The float helpers are not called from the loop directly (they
+    sit behind `arith`), so the RISC-V list (`ports/qemu-esp/ram-func-allow.txt`,
+    checked together with `ports/qemu`'s) holds only `memcpy`; step 5's
+    `.rwtext` check of `ports/esp` uses the same function.
+  * `t/spec/limits.raku`'s tag was stale: `gc-free 146000` (ADR 0014
+    step 3) against a host need of 160,501 B today (the smallest
+    `--heap-limit` with the same output, 221,093, less the host VM's
+    60,592 at boot), so it ran and ran out of memory on the C3's split,
+    the first board between the two figures. Now `gc-free 161000`; the
+    other tags re-measured at or above their need.
+  * Misaligned accesses: QEMU's RISC-V harts handle them, so these lanes
+    do not trap one as the v6m lane does (whether the C3 and C6 trap them
+    in hardware is UNVERIFIED; tier 2).
+* Budgets: 114 new keys, each its measured value (the `-rv32`/`-rv32imc`
+  `[qemu]` keys of both tools, `heap-free-boot-<lane>_min`,
+  `rust-heap-idle-<lane>`, `stack-peak-<lane>`, `repl-stack-peak-<lane>`,
+  the MMU and idle-share minimums; `[flash]` `vm_bytes_rv32[imc]_max`,
+  `vm_compiler_bytes_rv32[imc]_max`). Two runs agreed on every count but
+  `repl-compile-<lane>` (real time; set at the worst of three runs +
+  0.1%). No existing key moved: `ports/qemu`'s refactor left the Arm
+  lanes' flash and instruction counts as they were (an 8-byte rise of the
+  tether firmwares, from a non-inlined `sys_reset`, was removed).
+* UNVERIFIED: everything on ESP silicon and on Espressif's QEMU; whether
+  the ESP firmware's own frames (esp-hal, esp-rtos, the USJ) add about
+  what the Pico 2's add; `minstret` under `-icount`.

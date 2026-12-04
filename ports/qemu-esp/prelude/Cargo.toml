@@ -1,0 +1,23 @@
+[package]
+name = "microraku-qemu-esp-prelude"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+license = "Artistic-2.0"
+description = "MicroRaku RISC-V tether firmware's prelude: ports/qemu's prelude crate linked at the virt map's QFLASH"
+publish = false
+# ports/qemu's data-only prelude crate, built here so its ELF is a RISC-V
+# one (its build script reads this workspace's `../memory.x`).
+build = "../../qemu/prelude/build.rs"
+
+[[bin]]
+name = "microraku-qemu-esp-prelude"
+path = "../../qemu/prelude/src/main.rs"
+test = false
+bench = false
+
+[build-dependencies]
+port-common = { path = "../../common" }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

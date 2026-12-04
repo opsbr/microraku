@@ -1,0 +1,116 @@
+[package]
+name = "microraku-qemu-esp"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+license = "Artistic-2.0"
+description = "MicroRaku tier-1 firmware for the ESP32-C6 and -C3 cores: the VM on upstream QEMU's RISC-V virt machine (rv32imac, rv32imc), TAP over semihosting"
+publish = false
+default-run = "microraku-qemu-esp"
+
+# The RISC-V lanes of tier 1 (ADR 0018 D12): stand-ins for the ESP cores,
+# as `ports/qemu` is for the Cortex-M33. The same two firmwares, built for
+# `riscv32imac-unknown-none-elf` (the C6's ISA, `-cpu rv32`) or
+# `riscv32imc-unknown-none-elf` (the C3's, `-cpu rv32,a=false,zawrs=false`,
+# so any atomic read-modify-write traps). They never run `ports/esp` code
+# (esp-hal, the flash MMU, the carve, the watchdog): that is the firmware
+# lanes on Espressif's QEMU (step 7) and the boards.
+#
+# The machine-neutral modules are `ports/qemu`'s own source files
+# (`#[path]`: the suite runner, the simulated board, the HAL, the VM
+# session, the tether board's platform, flash, safe boot and debug
+# channel), compiled against this port's `src/arch.rs`; this workspace adds
+# what differs on `virt`: start-up and traps, the clock (`mtime`), the
+# alarm (CLINT `mtimecmp`), semihosting, the stack guard (a locked PMP
+# region standing in for the boards' debug trigger, ADR 0018 D9), the
+# tether's 16550 UART behind the PLIC, and the RAM layouts (build.rs).
+# `suite/` and `prelude/` build `ports/qemu`'s data-only crates against
+# this workspace's `memory.x`. No runtime crate: start-up is 40 lines of
+# assembly (src/arch.rs), so no dependency beyond `ports/qemu`'s.
+[workspace]
+members = ["suite", "prelude"]
+# MSRV-aware resolution: lock only versions that support `rust-version`.
+resolver = "3"
+
+[[bin]]
+name = "microraku-qemu-esp"
+path = "src/main.rs"
+test = false
+bench = false
+
+# The tether firmware: the shared board runtime over the 16550 UART, with
+# the C6's or the C3's board settings and RAM split (esp-logic), a NOR
+# flash emulated over file-backed RAM (`tools/test-qemu-tether`).
+[[bin]]
+name = "microraku-qemu-esp-tether"
+path = "src/tether/main.rs"
+test = false
+bench = false
+
+# As ports/qemu's (`src/suite.rs` is shared): the incremental-marking
+# prototype of ADR 0015 D8, for measurements only.
+[features]
+default = []
+incremental = ["vm-core/incremental", "gc/incremental"]
+incremental-run = ["incremental"]
+heap-pico = []
+
+[dependencies]
+port-common = { path = "../common" }
+embedded-alloc = { version = "0.7.0", default-features = false, features = ["llff"] }
+# Shared state of the main code and the interrupts. `src/arch.rs` is the
+# single-hart implementation (mstatus.MIE), which saves one bool.
+critical-section = { version = "1.2.0", features = ["restore-state-bool"] }
+
+# The VM. Core crates are no_std + alloc and build for both targets unchanged.
+bytecode = { path = "../../crates/bytecode" }
+gc = { path = "../../crates/gc" }
+hal = { path = "../../crates/hal" }
+vm-core = { path = "../../crates/vm-core" }
+builtins = { path = "../../crates/builtins" }
+# The shared board runtime, for the tether firmware.
+board-runtime = { path = "../common/runtime", features = ["test-commands"] }
+# The simulated board's pin names are a Pico 2's, as on ports/qemu (the
+# host's `hal-fake` produces the expected output with them).
+rp2-logic = { path = "../rp2/logic" }
+# The ESP boards' definitions (ADR 0018 D3): the tether firmware runs with
+# the C6's (rv32imac lane) or the C3's (rv32imc lane) REPL and image
+# limits.
+esp-logic = { path = "../esp/logic" }
+
+[build-dependencies]
+# build.rs writes the tether firmware's RAM layout from the boards' splits.
+esp-logic = { path = "../esp/logic" }
+
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = "z"
+
+# As ports/qemu (and ports/rp2, ports/esp): LTO, size-optimised, abort on
+# panic; the firmware crate itself at "s", so the interpreter loop's
+# accessors inline into the RAM-placed copy; the collector at 3.
+[profile.release]
+lto = true
+opt-level = "z"
+panic = "abort"
+codegen-units = 1
+debug = true
+
+[profile.release.package.microraku-qemu-esp]
+opt-level = "s"
+
+[profile.release.package.gc]
+opt-level = 3
+
+[profile.size]
+inherits = "release"
+
+[profile.size.package.microraku-qemu-esp]
+opt-level = "s"
+
+[profile.size.package.gc]
+opt-level = 3
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

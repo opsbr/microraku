@@ -28,7 +28,7 @@
 //! and programs take as long as on the Pico 2's flash chip, so the host's
 //! link timeouts are exercised against realistic delays.
 
-use cortex_m_semihosting::debug;
+use crate::arch::semihosting::debug;
 use port_common::flash::{Flash, FlashError};
 use port_common::layout::{self, FlashPlan};
 
@@ -151,7 +151,7 @@ impl QemuFlash {
             .send();
         debug::exit(debug::EXIT_FAILURE);
         loop {
-            cortex_m::asm::wfi();
+            crate::arch::wfi();
         }
     }
 

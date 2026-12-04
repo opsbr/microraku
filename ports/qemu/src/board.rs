@@ -404,7 +404,7 @@ pub fn wait(deadline_us: Option<u64>) -> Wake {
             b.rearm(deadline_us);
             slept = true;
             let before = cycles::now();
-            cortex_m::asm::wfi();
+            crate::arch::wfi();
             let after = cycles::now();
             b.idle_counts += after.saturating_sub(before);
             b.last_sleep = (
@@ -451,7 +451,7 @@ pub fn wait_live(deadline_us: Option<u64>, input: impl Fn(CriticalSection<'_>) -
                 return Some(Wake::Exhausted);
             }
             b.rearm(deadline_us);
-            cortex_m::asm::wfi();
+            crate::arch::wfi();
             None
         });
         // An interrupt handler ran here (the alarm, or the UART's).
@@ -478,7 +478,7 @@ pub fn idle(input: impl Fn(CriticalSection<'_>) -> bool) {
         } else {
             alarm::arm(alarm::MAX_COUNTS);
         }
-        cortex_m::asm::wfi();
+        crate::arch::wfi();
     });
 }
 

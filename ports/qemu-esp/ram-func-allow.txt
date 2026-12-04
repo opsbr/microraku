@@ -1,0 +1,17 @@
+# Flash functions the RAM-placed interpreter loop (`vm::run_slice`) of the
+# RISC-V lanes (ADR 0018 D12) may call, beyond ports/qemu/ram-func-allow.txt.
+#
+# The loop is the same Rust on every lane, so it calls the same slow paths:
+# `tools/run-qemu` checks the RISC-V lanes against ports/qemu's list plus
+# this one. RISC-V has no linker thunks: the runner disassembles the
+# functions in RAM (`tools/lib/runner.bash`, riscv_ram_targets:
+# llvm-objdump, by address range) and lists every call or jump whose
+# target lies outside RAM. Each is a flash (XIP cache) access on an ESP
+# chip; a new entry is a decision, as in ports/qemu's list. A name that
+# only one of the two lanes (rv32imac, rv32imc) calls carries a leading `?`.
+#
+# One demangled Rust path per line, without the `::h<hash>` suffix.
+
+# compiler-builtins' `memcpy`: RISC-V's prebuilt `core` brings the mem
+# functions (ADR 0018 D8); the Arm loops inline their copies.
+memcpy

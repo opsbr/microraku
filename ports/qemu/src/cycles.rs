@@ -48,6 +48,11 @@ pub const NS_PER_COUNT: u64 = 1_000_000_000 / CORE_HZ;
 /// Timer counts per microsecond.
 pub const COUNTS_PER_US: u64 = CORE_HZ / 1_000_000;
 
+/// The idle collector's pause prediction before any pause (ADR 0015 D5):
+/// about 3 instructions of marking per live byte (react-blink, ADR 0015
+/// step 1) at 128 ns of virtual time each (`-icount shift=7`).
+pub const GC_MARK_NS_PER_BYTE: u32 = 380;
+
 /// CMSDK APB TIMER0 of the SSE-200, Secure alias (the core runs Secure;
 /// `memory.x`). Registers: CTRL, VALUE, RELOAD, INTSTATUS/INTCLEAR.
 const TIMER0: usize = 0x5000_0000;

@@ -5,7 +5,7 @@
 //! status (0 for `ApplicationExit`, 1 otherwise). That is the whole tier-1
 //! transport: TAP goes out through [`Console`], the verdict through [`exit`].
 
-use cortex_m_semihosting::{debug, hio};
+use crate::arch::semihosting::{debug, hio};
 use port_common::tap::Sink;
 
 /// Semihosting stdout. Writing is a no-op when no debugger/host is attached
@@ -43,7 +43,7 @@ pub fn exit(success: bool) -> ! {
     });
     // Only reached when no semihosting host is attached.
     loop {
-        cortex_m::asm::wfi();
+        crate::arch::wfi();
     }
 }
 

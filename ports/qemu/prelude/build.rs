@@ -15,10 +15,15 @@ use port_common::prelude::PreludeBlob;
 
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR is set by cargo"));
-    fs::write(out.join("memory.x"), include_bytes!("../memory.x")).expect("write memory.x");
+    // The memory map of the workspace this package is in: `ports/qemu`'s,
+    // or `ports/qemu-esp`'s, whose prelude package builds this same
+    // script (ADR 0018 D12).
+    let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set by cargo"));
+    let memory = manifest.join("../memory.x");
+    fs::copy(&memory, out.join("memory.x")).unwrap_or_else(|e| panic!("{}: {e}", memory.display()));
     println!("cargo:rustc-link-search={}", out.display());
+    // (A change to this script rebuilds it, which reruns it.)
     println!("cargo:rerun-if-changed=../memory.x");
-    println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=MICRORAKU_QEMU_PRELUDE");
 
     let region = RP2350.prelude;

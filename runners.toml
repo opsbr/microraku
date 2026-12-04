@@ -46,6 +46,17 @@ profile = "release"        # cargo profile when no artifact is given
 # MICRORAKU_QEMU_TETHER_PIN_TOLERANCE_MS.
 tether_pin_tolerance_ms = 100
 
+# The RISC-V lanes of tier 1 (ADR 0018 D12; MICRORAKU_QEMU_TARGET=
+# riscv32imac-unknown-none-elf or riscv32imc-unknown-none-elf):
+# ports/qemu-esp on upstream QEMU's `virt` (qemu-system-riscv32), the
+# ESP32-C6's and -C3's instruction sets. Keys here win over [qemu]'s for
+# those lanes. Its clock (the CLINT's mtime) counts every 100 ns, so an
+# instruction must last more than two counts for exact instruction counts:
+# 2^8 = 256 ns (the rule the M33 lane's shift 7 follows for its 50 ns
+# timer); sleep=off as there, so sleeping in WFI is instant.
+[qemu.rv32]
+icount = "shift=8,sleep=off"
+
 # Tier 2: real boards (a Pico 2, a Pico; ADR 0014 D8).
 [hw]
 runner = "picotool"        # picotool (USB: a board running microraku is sent `bootsel`;

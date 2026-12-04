@@ -250,15 +250,12 @@ pub const IDLE_PROGRAM: &str = "gc-idle";
 
 /// `KEY-mmu-1m_min` in `[qemu]` for the complete tier-1 traces of
 /// [`MMU_PROGRAMS`]: MMU at 1M instructions in permille, rounded down (a
-/// minimum; ADR 0015 D9). A `-v6m` key keeps the lane suffix last before
-/// `_min`: `react-blink-mmu-1m-v6m_min`.
+/// minimum; ADR 0015 D9). A lane's key (`-v6m`, `-rv32`, `-rv32imc`)
+/// keeps the lane suffix last before `_min`: `react-blink-mmu-1m-v6m_min`.
 pub fn budget_measurements(text: &str) -> Vec<crate::budgets::Measurement> {
     let mut out = Vec::new();
     for t in parse(text) {
-        let (base, lane) = match t.key.strip_suffix("-v6m") {
-            Some(b) => (b, "-v6m"),
-            None => (t.key.as_str(), ""),
-        };
+        let (base, lane) = crate::budgets::split_lane(&t.key);
         if base == IDLE_PROGRAM {
             // ADR 0015 D9: the share of t/qemu/gc-idle.raku's collections
             // made at idle, a minimum.

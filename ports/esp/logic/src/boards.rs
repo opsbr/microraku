@@ -14,9 +14,9 @@
 //! own): the stack stays at the top of main RAM where esp-hal puts it; the
 //! Rust heap is a static in the reclaimed region (`#[ram(reclaimed)]`);
 //! the GC heap is carved at boot from `_stack_end_cpu0` up to a guard
-//! below the stack ([`carve`]). The stacks and `max_depth` are ESTIMATEs
-//! until tier 1 measures the stack peaks (step 4 for RV32, step 7 for the
-//! S3).
+//! below the stack ([`carve`]). The RISC-V stacks and `max_depth` are
+//! fixed by tier 1's stack peaks (step 4: [`REPL_STACK_PEAK_RV32`]); the
+//! S3's stay ESTIMATEs until step 7.
 //!
 //! The boards' `TEST0`/`TEST1`, LED and pin numbers were checked against
 //! the boards' documents in step 3: the ESP32-C3-DevKit-RUST-1's README
@@ -276,8 +276,28 @@ const IMAGES_LARGE: ImageLimits = ImageLimits {
     rust_heap_limit: RUST_HEAP_LIMIT,
 };
 
-/// The RISC-V boards' RAM: a 56 KiB stack (ESTIMATE: the M33's compile
-/// peak ×1.25), the 8 KiB guard, a 64 KiB Rust heap.
+/// The deepest compile at `max_depth` 32 on RISC-V, bytes: the RISC-V
+/// tier-1 lanes' `repl-stack-peak-rv32` and `-rv32imc` (ports/qemu-esp,
+/// the nesting transcript on the tether board, measured 2026-12-04 in ADR
+/// 0018 step 4; the same on both). The M33 lane's is 35,333: RV32 code
+/// needs about as much stack as Thumb-2 here, not the ×1.25 D7 assumed.
+pub const REPL_STACK_PEAK_RV32: u32 = 34_525;
+// The boards' check uses the M33's shape at their `max_depth`; it must
+// cover the measured peak (budgets.toml [qemu] repl-stack-peak-rv32
+// ratchets the peak itself).
+const _: () = assert!(REPL_STACK_PEAK_RV32 <= 7_400 + 920 * 32);
+
+/// What a board's own code adds to the QEMU board's stack peak: the Pico
+/// 2's compile peak on hardware (`[hw.pico2] repl_stack_peak_bytes`,
+/// 42,544 B: USB, the Embassy executor, the board's HAL) less its QEMU
+/// lane's (35,333 B). The ESP boards' own figure is tier 2's (step 10).
+pub const BOARD_STACK_EXTRA: u32 = 7_211;
+
+/// The RISC-V boards' RAM: a 56 KiB stack, the 8 KiB guard, a 64 KiB Rust
+/// heap. The stack was D7's ESTIMATE (the M33's compile peak ×1.25); tier
+/// 1 measured the peak at [`REPL_STACK_PEAK_RV32`], which with
+/// [`BOARD_STACK_EXTRA`] and the 6 KiB margin needs 47,880 B: 56 KiB stays
+/// (9 KB to spare until a board measures its own frames), `max_depth` 32.
 const RAM_RV32: RamSplit = RamSplit {
     stack: 56 * 1024,
     guard: GUARD,
@@ -671,17 +691,20 @@ impl BoardDef {
             "the guard is not one NAPOT range"
         );
         assert!(split.stack.is_multiple_of(1024), "the stack in whole KiB");
-        // The stack must hold the deepest compile at max_depth: the M33's
-        // (~7.2 KB + 0.9 KB per level, ADR 0014) times 1.25 on RV32 and
-        // 1.3 on Xtensa (ADR 0018 D7, ESTIMATE until tier 1), plus the
-        // margin.
-        let factor = match chip.arch() {
-            Arch::RiscV => 125,
-            Arch::Xtensa => 130,
-        };
+        // The stack must hold the deepest compile at max_depth, what the
+        // board's own code adds, and the margin. The compile peak: the
+        // M33's shape (~7.4 KB + 0.92 KB per level, ADR 0014), which on
+        // RV32 tier 1 measured at max_depth 32 (REPL_STACK_PEAK_RV32, at
+        // most the shape's 36,840); on Xtensa ×1.3 (ADR 0018 D7, ESTIMATE
+        // until step 7).
         let r = &self.run.repl;
+        let shape = 7_400 + 920 * r.max_depth;
+        let peak = match chip.arch() {
+            Arch::RiscV => shape,
+            Arch::Xtensa => shape * 130 / 100,
+        };
         assert!(
-            split.stack >= (7_400 + 920 * r.max_depth) * factor / 100 + r.stack_margin,
+            split.stack >= peak + BOARD_STACK_EXTRA + r.stack_margin,
             "the stack is too small for max_depth"
         );
         assert!(

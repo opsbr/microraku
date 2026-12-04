@@ -45,9 +45,13 @@ fn main() {
     println!("cargo:rustc-link-arg-bins=-Tlink.x");
 
     println!("cargo::rustc-check-cfg=cfg(v6m)");
+    // No atomic read-modify-write (`src/heap.rs`; ports/qemu-esp's C3
+    // lane sets it too).
+    println!("cargo::rustc-check-cfg=cfg(no_rmw)");
     let target = env::var("TARGET").expect("TARGET is set by cargo");
     if target.starts_with("thumbv6m-") {
         println!("cargo:rustc-cfg=v6m");
+        println!("cargo:rustc-cfg=no_rmw");
         fs::write(out.join("tether-v6m.x"), tether_v6m_x()).expect("write tether-v6m.x");
         println!("cargo:rustc-link-arg-bin=microraku-qemu-tether=-Ttether-v6m.x");
     }

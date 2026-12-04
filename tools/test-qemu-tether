@@ -77,15 +77,20 @@
 #      test-commands) ends in a recorded fault and a reset whose banner
 #      says so (safe boot, ADR 0014 D8).
 #
-# Lanes (MICRORAKU_QEMU_TARGET, ADR 0014 D8): the M33's own code with the
-# Pico 2's RAM split and settings (default), or ARMv6-M code with the
-# Pico's (`xtask board pico`): a 32 KiB thread stack, 64 KiB of Rust heap,
-# the GC heap the rest, `max_depth` 20. Checks read their expectations
-# from the board: check 1 the Rust-heap contract from the boot figures,
-# check 4 and 16 skip what `# requires:` tags exclude (with counts), check
-# 17 asks for the board's stack margin to spare (8 KiB on the M33 lane),
-# check 18 sizes its huge values to the board's heaps. The v6m lane's
-# metric keys end in `-v6m` (budgets.toml [qemu]).
+# Lanes (MICRORAKU_QEMU_TARGET, ADR 0014 D8, ADR 0018 D12): the M33's own
+# code with the Pico 2's RAM split and settings (default), or ARMv6-M code
+# with the Pico's (`xtask board pico`): a 32 KiB thread stack, 64 KiB of
+# Rust heap, the GC heap the rest, `max_depth` 20; or, on QEMU's `virt`
+# (ports/qemu-esp), rv32imac code with the ESP32-C6's (`xtask board
+# esp32c6-devkitc`) or rv32imc code with the ESP32-C3's (`xtask board
+# esp32c3-rust`): their carve's GC heap, an 8 KiB guard (a locked PMP
+# region), the stack above it, a 64 KiB Rust heap. Checks read their
+# expectations from the board: check 1 the Rust-heap contract from the
+# boot figures, check 4 and 16 skip what `# requires:` tags exclude (with
+# counts), check 17 asks for the board's stack margin to spare (8 KiB on
+# the M33 lane), check 18 sizes its huge values to the board's heaps. A
+# lane's metric keys end in its suffix (`-v6m`, `-rv32`, `-rv32imc`;
+# budgets.toml [qemu]).
 #
 # Exit status: 0 when every check passed, 1 when one failed, 2 when it
 # could not run (Bail out!).
@@ -105,7 +110,8 @@
 #   MICRORAKU_QEMU_TETHER_KEEP  set: keep the work directory (flash images,
 #                           every boot's debug log) and print its path
 #   CARGO_TARGET_DIR        where builds go
-# Tools from PATH: cargo, qemu-system-arm, cmp, awk, and bash's /dev/tcp.
+# Tools from PATH: cargo, qemu-system-arm (qemu-system-riscv32 on the RISC-V
+# lanes), cmp, awk, dd, and bash's /dev/tcp.
 set -uo pipefail
 
 runner_name="test-qemu-tether"
@@ -171,11 +177,12 @@ echo "# build: $((SECONDS - started)) s"
 
 # The board definition whose settings the firmware runs with, and the
 # values the checks expect (`xtask board`, ADR 0014 D6).
-if [[ $tether_lane == -v6m ]]; then
-    board_def=pico
-else
-    board_def=pico2
-fi
+case $tether_lane in
+    -v6m) board_def=pico ;;
+    -rv32) board_def=esp32c6-devkitc ;;
+    -rv32imc) board_def=esp32c3-rust ;;
+    *) board_def=pico2 ;;
+esac
 declare -A def=()
 while read -r k v; do
     def[$k]=$v
@@ -183,8 +190,15 @@ done < <(cd "$root" && cargo run --quiet -p xtask -- board "$board_def") ||
     die "xtask board $board_def failed"
 [[ -n ${def[stack_margin]:-} ]] || die "xtask board $board_def printed no stack_margin"
 # The QEMU tether firmware's RAM images: the Pico 2's 32 KiB on the M33
-# lane (ports/qemu/src/tether/main.rs), the board's on the v6m lane.
-[[ $tether_lane == -v6m ]] || def[max_ram_image]=32768
+# lane (ports/qemu/src/tether/main.rs), the board's on the other lanes.
+[[ -n $tether_lane ]] || def[max_ram_image]=32768
+# How the firmware reports the deliberate overflow of check 20: the M33's
+# stack limit (a HardFault), the PMP guard's access fault on RISC-V.
+if qemu_is_riscv "$tether_triple"; then
+    overflow_report='^Bail out! trap: stack overflow$'
+else
+    overflow_report='^Bail out! HardFault: stack overflow$'
+fi
 echo "# lane: $tether_triple (board definition $board_def)"
 
 n=0
@@ -342,7 +356,7 @@ group_board() {
     # 1. Handshake.
     r=0
     if on_board --info; then
-        [[ $(info_value board) == qemu-an505 ]] || { note "board: $(info_value board)"; r=1; }
+        [[ $(info_value board) == "$qemu_machine_name" ]] || { note "board: $(info_value board)"; r=1; }
         [[ $(info_value prelude) == ok ]] || { note "prelude: $(info_value prelude)"; r=1; }
         [[ $(info_value installed) == none ]] || { note "installed: $(info_value installed)"; r=1; }
         # The host warns when the board's prelude is not the one it compiles
@@ -370,12 +384,13 @@ group_board() {
         idle=$(info_value rust-heap-used)
         echo "# rust-heap-idle$tether_lane: ${idle:-?} of ${size:-?}"
         echo "# heap-free-boot$tether_lane: $(info_value heap-free-boot)"
-        # The v6m lane's boot figures are budgets (budgets.toml [qemu]): the
-        # GC heap free after boot (D3's floor, the gc-free tags) and the
-        # Rust heap in use.
-        if [[ $tether_lane == -v6m ]]; then
-            echo "# icount heap-free-boot-v6m_min $(info_value heap-free-boot)"
-            echo "# icount rust-heap-idle-v6m ${idle:-?}"
+        # The board lanes' boot figures are budgets (budgets.toml [qemu]):
+        # the GC heap free after boot (ADR 0014 D3's floor, the gc-free
+        # tags) and the Rust heap in use (`rust_heap_idle` per
+        # architecture, ADR 0018 D13).
+        if [[ -n $tether_lane ]]; then
+            echo "# icount heap-free-boot${tether_lane}_min $(info_value heap-free-boot)"
+            echo "# icount rust-heap-idle$tether_lane ${idle:-?}"
         fi
         if [[ -z $size || -z $idle ]]; then
             note "no rust-heap figures"; r=1
@@ -404,7 +419,7 @@ group_board() {
         printf 'help\r' >&3
         wait_log "$work/term" 'Commands \(at the' 5 || { note "no help text"; r=1; }
         printf 'info\r' >&3
-        wait_log "$work/term" '^board: qemu-an505' 5 || { note "no info text"; r=1; }
+        wait_log "$work/term" "^board: $qemu_machine_name" 5 || { note "no info text"; r=1; }
         printf 'say 6 * 7\r' >&3
         wait_log "$work/term" '^42' 5 || { note "the standalone REPL did not answer"; r=1; }
         reader_stop
@@ -429,12 +444,12 @@ group_board() {
     ok $r "tethered REPL keeps lexicals and survives errors, as the host REPL"
 
     # 4. Programs: t/qemu, and with MICRORAKU_QEMU_TETHER_PROGRAMS=all (the
-    # v6m lane's default: every program a Pico runs must fit its split, so
-    # the stack-peak-v6m budget is the worst of them) every t/spec and
-    # examples program.
+    # board lanes' default: every program a Pico, a C6 or a C3 runs must fit
+    # its split, so the stack-peak-<lane> budget is the worst of them)
+    # every t/spec and examples program.
     programs=("$root"/t/qemu/*.raku)
     local which=${MICRORAKU_QEMU_TETHER_PROGRAMS:-}
-    [[ -z $which && $tether_lane == -v6m ]] && which=all
+    [[ -z $which && -n $tether_lane ]] && which=all
     [[ $which == all ]] &&
         programs+=("$root"/t/spec/*.raku "$root"/examples/*.raku)
     r=0
@@ -448,7 +463,7 @@ group_board() {
         rel="${f#"$root"/}"
         [[ -f ${f%.raku}.events ]] && continue
         grep -q '# microraku-args:' "$f" && continue
-        # The simulated board is an RP2350's register map on both lanes.
+        # The simulated board is an RP2350's register map on every lane.
         local why
         why="$(unmet "$f" rp2350 "$gc_free" "")"
         case $? in
@@ -542,8 +557,9 @@ group_board() {
     mem="$(grep '^# mem: ' "$log" | tail -1)"
     echo "# tether-mem: ${mem#\# mem: }"
     # The run path's stack (checks 1-7: programs, the tethered REPL) on the
-    # v6m lane's 32 KiB thread stack: budgets.toml [qemu] stack-peak-v6m.
-    if [[ $tether_lane == -v6m ]]; then
+    # board lanes' stacks (the v6m lane's 32 KiB thread stack, the C6's and
+    # C3's): budgets.toml [qemu] stack-peak-<lane>.
+    if [[ -n $tether_lane ]]; then
         local sp
         sp=$(sed -n 's/^# mem: stack-peak=\([0-9]*\)\/.*/\1/p' <<<"$mem")
         echo "# icount stack-peak$tether_lane ${sp:-0}"
@@ -963,7 +979,7 @@ group_repl() {
     # check's margin unused (it never had to stop a legal input): the
     # board's margin; 8 KiB on the M33 lane, as since M4 (ADR 0012).
     local spare=${def[stack_margin]}
-    [[ $tether_lane == -v6m ]] || spare=8192
+    [[ -n $tether_lane ]] || spare=8192
     [[ -n $peak && -n $size && $peak -le $((size - spare)) ]] || { note "stack peak ${peak:-?} of ${size:-?}, $spare to spare"; r=1; }
     ok $r "nesting at the board's max_depth (${def[max_depth]}) and past it: no fault, at least $spare bytes of stack to spare"
 
@@ -1035,10 +1051,11 @@ group_repl() {
     # is refused (it used to panic in its copy to the Rust heap), `note`
     # is cut, `say` streams. (In a new session: this one is nearly full.)
     # Sizes by lane: far larger than the Rust heap but within the GC heap
-    # (on the Pico's split the GC heap has ~77 KB free, the Rust heap is
-    # 64 KiB).
+    # (on the Pico's split the GC heap has ~77 KB free, on the C3's about
+    # 150 KB; the Rust heap is 64 KiB on both).
     local big=200000 note_big=100000
     [[ $tether_lane == -v6m ]] && { big=70000; note_big=60000; }
+    [[ $tether_lane == -rv32imc ]] && { big=120000; note_big=90000; }
     : >"$work/term"
     term_send ':new\r'
     wait_log "$work/term" '^\[new session\]' 10 || { note "no new session"; r=1; }
@@ -1119,7 +1136,9 @@ group_overflow() {
 
     # The firmware's test command recurses with 1 KiB frames: the stack
     # limit (MSPLIM on the M33 lane; PSPLIM below the thread stack on the
-    # v6m lane, standing in for the RP2040's MPU guard) must fault, the
+    # v6m lane, standing in for the RP2040's MPU guard; a locked PMP region
+    # over the guard on the RISC-V lanes, standing in for the C6's and C3's
+    # NAPOT debug trigger, ADR 0018 D9) must fault, the
     # fault handler record it and reset, and the next boot say so (safe
     # boot, as on the Pico). A Pico 1 locks up instead and the watchdog
     # resets it (ADR 0014 D1); that only tier 2 shows.
@@ -1129,10 +1148,10 @@ group_overflow() {
     ups=$(up_count)
     on_board --test-overflow || { note "--test-overflow failed:"; show "$work/err" 5; r=1; }
     wait_up "$ups" || { note "no reboot after the overflow"; r=1; }
-    grep -q '^Bail out! HardFault: stack overflow$' "$log" ||
+    grep -q "$overflow_report" "$log" ||
         { note "no stack overflow in the log:"; grep -E 'Bail out|panic' "$log" | head -3 | sed 's/^/#     /'; r=1; }
     if on_board --info; then
-        [[ $(info_value board) == 'qemu-an505 (restarted after a fault)' ]] ||
+        [[ $(info_value board) == "$qemu_machine_name (restarted after a fault)" ]] ||
             { note "board after the overflow: $(info_value board)"; r=1; }
     else
         note "no handshake after the overflow"; r=1
@@ -1142,7 +1161,7 @@ group_overflow() {
     ups=$(up_count)
     on_board --reset || r=1
     wait_up "$ups" || { note "no reboot after --reset"; r=1; }
-    on_board --info && [[ $(info_value board) == qemu-an505 ]] ||
+    on_board --info && [[ $(info_value board) == "$qemu_machine_name" ]] ||
         { note "board after --reset: $(info_value board)"; r=1; }
     qemu_kill
     ok $r "a deliberate stack overflow faults, resets and says so at boot; a requested reset clears it"

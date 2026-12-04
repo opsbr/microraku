@@ -22,6 +22,7 @@
 //! | `qemu.<bench>` | `# icount <bench> <n>` lines printed by `tools/run-qemu`, and by the `repl` group of `tools/test-qemu-tether` (`repl-compile`, `repl-stack-peak`) |
 //! | `qemu.<bench>-mmu-1m_min` | MMU at 1M instructions, in permille, from the `# gc-trace` and `# gc-interval` lines of `tools/run-qemu` (`crate::mmu`, ADR 0015 D9) |
 //! | `flash.vm_bytes_v6m_max`, `flash.vm_compiler_bytes_v6m_max`, `qemu.<bench>-v6m` | the same on the thumbv6m lane (ADR 0014 D8): `MICRORAKU_QEMU_TARGET=thumbv6m-none-eabi` runs of both tools (the tether's `board` group adds `stack-peak-v6m`); ELFs under a `thumbv6m-none-eabi` target directory |
+//! | `flash.vm_bytes_rv32[imc]_max`, `flash.vm_compiler_bytes_rv32[imc]_max`, `qemu.<bench>-rv32[imc]` | the same on the RISC-V lanes (ADR 0018 D12, D13; `ports/qemu-esp`, firmwares `microraku-qemu-esp[-tether]`): `MICRORAKU_QEMU_TARGET=riscv32imac-unknown-none-elf` (`-rv32`, the C6's ISA) and `riscv32imc-unknown-none-elf` (`-rv32imc`, the C3's) |
 
 //! | `wasm.playground_wasm_bytes`, `wasm.playground_wasm_gzip_bytes` | the browser playground's wasm (ADR 0017 D8), built by the `wasm` group itself (`crate::wasm::build`: remapped paths, `wasm-opt`), and `gzip -9n` of it |
 //! | `cycle.incremental_test_seconds_max` | rebuild of `port-host` after dropping the compiled `vm-core` (dedicated target dir) + the spec suite |
@@ -354,21 +355,54 @@ pub fn flash_key(name: &str) -> String {
     }
 }
 
-/// The budget key of a QEMU firmware ELF built for the thumbv6m lane
-/// (`thumbv6m-none-eabi`, ADR 0014 D8), or `None` for other ELFs there:
-/// the suite and prelude ELFs hold the same chip-neutral images on both
-/// lanes, and a board's ELF (`microraku-pico.elf`) keeps its own key.
-pub fn flash_key_v6m(name: &str) -> Option<String> {
+/// The budget key of a QEMU firmware ELF built for a lane other than the
+/// M33's (`lane`: `-v6m`, `-rv32`, `-rv32imc`), or `None` for other ELFs
+/// there: the suite and prelude ELFs hold the same chip-neutral images on
+/// every lane, and a board's ELF (`microraku-pico.elf`) keeps its own key.
+pub fn flash_key_lane(name: &str, lane: &str) -> Option<String> {
     match name {
-        "microraku-qemu" => Some("flash.vm_bytes_v6m_max".to_string()),
-        "microraku-qemu-tether" => Some("flash.vm_compiler_bytes_v6m_max".to_string()),
+        "microraku-qemu" | "microraku-qemu-esp" => Some(lane_flash_key("vm_bytes", lane)),
+        "microraku-qemu-tether" | "microraku-qemu-esp-tether" => {
+            Some(lane_flash_key("vm_compiler_bytes", lane))
+        }
         _ => None,
     }
 }
 
-/// Whether a firmware path is the thumbv6m lane's.
-fn is_v6m(path: &str) -> bool {
-    path.contains("thumbv6m-none-eabi")
+/// The tier-1 lanes besides the M33's: target triple and metric-key
+/// suffix (`tools/lib/runner.bash`'s `qemu_lane`; ADR 0014 D8, ADR 0018
+/// D13). The RISC-V lanes' firmwares are `ports/qemu-esp`'s
+/// `microraku-qemu-esp[-tether]`.
+pub const QEMU_LANES: [(&str, &str); 3] = [
+    ("thumbv6m-none-eabi", "-v6m"),
+    ("riscv32imac-unknown-none-elf", "-rv32"),
+    ("riscv32imc-unknown-none-elf", "-rv32imc"),
+];
+
+/// The lane suffix of a firmware path (by its target directory), or ""
+/// for the M33's.
+fn lane_of_path(path: &str) -> &'static str {
+    QEMU_LANES
+        .iter()
+        .find(|(t, _)| path.contains(t))
+        .map_or("", |(_, l)| l)
+}
+
+/// A metric key's base and lane suffix: `hello-rv32imc` is (`hello`,
+/// `-rv32imc`), `hello` (`hello`, "").
+pub fn split_lane(key: &str) -> (&str, &'static str) {
+    for (_, l) in QEMU_LANES {
+        if let Some(b) = key.strip_suffix(l) {
+            return (b, l);
+        }
+    }
+    (key, "")
+}
+
+/// `flash.vm_bytes<lane>_max` or `flash.vm_compiler_bytes<lane>_max` for a
+/// lane suffix (`-v6m` to `_v6m`).
+fn lane_flash_key(base: &str, lane: &str) -> String {
+    format!("flash.{base}{}_max", lane.replace('-', "_"))
 }
 
 /// The rp2 firmwares the flash and `[ram]` budgets measure, built without
@@ -442,9 +476,7 @@ pub fn measure_flash_in(root: &Path, target_dir: Option<&Path>) -> Vec<Measureme
         let mut triples: Vec<PathBuf> = triples.filter_map(|e| e.ok().map(|e| e.path())).collect();
         triples.sort();
         for triple in triples {
-            let v6m = triple
-                .file_name()
-                .is_some_and(|n| n.to_string_lossy().starts_with("thumbv6m-"));
+            let lane = lane_of_path(&triple.to_string_lossy());
             // Prefer the `size` profile over `release`.
             for profile in ["size", "release"] {
                 let dir = triple.join(profile);
@@ -481,8 +513,8 @@ pub fn measure_flash_in(root: &Path, target_dir: Option<&Path>) -> Vec<Measureme
                         .and_then(|n| n.to_str())
                         .unwrap_or("")
                         .to_string();
-                    let key = if v6m && name.starts_with("microraku-qemu") {
-                        match flash_key_v6m(&name) {
+                    let key = if !lane.is_empty() && name.starts_with("microraku-qemu") {
+                        match flash_key_lane(&name, lane) {
                             Some(k) => k,
                             None => continue,
                         }
@@ -579,9 +611,9 @@ pub fn ram_values(name: &str, bytes: &[u8]) -> Vec<(String, u64)> {
 
 /// Parses the `# flash-bytes: N` lines `tools/run-qemu` prints for the
 /// firmware it built and ran (the tier-1 VM alone) into
-/// `flash.vm_bytes_max`, or `flash.vm_bytes_v6m_max` when the ELF (its
-/// `# firmware: PATH` line before) is the thumbv6m lane's; one per lane,
-/// the last of each.
+/// `flash.vm_bytes_max`, or `flash.vm_bytes<lane>_max` when the ELF (its
+/// `# firmware: PATH` line before) is another lane's (`_v6m`, `_rv32`,
+/// `_rv32imc`); one per lane, the last of each.
 pub fn parse_run_qemu_flash(output: &str) -> Vec<Measurement> {
     let mut firmware = "";
     let mut out: Vec<Measurement> = Vec::new();
@@ -592,11 +624,8 @@ pub fn parse_run_qemu_flash(output: &str) -> Vec<Measurement> {
             let Ok(b) = n.trim().parse::<u64>() else {
                 continue;
             };
-            let key = if is_v6m(firmware) {
-                "flash.vm_bytes_v6m_max"
-            } else {
-                "flash.vm_bytes_max"
-            };
+            let key = lane_flash_key("vm_bytes", lane_of_path(firmware));
+            let key = key.as_str();
             let note = if firmware.is_empty() {
                 "tools/run-qemu".to_string()
             } else {
@@ -711,9 +740,6 @@ pub fn measure_heap(root: &Path, binary: Option<&Path>) -> Measurement {
     Measurement::value(KEY, v, format!("worst: {name}"))
 }
 
-/// The thumbv6m lane's target (ADR 0014 D8).
-const V6M_TARGET: &str = "thumbv6m-none-eabi";
-
 /// Runs `tools/run-qemu` (if present) and collects instruction counts, plus
 /// the firmware's `flash.vm_bytes_max` from the same run
 /// ([`parse_run_qemu_flash`]).
@@ -743,25 +769,29 @@ pub fn measure_qemu(root: &Path, log: Option<&Path>) -> Vec<Measurement> {
             )];
         }
         let mut text = out.stdout;
-        // The thumbv6m lane (ADR 0014 D8): the same suite as ARMv6-M code.
-        let mut cmd = Command::new(&runner_path);
-        cmd.current_dir(root)
-            .env("MICRORAKU_QEMU_TARGET", V6M_TARGET);
-        let out = runner::run_merged(cmd, Duration::from_secs(900));
-        if out.success() {
-            text.push_str(&out.stdout);
-        } else {
-            text.push_str(&format!(
-                "# tools/run-qemu (v6m) failed: {}\n",
-                out.describe_exit()
-            ));
+        // The other lanes (ADR 0014 D8, ADR 0018 D12): the same suite as
+        // ARMv6-M code, and as rv32imac and rv32imc code on `virt`.
+        for (target, lane) in QEMU_LANES {
+            let mut cmd = Command::new(&runner_path);
+            cmd.current_dir(root).env("MICRORAKU_QEMU_TARGET", target);
+            let out = runner::run_merged(cmd, Duration::from_secs(900));
+            if out.success() {
+                text.push_str(&out.stdout);
+            } else {
+                text.push_str(&format!(
+                    "# tools/run-qemu ({lane}) failed: {}\n",
+                    out.describe_exit()
+                ));
+            }
         }
         // The standalone REPL's counts and the firmware with the compiler:
-        // the `repl` group of tools/test-qemu-tether (ADR 0012), on both
-        // lanes; the v6m lane's `board` group adds the run path's stack.
+        // the `repl` group of tools/test-qemu-tether (ADR 0012), on every
+        // lane; the board lanes' `board` group adds the run path's stack
+        // and the boot figures.
         let tether = root.join("tools/test-qemu-tether");
         if util::is_executable(&tether) {
-            for (target, groups) in [(None, "repl"), (Some(V6M_TARGET), "repl board")] {
+            let lanes = QEMU_LANES.iter().map(|&(t, _)| (Some(t), "repl board"));
+            for (target, groups) in std::iter::once((None, "repl")).chain(lanes) {
                 let mut cmd = Command::new(&tether);
                 cmd.current_dir(root).env("MICRORAKU_QEMU_TETHER_GROUPS", groups);
                 if let Some(t) = target {
@@ -793,14 +823,10 @@ pub fn parse_tether_flash(output: &str) -> Vec<Measurement> {
             let Ok(b) = n.trim().parse::<u64>() else {
                 continue;
             };
-            let key = if is_v6m(firmware) {
-                "flash.vm_compiler_bytes_v6m_max"
-            } else {
-                "flash.vm_compiler_bytes_max"
-            };
+            let key = lane_flash_key("vm_compiler_bytes", lane_of_path(firmware));
             out.retain(|m| m.key != key);
             out.push(Measurement::value(
-                key,
+                &key,
                 b as f64,
                 format!("tools/test-qemu-tether: {firmware}"),
             ));
@@ -1205,7 +1231,23 @@ mod tests {
         assert_eq!(get("qemu.hello"), Some(5.0));
         assert_eq!(get("qemu.hello-v6m"), Some(6.0));
         assert_eq!(get("qemu.stack-peak-v6m"), Some(12000.0));
-        assert_eq!(flash_key_v6m("microraku-qemu-suite"), None);
+        assert_eq!(flash_key_lane("microraku-qemu-suite", "-v6m"), None);
+        assert_eq!(flash_key_lane("microraku-qemu-esp-suite", "-rv32"), None);
+        // The RISC-V lanes (ADR 0018 D13).
+        let out = "# firmware: p/qemu-esp/target/riscv32imac-unknown-none-elf/release/microraku-qemu-esp\n# flash-bytes: 400\n# icount hello-rv32 7\n\
+                   # firmware: p/qemu-esp/target/riscv32imc-unknown-none-elf/release/microraku-qemu-esp\n# flash-bytes: 401\n# icount hello-rv32imc 8\n\
+                   # tether-firmware: p/riscv32imac-unknown-none-elf/release/microraku-qemu-esp-tether\n# tether-flash-bytes: 800\n\
+                   # tether-firmware: p/riscv32imc-unknown-none-elf/release/microraku-qemu-esp-tether\n# tether-flash-bytes: 801\n";
+        let m = measure_qemu_text(out);
+        let get = |k: &str| m.iter().find(|m| m.key == k).and_then(|m| m.value);
+        assert_eq!(get("flash.vm_bytes_rv32_max"), Some(400.0));
+        assert_eq!(get("flash.vm_bytes_rv32imc_max"), Some(401.0));
+        assert_eq!(get("flash.vm_compiler_bytes_rv32_max"), Some(800.0));
+        assert_eq!(get("flash.vm_compiler_bytes_rv32imc_max"), Some(801.0));
+        assert_eq!(get("qemu.hello-rv32imc"), Some(8.0));
+        assert_eq!(split_lane("hello-rv32imc"), ("hello", "-rv32imc"));
+        assert_eq!(split_lane("hello-rv32"), ("hello", "-rv32"));
+        assert_eq!(split_lane("hello"), ("hello", ""));
         // The suite the run packed, from its own line (the first lane's).
         let out = "# firmware: t/thumbv8m.main-none-eabihf/release/microraku-qemu
 # flash-bytes: 300

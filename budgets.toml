@@ -192,6 +192,14 @@ vm_bytes_max = 365836  # [293716]
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 387,244 -> 380,532 (-6712).
 # Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): as vm_bytes_max: the shared pin names (TEST0, TEST1): 380,532 -> 380,612 (+80).
 vm_bytes_v6m_max = 380612
+# The same firmware on the RISC-V lanes (ADR 0018 D12, D13; ports/qemu-esp
+# on QEMU's virt, `microraku-qemu-esp`), first recorded 2026-12-04 (M9
+# step 4): rv32imac (the C6's ISA) and rv32imc (the C3's). RV32 code is
+# about 19% larger than the M33's here (365,836 B): the VM, builtins and
+# HAL compile to more bytes, as ADR 0018's measurement row found for the
+# core crates (+23%).
+vm_bytes_rv32_max = 436904
+vm_bytes_rv32imc_max = 436928
 # VM + builtins + board runtime + parser + compiler: the QEMU tether
 # firmware (`microraku-qemu-tether`), which carries the on-board compiler
 # since M4 (ADR 0012). Measured by `xtask budgets` from tools/test-qemu-tether's
@@ -370,6 +378,11 @@ vm_compiler_bytes_max = 686912  # [307200 provisional]
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 725,888 -> 710,132 (-15756).
 # Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): as vm_compiler_bytes_max: 710,132 -> 710,244 (+112).
 vm_compiler_bytes_v6m_max = 710244
+# The tether firmware on the RISC-V lanes (`microraku-qemu-esp-tether`,
+# the C6's and the C3's settings), first recorded 2026-12-04 (M9 step 4):
+# 827,308 B on both, against the M33's 686,912 (+20%).
+vm_compiler_bytes_rv32_max = 827308
+vm_compiler_bytes_rv32imc_max = 827308
 # Per-ELF flash, first recorded 2026-12-03 (M2). pico2 (was rp2350) and
 # tether are the board firmwares (VM + board runtime + tether server + chip
 # HAL); pico2 includes the 60,048-byte prelude blob linked at the prelude partition,
@@ -2326,6 +2339,133 @@ freelist-link-wrap-gc-max-pause-v6m = 170638
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 54,372 -> 54,075 (-297).
 freelist-link-wrap-gc-max-mark-v6m = 54075
 freelist-link-wrap-gc-overflows-v6m = 0
+
+# The RISC-V lanes (ADR 0018 D12, D13; ports/qemu-esp on upstream QEMU's
+# virt, -icount shift=8,sleep=off), first recorded 2026-12-04 (M9 step 4):
+# `-rv32` is rv32imac code (the ESP32-C6's ISA), `-rv32imc` rv32imc (the
+# C3's, no atomics). Exact instruction counts like the M33's and the v6m
+# lane's keys above, from the same programs with the M33 suite firmware's
+# heaps, ratcheted the same way (two runs agreed on every key but
+# repl-compile, which runs in real time and is set at the worst of three
+# runs + 0.1%, as repl-compile's convention is). The board keys come from
+# the tether firmware with the C6's and the C3's board definitions and
+# carve (esp-logic): heap-free-boot-<lane>_min (277,648 B on the C6,
+# 148,592 on the C3), rust-heap-idle-<lane> (12,971 B on both: RISC-V's
+# `rust_heap_idle`, within port_common::board::RUST_HEAP_IDLE), the
+# tethered run path's stack-peak-<lane> and the deepest compile at
+# max_depth 32, repl-stack-peak-<lane> (34,525 B on both, the M33's
+# 35,333: esp_logic::boards::REPL_STACK_PEAK_RV32, which fixes the boards'
+# 56 KiB stacks).
+arith-strings-rv32 = 925733
+blink-rv32 = 589840
+classes-rv32 = 8147141
+collections-rv32 = 1488399
+const-table-heap-added-rv32 = 0
+const-table-heap-heap-added-rv32 = 2112
+const-table-heap-rv32 = 18949801
+const-table-rv32 = 19917754
+exceptions-rv32 = 629308
+exit-status-rv32 = 36552
+freelist-link-wrap-gc-max-mark-rv32 = 55852
+freelist-link-wrap-gc-max-pause-rv32 = 124217
+freelist-link-wrap-gc-overflows-rv32 = 0
+freelist-link-wrap-rv32 = 232876754
+gc-boot-gc-max-mark-rv32 = 41899
+gc-boot-gc-max-pause-rv32 = 77661
+gc-boot-gc-overflows-rv32 = 0
+gc-boot-rv32 = 104034
+gc-boot-seal-rv32 = 378859
+gc-churn-alloc-max-rv32 = 40412
+gc-churn-alloc-sweep-max-rv32 = 45125
+gc-churn-gc-max-mark-rv32 = 502309
+gc-churn-gc-max-pause-rv32 = 502393
+gc-churn-gc-overflows-rv32 = 0
+gc-churn-mmu-1m-rv32_min = 497
+gc-churn-rv32 = 215534538
+gc-idle-event-poll-max-rv32 = 1513
+gc-idle-gc-max-mark-rv32 = 294823
+gc-idle-gc-max-pause-rv32 = 294907
+gc-idle-gc-overflows-rv32 = 0
+gc-idle-idle-share-rv32_min = 666
+heap-free-boot-rv32_min = 277648
+hello-rv32 = 36170
+int64-rv32 = 3693217
+mmio-sio-rv32 = 1814231
+modules-rv32 = 255109
+natives-rv32 = 4726681
+react-blink-alloc-max-rv32 = 18958
+react-blink-alloc-sweep-max-rv32 = 37073
+react-blink-event-latency-max-rv32 = 20752
+react-blink-event-poll-max-rv32 = 1513
+react-blink-gc-max-mark-rv32 = 295044
+react-blink-gc-max-pause-rv32 = 295128
+react-blink-gc-overflows-rv32 = 0
+react-blink-mmu-1m-rv32_min = 689
+react-idle-event-latency-max-rv32 = 17670
+react-idle-event-poll-max-rv32 = 1513
+repl-compile-rv32 = 25086800
+repl-stack-peak-rv32 = 34525
+rust-heap-idle-rv32 = 12971
+stack-peak-rv32 = 16244
+subs-closures-rv32 = 43157814
+test-module-rv32 = 896814
+uncaught-rv32 = 49636
+vm-boot-rv32 = 6608513
+arith-strings-rv32imc = 925744
+blink-rv32imc = 589840
+classes-rv32imc = 8147152
+collections-rv32imc = 1488399
+const-table-heap-added-rv32imc = 0
+const-table-heap-heap-added-rv32imc = 2112
+const-table-heap-rv32imc = 18949801
+const-table-rv32imc = 19917754
+exceptions-rv32imc = 629308
+exit-status-rv32imc = 36552
+freelist-link-wrap-gc-max-mark-rv32imc = 55852
+freelist-link-wrap-gc-max-pause-rv32imc = 124217
+freelist-link-wrap-gc-overflows-rv32imc = 0
+freelist-link-wrap-rv32imc = 232876754
+gc-boot-gc-max-mark-rv32imc = 41899
+gc-boot-gc-max-pause-rv32imc = 77661
+gc-boot-gc-overflows-rv32imc = 0
+gc-boot-rv32imc = 104034
+gc-boot-seal-rv32imc = 378860
+gc-churn-alloc-max-rv32imc = 40412
+gc-churn-alloc-sweep-max-rv32imc = 45125
+gc-churn-gc-max-mark-rv32imc = 502309
+gc-churn-gc-max-pause-rv32imc = 502393
+gc-churn-gc-overflows-rv32imc = 0
+gc-churn-mmu-1m-rv32imc_min = 497
+gc-churn-rv32imc = 215534538
+gc-idle-event-poll-max-rv32imc = 1513
+gc-idle-gc-max-mark-rv32imc = 294823
+gc-idle-gc-max-pause-rv32imc = 294907
+gc-idle-gc-overflows-rv32imc = 0
+gc-idle-idle-share-rv32imc_min = 666
+heap-free-boot-rv32imc_min = 148592
+hello-rv32imc = 36170
+int64-rv32imc = 3693217
+mmio-sio-rv32imc = 1814231
+modules-rv32imc = 255109
+natives-rv32imc = 4726681
+react-blink-alloc-max-rv32imc = 18958
+react-blink-alloc-sweep-max-rv32imc = 37073
+react-blink-event-latency-max-rv32imc = 20752
+react-blink-event-poll-max-rv32imc = 1513
+react-blink-gc-max-mark-rv32imc = 295044
+react-blink-gc-max-pause-rv32imc = 295128
+react-blink-gc-overflows-rv32imc = 0
+react-blink-mmu-1m-rv32imc_min = 689
+react-idle-event-latency-max-rv32imc = 17670
+react-idle-event-poll-max-rv32imc = 1513
+repl-compile-rv32imc = 25092300
+repl-stack-peak-rv32imc = 34525
+rust-heap-idle-rv32imc = 12971
+stack-peak-rv32imc = 16244
+subs-closures-rv32imc = 43157814
+test-module-rv32imc = 896814
+uncaught-rv32imc = 49636
+vm-boot-rv32imc = 6608644
 
 [wasm]
 # The browser playground's wasm (ADR 0017 D8), built by `xtask budgets`

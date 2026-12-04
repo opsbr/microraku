@@ -165,7 +165,10 @@ difftest:
 # lane (ADR 0014 D8): the same suite and workflow as ARMv6-M code (the
 # RP2040's) with unaligned accesses trapped, the tether board with the
 # Pico's RAM split and settings, running every t/spec and examples program
-# there (what a Pico runs must fit its split).
+# there (what a Pico runs must fit its split); then the RISC-V lanes (ADR
+# 0018 D12, ports/qemu-esp on upstream QEMU's virt): the same as rv32imac
+# code with the ESP32-C6's split and settings, and as rv32imc code (no
+# atomics: any traps) with the ESP32-C3's.
 test-qemu:
     tools/run-qemu
     tools/test-run-qemu
@@ -173,6 +176,10 @@ test-qemu:
     tools/test-qemu-tether
     MICRORAKU_QEMU_TARGET=thumbv6m-none-eabi tools/run-qemu
     MICRORAKU_QEMU_TARGET=thumbv6m-none-eabi tools/test-qemu-tether
+    MICRORAKU_QEMU_TARGET=riscv32imac-unknown-none-elf tools/run-qemu
+    MICRORAKU_QEMU_TARGET=riscv32imac-unknown-none-elf tools/test-qemu-tether
+    MICRORAKU_QEMU_TARGET=riscv32imc-unknown-none-elf tools/run-qemu
+    MICRORAKU_QEMU_TARGET=riscv32imc-unknown-none-elf tools/test-qemu-tether
 
 # Tier 2: real hardware, one board at a time.
 test-hw:

@@ -1,4 +1,4 @@
-# requires: gc-free 146000
+# requires: gc-free 161000
 # Big data stays on the GC heap, deep structures throw instead of
 # overflowing the stack, and hostile arguments are clean exceptions (these
 # used to panic or leak roots; spec-stress exercises their rooting).
