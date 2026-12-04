@@ -136,6 +136,20 @@ pub struct Parts<P: Platform> {
     pub config: Config,
 }
 
+/// The parts a port may use between two steps ([`Runtime::parts_mut`]).
+pub struct PartsMut<'a, P: Platform> {
+    /// The platform.
+    pub platform: &'a mut P,
+    /// Its HAL.
+    pub hal: &'a mut P::Hal,
+    /// Its host link.
+    pub transport: &'a mut P::Transport,
+    /// Its flash, for reading and for a port's own bookkeeping (the
+    /// playground's mirror log); never written through: the program store
+    /// owns its contents.
+    pub flash: &'a mut P::Flash,
+}
+
 /// What one [`Runtime::step`] did.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "std", derive(Debug))]
@@ -424,6 +438,19 @@ impl<P: Platform> Runtime<P> {
     /// The platform.
     pub fn platform_mut(&mut self) -> &mut P {
         &mut self.plat
+    }
+
+    /// The platform, its HAL and its transport at once, for a port that
+    /// works between two [`step`](Self::step)s (the browser playground,
+    /// ADR 0017: it moves the HAL clock, takes the output, queues input),
+    /// and the flash (its mirror of the flash).
+    pub fn parts_mut(&mut self) -> PartsMut<'_, P> {
+        PartsMut {
+            platform: &mut self.plat,
+            hal: &mut self.hal,
+            transport: &mut self.transport,
+            flash: &mut self.flash,
+        }
     }
 
     /// True while a job runs or a standalone REPL input waits to be

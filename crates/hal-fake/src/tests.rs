@@ -951,3 +951,16 @@ fn pin_activity_counts_writes_with_or_without_the_log() {
     }
     assert!(FakeConfig::default().pin_log, "the host keeps its log by default");
 }
+
+#[test]
+fn pin_pull_of_reads_the_pad() {
+    let mut fake = FakeHal::new();
+    assert_eq!(fake.pin_pull_of(15), Pull::Down, "an RP2350 pad pulls down from reset");
+    fake.pin_configure(15, PinMode::Input, Pull::Up).unwrap();
+    assert_eq!(fake.pin_pull_of(15), Pull::Up);
+    fake.pin_pull(15, Pull::Down).unwrap();
+    assert_eq!(fake.pin_pull_of(15), Pull::Down);
+    fake.pin_configure(15, PinMode::Output, Pull::None).unwrap();
+    assert_eq!(fake.pin_pull_of(15), Pull::None);
+    assert_eq!(fake.pin_pull_of(99), Pull::None, "no such pin");
+}

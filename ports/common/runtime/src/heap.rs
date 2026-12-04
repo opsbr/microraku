@@ -148,6 +148,14 @@ pub fn usage() -> RustHeap {
     }
 }
 
+/// Starts a new peak: from now on [`usage`]'s `peak` is the most in use
+/// since this call (it starts at the bytes in use now). For measurements
+/// only (the browser playground's test exports, ADR 0017 D7); a board
+/// never calls it, so `INFO`'s `rust-heap-peak` stays the peak since boot.
+pub fn reset_peak() {
+    PEAK.store(USED.load(Ordering::Relaxed), Ordering::Relaxed);
+}
+
 /// True when a [`GuardedHeap`] with a known size is installed.
 pub fn installed() -> bool {
     SIZE.load(Ordering::Relaxed) != 0

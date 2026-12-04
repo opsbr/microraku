@@ -1,0 +1,74 @@
+[package]
+name = "microraku-wasm"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+license = "Artistic-2.0"
+description = "MicroRaku in the browser (ADR 0017): the shared board runtime with hal-fake as its HAL, as a wasm32 module with a hand-written C ABI"
+publish = false
+
+# A standalone workspace, like the other ports (ADR 0006): the wasm build
+# (`xtask test-wasm`, `xtask playground`) passes `--target
+# wasm32-unknown-unknown` and its own RUSTFLAGS (ADR 0017 D8); `cargo test`
+# here runs the port's logic on the host (the JS imports are stubs there).
+[workspace]
+# MSRV-aware resolution: lock only versions that support `rust-version`.
+resolver = "3"
+
+[lib]
+# An rlib for the host tests; the wasm is linked as a cdylib by `cargo
+# rustc --crate-type cdylib` (`xtask test-wasm`, ADR 0017 D8): a crate
+# that is a cdylib and an rlib at once linked a wasm 21 % larger
+# (1,757,512 vs 1,476,134 B before `wasm-opt`, measured 2026-12-04).
+crate-type = ["rlib"]
+
+[dependencies]
+hal = { path = "../../crates/hal" }
+vm-core = { path = "../../crates/vm-core" }
+# The HAL: the host's simulated board (virtual clock pegged to the page's,
+# RP2350 register blocks, event scripts), std on this target too.
+hal-fake = { path = "../../crates/hal-fake" }
+port-common = { path = "../common" }
+# The standalone REPL and the compile entry points (ADR 0017 D1).
+board-runtime = { path = "../common/runtime", features = ["standalone-repl"] }
+# `hal`'s critical sections: std's implementation (the wasm module is
+# single-threaded; the host tests run on threads).
+critical-section = { version = "1.2.0", features = ["std"] }
+
+# On the host (the tests), the board runtime keeps its per-thread state in
+# thread locals (`std`): tests run several boards on threads. The wasm
+# module has one board and one thread.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+board-runtime = { path = "../common/runtime", features = ["standalone-repl", "std"] }
+
+# Tests: `Debug` on the flash errors (port-common's `sim`).
+[dev-dependencies]
+port-common = { path = "../common", features = ["sim"] }
+
+# The prelude blob's checks at build time.
+[build-dependencies]
+port-common = { path = "../common" }
+
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3
+
+# A full copy of the root workspace's release profile (ADR 0017 D8): LTO,
+# size-optimised, abort on panic. No `strip`: it would remove the
+# `target_features` section `wasm-opt` needs; `wasm-opt --strip-debug
+# --strip-producers --strip-target-features` strips instead.
+[profile.release]
+lto = true
+opt-level = "z"
+panic = "abort"
+codegen-units = 1
+debug = false
+
+# The collector and allocator at opt-level 3, as in the root and firmware
+# profiles (ADR 0015 D2).
+[profile.release.package.gc]
+opt-level = 3
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

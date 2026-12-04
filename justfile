@@ -28,13 +28,15 @@ default:
 # Pico's `test-commands` build tools/run-hw flashes for its overflow check.
 # The incremental-marking prototype (ADR 0015 D8, never in firmware) is
 # checked on the host and as ARMv6-M code so it does not rot. The core crates
-# also build for wasm32-unknown-unknown, the browser playground's target
-# (ADR 0017; RUSTFLAGS= drops the exported mold link flags there too).
+# also build for wasm32-unknown-unknown, the browser playground's target,
+# and so does its port, ports/wasm, without a prelude (ADR 0017; RUSTFLAGS=
+# drops the exported mold link flags there too).
 check:
     cargo check --workspace --all-targets --quiet
     cargo check -p port-host --features incremental --all-targets --quiet
     for t in {{embedded_targets}}; do RUSTFLAGS= cargo check {{core}} --target $t --quiet; done
     RUSTFLAGS= cargo check {{core}} --target wasm32-unknown-unknown --quiet
+    cd ports/wasm && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --target wasm32-unknown-unknown --quiet
     RUSTFLAGS= cargo check -p vm-core --features incremental --target thumbv6m-none-eabi --quiet
     cd ports/common && RUSTFLAGS= cargo check -p port-common -p board-runtime --target thumbv6m-none-eabi --quiet
     cd ports/common && RUSTFLAGS= cargo check -p board-runtime --no-default-features --target thumbv6m-none-eabi --quiet
@@ -54,8 +56,9 @@ test-host: unit spec roast difftest image-lists
 # tests, board runtime, and the board runtime once more without the
 # standalone REPL: the tethered-only console and the `console` transcripts
 # of t/repl, ADR 0014 D3; ports/rp2/logic: the firmware's decisions, both
-# chips' tables and the board definitions), which
-# the root workspace builds only as dependencies. With cargo-nextest on PATH
+# chips' tables and the board definitions; ports/wasm: the browser
+# playground's port on the host, ADR 0017), which the root workspace builds
+# only as dependencies. With cargo-nextest on PATH
 # (the flake has it) the root workspace's tests run all in parallel (about
 # 4 s instead of 12 s), and its doctests run separately.
 unit:
@@ -67,7 +70,7 @@ unit:
     fi
     tools/summarize-cargo-test cargo test -p gc --features incremental --lib --quiet
     cd ports/common && ../../tools/summarize-cargo-test cargo test --quiet
-    blob="$(mktemp)" && trap 'rm -f "$blob"' EXIT && cargo run --quiet -p port-host -- --compile-prelude --blob -o "$blob" && cd ports/common && MICRORAKU_PRELUDE_BLOB="$blob" ../../tools/summarize-cargo-test cargo test --quiet -p board-runtime --no-default-features --features sim --test console
+    blob="$(mktemp)" && trap 'rm -f "$blob"' EXIT && cargo run --quiet -p port-host -- --compile-prelude --blob -o "$blob" && (cd ports/common && MICRORAKU_PRELUDE_BLOB="$blob" ../../tools/summarize-cargo-test cargo test --quiet -p board-runtime --no-default-features --features sim --test console) && cd ports/wasm && MICRORAKU_PRELUDE=none MICRORAKU_PRELUDE_BLOB="$blob" ../../tools/summarize-cargo-test cargo test --quiet
     cd ports/rp2 && ../../tools/summarize-cargo-test cargo test --quiet -p rp2-logic --target "$(rustc -vV | sed -n 's/^host: //p')"
 
 # Spec tests in t/spec (all, or the given files). The Rust heap may grow by

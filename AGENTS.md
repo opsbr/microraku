@@ -48,11 +48,12 @@ before you stop.
 | `tether` | Host client of the tethered protocol: `microraku --board`, the REPL transcripts (`t/repl`) and their board driver, the compile-time VM of tethered compiles (ADR 0016 D8) (std) | `bytecode`, `parser`, `compiler`, `vm-core`, `builtins`, `prelude`, `port-common`, `modules`, `hal`, `hal-fake` |
 | `vm-capi` | C ABI for C-based ports | `vm-core`, `builtins`, `hal` |
 | `xtask` | Dev tooling: fudge, difftest, budgets, UF2, the package fixture registry, the rp2 board definitions for the shell tools (`xtask board`) (std) | anything (`rp2-logic` by path) |
-| `ports/*` | Separate workspaces (target config, linker scripts) | core crates by path; `ports/qemu` also `port-common`, `board-runtime` and `rp2-logic` (the Pico's split for its v6m lane), `ports/rp2` also `port-common`, `board-runtime` and `rp2-logic` |
+| `ports/*` | Separate workspaces (target config, linker scripts) | core crates by path; `ports/qemu` also `port-common`, `board-runtime` and `rp2-logic` (the Pico's split for its v6m lane), `ports/rp2` also `port-common`, `board-runtime` and `rp2-logic`, `ports/wasm` also `hal-fake`, `port-common` and `board-runtime` |
 | `port-common` (`ports/common`) | Shared board code: tether protocol, flash layout, program store, prelude blob, test runners (`no_std`) | — |
 | `board-runtime` (`ports/common/runtime`) | The board runtime both firmware ports run: VM lifecycle, console and standalone REPL (compiles on the board, ADR 0012; the default-on feature `standalone-repl`, without which a board is tethered-only, ADR 0014), tether server, installs, whole programs compiled on the board (`run_source`, `install_source`: the browser playground's editor, ADR 0017 D1), the guarded Rust heap (`no_std` + `alloc`) | `port-common`, `bytecode`, `gc`, `hal`, `vm-core`, `builtins`, `parser` and `compiler` (with `standalone-repl`) |
 | `microraku-rp2` (`ports/rp2`) | The rp2 firmware (ADR 0014): one port for the Pico (RP2040; built since M6 step 5, not yet run on a Pico 1) and the Pico 2 (RP2350); a build selects one board (`board-pico2`, `board-pico`) and its chip's target, `--no-default-features` is the tethered profile | `board-runtime`, `port-common`, `rp2-logic`, Embassy |
 | `rp2-logic` (`ports/rp2/logic`) | The rp2 firmware's decisions, host-tested (`no_std`): HAL semantics, both chips' tables (MMIO allow-lists, watchdog), the board definitions (`boards::PICO`, `boards::PICO2`), the RP2040's MPU guards, boot-ROM double operand checks and stack-paint classification | `hal`, `port-common` |
+| `microraku-wasm` (`ports/wasm`) | The browser playground's port (ADR 0017): the board runtime with `hal-fake` as its HAL in a `wasm32-unknown-unknown` module with a hand-written C ABI (`mr_*` exports, two JS imports), static GC and flash regions, the guarded Rust heap, the board panel's duty; host-tested (`cargo test` there, in `just unit`) | the core crates, `hal-fake`, `port-common`, `board-runtime`, `critical-section` (std) |
 
 Rules (enforced by `just check`):
 
@@ -63,8 +64,8 @@ Rules (enforced by `just check`):
   `riscv32imc-unknown-none-elf` (no atomic CAS) and `wasm32-unknown-unknown`
   (the browser playground, ADR 0017). `port-common` and
   `board-runtime` also build for `thumbv6m-none-eabi`, `board-runtime` with
-  and without its `standalone-repl` feature, and `ports/rp2` for both boards
-  in both size profiles.
+  and without its `standalone-repl` feature, `ports/rp2` for both boards
+  in both size profiles, and `ports/wasm` for `wasm32-unknown-unknown`.
 - No nightly features, no target-specific `cfg`/attributes, no Embassy, defmt or
   chip HAL in core crates. Synchronisation uses `critical-section` /
   `portable-atomic`, never CAS from `core::sync::atomic`.

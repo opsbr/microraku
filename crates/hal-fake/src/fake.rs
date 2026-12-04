@@ -562,6 +562,19 @@ impl FakeHal {
         self.pins.get(usize::from(pin)).and_then(|p| p.mode)
     }
 
+    /// The pull resistor `pin` has, from its pad register (`PADS_BANK0`
+    /// `PUE`/`PDE`, set by `pin_configure`, `pin_pull` or a program's MMIO
+    /// store): `Up` or `Down` when exactly one is on, else `None`; `None`
+    /// also for a pin outside bank 0. A panel shows it (ADR 0017 D6).
+    pub fn pin_pull_of(&self, pin: PinId) -> Pull {
+        let pad = self.pads.get(usize::from(pin)).copied().unwrap_or(0);
+        match (pad & pads_bank0::PUE != 0, pad & pads_bank0::PDE != 0) {
+            (true, false) => Pull::Up,
+            (false, true) => Pull::Down,
+            _ => Pull::None,
+        }
+    }
+
     /// The edges `pin` listens for.
     pub fn pin_edges(&self, pin: PinId) -> Edges {
         self.pins

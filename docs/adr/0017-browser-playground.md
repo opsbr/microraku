@@ -974,3 +974,52 @@ Cloudflare free tier; picoperl's figures.
   test-hw` on the Pico 2 (117 ok, 5 skipped for the RP2040) with `xtask
   budgets --hw-log`: no `[gc.pico2]`/`[hw.pico2]` regression (66 rows
   measured better than their budgets in this one run; not tightened).
+
+**2026-12-04, step 3 (`ports/wasm`).**
+
+* The crate is an `rlib` (the host tests) and the wasm is linked by
+  `cargo rustc --release --target wasm32-unknown-unknown --lib
+  --crate-type cdylib`: a crate that is a `cdylib` and an `rlib` at once
+  linked a wasm **21 % larger** (1,757,512 vs 1,476,134 B before
+  `wasm-opt`, 1,145,068 vs 1,086,395 B after; measured), so D2's
+  "cdylib (+ rlib for the host tests)" is one crate type per build.
+* ABI details D2 left open: `mr_run`/`mr_install` take `NAME NUL SOURCE`
+  (no NUL: `main.raku`) and return 0 started, 1 failed (the console says
+  why), 2 busy; what they print reaches the page with the next `mr_step`
+  (the runtime's console flushes in its step). `mr_boot(ptr, len,
+  autorun)` takes the flash image (exactly 1 MiB, or `len` 0 for an
+  erased flash with the embedded prelude) **and frees its buffer** before
+  the runtime boots, and sets the guarded heap's limit only then: the
+  page's 1 MiB mirror buffer would otherwise exceed the limit and count
+  as idle use. On `:reset` `mr_step` rebuilds the runtime from its parts
+  (fresh HAL, autorun on) itself and returns 2. `mr_pins` writes 30
+  records of 8 bytes (mode, an input's pull, level, flags, duty in
+  1/10,000 as `u16`, writes in the frame as `u16`); an unconfigured
+  RP2350 pad pulls down from reset, so the pull is reported for inputs
+  only. `mr_flash_log` hands out the dirty 4 KiB sectors' contents
+  (offset, length, bytes) rather than each operation: the mirror ends up
+  equal, and the log needs no allocation.
+* One more test export than D2's three: `mr_rust_heap_used()`, and
+  `mr_rust_heap_peak()` returns the peak since its last call (new
+  `board_runtime::heap::reset_peak`, never called by a board), so the
+  compile peak of step 4 is a window, not the peak since boot.
+* `program_start` gives each program a fresh `hal-fake` HAL, as the
+  simulator does: `now` counts from the program's start (the host's
+  `microraku FILE`, so event scripts and `Instant`s match the host),
+  pins start unconfigured (the Pico 2 forgets its pin configurations),
+  and `mr_load_events` applies to the next program's HAL.
+* `board-runtime` gained `Runtime::parts_mut` (platform, HAL, transport
+  and flash at once, between steps), and `hal-fake`
+  `FakeHal::pin_pull_of` (the pad's pulls). The shadow stack's bounds
+  come from wasm-ld's `__stack_low`/`__stack_high`; `hal`'s critical
+  sections from `critical-section`'s `std` implementation (it exports
+  `_critical_section_1_0_acquire`/`_release` from the module, harmless).
+* Host tests (`just unit`, 18): `MemFlash` NOR rules and the mirror log,
+  duty (a high/low loop 40–60 %, a slow blink 0/100 %), records, and
+  through a `Port` with the stubbed JS clock: the REPL, Run's exit status
+  and fresh session, a compile error, `sleep` in real time without
+  blocking (`mr_wake_in_us`), the 1 s catch-up cap, virtual time and its
+  deadlock, Ctrl-C of `loop { }`, a toggle loop's duty, a panel button
+  waking a `react`, an install surviving a power cycle through the
+  mirror with and without autorun, `:reset`, event scripts, and the
+  panic hook's message on fd 2.

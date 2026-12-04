@@ -61,5 +61,5 @@ pub use rthal::RtHal;
 pub use heap::GuardedHeap;
 #[cfg(feature = "standalone-repl")]
 pub use runtime::compile_abort;
-pub use runtime::{Config, Parts, Runtime, Step, EXIT_INTERRUPTED, IMAGE_VERSION};
+pub use runtime::{Config, Parts, PartsMut, Runtime, Step, EXIT_INTERRUPTED, IMAGE_VERSION};
 pub use session::{GcRegion, ReplState, Session, ROOT_CAPACITY};
