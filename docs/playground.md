@@ -204,17 +204,23 @@ dialect). The differences:
 ## Size
 
 The wasm is **1,087,936 B** after `wasm-opt`, and **438,429 B**
-gzipped (2026-12-04, after the M8 review fixes). Both are **over** ADR
-0017's design ceilings of 1,048,576 B and 409,600 B, by 39,360 B raw and
-28,829 B gzipped, so `just test-wasm` reports `FAIL wasm:size` and `FAIL
-wasm:size-gzip` until the ceilings are raised or the wasm shrinks; that
-decision is open. The options and what each buys:
+gzipped (2026-12-04, after the M8 review fixes), under ADR 0017's
+design ceilings of **1,179,648 B (1.125 MiB) and 471,040 B (460 KiB)**,
+which `just test-wasm` checks (`FAIL wasm:size`, `FAIL wasm:size-gzip`
+above them). The first ceilings, 1,048,576 B and 409,600 B, were raised
+on 2026-12-04 (ADR 0017's M8 status notes): the wasm was 39,360 B raw
+and 28,829 B gzipped over them because the language core grew in M6-M7
+(the firmwares 11-12 %, and wasm code is 1.8-2.6× Thumb code), not
+because of the playground. The options that were weighed:
 
-| Option | Raw | gzip | Gets under the ceilings? |
+| Option | Raw | gzip | Gets under the old ceilings? |
 | --- | --- | --- | --- |
-| Raise the ceilings to the measured size | — | — | yes, by definition |
+| Raise the ceilings (chosen: 1.125 MiB and 460 KiB) | — | — | — |
 | Leave the test exports out of the site's build (the event-script parser behind `mr_load_events`, measured at step 4) | −18,218 B → about 1,069,700 B | −6,557 B → about 431,900 B | **no**, neither (and `just test-wasm` would test another build) |
 | A size pass (`core::fmt` in the compiler's messages, generic instantiations: sorts, `BTreeMap`s) | at least −39,360 B needed | at least −28,829 B needed | only if it finds that much; it would shrink the firmwares too |
+
+The size pass is still planned, before M10's USB drive: the Pico's
+768 KiB slot has ~27 KB spare, and the wasm would gain too.
 
 `budgets.toml` `[wasm]` keeps the size as a ratchet: `just budgets` builds
 the wasm itself and measures it. The size depends a few hundred bytes on

@@ -334,10 +334,10 @@ flake's) is a test runtime only: no npm, no packages.
    justfile's mold link flags), then `wasm-opt` with D8's flags into
    `target/wasm/microraku.wasm`. It fails if the wasm contains `/home/`,
    `/tmp/` or `/nix/store/`. Its size and `gzip -9n` size are printed and
-   checked against D8's ceilings (1,048,576 B and 409,600 B; not in the
-   gate part). Every node tool the run starts gets `MICRORAKU_WASM` set to
-   this file, so a stale value in the environment cannot test another
-   wasm.
+   checked against D8's ceilings (1,179,648 B and 471,040 B since
+   2026-12-04; not in the gate part). Every node tool the run starts
+   gets `MICRORAKU_WASM` set to this file, so a stale value in the
+   environment cannot test another wasm.
 2. **Spec**: every `t/spec` file but those in `wasm-skip.txt` (the module
    tests: no module files in the page) through the spec runner with
    `tools/microraku-wasm` as the binary, in virtual time, in parallel.

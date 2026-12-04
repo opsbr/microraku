@@ -2225,6 +2225,10 @@ freelist-link-wrap-gc-overflows-v6m = 0
 # review, 2026-12-04), the fixes' commit 1,087,936 B here and 1,087,366 B
 # (438,413 B gzipped) in a clone, so another worktree's build must not
 # count as a regression.
+# The ceilings were raised on 2026-12-04 to 1,179,648 B and 471,040 B
+# (1.125 MiB, 460 KiB; ADR 0017's M8 status notes): the growth is the
+# core's (M6-M7), not the playground's. These budgets stay ratchets at
+# the measured values.
 playground_wasm_bytes = 1087936
 playground_wasm_gzip_bytes = 438429
 

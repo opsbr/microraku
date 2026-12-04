@@ -70,10 +70,12 @@ use crate::runner;
 use crate::spec;
 use crate::util;
 
-/// D8's design ceilings: the wasm after `wasm-opt`, and gzipped.
-pub const CEILING_BYTES: u64 = 1_048_576;
+/// D8's design ceilings: the wasm after `wasm-opt` (1.125 MiB), and
+/// gzipped (460 KiB). Raised on 2026-12-04 from 1 MiB and 400 KiB (ADR
+/// 0017's M8 status notes: M6-M7 core growth, not the playground).
+pub const CEILING_BYTES: u64 = 1_179_648;
 /// See [`CEILING_BYTES`].
-pub const CEILING_GZIP_BYTES: u64 = 409_600;
+pub const CEILING_GZIP_BYTES: u64 = 471_040;
 
 /// The `wasm-opt` command of D8 (binaryen 133).
 pub const WASM_OPT_FLAGS: &[&str] = &[

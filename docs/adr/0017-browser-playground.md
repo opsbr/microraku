@@ -106,7 +106,7 @@ flake's node 24.22.2. Labels: **measured**, **ESTIMATE**,
 | D5 | Stop and reset | Stop = Ctrl-C on the console (the board's own interrupt), answered by `stopped`; without an answer within 1 s the page power-cycles (new Worker from the compiled module, reboot from the mirrored flash with autorun off); Run = stop then run, a fresh session as `EXEC` on the board; Reset = `:reset` | — |
 | D6 | Board panel | A Pico 2 drawn in SVG: the pins the program configures appear; outputs show their duty (time high per frame, from per-pin activity counters, no log), inputs are native buttons; the LED is GP25; keyboard, screen-reader, touch and IME work; no display, audio or I2C/SPI devices until `Board` has them | `Board` has `Pin` only |
 | D7 | Limits and profile | The Pico 2's GC heap (320 KiB, a static), `max_depth` 32 and RAM-image limit; a 1 MiB guarded Rust heap that counts only the Rust heap; everything In/Simplified in PROFILE.md works as on the board, with `use` finding the prelude's modules only | Rust heap 1 MiB (ESTIMATE; peak measured in step 4) |
-| D8 | Size | Budgets `playground_wasm_bytes` and `playground_wasm_gzip_bytes` built and measured by `xtask budgets` itself, ceilings 1 MiB and 400 KiB; no cargo `strip`, `wasm-opt` with named features and path remapping; `binaryen` in the flake | ≈ 906 KB / ≈ 360 KB expected (ESTIMATE) |
+| D8 | Size | Budgets `playground_wasm_bytes` and `playground_wasm_gzip_bytes` built and measured by `xtask budgets` itself, ceilings 1.125 MiB and 460 KiB (1 MiB and 400 KiB until 2026-12-04); no cargo `strip`, `wasm-opt` with named features and path remapping; `binaryen` in the flake | ≈ 906 KB / ≈ 360 KB expected (ESTIMATE) |
 | D9 | Testing | `just check` checks the core crates and `ports/wasm` for wasm32; `just unit` runs the port's host tests; `just test-wasm` (own entry, `xtask test-wasm`) runs `t/spec` through `tools/run-host --bin`, the board transcripts through `tether::transcript::run_board`, the examples and the real-time and flood checks under node (flake, test runtime only); joins `test-host` if it runs in ≤ 20 s warm; browsers checked by hand | — |
 | D10 | Build and hosting | `just playground` writes a static site to `target/playground/` (cache-busted URLs, no external requests); `just playground-serve` serves it on 127.0.0.1; publishing is the user's step, the options and what publishing discloses documented | no network requests besides the site's own files |
 
@@ -570,13 +570,17 @@ UNVERIFIED), the Pico 2 firmware 640,272 B with its prelude.
   `playground_wasm_bytes` (after `wasm-opt`) and
   `playground_wasm_gzip_bytes` (`gzip -9n -c`, a subprocess; xtask has
   no deflate code and gains no crate), ratchets from the first build,
-  design ceilings 1,048,576 B and 409,600 B. `xtask budgets` builds the
+  design ceilings **1,179,648 B (1.125 MiB) and 471,040 B (460 KiB)**
+  (`xtask`'s `wasm::CEILING_BYTES`, `CEILING_GZIP_BYTES`). `xtask
+  budgets` builds the
   wasm itself (≈ 7 s cold, measured) rather than reading the last
   `just playground` output, the stale-artifact failure `[flash]` already
-  documents. The ceilings leave ~140 KB raw and ~40 KB gzip for M7 and
-  later language growth (ESTIMATE); crossing one needs a decision (a
-  lazily loaded compiler was considered and rejected: the REPL needs the
-  compiler at the first prompt).
+  documents. The first ceilings, 1,048,576 B and 409,600 B, were meant
+  to leave ~140 KB raw and ~40 KB gzip for M7 and later language growth
+  (ESTIMATE); M6-M7 took more than that, and they were raised on
+  2026-12-04 (M8 status notes, "D8's ceilings raised"). Crossing one
+  needs a decision (a lazily loaded compiler was considered and
+  rejected: the REPL needs the compiler at the first prompt).
 * Where the bytes are: VM + builtins ≈ 357 KB, parser + compiler ≈ 430 KB,
   board runtime + `hal-fake` + prelude blob the rest (measured V0, V1, V3
   at 0cdb029). A first size pass, if a ceiling gets close, would look at
@@ -780,6 +784,10 @@ then the examples use 25.
   `target/playground/` with the Pages artifact actions).
 * The same path remapping for M10's firmware and release builds (the
   firmware ELFs very likely carry the same absolute paths; not checked).
+* A size pass (`core::fmt` in the compiler's messages, generic
+  instantiations: sorts, `BTreeMap`s) before M10's USB drive, because
+  the Pico's 768 KiB slot has ~27 KB spare and the wasm would gain too
+  (the raise of D8's ceilings on 2026-12-04 bought room, not a cure).
 
 ## Consequences
 
@@ -1418,3 +1426,36 @@ the reply to `RESET`.
   three runs in a row: 117 of 117 each, none re-run (a run before them
   failed only check 2, the +8 B of statics before `budgets.toml` had
   them); `xtask budgets --hw-log` of each: no regression.
+
+**2026-12-04, D8's ceilings raised.** Decided by the lead under the
+user's standing go-ahead to work through M10: the design ceilings are
+now **1,179,648 B raw (1.125 MiB) and 471,040 B gzipped (460 KiB)**,
+were 1,048,576 B and 409,600 B (D8's text, `xtask`'s
+`wasm::CEILING_BYTES` and `CEILING_GZIP_BYTES`, `docs/playground.md`).
+
+* **Why a raise and not a cut.** The growth past the old ceilings is
+  the language core's (M6 steps 5-6 and M7), not the playground's: in
+  the same span the firmwares grew 11-12 % (`microraku_pico2_bytes`
+  655,108 → 727,388 B, `vm_compiler_bytes_max` 620,936 → 696,152 B),
+  and per crate the wasm's code is 1.8-2.6× the Thumb code (step 4's
+  measurement: compiler 213 vs 114 KB, parser 181 vs 81, vm-core 189 vs
+  113, builtins 140 vs 72), so the same growth is 22.6 % of the wasm
+  (885,965 B at V3 → 1,086,460 B at step 4). The arithmetic of the
+  review-fix notes holds: the wasm was 39,360 B raw and 28,829 B gzipped
+  over the old ceilings, and the one playground-only cut (the test
+  exports behind a feature, −18,218 B and −6,557 B) gets under neither;
+  a size pass large enough would shrink the firmwares too and belongs
+  to the core, not to M8.
+* **What the new ceilings leave**: 91,712 B raw and 32,611 B gzipped
+  (7.8 % and 6.9 % of them) above the measured 1,087,936 B and
+  438,429 B: less than half of what M6-M7 added (200,495 B raw from V3
+  to step 4), so another such milestone would not fit and a size pass
+  comes first (below).
+* **The `[wasm]` budgets stay ratchets** at the measured values
+  (`budgets.toml`, unchanged); the ceilings are what `just test-wasm`
+  checks (`FAIL wasm:size`, `wasm:size-gzip` above them) and what a
+  later raise needs a decision for.
+* **Later work** (added above): a size pass (`core::fmt` in the
+  compiler's messages, generic instantiations: sorts, `BTreeMap`s)
+  before M10's USB drive, because the Pico's 768 KiB slot has ~27 KB
+  spare (759,424 B of 786,432 B) and the wasm would gain too.
