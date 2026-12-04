@@ -2672,3 +2672,29 @@ go-ahead in the session, "go ahead and run the xtensa smoke test", D1's
   change is host-side and covered by the tether end-to-end tests on the
   simulated board; tier 2 was not run again after it.
 * Unblocked: steps 6 and 7 (the S3 firmware, the Espressif QEMU lanes).
+
+**First silicon: step 1's smoke firmware on an ESP32-S3** (2026-12-04;
+the user's M5Stack PaperS3: ESP32-S3R8, chip revision v0.2, 16 MB flash,
+no secure boot or flash encryption, its USB-C on the chip's own
+USB-Serial-JTAG `303a:1001`; flashed with the user's go-ahead after a
+full 16 MB backup of its factory flash):
+
+* The step-1 smoke firmware (sources of `2bff26b`, esp 1.97.0.0,
+  `opt-level = "s"`) with its console moved from UART0 to the
+  USB-Serial-JTAG (blocking writes of at most 63 bytes), flashed with
+  `espflash flash --partition-table-offset 0x8000`: the ESP-IDF
+  bootloader starts it, and its transcript after boot is **identical to
+  the Espressif QEMU `esp32s3` run's** (2,028 lines with the timings
+  left out): the on-chip compile of the test program, the same 52 of 62
+  spec files byte-identical to the host, the same 10 stopped on the smoke
+  firmware's limits. Espressif's Xtensa code generation gives the same
+  answers on the chip as the host's.
+* Wall time of the 63 runs on the chip 18.2 s against 3.9 s in QEMU,
+  but a run's figure includes waiting for the host to read the
+  blocking USB console (and flash-cache misses QEMU does not model);
+  the compile of the test program, which prints nothing, took 51 ms on
+  the chip and 43 ms in QEMU. Not a performance measurement.
+* Not the S3 port: no board runtime, tether, flash store, watchdog or
+  stack guard ran; M9b's criteria (D14 7-11) are still open for every
+  chip. The PaperS3 is not one of D12's S3 boards (no definition yet;
+  its free pins are few: the e-ink panel takes most).

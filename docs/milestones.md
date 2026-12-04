@@ -378,8 +378,10 @@ was not included in the exported draft; this list is the working version.)
   limits). Step 5's `esp32c3-qemu` firmware boots on Espressif's QEMU
   into its REPL; that run found espflash writing the partition table at
   `0xf000` (every espflash call now passes `--partition-table-offset
-  0x8000`). **No ESP chip has run anything yet**; the S3 steps (6, 7)
-  and step 7's Espressif QEMU lanes are next.
+  0x8000`). The same smoke firmware ran on a real ESP32-S3 (the user's
+  M5Stack PaperS3) with a transcript identical to QEMU's. **The ports
+  have not run on any ESP chip yet**; the S3 steps (6, 7) and step 7's
+  Espressif QEMU lanes are next.
   The M9a criteria of ADR 0018 D14, as of 2026-12-04:
   1. **Holds.** The repo is on Rust 1.95.0; every re-based budget has a
      dated reason (step 0, 112 keys).
