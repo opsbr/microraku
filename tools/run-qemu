@@ -485,9 +485,10 @@ qemu_args+=(-kernel "$firmware_elf")
 # Semihosting stdout is QEMU's stdout: stream it and keep a copy to check.
 set +e
 # On the v6m lane every `# icount KEY N` becomes `# icount KEY-v6m N`
-# (budgets.toml [qemu]).
+# (budgets.toml [qemu]), and the GC interval log's `# gc-trace KEY` and
+# `# gc-interval KEY` lines (ADR 0015 D9) name KEY-v6m too.
 timeout --foreground -k 5 "$timeout_s" qemu-system-arm "${qemu_args[@]}" </dev/null |
-    sed -u "s/^# icount \([^ ]*\) /# icount \1$lane /" | tee "$log"
+    sed -u "s/^# \(icount\|gc-trace\|gc-interval\) \([^ ]*\) /# \1 \2$lane /" | tee "$log"
 status=${PIPESTATUS[0]}
 set -e
 for s in "${skipped[@]}"; do

@@ -238,8 +238,9 @@ can provide for real:
   `event-latency-insns=` for all). A `t/qemu` program also reports
   `# icount KEY-event-poll-max` (interrupt to the scheduler's drain, on an
   idle board), `# icount KEY-event-latency-max` (on to the first pin write
-  of the body) and `# icount KEY-gc-max-pause`, ratchets in
-  `budgets.toml [qemu]`. `t/qemu/react-idle.raku` (a body that toggles and
+  of the body) and `# icount KEY-gc-max-pause` (since ADR 0015 D9 also
+  `KEY-gc-max-mark`, `KEY-gc-overflows` and the GC interval log that
+  gives `KEY-mmu-1m_min`), ratchets in `budgets.toml [qemu]`. `t/qemu/react-idle.raku` (a body that toggles and
   allocates almost nothing) measures the event path alone;
   `t/qemu/react-blink.raku` measures it inside a GC-heavy loop, where the
   start of a body also pays for the garbage the previous body left (the
@@ -355,11 +356,12 @@ Tier 1 follows the RP2350 flash plan of tier 2:
 - Output, in order: the smoke cases, the suite test, one test per program.
   Programs from `t/qemu` are echoed (`# running NAME`, `# | ` stdout lines,
   `# ! ` stderr lines) and report `# icount KEY N`; every program reports
-  `# stats KEY: insns=N heap-peak=B gc-runs=C gc-max-pause-insns=P`; a
+  `# stats KEY: insns=N heap-peak=B gc-runs=C gc-max-pause-insns=P` (a
+  program that collected adds the phases of ADR 0015 D9); a
   failing one adds the first differing line (`#     host: ...` /
   `#     qemu: ...`), the exit statuses and its stderr. Boot reports
   `# icount vm-boot N` (fresh VM plus prelude), its breakdown
-  `# stats vm-boot: new-vm-insns=N prelude-image-insns=A/B/C` (building
+  `# stats vm-boot: new-vm-insns=N prelude-image-insns=A/B/C/D` (building
   the VM with its builtins, then each prelude image in load order; added
   2026-12-02 to explain a 61% rise), `# vm-boot-heap-bytes` and
   `# vm-boot-rust-heap-bytes`; the end reports heap sizes and peaks,

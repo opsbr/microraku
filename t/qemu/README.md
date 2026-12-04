@@ -36,7 +36,16 @@ Programs here are also echoed into the TAP stream (`# | ` lines for stdout,
 `# ! ` for stderr) and report `# icount NAME N`: their exact instruction
 count on the M33 (time asleep in WFI excluded), a ratchet in
 `budgets.toml [qemu]`; a program that ran the garbage collector adds
-`# icount NAME-gc-max-pause N` and one that polled events
+`# icount NAME-gc-max-pause N`, `# icount NAME-gc-max-mark N` (the mark
+phase alone: roots, drain and overflow rescan) and `# icount
+NAME-gc-overflows N` (mark-stack overflows in the longest collection),
+its phases in the `# stats` line, and its GC interval log (`# gc-trace
+NAME span=T ...`, then `# gc-interval NAME START END KIND` per
+collection, in instructions since the program started) from which `xtask
+budgets` computes `NAME-mmu-1m_min` (MMU at 1M instructions, permille)
+and `xtask mmu` the whole curve (ADR 0015 D9); `gc-boot.raku` collects
+once before anything else, so `gc-boot-gc-max-mark` is the mark of the
+boot set alone. One that polled events
 `# icount NAME-event-poll-max N` (alarm interrupt to the scheduler's
 drain, on an idle board) and, if they led to pin writes,
 `# icount NAME-event-latency-max N` (on to the first pin write of the

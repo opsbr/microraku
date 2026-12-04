@@ -6,7 +6,7 @@
 //!   or tests dependencies). Array elements are strings
 //!   `Name(:key<value>)*` or spec objects `{"name", "ver"|"version",
 //!   "auth", "api"}`. `from`, `any` and any other key or shape are errors.
-//! * Names: `MicroRaku::...`; the built-in `Test` and `Board` (bare only:
+//! * Names: `MicroRaku::...`; the built-in `Test`, `Board` and `GC` (bare only:
 //!   adverbs on them are errors; never fetched). Anything else is an error.
 //! * Versions and apis are `N(.N)*`, `N(.N)*+` or `*`: a `*` inside a
 //!   longer spec (`1.2.*`) is an error, because zef's padded matcher gives
@@ -95,7 +95,7 @@ impl fmt::Display for DepSpec {
 /// One `depends` entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Dep {
-    /// `Test` or `Board`.
+    /// `Test`, `Board` or `GC`.
     Builtin(String),
     /// A MicroRaku distribution.
     Pkg(DepSpec),
@@ -128,7 +128,7 @@ fn make(owner: &str, name: &str, adverbs: &[(String, String)]) -> Result<Dep, St
     }
     if !rules::is_microraku_name(name) {
         return Err(format!(
-            "{owner} depends on {name}, which is not a MicroRaku distribution: MicroRaku packages may depend only on MicroRaku:: distributions and the built-in Test and Board"
+            "{owner} depends on {name}, which is not a MicroRaku distribution: MicroRaku packages may depend only on MicroRaku:: distributions and the built-in Test, Board and GC"
         ));
     }
     let mut spec = DepSpec::bare(name);
@@ -269,6 +269,7 @@ mod tests {
     fn accepted_forms() {
         let d = deps(r#"["Board", "Test", "MicroRaku::Timing:ver<1.0+>:auth<zef:microraku>", {"name": "MicroRaku::Led", "version": "2", "api": 1}]"#).unwrap();
         assert_eq!(d[0], Dep::Builtin("Board".into()));
+        assert_eq!(deps(r#"["GC"]"#).unwrap(), [Dep::Builtin("GC".into())]);
         let Dep::Pkg(t) = &d[2] else { panic!() };
         assert_eq!(
             t.to_string(),

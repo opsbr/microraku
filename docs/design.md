@@ -89,7 +89,8 @@ The VM is register-based (in the style of Lua and mruby). Bytecode is read-only 
 - The root stack has a fixed capacity: 256 roots on a board, 4,096 on the host (ADR 0014). Code whose rooting depth grows with the data uses `Vm::root`, which throws "Out of GC roots" on a full stack instead of panicking; a reserve of 16 roots stays for building that exception.
 - CI runs a debug mode that collects on every allocation, to flush out missing roots.
 - Heap exhaustion: run a full collection, then throw an out-of-memory exception allocated from a small reserved block. The REPL survives it.
-- Collection is stop-the-world. The maximum pause is measured on the board and tracked as a budget.
+- Collection is stop-the-world. The maximum pause is measured on the board and tracked as a budget, phase by phase (ADR 0015 D9): marking from the roots, the overflow rescan and the sweep are timed separately (`--stats`, the tier-1 `# stats` lines, `--info`'s `gc-max-mark-us` and `gc-max-sweep-us`), and the heap counts net allocation (bytes claimed minus bytes freed eagerly) and the longest allocation search.
+- Programs control and observe the collector with `VM.request-garbage-collection` (Rakudo's method: a full collection, returns Nil) and the built-in `GC` module, a MicroRaku extension (ADR 0015 D5): `GC::collect()`, `GC::info()` (a Hash of the heap's and the collector's figures) and `GC::trace($n)`/`GC::trace-log()`, a log of the next `$n` collections (start, end, kind) kept in the Rust heap (at most 1,024 entries, allocated fallibly), from which `xtask mmu` computes the minimum mutator utilisation.
 - The host build can cap the heap and records peak usage and allocation counts.
 
 **Coroutines and concurrency**

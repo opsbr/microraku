@@ -23,7 +23,7 @@ use hal::{Events, Wake};
 use hal_fake::FakeHal;
 use port_common::flash::SimFlash;
 use port_common::layout::{FlashPlan, SIM};
-use vm_core::{Status, Vm};
+use vm_core::{PauseClock, Status, Vm};
 
 use crate::platform::{BoardInfo, Platform, Transport};
 use crate::rthal::RtHal;
@@ -362,6 +362,16 @@ impl Platform for SimPlatform {
 
     fn now_us(&self) -> u64 {
         self.start.elapsed().as_micros() as u64
+    }
+
+    /// Microseconds of a process-wide monotonic clock, as the boards time
+    /// collections on their 1 MHz timer (`GC::trace` needs a clock).
+    fn pause_clock(&self) -> Option<PauseClock> {
+        fn now() -> u64 {
+            static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+            START.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64
+        }
+        Some(PauseClock::micros(now))
     }
 
     fn stack_free(&self) -> Option<usize> {

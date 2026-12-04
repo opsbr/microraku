@@ -8,6 +8,13 @@
 #
 # hw-info-metric: gc.max_pause_us gc-max-pause-us
 #
+# The phases of the longest collections (ADR 0015 D9): the longest mark
+# (roots, drain and overflow rescan) and the longest sweep, read the same
+# way:
+#
+# hw-info-metric: gc.max_mark_us gc-max-mark-us
+# hw-info-metric: gc.max_sweep_us gc-max-sweep-us
+#
 # `hw.gc_stall_max_us` is the same seen from Raku: the longest gap
 # between two iterations (a pause plus one iteration).
 use Test;

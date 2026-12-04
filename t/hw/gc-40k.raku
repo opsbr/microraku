@@ -10,6 +10,12 @@
 #
 # hw-info-metric: gc.max_pause_40k_us gc-max-pause-us
 #
+# The longest mark (roots, drain and overflow rescan) and sweep (ADR 0015
+# D9):
+#
+# hw-info-metric: gc.max_mark_40k_us gc-max-mark-us
+# hw-info-metric: gc.max_sweep_40k_us gc-max-sweep-us
+#
 # `hw.gc_40k_stall_max_us` is the same seen from Raku: the longest gap
 # between two iterations (a pause plus one iteration).
 use Test;

@@ -9,6 +9,7 @@ use bytecode::{CodeView, Image, ImageView, NameTable, VerifyError};
 use gc::{Header, Heap, Ref, RootMark};
 
 use crate::class::{Bt, BT_COUNT, CF_ROLE};
+use crate::gctrace::{GcKind, GcTimes, GcTrace};
 use crate::native::{ContFn, Ctl, Native, NATIVE_INDEX_BITS};
 use crate::object::{kind, LF_ARRAY};
 use crate::value::Value;
@@ -306,7 +307,11 @@ pub struct Vm {
     /// ([`BoardIdentity`]; unknown by default).
     pub board: &'static BoardIdentity,
     /// Longest collection pause so far, in `pause_clock` ticks.
-    max_pause_ticks: u64,
+    pub(crate) max_pause_ticks: u64,
+    /// Per-phase collection times ([`Vm::gc_times`]).
+    pub(crate) gc_times: GcTimes,
+    /// The GC interval log (`GC::trace`), if on.
+    pub(crate) gc_trace: Option<alloc::boxed::Box<[GcTrace; 1]>>,
     /// Random-number state (xorshift64*), seeded by the port or `srand`.
     pub rng: u64,
     /// Set by `exit`: the exit code requested by the program.
@@ -446,6 +451,8 @@ impl Vm {
             },
             pause_clock: None,
             max_pause_ticks: 0,
+            gc_times: GcTimes::default(),
+            gc_trace: None,
             exit_code: None,
             end_phasers: Vec::new(),
             yield_req: false,
@@ -569,18 +576,41 @@ impl Vm {
     /// exception if that fails too. Values held across the call must be
     /// rooted (registers, globals, the root stack).
     pub fn alloc(&mut self, header: Header, payload_bytes: usize) -> VmResult<Ref> {
-        if self.heap.stress() {
-            self.collect_garbage();
+        // Stress mode and allocation timing share one test.
+        if self.heap.alloc_hooked() {
+            return self.alloc_hooked(header, payload_bytes);
         }
         match self.heap.alloc(header, payload_bytes) {
             Ok(r) => Ok(r),
-            Err(_) => {
-                self.collect_garbage();
-                match self.heap.alloc(header, payload_bytes) {
-                    Ok(r) => Ok(r),
-                    Err(_) => Err(self.oom()),
-                }
-            }
+            Err(_) => self.alloc_after_collection(header, payload_bytes),
+        }
+    }
+
+    /// [`alloc`](Self::alloc) in stress mode (collect first) or while a GC
+    /// trace times allocations ([`gc::Heap::alloc_watch`]).
+    #[cold]
+    #[inline(never)]
+    fn alloc_hooked(&mut self, header: Header, payload_bytes: usize) -> VmResult<Ref> {
+        if self.heap.stress() {
+            self.collect_as(GcKind::Stress);
+        }
+        let first = if self.heap.alloc_watch() {
+            self.timed_heap_alloc(header, payload_bytes)
+        } else {
+            self.heap.alloc(header, payload_bytes)
+        };
+        match first {
+            Ok(r) => Ok(r),
+            Err(_) => self.alloc_after_collection(header, payload_bytes),
+        }
+    }
+
+    /// The heap had no room: collect, retry, else throw.
+    fn alloc_after_collection(&mut self, header: Header, payload_bytes: usize) -> VmResult<Ref> {
+        self.collect_as(GcKind::Alloc);
+        match self.heap.alloc(header, payload_bytes) {
+            Ok(r) => Ok(r),
+            Err(_) => Err(self.oom()),
         }
     }
 
@@ -621,9 +651,19 @@ impl Vm {
         c
     }
 
-    /// Runs a full collection with the VM's roots.
+    /// Runs a full collection with the VM's roots, asked for
+    /// ([`GcKind::Explicit`]).
     pub fn collect_garbage(&mut self) {
-        let t0 = self.pause_clock.map(|c| (c.now)());
+        self.collect_as(GcKind::Explicit);
+    }
+
+    /// Runs a full collection with the VM's roots, timing its phases
+    /// (ADR 0015 D9): marking from the roots, the overflow rescan, the
+    /// sweep. `kind` says what started it (the interval log's kind).
+    pub fn collect_as(&mut self, kind: GcKind) {
+        let clock = self.pause_clock.map(|c| c.now);
+        let now = || clock.map_or(0, |f| f());
+        let t0 = now();
         let mut c = self.heap.begin_collection();
         c.mark(self.frame.0);
         c.mark(self.coro.0);
@@ -672,12 +712,13 @@ impl Vm {
                 c.mark(e.target);
             }
         }
-        c.finish();
-        if let (Some(t0), Some(clock)) = (t0, self.pause_clock) {
-            let dt = (clock.now)().saturating_sub(t0);
-            self.max_pause_ticks = self.max_pause_ticks.max(dt);
-            let us = dt / u64::from(clock.ticks_per_us.max(1));
-            self.heap.record_pause(us.min(u32::MAX as u64) as u32);
+        let t1 = now();
+        c.rescan();
+        let t2 = now();
+        let s = c.finish();
+        if let Some(f) = clock {
+            let t3 = f();
+            self.note_collection(kind, [t0, t1, t2, t3], s.mark_overflows, s.rescan_blocks);
         }
     }
 
@@ -693,6 +734,15 @@ impl Vm {
             max_pause_us: s.max_pause_us,
             max_pause_ticks: self.max_pause_ticks,
         }
+    }
+
+    /// Per-phase collection times in pause-clock ticks (ADR 0015 D9; all 0
+    /// without a pause clock). Separate from [`stats`](Self::stats), whose
+    /// small struct callers on deep paths copy; the heap's own counters
+    /// (net allocation, the allocation search, live bytes after the last
+    /// sweep) are `self.heap.stats()`.
+    pub fn gc_times(&self) -> GcTimes {
+        self.gc_times
     }
 
     /// Takes the bytes written to standard error (`note`, warnings, test
@@ -912,7 +962,6 @@ impl Vm {
         self.globals.len()
     }
 
-
     /// Names of the exported globals that start with `prefix`, in sorted
     /// order (a range query: a board's compiler resolves `use Module`
     /// through it without copying the table).
@@ -924,7 +973,6 @@ impl Vm {
             .iter_from(prefix)
             .take_while(move |k| k.starts_with(prefix))
     }
-
 
     // ---- images -------------------------------------------------------------
 

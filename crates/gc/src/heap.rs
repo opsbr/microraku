@@ -16,6 +16,10 @@ pub(crate) const TAIL: u8 = 2;
 /// A marked head block; only present while a collection is in progress.
 pub(crate) const MARK: u8 = 3;
 
+/// `Heap::hooks` bits.
+const HOOK_STRESS: u8 = 1;
+const HOOK_WATCH: u8 = 2;
+
 /// Capacity of the fixed mark stack, in objects. When it overflows the
 /// collector falls back to rescanning the heap, so marking never allocates
 /// and never recurses.
@@ -59,6 +63,29 @@ pub struct HeapStats {
     pub freed_last: usize,
     /// Longest pause reported through [`Heap::record_pause`], in µs.
     pub max_pause_us: u32,
+    /// Bytes of the region the heap lives in, arena and allocation table:
+    /// the [`Heap::from_static`] buffer, or what [`Heap::new`] allocated.
+    pub region_bytes: usize,
+    /// Bytes claimed by allocations and in-place growth since creation
+    /// (block granularity).
+    pub bytes_claimed: u64,
+    /// Bytes released eagerly since creation: by [`Heap::free`] and
+    /// [`Heap::grow`] (shrinking, relocation), not by a collection.
+    pub bytes_released_eager: u64,
+    /// Net allocation since the last collection: bytes claimed minus bytes
+    /// released eagerly since then (0 when more was released).
+    pub allocated_since_gc: u64,
+    /// Bytes live after the last completed sweep (0 before the first
+    /// collection).
+    pub live_last: usize,
+    /// The longest first-fit search among the allocations made through
+    /// [`Heap::alloc_watched`] (while the VM watches allocations), in
+    /// allocation-table words (16 blocks each) spanned from the free hint
+    /// to where the search stopped.
+    pub alloc_search_words_max: u32,
+    /// The most blocks swept inside one allocation. Always 0 until the lazy
+    /// sweep (ADR 0015 D4) makes allocations sweep.
+    pub alloc_sweep_blocks_max: u32,
 }
 
 /// Summary of one collection.
@@ -143,6 +170,19 @@ pub struct Heap {
     pub(crate) collections: u32,
     pub(crate) freed_last: usize,
     max_pause_us: u32,
+    /// See [`HeapStats::region_bytes`].
+    region_bytes: usize,
+    /// [`HeapStats::bytes_claimed`]: the one counter on the allocation
+    /// path. Bytes released eagerly follow from it: `claimed = used +
+    /// swept + released_eager`, since only `claim` raises `used` and only
+    /// `release` and the sweep lower it.
+    pub(crate) claimed: u64,
+    /// Bytes freed by sweeps since creation.
+    pub(crate) swept: u64,
+    /// [`HeapStats::live_last`].
+    pub(crate) live_last: usize,
+    /// [`HeapStats::alloc_search_words_max`].
+    search_words_max: u32,
     pub(crate) roots: Vec<u32>,
     pub(crate) root_cap: usize,
     /// Where [`Heap::try_push`] stops: `root_cap - ROOT_RESERVE`.
@@ -157,7 +197,11 @@ pub struct Heap {
     pub(crate) rescan_blocks: u32,
     /// Offset of the emergency reserve, 0 if none.
     pub(crate) emergency: u32,
-    stress: bool,
+    /// Bit 0: gc-stress mode; bit 1: the VM watches every allocation
+    /// ([`Heap::set_alloc_watch`]). One byte, so the VM's allocation fast
+    /// path tests both with one load ([`Heap::alloc_hooked`]).
+    hooks: u8,
+
     /// A collection is in progress (or was leaked mid-way).
     pub(crate) marking: bool,
 }
@@ -190,7 +234,7 @@ impl Heap {
         // and unaliased; it is only freed in `Drop`, after `mem` and `atb`
         // (derived from this reference) have been cleared.
         let region: &'static mut [Block] = unsafe { &mut *raw };
-        Heap::from_region(region, n, NonNull::new(raw))
+        Heap::from_region(region, n, NonNull::new(raw), total * BLOCK_BYTES)
     }
 
     /// A heap that lives entirely in `buf` (arena and ATB), for boards that
@@ -207,6 +251,7 @@ impl Heap {
     /// If the aligned buffer holds fewer than two blocks, or more than
     /// [`MAX_BLOCKS`] arena blocks.
     pub fn from_static(buf: &'static mut [u8]) -> Heap {
+        let region_bytes = buf.len();
         // SAFETY: `Block` is `repr(C)` plain data (`[u32; 4]`) for which
         // every bit pattern is valid, so viewing initialised bytes as blocks
         // is sound; `align_to_mut` handles alignment.
@@ -219,13 +264,14 @@ impl Heap {
             n -= 1;
         }
         assert!(n <= MAX_BLOCKS, "gc: heap too large");
-        Heap::from_region(region, n, None)
+        Heap::from_region(region, n, None, region_bytes)
     }
 
     fn from_region(
         region: &'static mut [Block],
         n: usize,
         owned: Option<NonNull<[Block]>>,
+        region_bytes: usize,
     ) -> Heap {
         let (arena, meta) = region.split_at_mut(n);
         // SAFETY: `Block` is `repr(C)` `[u32; 4]` with no padding, so a slice
@@ -258,6 +304,11 @@ impl Heap {
             collections: 0,
             freed_last: 0,
             max_pause_us: 0,
+            region_bytes,
+            claimed: 0,
+            swept: 0,
+            live_last: 0,
+            search_words_max: 0,
             roots: Vec::with_capacity(DEFAULT_ROOT_CAPACITY),
             root_cap: DEFAULT_ROOT_CAPACITY,
             root_soft: DEFAULT_ROOT_CAPACITY - crate::roots::ROOT_RESERVE,
@@ -268,7 +319,12 @@ impl Heap {
             overflows: 0,
             rescan_blocks: 0,
             emergency: 0,
-            stress: cfg!(feature = "stress"),
+            hooks: if cfg!(feature = "stress") {
+                HOOK_STRESS
+            } else {
+                0
+            },
+
             marking: false,
         }
     }
@@ -426,6 +482,7 @@ impl Heap {
                     // No run of `n` blocks lies below `found` (from `hint`).
                     self.fit_hint = found;
                     self.fit_len = if skipped { n.max(self.fit_len) } else { n };
+
                     return Some(found);
                 }
             } else {
@@ -442,7 +499,35 @@ impl Heap {
         }
         self.fit_hint = self.n_blocks;
         self.fit_len = if skipped { n.max(self.fit_len) } else { n };
+
         None
+    }
+
+    /// [`alloc`](Self::alloc), recording how far its search went
+    /// ([`HeapStats::alloc_search_words_max`]): from the free hint to the
+    /// end of the object found, or to the end of the heap when nothing fits
+    /// (an upper bound: the search may skip a run known to be full). The
+    /// VM calls it only while it watches allocations
+    /// ([`set_alloc_watch`](Self::set_alloc_watch)), so ordinary
+    /// allocations pay nothing for the counter (measured: +0.6% on tier
+    /// 1's gc-churn when `find_free` kept it, ADR 0015 M7 status notes).
+    pub fn alloc_watched(
+        &mut self,
+        header: Header,
+        payload_bytes: usize,
+    ) -> Result<Ref, AllocError> {
+        let from = self.hint;
+        let r = self.alloc(header, payload_bytes);
+        let end = match r {
+            Ok(obj) => obj.block() + blocks_for(payload_bytes).unwrap_or(1),
+            Err(AllocError::NoSpace) => self.n_blocks,
+            Err(AllocError::Limit) => return r,
+        };
+        let words = end.saturating_sub(from).div_ceil(16) as u32;
+        if words > self.search_words_max {
+            self.search_words_max = words;
+        }
+        r
     }
 
     /// Marks blocks `from..head + n` allocated (HEAD at `head`, TAIL after),
@@ -458,12 +543,14 @@ impl Heap {
             self.hint = end;
         }
         self.used += (end - from) * BLOCK_BYTES;
+        self.claimed += ((end - from) * BLOCK_BYTES) as u64;
         if self.used > self.peak {
             self.peak = self.used;
         }
     }
 
-    /// Frees blocks `from..to` and updates accounting.
+    /// Frees blocks `from..to` and updates accounting. Every caller frees
+    /// eagerly (`free`, `grow`); the sweep frees blocks itself.
     fn release(&mut self, from: usize, to: usize) {
         for b in from..to {
             self.atb_set(b, FREE);
@@ -781,6 +868,15 @@ impl Heap {
             collections: self.collections,
             freed_last: self.freed_last,
             max_pause_us: self.max_pause_us,
+            region_bytes: self.region_bytes,
+            bytes_claimed: self.claimed,
+            bytes_released_eager: self.claimed - self.swept - self.used as u64,
+            // `used` was `live_last` when the last collection ended; since
+            // then only claims raised it and eager releases lowered it.
+            allocated_since_gc: self.used.saturating_sub(self.live_last) as u64,
+            live_last: self.live_last,
+            alloc_search_words_max: self.search_words_max,
+            alloc_sweep_blocks_max: 0,
         }
     }
 
@@ -804,12 +900,39 @@ impl Heap {
     /// collects.
     #[inline]
     pub fn stress(&self) -> bool {
-        self.stress
+        self.hooks & HOOK_STRESS != 0
     }
 
     /// Turns gc-stress mode on or off at run time.
     pub fn set_stress(&mut self, on: bool) {
-        self.stress = on;
+        self.set_hook(HOOK_STRESS, on);
+    }
+
+    /// Whether the VM watches every allocation (it times them while a GC
+    /// trace asks for it, ADR 0015 D9). The heap itself only keeps the flag.
+    #[inline]
+    pub fn alloc_watch(&self) -> bool {
+        self.hooks & HOOK_WATCH != 0
+    }
+
+    /// Sets [`alloc_watch`](Self::alloc_watch).
+    pub fn set_alloc_watch(&mut self, on: bool) {
+        self.set_hook(HOOK_WATCH, on);
+    }
+
+    /// Stress mode or the allocation watch is on: the VM's allocation
+    /// takes its slow path. One test for both.
+    #[inline]
+    pub fn alloc_hooked(&self) -> bool {
+        self.hooks != 0
+    }
+
+    fn set_hook(&mut self, bit: u8, on: bool) {
+        if on {
+            self.hooks |= bit;
+        } else {
+            self.hooks &= !bit;
+        }
     }
 
     // ---- emergency reserve -----------------------------------------------

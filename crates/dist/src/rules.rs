@@ -10,7 +10,7 @@ use crate::version::printable;
 /// The prefix every MicroRaku distribution and module name has.
 pub const MICRORAKU_PREFIX: &str = "MicroRaku::";
 /// Modules built into MicroRaku (the prelude's); never fetched.
-pub const BUILTIN_MODULES: &[&str] = &["Test", "Board"];
+pub const BUILTIN_MODULES: &[&str] = &["Test", "Board", "GC"];
 /// File extensions a module file may have, in Rakudo's search order.
 pub const MODULE_EXTENSIONS: &[&str] = &[".rakumod", ".pm6", ".pm"];
 
@@ -58,7 +58,7 @@ pub fn is_microraku_name(s: &str) -> bool {
         && is_module_name(s)
 }
 
-/// `Test` or `Board`.
+/// `Test`, `Board` or `GC`.
 pub fn is_builtin_module(s: &str) -> bool {
     BUILTIN_MODULES.contains(&s)
 }

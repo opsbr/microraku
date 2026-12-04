@@ -24,6 +24,12 @@ commands:
   budgets [--skip GROUP]... [--qemu-log FILE] [--hw-log FILE] [--ratchet] [--bin PATH]
       measure ratchet metrics (groups: cycle roast heap flash qemu) vs budgets.toml;
       --hw-log reads the boards' [hw.<board>], [gc.<board>] and [ram] measurements from a tools/run-hw log
+  mmu [FILE...]
+      minimum mutator utilisation (ADR 0015 D9) of every GC interval log in
+      the files (default: standard input): tools/run-qemu's `# gc-trace`/
+      `# gc-interval` lines (instructions), or a program's `# gc-interval
+      START END KIND` lines from GC::trace-log (microseconds); prints MMU
+      and BMU on a 1-2-5 grid of windows
   pkg-fixtures --out DIR
       write the fixture package registry (t/pkg/src as tarballs, plus
       DIR/index.json) for MICRORAKU_PKG_INDEX and MICRORAKU_PKG_MIRROR
@@ -63,6 +69,7 @@ fn run(args: &[String]) -> Result<i32, String> {
         "difftest" => cmd_difftest(&root, rest),
         "budgets" => cmd_budgets(&root, rest),
         "uf2" => cmd_uf2(rest),
+        "mmu" => cmd_mmu(rest),
         "board" => {
             let args = Args::parse(rest, &[], &[])?;
             print!("{}", board::run(&args.positional)?);
@@ -368,6 +375,28 @@ fn cmd_difftest(root: &Path, rest: &[String]) -> Result<i32, String> {
     let (report, code) = difftest::run_difftest(&opts);
     print!("{report}");
     Ok(code)
+}
+
+fn cmd_mmu(rest: &[String]) -> Result<i32, String> {
+    let args = Args::parse(rest, &[], &[])?;
+    let mut text = String::new();
+    if args.positional.is_empty() {
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+            .map_err(|e| e.to_string())?;
+    } else {
+        for f in &args.positional {
+            text.push_str(&std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?);
+            text.push('\n');
+        }
+    }
+    let traces = xtask::mmu::parse(&text);
+    if traces.is_empty() {
+        return Err("no `# gc-interval` lines".into());
+    }
+    for t in &traces {
+        print!("{}", xtask::mmu::report(t));
+    }
+    Ok(0)
 }
 
 fn cmd_budgets(root: &Path, rest: &[String]) -> Result<i32, String> {

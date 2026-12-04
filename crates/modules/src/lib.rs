@@ -32,7 +32,7 @@ use parser::{ParseContext, ReplParse, UseDecls, UseHook};
 use project::{Lock, LockedPackage, Version, VersionSpec};
 
 /// The modules every MicroRaku provides (the prelude's).
-pub const BUILTIN_MODULES: &[&str] = &["Test", "Board"];
+pub const BUILTIN_MODULES: &[&str] = &["Test", "Board", "GC"];
 /// The largest module file read.
 pub const MAX_MODULE_BYTES: u64 = 1 << 20;
 /// The deepest chain of nested `use`s.

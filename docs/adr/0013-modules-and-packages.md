@@ -9,6 +9,13 @@ the interface in "The interface between the phases". Amends PROFILE.md
 (new rows, below) and, without changing them, relies on ADR 0007
 (images, globals), ADR 0010 (install) and ADR 0012 (the standalone REPL).
 
+Amended by ADR 0015 D5 (2026-12-03, M7): a third built-in module, `GC`
+(`crates/prelude/raku/GC.raku`), with the same rules as `Test` and
+`Board`: always the prelude's, a file `lib/GC.rakumod` is an error, `:ver`
+on it is an error, and a package may depend on bare `GC`
+(`BUILTIN_MODULES` in `modules` and `dist`). Where this ADR lists "`Test`
+and `Board`" below, read "`Test`, `Board` and `GC`".
+
 ## Context
 
 M5's exit criteria: `use Foo::Bar` resolved by the host compiler from
@@ -284,7 +291,8 @@ the interface.)
 **Order** for a `use` in the program, in a module from `lib/`/`-I`/`use
 lib`, or in the host REPL:
 
-1. built-in modules (`Test`, `Board`, and pragmas): always the prelude's;
+1. built-in modules (`Test`, `Board`, `GC` since ADR 0015, and pragmas):
+   always the prelude's;
    a file for a built-in name in a search directory is an error ("lib/
    Test.rakumod would shadow the built-in module Test");
 2. `use lib` directories, the last added first;
@@ -796,11 +804,11 @@ Rejected:
 * Spec strings: `Name(:key<value>)*`, keys `ver` (or `version`), `auth`,
   `api`; `from` is an error ("MicroRaku packages cannot depend on
   programs or native libraries"); other keys are errors.
-* Allowed names: `MicroRaku::...`; `Test` and `Board` are built in:
-  accepted bare (adverbs on them are errors) and never fetched. Anything
+* Allowed names: `MicroRaku::...`; `Test`, `Board` and `GC` (ADR 0015)
+  are built in: accepted bare (adverbs on them are errors) and never fetched. Anything
   else: "MicroRaku::Foo depends on JSON::Fast, which is not a MicroRaku
   distribution: MicroRaku packages may depend only on MicroRaku::
-  distributions and the built-in Test and Board".
+  distributions and the built-in Test, Board and GC".
 * A spec matches a candidate whose dist `name` equals it or whose
   `provides` has it (S22: `depends` names compilation units), considered
   together within the trust tier chosen (below); more than one

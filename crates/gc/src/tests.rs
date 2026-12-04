@@ -1081,6 +1081,77 @@ fn accounting() {
 }
 
 #[test]
+fn net_allocation_counters() {
+    // ADR 0015 D3/D9: bytes claimed, bytes released eagerly (free, grow),
+    // net allocation since the last collection.
+    let mut h = heap(4096);
+    assert_eq!(h.stats().region_bytes % 16, 0);
+    assert!(h.stats().region_bytes > 4096);
+    let a = node(&mut h, 0, 10); // 3 blocks
+    let b = node(&mut h, 0, 0); // 1 block
+    let st = h.stats();
+    assert_eq!((st.bytes_claimed, st.bytes_released_eager), (64, 0));
+    assert_eq!(st.allocated_since_gc, 64);
+    assert!(h.free(b));
+    // Shrink in place (3 -> 1 block) releases 32; growing back claims 32.
+    let a = h.grow(a, 0).unwrap();
+    let a = h.grow(a, 10 * 4).unwrap();
+    let st = h.stats();
+    assert_eq!((st.bytes_claimed, st.bytes_released_eager), (96, 48));
+    assert_eq!(st.allocated_since_gc, 48);
+    let _c = node(&mut h, 0, 0);
+    let s = h.collect([a.to_word()]);
+    assert_eq!(s.freed_bytes, 16);
+    let st = h.stats();
+    // A collection's frees are not eager; the net count restarts.
+    assert_eq!((st.bytes_claimed, st.bytes_released_eager), (112, 48));
+    assert_eq!((st.allocated_since_gc, st.live_last), (0, 48));
+    // Freeing an object older than the collection: net stays at 0.
+    assert!(h.free(a));
+    assert_eq!(h.stats().allocated_since_gc, 0);
+    assert_eq!(h.stats().alloc_sweep_blocks_max, 0);
+}
+
+#[test]
+fn search_span_counter() {
+    // A request that fits nowhere walks the whole table: n_blocks / 16
+    // table words (rounded up) from the hint.
+    let mut h = heap(64 * 16);
+    let _a = node(&mut h, 0, 0); // block 1
+                                 // Plain allocations are not counted.
+    assert_eq!(h.stats().alloc_search_words_max, 0);
+    h.alloc_watched(Header::new(K_NODE, 0, 0), 0).unwrap(); // block 2
+    assert_eq!(h.stats().alloc_search_words_max, 1);
+    assert!(h.free(Ref::from_block(2)));
+    let f = h.alloc(Header::new(K_NODE, 0, 0), 29 * 16).unwrap(); // 2..32
+    let _m = node(&mut h, 0, 0); // block 32
+    assert!(h.free(f));
+    // Free runs of 30 and 31 blocks: 40 fit nowhere; the search spans
+    // blocks 2..64, 62 blocks = 4 table words.
+    assert_eq!(
+        h.alloc_watched(Header::new(K_NODE, 0, 0), 39 * 16),
+        Err(AllocError::NoSpace)
+    );
+    assert_eq!(h.stats().alloc_search_words_max, 4);
+}
+
+#[test]
+fn split_rescan_then_finish() {
+    // The overflow rescan as its own call: `finish` then only sweeps.
+    let n = 500;
+    let mut h = heap(n * 2 * 16 + 1024);
+    let list = deep_list(&mut h, n);
+    let mut c = h.begin_collection();
+    c.mark(list.to_word());
+    c.rescan();
+    c.rescan(); // idempotent
+    let s = c.finish();
+    assert!(s.mark_overflows > 0 && s.rescan_blocks > 0);
+    assert_eq!((s.live_objects, s.freed_objects), (2 * n, 0));
+    h.verify().unwrap();
+}
+
+#[test]
 fn stress_flag() {
     let mut h = heap(256);
     assert_eq!(h.stress(), cfg!(feature = "stress"));

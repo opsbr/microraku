@@ -140,6 +140,12 @@ fn finding_modules() {
     p.write("lib/Test.rakumod", "unit module Test;");
     sorry(&p, "use Test;", "lib/Test.rakumod would shadow the built-in module Test");
     std::fs::remove_file(p.path().join("lib/Test.rakumod")).unwrap();
+    // GC is built in too (ADR 0015 D5): always the prelude's.
+    sorry(&p, "use GC:ver<1.0>;", "Could not find GC:ver<1.0> in:");
+    p.write("lib/GC.rakumod", "unit module GC;");
+    sorry(&p, "use GC;", "lib/GC.rakumod would shadow the built-in module GC");
+    std::fs::remove_file(p.path().join("lib/GC.rakumod")).unwrap();
+    assert_eq!(p.main("use GC; say GC::collect().raku").1, "Nil\n");
     // -I comes before the project's lib/; `use lib` before -I.
     p.write("inc/MA.rakumod", "unit module MA;\nsub sack() is export { 'inc sack' }\n");
     p.write("ul/MA.rakumod", "unit module MA;\nsub sack() is export { 'ul sack' }\n");

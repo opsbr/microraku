@@ -468,11 +468,37 @@ statements (`?use` globals), so the standalone REPL that continues after
 the installed program has its imports, and `use` of a linked module
 works there too (with its exported operators, whose precedence the image
 also records). The board has no module files: in a fresh session
-(`:new`) `use` finds only `Test` and `Board` (any other module: "X is
+(`:new`) `use` finds only `Test`, `Board` and `GC` (any other module: "X is
 not linked into this session"). `use lib` and the adverbs `:ver<...>`,
 `:auth<...>` and `:api<...>` are host directives, so on the board they
 are errors of their own ("use lib is a host directive ..." and "On the board, use
 takes no :ver, :auth or :api adverbs ...").
+
+## The garbage collector from a program
+
+`VM.request-garbage-collection` (Rakudo's method) and `GC::collect()`
+run a full collection; `GC::info()` returns the heap's and the
+collector's figures as a Hash, with the meanings `--info` gives the keys
+it shares (`heap-bytes`, `heap-used`, `heap-peak`, `gc-runs`,
+`gc-max-pause-us`), plus `heap-capacity`, `heap-free`, `heap-live`,
+`largest-free`, `gc-last-pause-us`, `gc-max-mark-us`, `gc-max-sweep-us`,
+`allocated-since-gc` and `alloc-max-us` (ADR 0015 D5, D9). `GC::trace(N)`
+keeps a log of the next N collections (at most 1,024, in the Rust heap,
+so it never changes when collections happen) and `GC::trace-log()`
+returns it as `[start-us, end-us, kind]` entries; a program that prints
+them as `# gc-interval START END KIND` lines can be fed to `cargo run -p
+xtask -- mmu` for the minimum mutator utilisation:
+
+```raku
+use GC;
+GC::trace(256);
+# ... the phase to measure ...
+say "# gc-interval $_[0] $_[1] $_[2]" for GC::trace-log();
+```
+
+`--info` also shows the longest mark (`gc-max-mark-us`: roots, drain and
+overflow rescan), the longest sweep (`gc-max-sweep-us`) and the last
+pause (`gc-last-pause-us`).
 
 ## The standalone REPL (no computer-side compiler)
 
@@ -782,6 +808,8 @@ the rest is resuming the coroutine.
 | --- | --- |
 | longest pause, 100 KB live, 384 KiB heap (`gc-max-pause-us`) | 22,726-22,732 (23,660 inside a react) |
 | longest gap between two loop iterations, seen from Raku | 23,922-23,976 |
+| the same at M7 (ADR 0015 "metrics first", 320 KiB heap): pause / longest mark / longest sweep (`gc-max-pause-us`, `gc-max-mark-us`, `gc-max-sweep-us`) | 19,534-19,541 / 11,939-11,946 / 7,595 |
+| 40 KB live (`t/hw/gc-40k.raku`): pause / mark / sweep | 16,510-16,516 / 8,049-8,107 / 8,467 |
 
 **Idle** (`t/hw/idle.raku`): over the 3.2 s of a run that waits 3 s in a
 react with a 10 Hz timer (sending the program and booting its VM

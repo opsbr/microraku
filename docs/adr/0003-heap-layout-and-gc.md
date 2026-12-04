@@ -41,6 +41,16 @@ every allocation; CI runs the spec tests in this mode.
 allocation count and collection count, plus the maximum pause (measured by the
 caller's clock), for the ratchets.
 
+Amended by ADR 0015 D2/D9 (2026-12-03, M7 step "metrics first"): a
+collection is driven in three calls the VM times separately with its pause
+clock (the `gc` crate has no clock): `begin_collection` plus `mark` of the
+VM's roots (marking: roots and drain), `rescan` (the overflow rescan) and
+`finish` (the sweep); `CollectStats` carries the overflow count and the
+rescan's blocks. The heap also counts bytes claimed and bytes released
+eagerly (`free`, `grow`; not by the sweep), so net allocation since the last
+collection is known, the live bytes of the last sweep, the region's size,
+and the longest first-fit search (allocation-table words spanned).
+
 ## Consequences
 
 - No reference counting; `DESTROY` (out of profile) would have no timing

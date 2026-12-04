@@ -206,5 +206,9 @@ was not included in the exported draft; this list is the working version.)
   0015's Pico 1 column is then measured on the v6m tier-1 lane only.
 
 - **M7-M10:** designed on 2026-12-03 (ADRs 0015 and 0016 for M7, 0017
-  for M8, 0018 for M9, 0019 for M10; each accepted after review), not
-  started.
+  for M8, 0018 for M9, 0019 for M10; each accepted after review).
+  M7 in progress: ADR 0015's first step, "metrics first" (2026-12-03),
+  landed: per-phase GC pause counters, net allocation, the `GC` module
+  (`collect`, `info`, `trace`) and `VM.request-garbage-collection`,
+  `xtask mmu`, `t/qemu/gc-boot.raku`, and the baseline keys on both
+  tier-1 lanes and the Pico 2 (ADR 0015, "M7 status notes").

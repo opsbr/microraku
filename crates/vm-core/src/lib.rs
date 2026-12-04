@@ -38,6 +38,7 @@ pub mod events;
 mod exc;
 pub mod fmath;
 pub mod fmt;
+pub mod gctrace;
 pub mod hash;
 pub mod interp;
 pub mod mmio;
@@ -52,6 +53,7 @@ pub mod vm;
 
 pub use bytecode::NameTable;
 pub use class::Bt;
+pub use gctrace::{GcInterval, GcKind, GcPhases, GcTimes, GcTraceView, TraceError, GC_TRACE_MAX};
 pub use interp::{run_loop, Status};
 pub use native::{Args, CallReq, ContFn, Ctl, Native, NativeFn};
 pub use value::Value;

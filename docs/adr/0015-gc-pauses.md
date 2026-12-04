@@ -1,6 +1,7 @@
 # ADR 0015: GC pauses and real-time behaviour
 
-Status: Accepted (2026-12-03). Plans the GC half of milestone M7
+Status: Accepted (2026-12-03); the implementation plan's step 1, "metrics
+first", landed 2026-12-03 ("M7 status notes" at the end). Plans the GC half of milestone M7
 "Real-time runtime"; the other half, constant tables in the image, is ADR
 0016. When implemented it amends ADR 0003 (lazy sweep, an immortal boot
 prefix with a remembered set, the mark-stack entry, the store rule,
@@ -1101,3 +1102,134 @@ Rejected or changed from the critics' suggestions:
   tier-1 and board programs, each sized for its clock.
 * Deciding the allocator preference above `boot_top` now: with frames
   exempt it is the fallback if the +2% bound fails, not a step-3 A/B.
+
+## M7 status notes
+
+**Step "metrics first"** (implementation plan step 1, 2026-12-03; tier 1
+on both QEMU lanes and a Pico 2; no Pico 1 was connected, so the Pico 1
+column is the thumbv6m tier-1 lane and the RP2040 silicon values are
+UNVERIFIED):
+
+* Landed as decided: `Collection::rescan` splits the overflow rescan
+  from `finish` (the sweep), and `Vm::collect_as` times marking (roots
+  and drain), the rescan and the sweep with the port's `PauseClock`
+  (`vm_core::GcTimes`: the longest mark and sweep, the last pause, the
+  phases of the longest pause; `CollectStats`' overflows and
+  `rescan_blocks` with them); `HeapStats` gains `bytes_claimed`,
+  `bytes_released_eager`, `allocated_since_gc`, `live_last`,
+  `region_bytes`, `alloc_search_words_max` and `alloc_sweep_blocks_max`
+  (0 until step 2's lazy sweep); the `GC` module (`collect`, `info`,
+  `trace`, `trace-log`) over `&__gc-*` natives in
+  `crates/builtins/src/gc.rs`, `class VM` with
+  `request-garbage-collection` in `core.raku`, `GC` in both
+  `BUILTIN_MODULES` lists and ADR 0013; the trace ring in the Rust heap,
+  allocated with `try_reserve_exact`, capped at 1,024 entries, refusing
+  without a pause clock; `xtask mmu` and `KEY-mmu-1m_min` in
+  `xtask budgets`; `t/qemu/gc-boot.raku`, `t/spec/gc.raku`,
+  `t/diff/gc.raku` (Rakudo agrees); `--stats` prints the phases and the
+  net-allocation counters; `--info` gains `gc-max-mark-us`,
+  `gc-max-sweep-us` and `gc-last-pause-us`, which `t/hw/gc.raku` and
+  `gc-40k.raku` record (`[gc.<board>] max_mark_us`, `max_sweep_us`).
+* **Changed by measurement** (the decisions stand; how they are met):
+  * The allocation-search counter is **not on every allocation**. Kept
+    in `find_free`, it cost +1.55M instructions (+0.65%) on tier 1's
+    gc-churn (the search loop keeps one more register live); it now
+    counts only *watched* allocations (`Heap::alloc_watched`, the span
+    from the free hint to where the search stopped, an upper bound), and
+    the VM watches only while a `GC::trace` asks for allocation timing
+    or under the host's `--stats`. One flag byte holds stress mode and
+    the watch, so `Vm::alloc` tests both with one load as it tested
+    stress before. The tier-1 suite starts its own trace without
+    allocation timing, so its counts stay exact; step 2's `alloc-max`
+    keys need a measurement that does not move the counts (the per-size
+    lists replace this search anyway).
+  * One counter on the allocation path, not two: `bytes_claimed` in
+    `Heap::claim`; `bytes_released_eager` follows from
+    `claimed = used + swept + released` (the sweep adds its freed bytes
+    once per collection), and `allocated_since_gc` is
+    `used − live_last`. Measured on the v6m lane: +783k instructions on
+    gc-churn-v6m and +169k on subs-closures-v6m for the counter (a u64
+    add on ARMv6-M); counting on the eager-free path instead cost
+    +297k and +336k (it sits in the interpreter's return path), so the
+    claim side stays.
+  * The tier-1 MMU comes from the suite runner, not from the program:
+    a tier-1 program's output must equal the host's, so the runner
+    starts a 256-entry trace for every `t/qemu` program and prints
+    `# gc-trace KEY span=T ...` and `# gc-interval KEY START END KIND`
+    (instructions of virtual time; `tools/run-qemu` adds the lane
+    suffix). Budgets get the MMU of react-blink and gc-churn only
+    (`xtask::mmu::MMU_PROGRAMS`); gc-boot's one collection is printed.
+  * Key names: the MMU keys are `react-blink-mmu-1m_min`,
+    `gc-churn-mmu-1m_min` and `-mmu-1m-v6m_min` (budgets.toml marks a
+    minimum with `_min`), not D9's `react-blink-mmu-1m`.
+  * `GC::info` has three keys D5 does not name: `gc-max-mark-us`,
+    `gc-max-sweep-us` (the per-phase times, also in `--info`) and
+    `gc-tracing`/`gc-trace-wrapped` (a ring that wrapped is incomplete).
+    `gc-idle-runs` and `gc-idle-overruns` come with step 2's idle work;
+    `GC::threshold` and `GC::idle` too, so `t/spec/gc.raku` tests only
+    `collect`, `info` and `trace` for now. Interval kinds in step 1:
+    `alloc`, `stress`, `explicit`.
+  * Trace entries hold pause-clock ticks since the trace started (exact
+    instructions on tier 1); `GC::trace-log` converts them to µs.
+  * RAM: the `Vm` lives in the boards' main frames, so its growth shows
+    on the stack: `GcTimes` keeps u32 ticks and the trace is boxed
+    (fallibly) to keep it small; still +224 B of the v6m lane's run-path
+    stack peak (25,180 of the Pico's 32,768) and +216 on the M33's
+    deepest compile. The Rust heap at idle grew by 52 B (the fourth
+    prelude image): `RUST_HEAP_IDLE` 11,965, the RP2040's contract slack
+    4,419 B (was 4,471 B after M6). The GC heap free after boot fell by
+    464 B on the Pico split (78,800; ADR 0014 D3's 48 KB floor holds).
+    Flash: the tier-1 firmware +6.6 KB, the tether firmware +4.7 KB
+    (the `GC` natives ~1.6 KB, the trace and the per-phase bookkeeping
+    ~1.6 KB, the rest smaller pieces).
+  * The simulated board (`board_runtime::sim`) has a pause clock now
+    (the host's monotonic µs), so `GC::trace` works on it as on the
+    boards.
+* **Baseline, before step 1's fixes** (exact on tier 1; the M33 lane is
+  the Pico 2's column, the v6m lane the Pico 1's):
+
+| Key | M33 | v6m (Pico 1 column) |
+| --- | --- | --- |
+| react-blink-gc-max-pause | 1,919,579 | 2,149,016 |
+| react-blink-gc-max-mark (rescan incl.) | 1,043,730 | 1,126,989 |
+| react-blink worst phases mark/rescan/sweep | 1,004,895 / 38,826 / 875,858 | 1,081,979 / 45,003 / 1,022,034 |
+| react-blink-gc-overflows | 11 | 11 |
+| react-blink-mmu-1m | 0‰ | 0‰ |
+| gc-churn-gc-max-pause | 3,129,384 | 3,547,160 |
+| gc-churn-gc-max-mark | 2,204,839 | 2,465,542 |
+| gc-churn worst phases | 615,008 / 1,589,831 / 924,545 | 683,646 / 1,781,896 / 1,081,618 |
+| gc-churn-gc-overflows | 1,947 | 1,947 |
+| gc-churn-mmu-1m | 0‰ | 0‰ |
+| gc-boot-gc-max-mark | 385,881 (347,055 + 38,826 rescan) | 433,089 |
+| gc-boot-gc-max-pause | 982,983 | 1,175,034 |
+
+  The split agrees with measure §1 (react-blink: mark with roots 1.01M,
+  sweep 0.95M, rescan 41k; gc-churn: rescan 1.65M, sweep 1.03M, mark
+  0.62M). The boot set's mark is 0.39M before step 1's fixes; the
+  ESTIMATE of ≈ 0.20M in "Measurements" is after them (opt-level 3, no
+  overflows), which Step 1 (D2) will show.
+* **Baseline on the Pico 2** (`just test-hw`, five runs of the same
+  firmware; `--info` after the program): t/hw/gc.raku (100 KB live)
+  pause 19,534-19,541 µs (was 20,649-20,650 at M4), of it the longest
+  mark 11,939-11,946 and sweep 7,595; t/hw/gc-40k.raku pause
+  16,510-16,516, mark 8,049-8,107, sweep 8,467; `.edges` under GC
+  median 1,745-1,764, max 23,933-24,087; PWM `.rising` under GC max
+  29,727-30,566; `.edges` idle median 1,542-1,548 µs. Against tier 1's
+  react-blink (same live size): ≈ 11.4 ns per instruction for the mark
+  and ≈ 8.7 for the sweep instead of the single 10.33 (open question 3;
+  an ESTIMATE, the programs differ, step 1's per-phase runs settle it).
+  New keys: `[gc.pico2] max_mark_us`, `max_sweep_us`, `max_mark_40k_us`,
+  `max_sweep_40k_us` (worst + 25%; `[gc.pico]` has them at 0).
+* **Pico 1 column:** the v6m lane's values above; the RP2040's silicon
+  values are UNVERIFIED (no Pico 1 on the runner).
+* **Found, not fixed:** the Pico 2's Num micro-benchmarks moved with
+  this step's code layout: `num_add` 12.6 → 23.1 µs, `num_mul` 16.7 →
+  22.8, `num_div` 21.1 → 23.5, while `num_sqrt` 289 → 234 and
+  `num_to_str` 613 → 606 got faster and tier 1 counts fewer
+  instructions for the same arithmetic. In this build `Heap::alloc`,
+  `Vm::alloc` and `Vm::new_num` start within 16 bytes of each other
+  modulo 8 KiB, the same sets of the RP2350's two-way 16 KiB XIP cache;
+  inlining `new_num` moved the code and measured 24.1 µs. Likely XIP
+  cache conflicts (UNVERIFIED: no cache counters); the budgets were
+  raised (worst + 25%) and step 1's opt-level-3 `gc` moves this code
+  again, so it is re-measured there.

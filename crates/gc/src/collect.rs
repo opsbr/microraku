@@ -6,7 +6,9 @@ use crate::value::{is_heap_ref, BLOCK_BYTES};
 /// An in-progress collection; see [`Heap::begin_collection`].
 ///
 /// The root stack and the emergency reserve are already marked when this is
-/// created. Mark the VM's roots with [`mark`](Self::mark), then call
+/// created. Mark the VM's roots with [`mark`](Self::mark), complete the
+/// marking with [`rescan`](Self::rescan) (the overflow rescan; optional, so
+/// that a caller can time it as its own phase), then call
 /// [`finish`](Self::finish) to sweep.
 ///
 /// Only `finish` sweeps. A collection dropped unfinished (for example because
@@ -171,6 +173,7 @@ impl Heap {
         }
     }
 
+    /// Completes marking, then sweeps (see [`Collection::finish`]).
     fn finish_collection(&mut self) -> CollectStats {
         self.rescan_overflowed();
         debug_assert!(self.msp == 0 && self.ovf_lo > self.ovf_hi);
@@ -220,6 +223,8 @@ impl Heap {
         self.fit_hint = self.hint;
         self.fit_len = 1;
         self.freed_last = s.freed_bytes;
+        self.live_last = s.live_bytes;
+        self.swept += s.freed_bytes as u64;
         self.collections += 1;
         self.marking = false;
         s
@@ -246,6 +251,15 @@ impl Collection<'_> {
     #[inline]
     pub fn heap(&self) -> &Heap {
         self.heap
+    }
+
+    /// Completes marking: traces the objects that were marked while the
+    /// mark stack was full (the overflow rescan). After it, nothing is left
+    /// to mark from the roots marked so far; [`finish`](Self::finish) only
+    /// sweeps. Marking more roots after it is allowed (they are traced as
+    /// usual, and `finish` rescans again if they overflow).
+    pub fn rescan(&mut self) {
+        self.heap.rescan_overflowed();
     }
 
     /// Completes marking (including overflow rescans), sweeps, and returns

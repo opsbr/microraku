@@ -13,6 +13,7 @@
 extern crate alloc;
 
 mod conc;
+mod gc;
 mod io;
 mod list;
 mod names;
@@ -53,6 +54,8 @@ pub fn install(vm: &mut Vm) {
     vm_core::mmio::install(vm);
     // The board natives (ADR 0014 D6) after them, for the same reason.
     react::install_board(vm);
+    // The GC control natives (ADR 0015 D5) last, for the same reason.
+    gc::install(vm);
 }
 
 // ---- helpers shared by the native modules ---------------------------------------

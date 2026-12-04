@@ -1312,6 +1312,17 @@ impl<P: Platform> Runtime<P> {
             v.push(("rust-heap-peak", InfoValue::Num(r.peak as u32)));
             v.push(("rust-heap-bytes", InfoValue::Num(r.size as u32)));
         }
+        if let Some(s) = self.session.as_ref() {
+            // The GC's phases (ADR 0015 D9): the longest mark (roots, drain
+            // and overflow rescan) and sweep, and the last pause. After the
+            // Rust-heap figures: pushed before them, these entries grew this
+            // list while `rust-heap-used` was read (+320 B of `rust-heap-idle`).
+            let vm = s.vm_ref();
+            let g = vm.gc_times();
+            v.push(("gc-max-mark-us", InfoValue::Num(vm.ticks_to_us(g.max_mark_ticks.into()))));
+            v.push(("gc-max-sweep-us", InfoValue::Num(vm.ticks_to_us(g.max_sweep_ticks.into()))));
+            v.push(("gc-last-pause-us", InfoValue::Num(vm.ticks_to_us(g.last_pause_ticks.into()))));
+        }
         v.push(("slot-bytes", InfoValue::Num(self.store.slot_size())));
         match self.store.installed() {
             Some(p) => {

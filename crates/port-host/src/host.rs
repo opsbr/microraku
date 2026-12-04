@@ -106,6 +106,11 @@ impl Host {
         // console goes straight to stdout, as on a board (a capture buffer
         // would count as VM memory).
         let measuring = opts.stats || opts.rust_heap_limit.is_some();
+        if opts.stats {
+            // `--stats` reports the longest allocation search and time
+            // (ADR 0015 D9): watched allocations take the VM's slow path.
+            vm.heap.set_alloc_watch(true);
+        }
         let mut hal = FakeHal::with_config(FakeConfig {
             console: if measuring {
                 ConsoleMode::Stdout
@@ -493,7 +498,6 @@ impl Host {
         loader.link(None, &env, opts, Some(&mut ev))
     }
 
-
     pub fn run_source(&mut self, name: &str, src: &str) -> u8 {
         let img = match self.compile(name, src, UnitKind::Program) {
             Ok(i) => i,
@@ -567,7 +571,11 @@ impl Host {
             source_name: String::from(file),
             kind: UnitKind::Program,
             abi: Some(abi),
-            chip: self.opts.chip.clone().map(|c| &*Box::leak(c.into_boxed_str())),
+            chip: self
+                .opts
+                .chip
+                .clone()
+                .map(|c| &*Box::leak(c.into_boxed_str())),
             ..Default::default()
         };
         match self.compile_with(file, &src, &opts) {
@@ -617,14 +625,32 @@ impl Host {
 
     pub fn print_stats(&self) {
         let s = self.vm.stats();
+        let us = |t| self.vm.ticks_to_us(t);
+        // ADR 0015 D9: the phases (mark: roots and drain; then the
+        // overflow rescan; the sweep) of the longest pause, the longest mark
+        // and sweep, and net allocation (claimed minus released eagerly).
+        let g = self.vm.gc_times();
+        let h = self.vm.heap.stats();
+        let w = g.worst;
         eprintln!(
-            "{{\"peak_bytes\": {}, \"used_bytes\": {}, \"capacity\": {}, \"allocs\": {}, \"collections\": {}, \"max_pause_us\": {}, \"rust_heap_peak_bytes\": {}}}",
+            "{{\"peak_bytes\": {}, \"used_bytes\": {}, \"capacity\": {}, \"allocs\": {}, \"collections\": {}, \"max_pause_us\": {}, \"gc_max_mark_us\": {}, \"gc_max_sweep_us\": {}, \"gc_worst_mark_us\": {}, \"gc_worst_rescan_us\": {}, \"gc_worst_sweep_us\": {}, \"gc_worst_overflows\": {}, \"gc_worst_rescan_blocks\": {}, \"bytes_claimed\": {}, \"bytes_released_eager\": {}, \"alloc_search_words_max\": {}, \"alloc_max_us\": {}, \"rust_heap_peak_bytes\": {}}}",
             s.peak_bytes,
             s.used_bytes,
             s.capacity,
             s.allocs,
             s.collections,
             s.max_pause_us,
+            us(g.max_mark_ticks.into()),
+            us(g.max_sweep_ticks.into()),
+            us(w.mark_ticks.into()),
+            us(w.rescan_ticks.into()),
+            us(w.sweep_ticks.into()),
+            w.overflows,
+            w.rescan_blocks,
+            h.bytes_claimed,
+            h.bytes_released_eager,
+            h.alloc_search_words_max,
+            us(g.alloc_max_ticks.into()),
             crate::rheap::peak_above_baseline()
         );
     }

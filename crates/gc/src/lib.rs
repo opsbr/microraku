@@ -38,7 +38,8 @@
 //!   [`Heap::restore`], or the RAII [`Heap::scope`]), the emergency reserve,
 //!   and whatever the VM passes at collection time ([`Heap::collect`], or
 //!   [`Heap::begin_collection`] + [`Collection::mark`] to enumerate roots
-//!   without allocating). Only [`Collection::finish`] sweeps: a collection
+//!   without allocating; [`Collection::rescan`] completes the marking as its own
+//!   step, so the VM can time it). Only [`Collection::finish`] sweeps: a collection
 //!   dropped early (an error return or unwind during root enumeration) is
 //!   aborted and frees nothing.
 //! * **Rust code that holds a heap value across any allocation must push it

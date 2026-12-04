@@ -3,8 +3,8 @@
 //! Every builtin that calls a closure (`map`, `grep`, `first`, `sort` with
 //! a comparator, `reduce`, ...) lives here, plus the slow paths natives hand
 //! over to when they meet user code (an object with its own `gist`), the
-//! metaoperator helpers, Supplies and `react`/`whenever`, and the `Board`
-//! and `Test` modules.
+//! metaoperator helpers, Supplies and `react`/`whenever`, and the `Board`,
+//! `GC` and `Test` modules.
 //!
 //! The host compiles these files at start-up (`port-host`; with
 //! `MICRORAKU_PRELUDE_DIR` set it reads them from disk so editing the prelude
@@ -32,6 +32,10 @@ pub const SOURCES: &[Source] = &[
         text: include_str!("../raku/Board.raku"),
     },
     Source {
+        name: "GC.raku",
+        text: include_str!("../raku/GC.raku"),
+    },
+    Source {
         name: "Test.raku",
         text: include_str!("../raku/Test.raku"),
     },
@@ -52,5 +56,8 @@ mod tests {
         let b = SOURCES.iter().position(|s| s.name == "Board.raku");
         assert!(b.is_some_and(|b| b > 0));
         assert!(SOURCES[b.unwrap()].text.contains("unit module Board;"));
+        let g = SOURCES.iter().position(|s| s.name == "GC.raku");
+        assert!(g.is_some_and(|g| g > 0));
+        assert!(SOURCES[g.unwrap()].text.contains("unit module GC;"));
     }
 }

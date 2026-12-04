@@ -526,13 +526,13 @@ impl Vm {
             // GC stress: growing may move or reuse memory like any
             // allocation, so collect here too (the caller must have rooted
             // `l` and anything else it holds).
-            self.collect_garbage();
+            self.collect_as(crate::GcKind::Stress);
         }
         let buf = self.field(l, 0).heap_ref();
         let grown = match self.heap.grow(buf, new_cap * 4) {
             Ok(r) => r,
             Err(_) => {
-                self.collect_garbage();
+                self.collect_as(crate::GcKind::Alloc);
                 match self.heap.grow(self.field(l, 0).heap_ref(), new_cap * 4) {
                     Ok(r) => r,
                     Err(_) => return Err(self.oom()),

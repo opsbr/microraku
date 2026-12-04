@@ -16,6 +16,7 @@
 //! | `ram.<board>[_tethered]_static_bytes`, `ram.<board>[_tethered]_thread_stack_min` | the board's firmware ELF `microraku-<board>[-tethered].elf` (`.data` + `.bss`; the thread stack's linker symbols), built as above, or the same lines of a `tools/run-hw` log |
 //! | `ram.<board>_gc_free_after_boot_min`, `ram.<board>_rust_heap_idle_bytes` | a `tools/run-hw` log (`--info`'s `heap-free-boot` and `rust-heap-idle` after the flash) |
 //! | `qemu.<bench>` | `# icount <bench> <n>` lines printed by `tools/run-qemu`, and by the `repl` group of `tools/test-qemu-tether` (`repl-compile`, `repl-stack-peak`) |
+//! | `qemu.<bench>-mmu-1m_min` | MMU at 1M instructions, in permille, from the `# gc-trace` and `# gc-interval` lines of `tools/run-qemu` (`crate::mmu`, ADR 0015 D9) |
 //! | `flash.vm_bytes_v6m_max`, `flash.vm_compiler_bytes_v6m_max`, `qemu.<bench>-v6m` | the same on the thumbv6m lane (ADR 0014 D8): `MICRORAKU_QEMU_TARGET=thumbv6m-none-eabi` runs of both tools (the tether's `board` group adds `stack-peak-v6m`); ELFs under a `thumbv6m-none-eabi` target directory |
 
 //! | `cycle.incremental_test_seconds_max` | rebuild of `port-host` after dropping the compiled `vm-core` (dedicated target dir) + the spec suite |
@@ -713,6 +714,8 @@ pub fn measure_qemu_text(text: &str) -> Vec<Measurement> {
     // measurement of record (same build, whatever `CARGO_TARGET_DIR` is).
     m.extend(parse_run_qemu_flash(text));
     m.extend(parse_tether_flash(text));
+    // MMU at 1M instructions from the GC interval logs (ADR 0015 D9).
+    m.extend(crate::mmu::budget_measurements(text));
     m
 }
 

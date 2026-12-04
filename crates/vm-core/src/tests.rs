@@ -841,13 +841,69 @@ fn gc_pauses_are_kept_in_microseconds_and_in_clock_ticks() {
     });
     vm.collect_garbage();
     let s = vm.stats();
-    assert_eq!(s.max_pause_ticks, 1_234);
-    // 1,234 ticks of 50 ns: 61 µs, not 1,234.
-    assert_eq!(s.max_pause_us, 61);
+    // Four readings per collection (start, after the roots, after the
+    // rescan, after the sweep): three phases of 1,234 ticks each.
+    assert_eq!(s.max_pause_ticks, 3 * 1_234);
+    // 3,702 ticks of 50 ns: 185 µs, not 3,702.
+    assert_eq!(s.max_pause_us, 185);
+    let g = vm.gc_times();
+    let p = g.worst;
+    assert_eq!((p.mark_ticks, p.rescan_ticks, p.sweep_ticks), (1_234, 1_234, 1_234));
+    assert_eq!(g.max_mark_ticks, 2 * 1_234);
+    assert_eq!((g.max_sweep_ticks, g.last_pause_ticks), (1_234, 3 * 1_234));
+    assert_eq!(vm.ticks_to_us(g.max_mark_ticks.into()), 123);
     // A microsecond clock keeps both equal.
     vm.pause_clock = Some(crate::PauseClock::micros(now));
     vm.collect_garbage();
-    assert_eq!(vm.stats().max_pause_us, 1_234);
+    assert_eq!(vm.stats().max_pause_us, 3 * 1_234);
+}
+
+#[test]
+fn gc_trace_logs_collections_in_a_capped_fallible_ring() {
+    use crate::{GcKind, TraceError, GC_TRACE_MAX};
+    use core::sync::atomic::{AtomicU64, Ordering};
+    static TICKS: AtomicU64 = AtomicU64::new(1_000);
+    fn now() -> u64 {
+        let t = TICKS.load(Ordering::Relaxed) + 10;
+        TICKS.store(t, Ordering::Relaxed);
+        t
+    }
+    let mut vm = new_vm(false);
+    // No clock: refused.
+    assert_eq!(vm.gc_trace_start(4, false), Err(TraceError::NoClock));
+    vm.pause_clock = Some(crate::PauseClock::micros(now));
+    assert_eq!(
+        vm.gc_trace_start(GC_TRACE_MAX + 1, false),
+        Err(TraceError::TooLong)
+    );
+    assert!(vm.gc_trace().is_none());
+    vm.gc_trace_start(3, true).unwrap();
+    vm.collect_garbage();
+    vm.collect_as(GcKind::Alloc);
+    let t = vm.gc_trace().unwrap();
+    let e: Vec<_> = t.iter().collect();
+    assert_eq!(e.len(), 2);
+    assert!(!t.wrapped);
+    // Relative to the trace's start (one reading), 30 ticks each.
+    assert_eq!((e[0].start, e[0].end), (10, 40));
+    assert_eq!(GcKind::from_code(e[0].kind), Some(GcKind::Explicit));
+    assert_eq!(GcKind::from_code(e[1].kind), Some(GcKind::Alloc));
+    assert!(e[1].start >= e[0].end);
+    // Two more: the ring wraps, oldest first afterwards.
+    vm.collect_garbage();
+    vm.collect_garbage();
+    let t = vm.gc_trace().unwrap();
+    let e: Vec<_> = t.iter().collect();
+    assert!(t.wrapped);
+    assert_eq!(e.len(), 3);
+    assert_eq!(GcKind::from_code(e[0].kind), Some(GcKind::Alloc));
+    assert!(e.windows(2).all(|w| w[0].end <= w[1].start));
+    // Allocations were timed while the trace asked for it.
+    assert!(vm.new_str("timed").is_ok());
+    assert!(vm.gc_times().alloc_max_ticks > 0);
+    // 0 stops it.
+    vm.gc_trace_start(0, false).unwrap();
+    assert!(vm.gc_trace().is_none());
 }
 
 /// The 64-bit Int operators against an `i128` reference at the boundaries

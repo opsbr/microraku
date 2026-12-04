@@ -58,6 +58,12 @@ const STDERR_KEEP: usize = 1024;
 /// Prefix of echoed standard-error lines in the TAP stream.
 const STDERR_PREFIX: &str = "# ! ";
 
+/// Entries of the GC interval log kept for each measured program (ADR 0015
+/// D9; 12 B each in the Rust heap): far more than the t/qemu programs
+/// collect (gc-churn: 12). A log that wrapped is reported, and gives no
+/// MMU.
+const GC_TRACE_ENTRIES: usize = 256;
+
 /// The program partition: whatever QEMU's loader put at `__program_start`.
 pub fn partition() -> &'static [u8] {
     // Linker symbols: only their addresses are meaningful.
@@ -380,6 +386,10 @@ struct Measured {
     heap_peak: u32,
     collections: u32,
     gc_max_pause_insns: u64,
+    /// The longest mark phase (roots, drain and overflow rescan).
+    gc_max_mark_insns: u64,
+    /// The longest pause's phases.
+    gc_worst: vm_core::GcPhases,
 }
 
 fn u32_of(n: usize) -> u32 {
@@ -416,7 +426,7 @@ pub fn run(tap: &mut Tap<Console>, suite: &Suite<'static>, clock: InsnClock) -> 
             icount(tap, "vm-boot", "", boot_insns);
             // Where the boot goes: building the VM (builtins installed),
             // then each prelude image in load order (prelude::SOURCES:
-            // core.raku, Board.raku, Test.raku).
+            // core.raku, Board.raku, GC.raku, Test.raku).
             let out = tap.sink_mut();
             out.write_str("# stats vm-boot: new-vm-insns=");
             let mut prev = start;
@@ -478,6 +488,12 @@ fn run_program(
     }
     // The board's clock starts here, as the host's virtual clock does.
     let mut hal = QemuHal::for_program(entry, echo);
+    // The GC interval log of a measured program, for its MMU (`xtask
+    // budgets`, `xtask mmu`): collections only, no allocation timing, so
+    // the instruction counts do not move. Started just before the run, so
+    // its times count from the program's start.
+    let traced = entry.has(FLAG_ICOUNT)
+        && session.gc_trace_start(GC_TRACE_ENTRIES, false).is_ok();
     let (outcome, run_cycles) =
         cycles::measure(|| run_images(&mut session, entry.image, &mut hal, &mut err, None));
     // Sleeping in WFI is not work: count what ran.
@@ -511,12 +527,15 @@ fn run_program(
     };
     err.finish();
     let stats = session.stats();
+    let gc_times = session.gc_times();
     let measured = Measured {
         insns: clock.insns(busy_cycles),
         heap_peak: u32_of(stats.peak_bytes),
         collections: stats.collections,
         // Timer counts on this port (`vm::Session::open`).
         gc_max_pause_insns: clock.insns(stats.max_pause_ticks),
+        gc_max_mark_insns: clock.insns(gc_times.max_mark_ticks.into()),
+        gc_worst: gc_times.worst,
     };
     let pin_mismatch = hal.pin_check().mismatch();
     // Read before the HAL is dropped, which stops the board.
@@ -617,6 +636,18 @@ fn run_program(
         }
         if measured.collections > 0 {
             icount(tap, entry.key, "-gc-max-pause", measured.gc_max_pause_insns);
+            // ADR 0015 D9: the mark phase alone (rescan included), and the
+            // mark-stack overflows of the longest collection.
+            icount(tap, entry.key, "-gc-max-mark", measured.gc_max_mark_insns);
+            icount(
+                tap,
+                entry.key,
+                "-gc-overflows",
+                u64::from(measured.gc_worst.overflows),
+            );
+            if traced {
+                report_gc_trace(tap, entry.key, &session, clock, run_cycles);
+            }
         }
     }
     let out = tap.sink_mut();
@@ -630,6 +661,27 @@ fn run_program(
     write_u32(out, measured.collections);
     out.write_str(" gc-max-pause-insns=");
     write_u64(out, measured.gc_max_pause_insns);
+    if measured.collections > 0 {
+        // The longest pause: mark (roots and drain) / rescan / sweep.
+        let w = &measured.gc_worst;
+        out.write_str(" gc-max-mark-insns=");
+        write_u64(out, measured.gc_max_mark_insns);
+        out.write_str(" gc-worst-phases-insns=");
+        write_u64(out, clock.insns(w.mark_ticks.into()));
+        out.write_str("/");
+        write_u64(out, clock.insns(w.rescan_ticks.into()));
+        out.write_str("/");
+        write_u64(out, clock.insns(w.sweep_ticks.into()));
+        out.write_str(" gc-worst-overflows=");
+        write_u32(out, w.overflows);
+        out.write_str(" gc-worst-rescan-blocks=");
+        write_u32(out, w.rescan_blocks);
+        let h = session.heap.stats();
+        out.write_str(" bytes-claimed=");
+        write_u64(out, h.bytes_claimed);
+        out.write_str(" bytes-released-eager=");
+        write_u64(out, h.bytes_released_eager);
+    }
     let pins = hal.pin_check();
     if pins.writes() > 0 {
         out.write_str(" pin-writes=");
@@ -716,6 +768,39 @@ fn write_status<S: Sink + ?Sized>(out: &mut S, status: i32) {
     match u32::try_from(status) {
         Ok(n) => write_u32(out, n),
         Err(_) => out.write_str("none (did not run)"),
+    }
+}
+
+/// The program's GC interval log (ADR 0015 D9), in instructions of virtual
+/// time since its start: `# gc-trace KEY span=T entries=N wrapped=0|1`,
+/// then `# gc-interval KEY START END KIND` per collection. `xtask budgets`
+/// turns them into `KEY-mmu-1m_min`; `xtask mmu` prints the curve.
+fn report_gc_trace(
+    tap: &mut Tap<Console>,
+    key: &str,
+    vm: &Vm,
+    clock: InsnClock,
+    span_counts: u64,
+) {
+    let Some(t) = vm.gc_trace() else { return };
+    let out = tap.sink_mut();
+    out.write_str("# gc-trace ");
+    out.write_str(key);
+    out.write_str(" span=");
+    write_u64(out, clock.insns(span_counts));
+    out.write_str(" entries=");
+    write_u32(out, u32_of(t.len()));
+    out.write_str(if t.wrapped { " wrapped=1\n" } else { " wrapped=0\n" });
+    for e in t.iter() {
+        out.write_str("# gc-interval ");
+        out.write_str(key);
+        out.write_str(" ");
+        write_u64(out, clock.insns(u64::from(e.start)));
+        out.write_str(" ");
+        write_u64(out, clock.insns(u64::from(e.end)));
+        out.write_str(" ");
+        out.write_str(vm_core::GcKind::from_code(e.kind).map_or("?", |k| k.name()));
+        out.write_str("\n");
     }
 }
 

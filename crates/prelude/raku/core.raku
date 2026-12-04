@@ -1124,3 +1124,12 @@ class Hash { method new(*@items) { my %h = @items; %h } }
 class Int { method new($v = 0) { $v.Int } }
 class Num { method new($v = 0) { $v.Num } }
 class Str { method new(:$value = '') { $value.Str } }
+
+# ---- the VM (ADR 0015 D5) ---------------------------------------------------------------
+
+# Rakudo's one GC method: `VM.request-garbage-collection` runs a full
+# collection now and returns Nil. MicroRaku's other GC controls are in the
+# built-in `GC` module (GC.raku).
+class VM {
+    method request-garbage-collection() { __gc-collect(); Nil }
+}
