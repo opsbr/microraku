@@ -519,6 +519,22 @@ and a **fuzzed link** (bit flips, dropped bytes, duplicated frames and
 garbage in both directions, six seeds) that must give exactly the clean
 results.
 
+**Tethered compile-time evaluation** (`crates/tether/tests/consteval.rs`,
+ADR 0016 D8): after the handshake a constant table is computed on the
+host and sent as image data (no `map` in the listing); a RAM run whose
+tables exceed the board's `max_ram_image` (`HELLO`) is compiled again
+with them left to the board, with the warning, and gives the same
+output; a `BEGIN` in statement position and code that defines a global
+run on the board, a used `BEGIN` value on the host, compile-time output
+appears once; `Board::chip()`/`name()` answer for the `HELLO` board and
+pins are refused; a prelude mismatch evaluates nothing; a tethered REPL
+line naming an earlier line's sub runs on the board. `tools/test-qemu-tether`
+check 14 does the table end to end on both lanes (`--install --disasm`,
+then a RAM run: within the M33 lane's 32 KiB, over the v6m lane's 16 KiB
+with the warning); check 4 drops that warning line before comparing a
+program's stderr with the host's (`t/spec/constant-tables.raku` falls back
+on the v6m lane).
+
 **CLI tests** (`crates/port-host/tests/board.rs`): every program in
 `t/qemu`, `t/spec` and `examples` without an event script or
 `# microraku-args:` runs through `microraku --board tcp:...` and must print
@@ -612,7 +628,7 @@ with `CompileOptions::abi`, `?mmio` only with MMIO and a known chip),
 `vm-core` (a failed link's note names both halves, `LoadError::render_for`;
 an image without `?abi`, or compiled for this VM, gets none; `?mmio` refused
 on another chip), `port_common::proto` (`HELLO` with and without the
-appended `chip` and `repl`, in both directions), `tether` (mismatch
+appended `chip` and `repl`, and M7's `max_ram_image`, in both directions), `tether` (mismatch
 messages by direction; `crates/tether/tests/e2e.rs`
 `abi_and_mmio_metadata_on_a_board`: a program compiled for other builtins
 installs, autoruns and gets the banner line and `installed-abi`, a failed

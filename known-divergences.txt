@@ -143,6 +143,17 @@
 #   `.push` on a Map or an Int say "Cannot call 'splice' on an immutable
 #   'List'" where Rakudo reports a failed dispatch), and a `for @list {
 #   $_ = ... }` that assigns only on some iterations dies anyway.
+#   Tethered compiles (`microraku --board`, `--install`, the tethered
+#   REPL; ADR 0016 D8) compute constants on the computer, with its own
+#   build: a table of subnormal Nums is not flushed to zero as the
+#   RP2040's boot-ROM arithmetic flushes it at run time (ADR 0014 D4).
+#   There compile-time code does not see the tethered REPL's earlier lines
+#   (a constant naming one runs on the board), a `BEGIN` in statement
+#   position runs on the board when the line runs (Rakudo: at compile
+#   time), as does code that declares a global (`constant C = do { our $q
+#   = 1; 2 }`); and a program run from RAM whose tables make its image
+#   larger than the board's `max_ram_image` computes them on the board
+#   instead (with a warning).
 # - Modules (ADR 0013): a program and its modules link into one image, so
 #   module mainlines run when the program starts (Rakudo: while the
 #   importer compiles). A program's `BEGIN` output therefore comes before

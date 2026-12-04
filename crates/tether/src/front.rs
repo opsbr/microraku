@@ -8,12 +8,18 @@
 //! [`FrontEnd::prelude_crc`] identify that environment; the board reports
 //! its own in `HELLO`, and a mismatch is caught before anything runs.
 //!
-//! Compile-time code (`BEGIN`, non-foldable `constant`) is not evaluated on
-//! the host: without an evaluator the compiler leaves it to run time, in
-//! program order, on the board (the program's own globals and pins are
-//! there, not here).
+//! Compile-time code: once the board said `HELLO`
+//! ([`set_board`](FrontEnd::set_board)), `constant` initialisers and the
+//! values of `BEGIN`s in expressions are evaluated here, in the
+//! compile-time VM of [`crate::ceval`], so the board gets the values (ADR
+//! 0016 D8); a `BEGIN` in statement position, and code that needs the
+//! program's globals or the session's earlier lines, still runs on the
+//! board, in program order. [`compile_program`](FrontEnd::compile_program)
+//! (before the handshake) evaluates nothing.
 
 use compiler::{CompileOptions, Env, SymInfo, UnitKind};
+
+use crate::ceval::{CompileVm, Printed, Target, Tethered};
 use modules::{Loader, SearchConfig};
 use parser::ParseContext;
 use port_common::prelude::{self as blob, PreludeBlob};
@@ -54,6 +60,12 @@ pub struct FrontEnd {
     /// by [`set_board`](Self::set_board).
     abi: Option<bytecode::meta::Abi>,
     chip: Option<&'static str>,
+    /// The compile-time VM (ADR 0016 D8), used once the board said
+    /// `HELLO`.
+    ceval: CompileVm,
+    evaluate: bool,
+    /// The largest image the board runs from RAM (`HELLO`; 0: unknown).
+    max_ram_image: u32,
 }
 
 /// What a REPL input became.
@@ -138,6 +150,7 @@ impl FrontEnd {
         let pairs: Vec<(&str, u32)> = exports.iter().map(|(n, s)| (n.as_str(), *s)).collect();
         let prelude_names = bytecode::names::encode(&pairs);
         drop(vm);
+        let ceval = CompileVm::new(&prelude);
         Ok(FrontEnd {
             base,
             prelude_env: env.clone(),
@@ -155,6 +168,9 @@ impl FrontEnd {
             deferred: None,
             abi: None,
             chip: None,
+            ceval,
+            evaluate: false,
+            max_ram_image: 0,
         })
     }
 
@@ -174,6 +190,53 @@ impl FrontEnd {
             // the session (a few bytes, once per connection).
             other => Some(Box::leak(other.to_owned().into_boxed_str())),
         };
+        // Compile-time code runs here for this board (ADR 0016 D8), unless
+        // the answer could differ from the board's.
+        self.ceval.set_target(&Target {
+            board: hello.board.clone(),
+            chip: hello.chip.clone(),
+            prelude_differs: hello.prelude_crc != self.prelude_crc(),
+            num32: false,
+        });
+        self.evaluate = true;
+        self.max_ram_image = hello.max_ram_image;
+    }
+
+    /// What compile-time code printed during the compiles since the last
+    /// call, with the front end's warnings: print it before running the
+    /// image (it happened on the computer, at compile time).
+    pub fn take_printed(&mut self) -> Vec<Printed> {
+        self.ceval.take_printed()
+    }
+
+    /// Why constants of the compiles since the last call run on the board
+    /// (`--disasm`, ADR 0016 D6).
+    pub fn take_notes(&mut self) -> Vec<String> {
+        self.ceval.take_notes()
+    }
+
+    /// True when a RAM image is over the board's limit because of its
+    /// constant tables (it holds containers: format 1.3, ADR 0016 D2).
+    fn over_ram_limit(&self, image: &[u8]) -> bool {
+        self.max_ram_image != 0
+            && image.len() > self.max_ram_image as usize
+            && bytecode::Image::from_bytes(image).is_ok_and(|v| v.version() & 0xffff >= 3)
+    }
+
+    /// Says that `name`'s tables are computed on the board after all.
+    fn ram_fallback_warning(&mut self, name: &str, size: usize, suggest_install: bool) {
+        let mut m = format!(
+            "microraku: warning: {name} with its constant tables is a {size}-byte image, more than the {} bytes the board runs from RAM: its constants are computed on the board instead",
+            self.max_ram_image
+        );
+        if suggest_install {
+            m.push_str(" (`--install` keeps them in flash)");
+        }
+        m.push('\n');
+        // What the dropped compile printed happens on the board now.
+        self.ceval.take_printed();
+        self.ceval.take_notes();
+        self.ceval.push_printed(Printed::Err(m.into_bytes()));
     }
 
     /// The VM build id the images are compiled for.
@@ -219,18 +282,54 @@ impl FrontEnd {
 
     /// Compiles a program and the modules it uses into one image for the
     /// board (ADR 0013): `name` is the program's file (its directory
-    /// starts the project root walk), or `-e`.
+    /// starts the project root walk), or `-e`. Compile-time code is not
+    /// evaluated (it runs on the board): a check before the handshake; see
+    /// [`compile_for_board`](Self::compile_for_board).
     pub fn compile_program(&self, name: &str, src: &str) -> Result<Vec<u8>, String> {
-        let opts = CompileOptions {
+        let opts = self.program_options(name);
+        let cfg = self.search_config(name);
+        modules::compile_program(cfg, name, src, &self.prelude_env, &opts, None).map(|l| l.image)
+    }
+
+    /// [`compile_program`](Self::compile_program) for the board that said
+    /// `HELLO`, with its constants evaluated here (ADR 0016 D8). `ram`: the
+    /// image runs from RAM (`--board FILE`, not `--install`); when its
+    /// constant tables make it larger than the board's `max_ram_image`, it
+    /// is compiled again with every constant left to the board, and a
+    /// warning says so ([`take_printed`](Self::take_printed)).
+    pub fn compile_for_board(&mut self, name: &str, src: &str, ram: bool) -> Result<Vec<u8>, String> {
+        if !self.evaluate {
+            return self.compile_program(name, src);
+        }
+        let opts = self.program_options(name);
+        let cfg = self.search_config(name);
+        let mut ev = Tethered {
+            vm: &mut self.ceval,
+            env: &self.prelude_env,
+        };
+        let image =
+            modules::compile_program(cfg, name, src, &self.prelude_env, &opts, Some(&mut ev))
+                .map(|l| l.image)?;
+        if ram && self.over_ram_limit(&image) {
+            self.ram_fallback_warning(name, image.len(), true);
+            return self.compile_program(name, src);
+        }
+        Ok(image)
+    }
+
+    fn program_options(&self, name: &str) -> CompileOptions {
+        CompileOptions {
             source_name: String::from(name),
             kind: UnitKind::Program,
             abi: self.abi,
             chip: self.chip,
             ..Default::default()
-        };
+        }
+    }
+
+    fn search_config(&self, name: &str) -> SearchConfig {
         let file = (name != "-e").then(|| std::path::Path::new(name));
-        let cfg = SearchConfig::for_program(file, self.include.clone());
-        modules::compile_program(cfg, name, src, &self.prelude_env, &opts, None).map(|l| l.image)
+        SearchConfig::for_program(file, self.include.clone())
     }
 
     /// Starts a new REPL session (the board starts a fresh VM).
@@ -243,6 +342,8 @@ impl FrontEnd {
         self.loader = Loader::new(SearchConfig::for_program(None, self.include.clone()));
         self.pending_info.clear();
         self.deferred = None;
+        // The computer's VM starts afresh too.
+        self.ceval.reset();
     }
 
     /// Parses and compiles a REPL input (all lines typed so far for this
@@ -309,7 +410,10 @@ impl FrontEnd {
     }
 
     /// Links the loader's pending modules and `unit` (`None`: the modules
-    /// alone); keeps what the compiler knew for [`repl_loaded`].
+    /// alone); keeps what the compiler knew for [`repl_loaded`]. Its
+    /// constants are evaluated here once the board said `HELLO`, unless
+    /// that makes the image larger than the board runs from RAM (ADR 0016
+    /// D8).
     ///
     /// [`repl_loaded`]: Self::repl_loaded
     fn link(
@@ -318,12 +422,41 @@ impl FrontEnd {
         name: &str,
         opts: &CompileOptions,
     ) -> Result<Vec<u8>, String> {
+        let r = self.link_with(unit, name, opts, self.evaluate);
+        match r {
+            Ok(image) if self.evaluate && self.over_ram_limit(&image) => {
+                self.ram_fallback_warning(name, image.len(), false);
+                self.link_with(unit, name, opts, false)
+            }
+            r => r,
+        }
+    }
+
+    fn link_with(
+        &mut self,
+        unit: Option<&parser::CompUnit>,
+        name: &str,
+        opts: &CompileOptions,
+        evaluate: bool,
+    ) -> Result<Vec<u8>, String> {
         let env = self.env.clone();
         let loader = &mut self.loader;
+        let ceval = &mut self.ceval;
+        let prelude_env = &self.prelude_env;
         // A compiler bug must not end the session.
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            loader.link(unit, &env, opts, None)
+            let mut ev = Tethered {
+                vm: ceval,
+                env: prelude_env,
+            };
+            let eval: Option<&mut dyn compiler::Evaluator> =
+                if evaluate { Some(&mut ev) } else { None };
+            loader.link(unit, &env, opts, eval)
         }));
+        if r.is_err() {
+            // The panic may have left the computer's VM mid-evaluation.
+            self.ceval.reset();
+        }
         match r {
             Ok(Ok(linked)) => {
                 self.pending_info = linked.info;

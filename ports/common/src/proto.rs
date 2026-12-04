@@ -470,6 +470,11 @@ pub struct Hello {
     /// What compiles on the board ([`repl_kind`]); appended under protocol
     /// 1, [`repl_kind::STANDALONE`] when the board did not say.
     pub repl: u8,
+    /// The largest image the board runs from RAM (`PROGRAM` and `REPL`
+    /// loads), in bytes: a host compiling a RAM run whose constant tables
+    /// make it larger falls back to computing them on the board (ADR 0016
+    /// D8). Appended under protocol 1 in M7; 0 when the board did not say.
+    pub max_ram_image: u32,
 }
 
 impl Hello {
@@ -491,7 +496,9 @@ impl Hello {
             // Appended in M6 (ADR 0014 D7): an older host stops reading
             // after `detail`.
             .str(&self.chip)
-            .u8(self.repl);
+            .u8(self.repl)
+            // Appended in M7 (ADR 0016 D8).
+            .u32(self.max_ram_image);
         w.finish()
     }
 
@@ -525,12 +532,14 @@ impl Hello {
                 detail: r.str()?,
                 chip: String::new(),
                 repl: repl_kind::STANDALONE,
+                max_ram_image: 0,
             })
         };
         let mut h = f().ok_or(HelloError::NotABoard)?;
         if let Some(chip) = r.str() {
             h.chip = chip;
             h.repl = r.u8().unwrap_or(repl_kind::STANDALONE);
+            h.max_ram_image = r.u32().unwrap_or(0);
         }
         Ok(h)
     }
@@ -760,6 +769,7 @@ mod tests {
             detail: String::new(),
             chip: "rp2350".into(),
             repl: repl_kind::STANDALONE,
+            max_ram_image: 32 * 1024,
         };
         assert_eq!(Hello::decode(&h.encode()), Ok(h.clone()));
         let mut other = h.encode();
@@ -769,10 +779,11 @@ mod tests {
         assert_eq!(Hello::decode(&h.encode()[..20]), Err(HelloError::NotABoard));
     }
 
-    /// The fields M6 appends under protocol 1 (ADR 0014 D7) work in both
-    /// directions: an M5 host reads the prefix it knows from an M6 board's
-    /// reply (`decode` ignores trailing bytes), and an M6 host reads an M5
-    /// board's reply with the new fields at their defaults.
+    /// The fields M6 and M7 append under protocol 1 (ADR 0014 D7, ADR 0016
+    /// D8) work in both directions: an older host reads the prefix it knows
+    /// from a newer board's reply (`decode` ignores trailing bytes), and a
+    /// newer host reads an older board's reply with the new fields at their
+    /// defaults.
     #[test]
     fn hello_appended_fields_both_directions() {
         // What an M5 board sent: everything up to `detail`.
@@ -806,17 +817,24 @@ mod tests {
             detail: String::new(),
             chip: "rp2040".into(),
             repl: repl_kind::TETHERED_ONLY,
+            max_ram_image: 16 * 1024,
         };
         let wire = pico.encode();
         // An M5 host's decoder reads exactly the M5 prefix: same values.
         let m5 = m5_encode(&pico);
         assert!(wire.starts_with(&m5));
-        assert_eq!(wire.len(), m5.len() + 1 + "rp2040".len() + 1);
+        assert_eq!(wire.len(), m5.len() + 1 + "rp2040".len() + 1 + 4);
         // An M6 host and an M5 board: chip unknown, standalone.
         let old = Hello::decode(&m5).expect("decodes");
         assert_eq!(old.chip, "");
         assert_eq!(old.repl, repl_kind::STANDALONE);
         assert_eq!(old.board, "pico");
+        assert_eq!(old.max_ram_image, 0);
+        // An M7 host and an M6 board: chip and REPL, no RAM image limit.
+        let m6 = &wire[..wire.len() - 4];
+        let old = Hello::decode(m6).expect("decodes");
+        assert_eq!((old.chip.as_str(), old.repl), ("rp2040", repl_kind::TETHERED_ONLY));
+        assert_eq!(old.max_ram_image, 0);
         // A future board that appends more: ignored.
         let mut more = wire.clone();
         more.extend_from_slice(b"later");

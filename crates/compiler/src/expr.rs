@@ -365,7 +365,7 @@ impl Compiler<'_> {
                 let d = self.target(dest, span)?;
                 match kind {
                     PhaserKind::Begin => {
-                        let r = self.begin_block(body, span)?;
+                        let r = self.begin_block(body, false, span)?;
                         self.emit_abc(Op::Move, d, r, 0);
                     }
                     _ => {

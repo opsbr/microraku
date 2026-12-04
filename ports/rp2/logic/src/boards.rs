@@ -26,16 +26,17 @@ use crate::chip::Chip;
 /// Rust heap in use once a VM has booted, the figure every definition's
 /// contract is checked against: the larger of the QEMU tether firmware's
 /// two lanes (`--info` `rust-heap-used` right after boot, with the
-/// prelude): 11,949 B on both lanes, measured 2026-12-03 after M7 step 2
-/// of ADR 0016 (+36 B: the prelude's `&__const-positional`,
-/// `&__const-associative` and `Map.new`, their globals and inline-cache
-/// slots); 11,913 after M6 (11,885 at step 4). `tools/test-qemu-tether`
+/// prelude): 11,953 B on both lanes, measured 2026-12-03 after M7 step 8
+/// of ADR 0016 (+4 B: the `HELLO` reply the runtime keeps encoded gained
+/// `max_ram_image`, D8); 11,949 after step 2 (+36 B: the prelude's
+/// `&__const-positional`, `&__const-associative` and `Map.new`, their
+/// globals and inline-cache slots); 11,913 after M6 (11,885 at step 4). `tools/test-qemu-tether`
 /// check 1 fails when a lane's booted firmware uses more, and
 /// `budgets.toml [qemu] rust-heap-idle-v6m` holds the v6m figure exactly,
 /// so growth shows before it eats the contract's margins. It was 47,129 B
 /// before the boot-RAM cuts of M6 step 4 (ADR 0014 D3: 256 roots, the
 /// natives and global names as tables in flash).
-pub const RUST_HEAP_IDLE: u32 = 11_949;
+pub const RUST_HEAP_IDLE: u32 = 11_953;
 
 /// Rust heap a program may use for native temporaries: what the host
 /// enforces (`MICRORAKU_RUST_HEAP_LIMIT`, the justfile's `spec`,
@@ -754,11 +755,11 @@ mod tests {
                 assert!(left >= RUST_HEAP_LIMIT, "{} {}: {left}", b.name, p.name());
             }
         }
-        // Pico 2: 131,072 - 11,949 - 32,768 = 86,355 B for natives.
-        assert_eq!(128 * 1024 - RUST_HEAP_IDLE - 32 * 1024, 86_355);
-        // Pico: 65,536 - 11,949 - 16,384 = 37,203 B; REPL 53,587 >= 40,960.
-        assert_eq!(64 * 1024 - RUST_HEAP_IDLE - 16 * 1024, 37_203);
-        assert_eq!(64 * 1024 - RUST_HEAP_IDLE, 53_587);
+        // Pico 2: 131,072 - 11,953 - 32,768 = 86,351 B for natives.
+        assert_eq!(128 * 1024 - RUST_HEAP_IDLE - 32 * 1024, 86_351);
+        // Pico: 65,536 - 11,953 - 16,384 = 37,199 B; REPL 53,583 >= 40,960.
+        assert_eq!(64 * 1024 - RUST_HEAP_IDLE - 16 * 1024, 37_199);
+        assert_eq!(64 * 1024 - RUST_HEAP_IDLE, 53_583);
     }
 
     #[test]

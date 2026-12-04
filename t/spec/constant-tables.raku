@@ -2,9 +2,9 @@
 # Pair is computed once when the program is compiled and stored in the
 # image (format 1.3), where the program reads it in place; an Array or a
 # Hash is stored as content and copied into the heap once when the program
-# starts. Where nothing evaluates at compile time (a tethered compile until
-# ADR 0016 step 8) the same constants are computed at run time, with the
-# same results.
+# starts. Where nothing evaluates at compile time (a RAM run on a board
+# whose max_ram_image the tables exceed, ADR 0016 D8) the same constants
+# are computed at run time, with the same results.
 use Test;
 
 plan 53;

@@ -793,7 +793,9 @@ native code and its qstr indices are an ABI (brief Q6); neither applies.
   tethered-only) after the protocol-1 fields, **under protocol 1**:
   `Hello::decode` ignores trailing bytes, so an older host still talks to
   a new board, and a new host reads the two fields as optional (absent:
-  chip unknown, standalone, i.e. every M5 firmware, all Pico 2s). No
+  chip unknown, standalone, i.e. every M5 firmware, all Pico 2s). ADR
+  0016 D8 appends `max_ram_image: u32` after them the same way (absent:
+  0, unknown). No
   `image_flags` field: no board has an f32 VM (D4), and a field for it
   waits for one, with its own decision. `INFO` adds `repl`, `chip`,
   `max-depth`, `installed-abi`, `heap-free-boot`, `rust-heap-idle` and

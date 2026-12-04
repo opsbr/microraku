@@ -288,7 +288,7 @@ impl Compiler<'_> {
                 Ok(())
             }
             PhaserKind::Begin | PhaserKind::Check | PhaserKind::Init => {
-                let r = self.begin_block(body, span)?;
+                let r = self.begin_block(body, true, span)?;
                 if let Some(d) = dest {
                     self.emit_abc(Op::Move, d, r, 0);
                 }

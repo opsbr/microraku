@@ -13,6 +13,7 @@
 //! microraku --board PORT                   tethered REPL on a board
 //! microraku --board PORT FILE.raku | -e CODE  compile here, run on the board
 //! microraku --board PORT --install FILE.raku  install (runs at power-up, and now)
+//!     [--disasm]: print the image sent (and why constants run on the board)
 //! microraku --board PORT --uninstall | --info | --reset
 //!     PORT: a serial device (/dev/ttyACM0), tcp:HOST:PORT, unix:PATH or auto
 //!     (docs/board.md)
@@ -57,7 +58,8 @@ fn usage() -> ExitCode {
          \x20      microraku --compile-prelude -o OUT.mrbc\n\
          \x20      microraku [--no-prelude] --run-image IMAGE.mrbc...\n\
          \x20      microraku --compile-prelude --blob -o PRELUDE.mrpl\n\
-         \x20      microraku --board PORT [FILE.raku | -e CODE | --install FILE.raku | --uninstall | --info | --reset]\n\
+         \x20      microraku --board PORT [--disasm] [FILE.raku | -e CODE | --install FILE.raku]\n\
+         \x20      microraku --board PORT --uninstall | --info | --reset\n\
          \x20      microraku --board PORT --repl-transcripts [--typed] FILE...\n\
          \x20      microraku pkg add|install|update|remove|list|search|check|prune ...  (microraku pkg help)\n\
          \x20      microraku [--repl-echo]  (REPL)"
@@ -393,8 +395,8 @@ fn board_main(
         eprintln!("microraku: {o} is not supported with --board (it configures the host's own VM)");
         return ExitCode::from(2);
     }
-    if !images.is_empty() || compiling || opts.disasm || opts.no_prelude {
-        eprintln!("microraku: --board runs programs from source; --run-image, --compile, --disasm and --no-prelude are host-only");
+    if !images.is_empty() || compiling || opts.no_prelude {
+        eprintln!("microraku: --board runs programs from source; --run-image, --compile and --no-prelude are host-only");
         return ExitCode::from(2);
     }
     if !opts.program_args.is_empty() {
@@ -414,10 +416,15 @@ fn board_main(
         }
         (None, Some(_)) => return usage(),
     };
+    if opts.disasm && !matches!(act, B::Run { .. } | B::Install { .. }) {
+        eprintln!("microraku: --disasm with --board needs a program to run or install");
+        return ExitCode::from(2);
+    }
     ExitCode::from(tether::session::main_with(
         port,
         act,
         tether::LinkConfig::default(),
         opts.include.clone(),
+        opts.disasm,
     ))
 }

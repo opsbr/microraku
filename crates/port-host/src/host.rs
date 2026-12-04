@@ -8,7 +8,8 @@ use std::time::Instant;
 use bytecode::Image;
 use bytecode::image::ImageBuilder;
 use compiler::{CompileError, CompileOptions, ConstVal, Env, EvalError, Evaluator, UnitKind};
-use vm_core::constw::{ConstError, Mirror};
+use tether::ceval::const_of;
+use vm_core::constw::Mirror;
 use hal::{Events, Wake};
 use hal_fake::{ConsoleMode, FakeConfig, FakeHal};
 use vm_core::{BoardIdentity, PauseClock, Status, Value, Vm, VmConfig};
@@ -818,56 +819,6 @@ impl HostEval<'_> {
             }
         }
     }
-}
-
-/// The compile-time value of what compile-time code returned: a scalar or
-/// a container written into `out` ([`Vm::write_const`]); `Ok(Err(why))`
-/// when it cannot be stored (it is evaluated again at run time).
-fn const_of(
-    vm: &Vm,
-    v: Value,
-    out: &mut ImageBuilder,
-    mirror: Mirror<'_>,
-) -> Result<Result<ConstVal, String>, String> {
-    if let Some(i) = vm.int_of(v) {
-        return Ok(Ok(ConstVal::Int(i)));
-    }
-    if let Some(f) = vm.num_of(v) {
-        return Ok(Ok(ConstVal::Num(f)));
-    }
-    if vm.is_str(v) {
-        return Ok(Ok(ConstVal::Str(String::from(vm.str_of(v)))));
-    }
-    match v {
-        Value::TRUE => return Ok(Ok(ConstVal::Bool(true))),
-        Value::FALSE => return Ok(Ok(ConstVal::Bool(false))),
-        Value::NIL => return Ok(Ok(ConstVal::Nil)),
-        _ => {}
-    }
-    match vm.write_const(v, out, Some(mirror), usize::MAX) {
-        Ok(w) => Ok(Ok(ConstVal::Word {
-            word: w.word,
-            mutable: w.mutable,
-            builder: out.id(),
-        })),
-        // Objects, Ranges, lazy lists ...: evaluated again at run time.
-        Err(ConstError::Unstorable(x)) => Ok(Err(unstorable_why(vm, x))),
-        Err(ConstError::TooDeep) => Err(String::from("constant nested too deeply")),
-        Err(ConstError::TooLarge(n)) => Err(format!("constant too large ({n} bytes)")),
-        Err(ConstError::Build(e)) => Err(String::from(e.as_str())),
-    }
-}
-
-/// `value is a Point (unstorable)`, for `--disasm` (ADR 0016 D6).
-fn unstorable_why(vm: &Vm, x: Value) -> String {
-    if x.is_empty() {
-        return String::from("value has a hole outside an Array (unstorable)");
-    }
-    if x.is_itemized() {
-        return String::from("value is an item, `$(...)` (unstorable)");
-    }
-    let class = vm.class_name(vm.class_of(x));
-    compiler::unstorable_reason(class, vm.is_lazy_list(x))
 }
 
 /// `MICRORAKU_IMAGE_LISTS=1`: compile programs in the image-object stress

@@ -1429,3 +1429,96 @@ step 3):
   Stack peaks, the GC heap free at boot and the Rust heap at boot are
   unchanged on both QEMU lanes. The Pico 1 silicon figures are
   UNVERIFIED.
+
+**2026-12-03, step 8 landed** (the tethered evaluator):
+
+* **Where the VM lives (deviation).** The compile-time VM is
+  `tether::ceval::CompileVm`, owned by `FrontEnd`, not built in
+  `port-host` and passed in: the tethered REPL's transcript test and the
+  tether's own tests drive `FrontEnd` directly, without `port-host`.
+  `tether` therefore depends on `hal` and `hal-fake` (workspace crates;
+  AGENTS.md's table). `port-host`'s `HostEval` and the tethered evaluator
+  share `const_of` (moved to `tether::ceval`). The VM is built on the
+  first evaluation after `set_board` (this build's builtins, the
+  `FrontEnd`'s prelude images, a 1 MiB GC heap, `hal-fake` with MMIO off,
+  `Vm::compile_time` while code runs, the board's name and chip from
+  `HELLO` and no named pins), reused for the session, and dropped by
+  `repl_reset` (`:new`) or after a compiler panic.
+* **The interface.** `Evaluator` gains two defaulted methods: `env()`
+  (the globals evaluation images are compiled against: the prelude's for
+  a tethered compile) and `detached()` (the evaluator's VM is not the one
+  that runs the program). With a detached evaluator, a `BEGIN` in
+  statement position is compiled in place (`begin_block`'s new `stmt`
+  flag; a `BEGIN` in an expression, `my @t = BEGIN ...`, is evaluated),
+  and an evaluation image that defines a global other than a hidden `!` or
+  metadata `?` one runs in place with the reason `defines $q`. A free name
+  that the unit's environment has but the evaluator's does not, or that an
+  earlier REPL line defined (`Globals::redefinable`), is the reason `uses
+  &sq (from an earlier line)`, so the tethered REPL's line 2 `constant Q =
+  sq(4)` runs on the board and prints 16 (in `t/repl/constants.txt`). A
+  load, link or start failure in the VM is `Unavailable`; an exception the
+  code throws stays a compile error, as on the host and the board.
+* **Opt-outs.** `set_board` compares `HELLO`'s prelude CRC with the
+  host's; on a mismatch every evaluation is `Unavailable` ("the board's
+  prelude is not this host's", in `--disasm`). The `num32` opt-out is a
+  field of the evaluator's target, set from nothing in M7: no firmware is
+  f32 (ADR 0014 D4) and `HELLO` has no field for it, so it is
+  unit-tested only (`tether::ceval`'s tests).
+* **`HELLO` `max_ram_image`** (u32, appended under protocol 1, 0 when
+  absent; `proto` tests cover M5, M6 and M7 replies). The runtime keeps
+  its encoded `HELLO`, so the Rust heap at boot grew by **4 B** on both
+  QEMU lanes (`RUST_HEAP_IDLE` 11,949 → 11,953, `rust-heap-idle-v6m`).
+* **RAM fallback (deviation in scope).** A RAM image (`--board FILE` and,
+  not only programs, every tethered REPL line) larger than `max_ram_image`
+  that holds containers (format 1.3, the lowest-minor rule) is compiled
+  again **without the evaluator**, the M6 behaviour, with a warning:
+  `microraku: warning: table.raku with its constant tables is a
+  16756-byte image, more than the 16384 bytes the board runs from RAM:
+  its constants are computed on the board instead (`--install` keeps them
+  in flash)`. Leaving only the containers to run time would run their
+  initialisers twice (here and on the board); without the evaluator every
+  constant runs once, on the board, and what the dropped compile printed
+  is not shown. An image over the limit without tables is not recompiled
+  (the board refuses it as before).
+* **Compile-time output** is collected by the VM and printed before the
+  program runs (`FrontEnd::take_printed`): on the terminal for `--board`
+  and `--install`, in the REPL's output stream for the tethered REPL.
+  `tether::session` compiles twice as before (a check before the
+  handshake, then for the board); only the second evaluates.
+* **`--disasm` with `--board`** (runs and installs) prints the `--disasm`
+  notes and the listing of the image sent, on standard error: what the
+  QEMU exit check reads.
+* **Exits** (`tools/test-qemu-tether` check 14, both lanes): `--install
+  --disasm` of the 4096 table shows `LOADK ... ; List(4096)` and no `map`;
+  the RAM run prints `4096 8190 16773120`, without a warning on the M33
+  lane (32 KiB images) and with the fallback warning on the v6m lane (the
+  Pico's 16 KiB). Check 4 drops that one warning line before comparing
+  stderr with the host's: on the v6m lane `t/spec/constant-tables.raku`
+  (27,184 B with its tables) falls back. `t/repl/constants.txt` (now with
+  the `sub sq` lines, a `note` in an initialiser that must print once, and
+  a used `BEGIN` value) passes on the host, standalone (both splits) and
+  tethered REPLs; `crates/tether/tests/consteval.rs` covers the table as
+  data, the fallback, `BEGIN` and globals in place, the target's
+  `Board::chip()`/`name()`, the device refusal, the prelude opt-out and
+  the REPL's earlier lines.
+* **Costs** (`just budgets`, 2026-12-03): the VM unchanged; with the
+  compiler +560 B (v6m +652: the vtable calls of `env`/`detached`, the
+  in-place and defined-global checks, the earlier-line check, all linked
+  into board compilers that never use them), the Pico 2's firmware +464 B,
+  the Pico's +684 B, tethered +104 B (the `HELLO` field only); the Rust
+  heap at boot +4 B on both lanes. The board REPL's compile count +3.6%
+  (v6m +4.1%) is `t/repl/constants.txt`'s five new lines: the step-7
+  transcript measures 24,308,250 with this compiler (24,307,350 before).
+  Stack peaks, the GC heap free at boot and the `const-table` counts are
+  unchanged. Pico columns, measured on the v6m QEMU lane (the Pico's
+  split): GC heap free at boot 78,736 B, run-path stack peak 22,500 B, REPL
+  stack peak 27,736 B, Rust heap at boot 11,953 B; the RP2040 silicon
+  figures are UNVERIFIED (no Pico 1). Step 9 (the `[hw]` keys on boards)
+  is not done.
+* **Docs** for the constants half: PROFILE.md's `BEGIN, constant` row,
+  design.md ("Compile-time evaluation"; "Value representation" since
+  step 4), ADR 0002 and ADR 0007 (step 3), ADR 0014 D7 (the appended
+  field), `docs/board.md` ("Constant tables: computed here, stored on the
+  board"), `docs/testing.md`, AGENTS.md (`tether`'s dependencies) and
+  `known-divergences.txt` (D8: subnormal Nums on the RP2040, the tethered
+  REPL's earlier lines, `BEGIN` in statement position, the RAM fallback).

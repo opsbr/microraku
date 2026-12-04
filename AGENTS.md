@@ -45,7 +45,7 @@ before you stop.
 | `pkg` | `microraku pkg`: the zef index, trust, resolution, curl and tar subprocesses, safe extraction, JSON, test fixtures (std, host only, ADR 0013, `docs/packages.md`) | `dist` |
 | `modules` | Modules on the host (ADR 0013): finding module sources (`use lib`, `-I`, the project's `lib/`, `microraku.lock` packages), the parser's `use` hook, linking a program and its modules into one image (std) | `parser`, `compiler`, `bytecode`, `dist` |
 | `port-host` | Host CLI + REPL; injects the VM as the `Evaluator` (std) | all of the above, and `rp2-logic` (the chips `--compile --chip` knows) |
-| `tether` | Host client of the tethered protocol: `microraku --board`, the REPL transcripts (`t/repl`) and their board driver (std) | `bytecode`, `parser`, `compiler`, `vm-core`, `builtins`, `prelude`, `port-common`, `modules` |
+| `tether` | Host client of the tethered protocol: `microraku --board`, the REPL transcripts (`t/repl`) and their board driver, the compile-time VM of tethered compiles (ADR 0016 D8) (std) | `bytecode`, `parser`, `compiler`, `vm-core`, `builtins`, `prelude`, `port-common`, `modules`, `hal`, `hal-fake` |
 | `vm-capi` | C ABI for C-based ports | `vm-core`, `builtins`, `hal` |
 | `xtask` | Dev tooling: fudge, difftest, budgets, UF2, the package fixture registry, the rp2 board definitions for the shell tools (`xtask board`) (std) | anything (`rp2-logic` by path) |
 | `ports/*` | Separate workspaces (target config, linker scripts) | core crates by path; `ports/qemu` also `port-common`, `board-runtime` and `rp2-logic` (the Pico's split for its v6m lane), `ports/rp2` also `port-common`, `board-runtime` and `rp2-logic` |

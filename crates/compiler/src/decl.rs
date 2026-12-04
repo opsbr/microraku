@@ -165,6 +165,18 @@ fn hidden_name(what: &str, name: &str, key: u32) -> String {
     s
 }
 
+/// The first global an evaluation image defines that the program would
+/// need (not a hidden `!` or metadata `?` one): `$q` for `constant C = do
+/// { our $q = 1; 2 }`.
+fn defined_global(image: &[u8]) -> Option<String> {
+    let view = bytecode::Image::from_bytes(image).ok()?;
+    (0..view.global_count()).find_map(|i| {
+        let g = view.global(i);
+        (g.flags & global::DEFINE != 0 && !g.name.starts_with(['!', '?']))
+            .then(|| String::from(g.name))
+    })
+}
+
 /// The initialiser of constant `name` wrapped in its sigil's coercion
 /// (ADR 0016 D4): `&__const-positional` for `@`, `&__const-associative`
 /// for `%`; `None` for `$` and sigilless constants (no coercion).
@@ -1340,8 +1352,11 @@ impl Compiler<'_> {
             chip: None,
             image_lists: self.opts.image_lists,
         };
-        let mut child = Compiler::new(self.env, &opts, None);
-        child.seed_loaded = self.known_loaded();
+        let seed_loaded = self.known_loaded();
+        // A detached evaluator's VM has its own globals (ADR 0016 D8).
+        let env = self.eval_globals();
+        let mut child = Compiler::new(env, &opts, None);
+        child.seed_loaded = seed_loaded;
         child.seed_imports = deps.imports;
         // The earlier constants it names: scalars and mirrored containers.
         let mut mirror: Vec<(u32, u32)> = Vec::new();
@@ -1362,6 +1377,15 @@ impl Compiler<'_> {
             core::slice::from_ref(&wrapped)
         };
         let image = match child.compile_stmts(body, span) {
+            // Its effects must exist where the program runs (ADR 0016 D8).
+            Ok(i) if self.eval.as_deref().is_some_and(|e| e.detached()) => {
+                if let Some(g) = defined_global(&i) {
+                    let mut why = String::from("defines ");
+                    why.push_str(&g);
+                    return Ok(Err(why));
+                }
+                i
+            }
             Ok(i) => i,
             Err(e) => {
                 // Out of memory or stopped by the embedder: that is the
@@ -1412,9 +1436,13 @@ impl Compiler<'_> {
 
     /// `BEGIN { ... }`: evaluated at compile time when an evaluator is
     /// available, otherwise in place.
-    pub(crate) fn begin_block(&mut self, body: &Block, span: Span) -> CResult<Reg> {
+    /// `stmt`: in statement position, where a detached evaluator leaves
+    /// it in place (only a `BEGIN` whose value is used is computed there,
+    /// ADR 0016 D8).
+    pub(crate) fn begin_block(&mut self, body: &Block, stmt: bool, span: Span) -> CResult<Reg> {
         let d = self.alloc(span)?;
-        if self.eval.is_some() {
+        let detached = self.eval.as_deref().is_some_and(|e| e.detached());
+        if self.eval.is_some() && !(stmt && detached) {
             match self.evaluate(&body.stmts, span.start, span)?.ok() {
                 Some(ConstVal::Runtime) | None => {}
                 Some(v) if v.is_mutable() => {

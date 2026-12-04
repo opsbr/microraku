@@ -1,6 +1,9 @@
 # Constants on later lines (ADR 0016 D9, F9): a REPL line's constants,
 # scalar or container, are globals that later lines see; `$` constants
 # are never itemized there either. A redeclaration replaces the value.
+# The tethered REPL computes them on the computer, which never ran the
+# earlier lines: `constant Q = sq(4)` runs on the board there (ADR 0016
+# D8); compile-time output (`note "once"`) appears once.
 # targets: host board tethered
 > constant N = 5
 5
@@ -38,3 +41,14 @@ Map.new((a => 2, b => 1))
 [1 2 3]
 > @A.push(4); say @A, " ", @A.WHAT
 [1 2 3 4] (Array)
+> sub sq($x) { $x * $x }
+&sq
+> constant Q = sq(4)
+16
+> say Q + 1
+17
+> constant T = do { note "once"; (1, 2, 3) }; say T, " ", T.WHAT
+once
+(1 2 3) (List)
+> my @b = BEGIN (^3).map(* + 1); say @b
+[1 2 3]

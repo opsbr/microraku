@@ -114,6 +114,23 @@ impl Compiler<'_> {
         }
     }
 
+    /// The globals compile-time code is compiled against: the evaluator's
+    /// own ([`Evaluator::env`](crate::Evaluator::env), a tethered compile)
+    /// or the unit's.
+    pub(crate) fn eval_globals(&self) -> &dyn crate::Globals {
+        self.eval.as_deref().and_then(|e| e.env()).unwrap_or(self.env)
+    }
+
+    /// True for a global of the unit's environment that the evaluator's
+    /// own does not have, or that an earlier REPL line defined: the
+    /// computer's VM never ran that line (ADR 0016 D8).
+    fn earlier_line_only(&self, name: &str) -> bool {
+        let Some(own) = self.eval.as_deref().and_then(|e| e.env()) else {
+            return false;
+        };
+        self.env.redefinable(name) || (self.env.knows(name) && !own.knows(name))
+    }
+
     /// Where `name` is declared in this unit's scopes (not globals or
     /// imports the image already has).
     fn unit_loc(&self, name: &str) -> Option<Loc> {
@@ -158,6 +175,12 @@ impl Compiler<'_> {
                     });
                     return Err(why);
                 }
+                if self.earlier_line_only(&name) {
+                    let mut why = String::from("uses ");
+                    why.push_str(&name);
+                    why.push_str(" (from an earlier line)");
+                    return Err(why);
+                }
                 continue;
             };
             let mut why = String::from("uses ");
@@ -167,7 +190,7 @@ impl Compiler<'_> {
                 // name there; another (a file module, linked into this
                 // image only) is not loaded at compile time (ADR 0013).
                 let target = &self.alias_targets[a as usize];
-                if self.env.knows(target) {
+                if self.eval_globals().knows(target) {
                     if !deps.imports.iter().any(|(n, _)| *n == name) {
                         deps.imports.push((name, target.clone()));
                     }
@@ -311,7 +334,7 @@ impl Compiler<'_> {
                 for m in &s.loaded {
                     let mut g = String::from("?mod ");
                     g.push_str(m);
-                    if self.env.knows(&g) && !out.contains(m) {
+                    if self.eval_globals().knows(&g) && !out.contains(m) {
                         out.push(m.clone());
                     }
                 }

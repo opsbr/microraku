@@ -134,6 +134,7 @@ dependencies = [
  "builtins",
  "bytecode",
  "compiler",
+ "hal",
  "hal-fake",
  "modules",
  "parser",

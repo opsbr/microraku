@@ -386,6 +386,24 @@ pub trait Evaluator {
     /// (`constant @T at run time: uses $v`, ADR 0016 D6). Dropped by
     /// default.
     fn note(&mut self, _note: &str) {}
+
+    /// The globals of the evaluator's VM, when they are not the unit's
+    /// environment: a tethered compile evaluates on the computer, whose VM
+    /// has the prelude but never ran the session's earlier lines (ADR 0016
+    /// D8). Evaluation images are then compiled against these, and code
+    /// that names a global only the unit's environment has (or one an
+    /// earlier REPL line redefined) runs in place. `None`: the unit's.
+    fn env(&self) -> Option<&dyn Globals> {
+        None
+    }
+
+    /// The evaluator's VM is not the one that runs the program (a tethered
+    /// compile, ADR 0016 D8): a `BEGIN` in statement position, and code
+    /// whose evaluation image defines globals, run in place, where their
+    /// effects must exist; only values are computed here.
+    fn detached(&self) -> bool {
+        false
+    }
 }
 
 pub use deps::unstorable_reason;
