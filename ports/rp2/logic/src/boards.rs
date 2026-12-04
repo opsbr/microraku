@@ -7,9 +7,8 @@
 //! A definition has a **link-time** part ([`LinkTime`]: flash plan, boot
 //! block, RAM split per size profile), baked into a firmware build, and a
 //! **run-time** part ([`RunTime`]: REPL and image limits, pins, USB
-//! strings, clock), which the firmware reads as constants today and which
-//! becomes the schema of a board blob when per-chip firmware arrives (M8
-//! Distribution). Every board and the host keep the same global names:
+//! strings, clock), which the firmware reads as constants (releases keep
+//! per-board builds, ADR 0019 D1, so no board blob reads it at run time). Every board and the host keep the same global names:
 //! boards differ in values, never in names (D6), so one VM build id
 //! serves every board of a checkout.
 //!

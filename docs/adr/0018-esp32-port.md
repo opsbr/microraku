@@ -1,0 +1,1804 @@
+# ADR 0018: ESP32 port: S3, C6 and C3
+
+Status: Accepted (2026-12-03). Plans milestone M9 "Second port" of the
+approved plan (M6 RP2040, M7 Real-time runtime, M8 Playground, M9 Second
+port, M10 Distribution; `docs/milestones.md` still shows the older
+numbering, M7 "Second port" and M8 "Distribution", and is renumbered in
+step 9). The user asked to "support esp32 s3", so M9 covers the
+ESP32-S3 (Xtensa) as well as the ESP32-C6 and ESP32-C3 (RISC-V). Serves
+as the ADR AGENTS.md requires for new dependency crates, a new target
+(`xtensa-esp32s3-none-elf`) and nightly features in a port workspace.
+When implemented it amends:
+
+* ADR 0006: two new port workspaces (`ports/esp`, `ports/qemu-esp`), an
+  `espflash` runner for `tools/run-hw`, two firmware lanes on
+  Espressif's QEMU driven by `tools/run-hw` with runner `none`, and a
+  RAM-placement check per architecture.
+* ADR 0012: on ESP boards the stack floor and its guard come from a
+  layout carved at boot, not a linker symbol of our own.
+* ADR 0014: the run-time half of `BoardDef` and the safe-boot policy move
+  to `port-common`; the LED capability gains a WS2812 and an active-low
+  kind; boards gain two test-pin names, `TEST0` and `TEST1`, the same
+  capability scheme as `LED`; `examples/blink.raku` uses `'LED'` instead
+  of pin 25; pin names get a board-defined prefix; `HELLO`'s `chip` gains
+  `esp32c6`, `esp32c3` and `esp32s3`.
+* The tether client (ADR 0010's host side): `--hard-reset` (line reset of
+  an ESP board) next to the existing `--reset` (protocol RESET), and
+  modem-line control by a hand-declared `ioctl`.
+* design.md: "Ports may bring their own toolchain" changes from "its own
+  `rust-toolchain.toml`" to "a named toolchain the justfile selects per
+  build".
+* AGENTS.md: the pinned toolchain becomes Rust 1.95.0, and `just check`
+  gains an Xtensa line that runs from `ports/esp` (not the root
+  workspace) when the Espressif toolchain is present.
+
+The bytecode format, the value tags, the tether protocol (1) and
+PROFILE.md do not change. Num stays f64 on every board.
+
+## Context
+
+The request, condensed: decide the toolchain (esp-hal 1.2 needs Rust
+1.95, the repo pins 1.90, and the S3 needs Espressif's Xtensa fork
+anyway); the chip order; the port structure on top of `port-common` and
+`board-runtime`, with board definitions as data (ADR 0014 D6); the new
+dependency crates; the console per chip; the flash plan; the RAM split
+per chip, including PSRAM on the S3; Num; the stack check; the watchdog;
+safe boot; MMIO allow-lists; PWM; the LED; the testing tiers; budgets;
+and which M9 exit criteria can be met without hardware.
+
+**No ESP32 board is attached.** Tier 2 on every ESP chip stays
+UNVERIFIED until the user buys boards. The GitHub repo is private, and
+publishing anything is the user's call.
+
+Labels as in ADRs 0014-0017: **measured** (built, linked or run here; no
+ESP chip ran anything), **read** (from a source at a pin), **ESTIMATE**
+(arithmetic on measured or read inputs), **UNVERIFIED** (could not be
+checked).
+
+Evidence (session scratchpad
+`/tmp/claude-1000/-home-riywo-riywo-microraku/2d472285-7358-4022-8087-759d205c2eb4/scratchpad/`):
+
+* Research briefs, each ending with a "Critic's changes" section:
+  `research/m9-m10/m9-brief.md` ("M9 brief", C6/C3) and `m10-brief.md`
+  ("M10 brief"), with `critic.md`.
+* Reports: `research/m9-m10/esp-hal.md` ("esp-hal report", with the
+  C6/C3 build probe `esp-hal-probe/`), `esp-test.md` ("esp-test
+  report"), `s3-core.md` ("S3 core report"), `s3-usb.md` ("S3 USB
+  report", with `s3-usb-probe/`), `msc.md`, `release.md`, `hostdist.md`.
+* Measurements for this ADR, 2026-12-03, at `58b6bc3` in throwaway
+  worktrees. The esp-hal 1.2.3 probe (`design-wt/esp-author/probe12/`)
+  and the Rust 1.95.0 toolchain expression (`tc.nix`, `rust-bin.stable."1.95.0"`
+  from the flake's pinned rust-overlay) were removed after the review;
+  the probe's shape is in the first row below, so it can be rebuilt.
+* Review (see "Review"): two critics checked the draft against the
+  esp-hal 1.2.3, esp-rtos 0.4.0, esp-storage 0.10.0 and esp-rom-sys 0.1.5
+  sources, the register crates, the TRMs and the repo, and re-ran the
+  probe on Rust 1.95.0 ("critic 0", "critic 1" below).
+
+Upstream pins, as the reports use them: `H11` = esp-hal `esp-hal-v1.1.2`
+@210eac8, `H12` = esp-hal `esp-hal-v1.2.3` @68fb7f9, `IDF` = esp-idf
+v6.1.1 @051e4c4, `EF` = espflash v4.7.0 @1ada950, `EQ` = espressif/qemu
+`esp-develop-9.2.2-20261109` @7411393, `RUSTX` = esp-rs/rust @8ea53bcd7
+(the commit inside the esp 1.97.0.0 tarball). Datasheets and TRMs: C3 DS
+v2.5, C6 DS v1.6, S3 DS v2.2, C3 TRM v1.4, C6 TRM v1.2, S3 TRM v1.8,
+WROOM-1 DS v1.8 (text copies in `research/m9-m10/src/esp-docs/`).
+
+Constraints, as in ADR 0014: core crates stay `no_std`, stable,
+target-neutral and free of chip HALs; no new dependency crate without an
+ADR; every image is verified before it runs; the host REPL, the board's
+standalone REPL and the tethered REPL print the same transcripts
+(`t/repl`); the Picos must not regress.
+
+## Measurements this ADR relies on
+
+| Item | Value | Basis |
+| --- | --- | --- |
+| esp-hal 1.2.3 on Rust 1.95.0 | The C6/C3 probe (thread-mode main, Embassy `InterruptExecutor` on esp-rtos, USB-Serial-JTAG echo task, esp-storage, partition-table read, embedded-alloc LLFF, f64, reset reason), moved from 1.1.2 to `esp-hal ~1.2.3`, esp-rtos 0.4.0, esp-storage 0.10.0, esp-bootloader-esp-idf 0.6.0 (esp-sync 0.3.0, esp-riscv-rt 0.15.0, riscv 0.15.0, embassy-executor 0.10.0, embassy-time 0.5.1), **builds and links for `riscv32imac` (C6) and `riscv32imc` (C3)**. 4 edits: `usb::usb_serial_jtag::UsbSerialJtag`, and `FROM_CPU_INTR0`/`FROM_CPU_INTR1` replace `SoftwareInterruptControl` | measured here (`probe12/`); the toolchain is the flake's pinned rust-overlay, `rust-bin.stable."1.95.0"` |
+| esp-hal 1.2.3 probe sections | C6: `.text` 22,738, `.rodata` 960, `.trap`+`.rwtext` 5,284, `.data` 1,144, `.bss` 896 (arena excluded) B. C3: `.text` 18,078, `.rodata` 792, `.trap`+`.rwtext` 5,060 (mirrored by `.rwdata_dummy` 5,060), `.data` 1,232, `.bss` 760 B. 1.1.2 had `.text` 19,340 / 14,846 B | measured (GNU `size -A`); 1.1.2 figures from the esp-hal report §1 |
+| f64 on the probe | still links to mask-ROM routines on 1.2.3: C6 `__adddf3` `0x400009f4`, `__muldf3` `0x40000a64`; C3 `0x4000076c`, `0x40000848` | measured (`nm`) |
+| Keeping the ROM float routines out (C6) | esp-rom-sys's build script adds `-lesp_rom_sys`, a "library" that is the linker script `INCLUDE "rom-functions.x"`, so the ROM scripts are included whatever the port adds. A port script named `rom-functions-esp32c6.x`: `__adddf3` still ROM, `.text` 22,738 B. A port script named exactly **`rom-functions.x`** in the port's `OUT_DIR` with `cargo:rustc-link-search`: `__adddf3` from compiler-builtins at `0x420159b4`, `.text` **28,404 B (+5,666)**. It works because cargo passed the root package's `-L` before esp-rom-sys's: observed, not documented | measured by critic 0 (Rust 1.95.0, esp-hal 1.2.3); read `esp-rom-sys-0.1.5/build.rs`, `ld/esp32c6/libesp_rom_sys.a` |
+| Crates the probe compiles that no repo lockfile has | C6 and C3 alike: the Espressif crates, the RISC-V runtime crates, `delegate`, `embedded-can`, `enumset`(+derive), `fugit`, `futures-task`, `futures-util`, `gcd`, `instability`, `itoa`, `ryu`, `strum`(+macros), `ufmt-write`, **`sha2` 0.11.3 and `hybrid-array`** (normal dependencies of esp-bootloader-esp-idf), and build-only `heck`, `indoc`, `jiff`, `jiff-core`, `proc-macro-crate`, `serde_yaml`, `unsafe-libyaml`, `somni-*`, `toml_edit`/`toml_parser`/`toml_datetime`, `winnow`; C6 also `object` | measured here (`cargo tree -e normal,build --target <t> -F <chip>` on the probe, minus the names in `Cargo.lock` and `ports/*/Cargo.lock`) |
+| Gate cost of the RISC-V `ports/esp` check | C6 `cargo check --release` cold 15.3 s; C3 after it +7.0 s (shared build dependencies); warm after touching `main.rs` 0.64 s; warm, no change 0.13 s (16 cores) | measured by critic 1 on the probe |
+| esp-rtos and esp-hal stack checks | defaults: `hw-task-overflow-detection` **true**, `stack-pointer-range-check` true, `sw-task-overflow-detection` false (esp-rtos); `stack-guard-monitoring` **true**, `write-vec-table-monitoring` false, `stack-guard-offset` 60, `ensure-main-stack-minimum` 8,192 (esp-hal). esp-rtos's main task is `[_stack_end_cpu0, _stack_start_cpu0)`, its guard word at `_stack_end_cpu0 + 60`, re-armed on every context switch through `esp_hal::debugger::set_stack_watchpoint`, which always takes **trigger 0** (RISC-V) or **DBREAK0** (Xtensa), 4 bytes. `write-vec-table-monitoring` uses trigger 1. `set_watchpoint(id, ..)` is `pub(crate)`; only `set_stack_watchpoint` is public (unstable) | read, `esp-rtos-0.4.0/esp_config.yml:20-33`, `src/lib.rs:405-432`, `src/task/mod.rs:577-581`; `esp-hal-1.2.3/esp_config.yml:42-82`, `src/debugger.rs:16-47,191`, `src/soc/mod.rs:296-344` |
+| esp-hal's Octal PSRAM at 80 MHz | `Freq80m` selects a 160 MHz MSPI core clock, but "Do PSRAM timing tuning … this is unsupported for now" (`spi_timing_psram_tuning()` commented out) and "for now we don't support tuning the timing"; the default is `Freq40m`. ESP-IDF runs MSPI timing tuning for Octal PSRAM at 80 MHz. A wrong sampling point corrupts data without a fault | read, `esp-hal-1.2.3/src/psram/esp32s3.rs:37-49,1129-1145,1310-1315` |
+| esp-storage 0.10 and the cache | calls the ROM `esp_rom_spiflash_*` routines from `#[ram]` code inside a critical section (default feature `critical-section`); never suspends or disables the cache except after encrypted writes; reads the flash size by RDID | read, `esp-storage-0.10.0/src/hardware.rs:1-79`, `Cargo.toml:84-85` |
+| Default CPU clock | 80 MHz on all three chips (`CpuClock::_80MHz` is `#[default]`) | read, `esp-hal-1.2.3/src/soc/esp32c6/clocks.rs:30-40` (C3, S3 alike) |
+| The repo on Rust 1.95.0 | `cargo check --workspace --all-targets`: 0 warnings, 0 errors. The 8 core crates check for thumbv8m, thumbv6m, riscv32imac and riscv32imc. `port-common` and `board-runtime` (with and without `standalone-repl`) check for both RISC-V targets | measured at `58b6bc3` (HEAD, not the dirty working tree another workflow is editing) |
+| esp-hal 1.1.2 on Rust 1.90 | the same probe shape links for C6 and C3 | measured, esp-hal report §1 (M9 brief F2) |
+| Xtensa compile of anything | **not run**: executing the downloaded esp 1.97.0.0 `rustc` was refused by the session's permission classifier, for the S3 core report and again for this ADR (the critics did not try). Running Espressif's QEMU was refused for the esp-test report too. Not worked around: step 1 of the plan is a run by the user | S3 core report §2.1; esp-test report §2.1; this ADR |
+| esp toolchain facts | esp-rs/rust-build `v1.97.0.0` is the newest non-prerelease (1.98.0.0 to 1.100.0.0 are prereleases); its tarball says `1.97.0-nightly (8ea53bcd7 2026-07-08) (1.97.0.0)`, `channel = 'nightly'`, `experimental-targets = 'Xtensa'`, `--enable-lld`, and ships **no `rust-std` for Xtensa** (core/alloc via `-Zbuild-std` from `rust-src`). x86_64-linux tarball 180,366,964 B, sha256 `a99bfee6…9d99`; rust-src sha256 `568d688b…8b73` | measured download, read metadata (S3 core report §1.1) |
+| esp-hal ↔ esp toolchain | esp-hal 1.2.3 CI builds Xtensa with esp `1.97.0.0`, its MSRV job uses esp `1.95.0.0`; esp-hal 1.1.2 CI used esp `1.95.0.0` | read, `H12 .github/workflows/ci.yml:160,204,328,500`, `H11 ci.yml:74,164` |
+| Open Xtensa codegen bugs | #283 (1.98.1.0 silently miscompiles a static's address bits; 1.97.0.0 and 1.98.0.0 stop with an ICE instead), #289 (`l32r` out of range on a huge function at opt-level `s`; `z` links), #286 (`-C force-frame-pointers` miscompiles), #284, #275, #278 | read, esp-rs/rust issues (S3 core report §1.2) |
+| Code size, RISC-V vs Thumb | non-LTO core-crate `.text` at opt-level `z`: thumbv8m 489,598 B, thumbv6m 505,028 B, riscv32imc/imac 602,372 B (+23.0%). Xtensa: unmeasured | measured, M9 brief F15 |
+| RAM with radios off | C6: main 452,112 B + reclaimed (`dram2`) 65,536 B. C3: 320,512 + 66,320 B. S3 (esp-hal 1.2 default caches, ICache 32 KB, DCache 64 KB): 341,760 + 73,744 B; DCache 32 KB would add a third 32 KiB region | read, `H11`/`H12 esp-hal/ld/*/memory.x` (M9 brief F11, S3 core report §4.2) |
+| esp-hal's stack | `.stack` starts at `_stack_end_cpu0`, after `.bss` and then `.noinit`/`.uninit` (which end at `_noinit_end`), and runs to the end of main RAM (probe: C6 379,248 B, C3 247,920 B; stack tops C6 `0x4086_E610`, C3 `0x3FCC_E400`, S3 `0x3FCD_B700`); esp-hal arms one guard-word watchpoint near its end by default | measured (probe; tops by critic 0), read `H12 esp-hal/ld/sections/rwdata.x:58-65`, `stack.x` |
+| PSRAM | WROOM-1 `N*R8` modules and the XIAO's S3R8: 8 MB Octal (GPIO 33-37 taken); `N*R2`: 2 MB Quad. esp-hal `Psram::raw_parts()` gives `(ptr, len)`; default 40 MHz (80 MHz untuned, row above), `Auto` mode documented as unreliable; maps PSRAM at the first MMU page after the last valid flash page, scanning the register crate's 512 MMU entries from the top. ESP-IDF turns the cache off during flash writes (IDF `external-ram.rst:219`); esp-storage does not (row above) | read, WROOM1 DS, `H12 esp-hal/src/psram/esp32s3.rs:149-176` (S3 core report §5) |
+| PSRAM speed | no Espressif figure; forum: ~84 MB/s Octal reads beyond the cache, 22-57 MB/s `memcpy`, both at 80 MHz | read, UNVERIFIED (S3 core report §5.3) |
+| `gc::Heap::from_static` | takes any `&'static mut [u8]` with its ATB inside; 32-bit offsets, so an 8 MB PSRAM heap needs no core change | read, `crates/gc/src/heap.rs:196-224` |
+| Linux open/close of a USJ tty | the cdc-acm driver sets DTR and RTS in one request: open (1,1), close (0,0); neither is the reset state RTS=1/DTR=0 | read, Linux v6.12 `cdc-acm.c` (M9 brief §7.2); Windows/macOS UNVERIFIED |
+| Upstream QEMU `virt` lanes | `-cpu rv32` runs rv32imac code; `-cpu rv32,a=false,zawrs=false` traps on `amoadd.w`; semihosting exit codes 0 and 3 propagate; 16550 TX works. Its debug triggers force `mcontrol.match` to 0 ("%s bit is always zero"), so a NAPOT range trigger is not modelled | measured, esp-test report §1; the string read by critic 1 in the flake's `qemu-system-riscv32` |
+| Espressif QEMU `esp32c3` machine | boots a merged flash image (`-drive if=mtd`) of an esp-hal app with espflash's bundled bootloader; UART0/1 have TX and RX; its USB-Serial-JTAG is a stub; its CPU has no A extension (also on its C6 machine) | read, esp-test report §2.2-2.4 (`EQ hw/riscv/esp32c3.c`, `target/riscv/esp_cpu.c:800-804`); runtime UNVERIFIED |
+| S3 register bases | GPIO `0x6000_4000`, IO_MUX `0x6000_9000`, RMT `0x6001_6000`, PCNT `0x6001_7000`, LEDC `0x6001_9000`, TIMG0/1 `0x6001_F000`/`0x6002_0000`, SYSTIMER `0x6002_3000`, USB_SERIAL_JTAG `0x6003_8000`, USB_WRAP `0x6003_9000`, SYSTEM `0x600C_0000`, EXTMEM `0x600C_4000`, ASSIST_DEBUG `0x600C_E000`, SPI0/1 `0x6000_3000`/`0x6000_2000` | read, IDF `components/soc/esp32s3/register/soc/reg_base.h` |
+
+## Decisions in one table
+
+| # | Question | Decision | Key number |
+| --- | --- | --- | --- |
+| D1 | Toolchains | Bump the repo to **Rust 1.95.0**. **esp-hal `=1.2.3`** on all three chips, one lockfile. C6/C3 build with the repo's stable compiler. The S3 builds with Espressif's **esp 1.97.0.0** toolchain and `-Zbuild-std=core,alloc`, named per build through `RUSTC` (no `rust-toolchain.toml` in `ports/esp`). The root pin never moves past the esp channel's upstream base. `just check` runs the Xtensa line from `ports/esp` when the right toolchain is present and prints one skip line when it is absent or the wrong version; `MICRORAKU_REQUIRE_ESP=1` makes it fail instead. The S3 firmware crate builds at `opt-level = "s"`, falling back to `-mtext-section-literals`, then `"z"`. An Xtensa compile probe, run by the user, is step 1 | 1.95 ≤ 1.97; esp-hal 1.2.3 links on 1.95 (measured) |
+| D2 | Chip order | All three in M9: **C6 first** (bring-up on upstream Rust, closest to the Pico 2), **S3 second** (the user's chip, with its own exit criteria), **C3 third** (a variant of the C6, whose firmware also runs on Espressif QEMU before any board) | the Xtensa compiler has open silent-miscompile bugs |
+| D3 | Port shape | One workspace `ports/esp`, exactly one chip feature per build, one board definition per build, `esp-logic` with all three chips' tables; the run-time `BoardDef` and the safe-boot policy move to `port-common`; `examples/blink.raku` uses `'LED'`, and boards name test pins `TEST0`/`TEST1` | 5 boards (+2 QEMU boards) |
+| D4 | Dependencies | esp-hal (with `unstable`), esp-rtos (`embassy`), esp-storage (default features), esp-bootloader-esp-idf and what they pull in (the list generated per chip, `sha2` and `hybrid-array` included); **no** esp-alloc, esp-println, esp-backtrace, esp-hal-smartled, `libc` or `rustix`; espflash in the default shell, the esp toolchain and Espressif's QEMU in `devShells.esp` | no core-crate dependency changes |
+| D5 | Console | USB-Serial-JTAG (USJ) on all three chips in M9. The C6 senses DTR; the C3 and S3 cannot. A drain timeout drops output when no host reads. On Linux, `--board auto` finds boards by `303a:1001` and confirms with `HELLO`; elsewhere `--board PORT` is required. Modem lines are set by a hand-declared `ioctl` (both in one `TIOCMSET`), never one alone. `--reset` stays the protocol reset; `--hard-reset` is the line reset. The S3's USB-OTG console and drive are M10 | 303a:1001 is fixed in hardware |
+| D6 | Flash | One 4 MiB plan for every ESP board, the RP2350's shape with the bootloader, partition table and app inside "firmware"; application-defined partition type `0x40`; the program partition mapped into MMU entries 16-34 at boot, before PSRAM; `Cache_Invalidate_Addr` after every install, then a CRC of the slot through the XIP view; flash-write buffers in internal RAM; espflash's bundled ESP-IDF bootloader; DIO flash mode | app ≤ 960 KiB, checked on `espflash save-image` output; RV32 firmware ≈ 734 KB with compiler-builtins (ESTIMATE) |
+| D7 | RAM | One shape on every chip, no linker script of our own: the stack stays at the top of main RAM where esp-hal puts it; the Rust heap is a static in the reclaimed region; the GC heap is carved at boot from `_stack_end_cpu0` up to an 8 KiB guard below the stack (8 KiB-aligned on RISC-V only). S3 boards with PSRAM get a `gc-psram` build whose GC heap is all of PSRAM at **40 MHz**; it is not the default until tier 2 measures it | GC heap ≈ 345 KiB (C6), ≈ 217 KiB (C3), ≈ 231 KiB (S3), ≈ 8 MB (S3 PSRAM) (ESTIMATE) |
+| D8 | Num | f64 through compiler-builtins on all three chips: a port script named exactly `rom-functions.x` that shadows esp-rom-sys's and leaves out the ROM's libgcc/rvfp scripts, guarded by a post-link symbol check. The float helpers stay in flash, allow-listed for the RAM loop. The ROM routines are a later, measured opt-in | +5,666 B flash on the C6 probe (measured) |
+| D9 | Stack | ADR 0012's software floor stays primary. esp-rtos's and esp-hal's own watchpoints are switched off by three esp-config keys. Backstop on C3/C6: a precise NAPOT store trigger (trigger 2) over the guard plus the SP monitor. On the S3: an ASSIST_DEBUG region-write monitor over the guard, esp-hal's 4-byte DBREAK0 on the guard's top word, and a tier-2 probe of the S3's undocumented SP monitor. Xtensa gets its own stack and margin measurement | 8 KiB guard > the largest frame (4,960 B) |
+| D10 | Watchdog, safe boot | Re-arm the RTC/LP watchdog (8 s, system reset) after `esp_hal::init`; map `SocResetReason` onto the port-neutral policy; crash record in RTC FAST/LP RAM with a checksum; the safe-boot gesture is a BOOT press after the banner, never a hold at reset | GPIO9 (C3/C6), GPIO0 (S3) |
+| D11 | Pins, MMIO, PWM, LED | Per-chip allow-lists in `esp-logic`; reserved pins refused, strapping pins warned, **S3 GPIO45 refused as an output**; `FUNCy_IN_SEL_CFG` allowed per input signal, not per pin; PWM through LEDC registers in the allow-list (no `PWM` class in M9); `LED` is a logical pin: a GPIO, an active-low GPIO or a WS2812 driven through RMT (write, read, toggle); `TEST0`/`TEST1` name each board's free test pins | `examples/blink.raku` changes to `Pin.new('LED', :out)` and then runs on every board |
+| D12 | Tiers | Tier 0: `esp-logic` and the simulator per board. Tier 1: `ports/qemu-esp` on upstream QEMU `virt` (rv32imac, rv32imc, `-icount shift=8,sleep=off`) in the gate; in the esp shell, the real C3 firmware on Espressif's `esp32c3` machine and the real S3 firmware on its `esp32s3` machine (both driven by `tools/run-hw` with runner `none`), plus the VM-core suite on the Xtensa `sim` machine if it runs. Tier 2: `run-hw` gains an espflash runner and MAC selection | buy 2 S3 DevKitC-1-N16R8, 1 XIAO S3, 2 C6 DevKitC-1-N8, 1 C3 DevKit-RUST-1 |
+| D13 | Budgets | Per board `[flash]` keys, `-rv32`/`-rv32imc`/`-xtensa` `[qemu]` keys, `[hw.<board>]`, `[gc.<board>]`, and `[ram]` keys with a board prefix (ADR 0014's scheme); S3 keys count as measured only under `MICRORAKU_REQUIRE_ESP=1` | |
+| D14 | Exit criteria | M9 is two stages. **M9a "built and emulated"**: every criterion that needs no board. **M9b "on silicon"**: the hardware criteria, per chip. M9 is done only when M9b holds on all three chips. M10 may start after M9a but must not publish firmware for a chip whose M9b is open; a failure found later reopens M9 | |
+
+## D1. Toolchains
+
+### The three questions
+
+1. Which esp-hal line? 1.1.2 is the last line that builds on Rust 1.90,
+   and it is end of life: fixes go only to the latest minor, and 1.2.0
+   shipped on 2026-09-01 (`H12 README.md#L63`, `esp-hal/CHANGELOG.md#L50`).
+   1.2.x needs Rust 1.95.
+2. The S3 cannot be built by any upstream compiler. Upstream Rust lists
+   `xtensa-esp32s3-none-elf` as Tier 3, buildable only with "the Xtensa
+   enabled Rust channel"; upstream's LLVM build leaves the experimental
+   Xtensa target off (S3 core report §1.1). The only compiler is
+   esp-rs's fork, a nightly-channel build. esp-hal's Xtensa crates use
+   `#![feature(asm_experimental_arch)]`, and `core`/`alloc` come from
+   `-Zbuild-std`.
+3. How can `just check` cover the core crates for Xtensa without making
+   the gate depend on a 180 MB download from GitHub?
+
+### Options
+
+| Option | For | Against |
+| --- | --- | --- |
+| (a) Stay on Rust 1.90; esp-hal 1.1.2 for C3/C6; the S3 on esp 1.95.0.0 with esp-hal 1.1.2 | No repo-wide change; builds today for RISC-V (measured) | An EOL HAL on all three chips, so no fixes since 2026-08-05 (e.g. 1.2.0's "UART: C2, C3 and S3 now properly synchronize UART register accesses", `H12 CHANGELOG.md#L50-L62`). Moving to 1.2 later rewrites the port's `unstable` API use anyway (measured: the renames above). esp 1.95.0.0 is older than the toolchain esp-hal now tests |
+| **(b) Rust 1.95.0 for the repo; esp-hal =1.2.3 everywhere; the S3 on esp 1.97.0.0** (chosen) | The supported HAL line, **one HAL version for three chips** and one lockfile. Measured: the probe links for C6/C3 on 1.95, and the repo, core crates and board crates check clean on 1.95. esp 1.97.0.0 is exactly the compiler esp-hal 1.2.3's CI uses for Xtensa, and its known bug there (#283) is an ICE, i.e. loud, where 1.98.1.0 miscompiles silently | Budgets must be re-based: a new LLVM moves `[flash]` sizes and `[qemu]` icounts. Every later esp-hal minor raises the MSRV again (the esp-rs rule is "latest stable at release") |
+| (c) A `ports/esp/rust-toolchain.toml` | Nothing else changes | rustup applies the nearest file to every build in the directory, so C3/C6 and S3 cannot share one workspace with it. The core crates would be checked on 1.90 but shipped on 1.95+ |
+| (d) Build all of `ports/esp` (C3/C6 too) with the esp toolchain | One toolchain per workspace; esp-hal's CI builds C2/C3 that way | The RISC-V chips inherit a nightly compiler with open backend bugs, for no gain (S3 core report §1.4) |
+| (e) ESP-IDF + `std` (esp-idf-hal) | Wi-Fi/BLE and IDF drivers come for free | The `*-espidf` targets are Tier 3 too, the crates are community-maintained, and FreeRTOS would replace our Embassy runtime (M9 brief §3.1 (d)) |
+
+### Decision
+
+* **Step 0 of M9 bumps the repo to Rust 1.95.0**: `rust-toolchain.toml`
+  `channel`, and `rust-version` in every workspace (resolver 3 stays, so
+  existing lockfiles keep their versions until someone runs `cargo
+  update`). The flake's pinned rust-overlay already has 1.95.0 (measured:
+  the toolchain built from it). `just budgets` is re-run and every moved
+  key is re-based with the reason in `budgets.toml`, as M6 step 4 did.
+  Why 1.95.0 and not the current 1.100.1: see the rule below.
+* **esp-hal `=1.2.3`** with `unstable`, and the sibling crates pinned to
+  the versions it resolves (esp-rtos 0.4.0, esp-storage 0.10.0,
+  esp-bootloader-esp-idf 0.6.0, esp-sync 0.3.0). `unstable` APIs may
+  break in a minor release (`H12 README.md#L65-L68`), so every esp-hal
+  bump is a port change with its own step.
+* **The S3 compiler is esp 1.97.0.0**, the newest non-prerelease and the
+  one esp-hal 1.2.3's CI builds Xtensa with. It is selected by name for
+  S3 builds only:
+  * with rustup: `cargo +esp`, installed by `espup install
+    --toolchain-version 1.97.0.0`;
+  * with Nix: the flake gains a package `esp-rust` (two fixed-output
+    fetches, the rustc tarball and `rust-src`, with checked-in hashes,
+    `autoPatchelfHook`, and the tarball's `install.sh` run inside the
+    build; the pattern of esp-rs-nix, S3 core report §1.4) and a
+    `devShells.esp` that is the default shell plus
+    `MICRORAKU_ESP_TOOLCHAIN=<that path>`. Nothing from it goes on the
+    default `PATH`: the esp `cargo` must never shadow the stable one.
+  * The justfile resolves the S3 compiler in this order. If
+    `MICRORAKU_ESP_TOOLCHAIN` is set, it runs `$TC/bin/cargo` with
+    `RUSTC=$TC/bin/rustc` and `RUSTDOC=$TC/bin/rustdoc`: without `RUSTC`,
+    a cargo that is not a rustup proxy takes `rustc` from `PATH`, which in
+    the esp shell is the stable 1.95.0 (critic 1). Else, if rustup has an
+    `esp` toolchain, it runs `rustup run esp cargo` (`cargo +esp` does not
+    work inside the Nix shell, whose cargo is no rustup proxy). It then
+    checks that `$RUSTC -vV` reports `commit-hash: 8ea53bcd7…` (the pinned
+    fork commit).
+  * On a missing or mismatched compiler, `just check` prints its skip line
+    naming the expected version and passes; it fails only under
+    `MICRORAKU_REQUIRE_ESP=1`. The S3 build recipes and `tools/run-hw`
+    always refuse a mismatch. So an outdated `espup install` (its default
+    is the newest release, 1.98.x, which has #283's silent miscompile)
+    never blocks a stop hook for a reason unrelated to the change, and
+    never builds an S3 firmware either.
+* **Rule: the root stable pin never moves past the esp channel's upstream
+  base** (1.95 ≤ 1.97 now). Then the core crates use no language or
+  library feature that the S3 compiler lacks, and "builds on the pinned
+  stable" keeps implying "builds for every board". An esp-hal minor that
+  needs a newer Rust moves both pins in one step, with tier 1 and tier 2
+  run again on every ESP chip.
+* **Nightly features are allowed in `ports/esp` and `ports/qemu-esp`
+  only for S3 builds**, and only these: `-Zbuild-std=core,alloc` (with
+  `compiler-builtins-mem`) on the command line, and
+  `asm_experimental_arch` inside esp-hal's and xtensa-lx's own crates.
+  Our port code has no `#![feature]` and no Xtensa inline assembly: the
+  S3's debug register is set through esp-hal's public
+  `debugger::set_stack_watchpoint` (D9), and a 64-byte DBREAK1 of our own,
+  which would need `asm_experimental_arch` in our crate (xtensa-lx has no
+  debug-register API: critic 0), is later work. RISC-V trigger CSRs are
+  written with stable `asm!`. The core crates stay stable-clean: they are
+  checked with the stable 1.95.0, which rejects any `#![feature]`.
+* **The gate:**
+  * `just check` gains, when the S3 compiler resolves, `cargo check
+    -Zbuild-std=core,alloc --target xtensa-esp32s3-none-elf`, run **in
+    the `ports/esp` workspace** with `-p` for the 8 core crates,
+    `port-common` and `board-runtime` (both profiles; path dependencies
+    can be selected with `-p`), and of `ports/esp` for each S3 board. So
+    no nightly flag ever runs in the root workspace, and AGENTS.md's "no
+    nightly features in the root workspace" holds as written. When the
+    compiler does not resolve, it prints `skipped: xtensa-esp32s3 (no
+    esp toolchain 1.97.0.0 (8ea53bcd7): nix develop .#esp, or espup
+    install --toolchain-version 1.97.0.0)` and passes.
+  * Cost of the RISC-V line (measured on the probe, 16 cores): 15.3 s
+    cold for the C6 and 7.0 s more for the C3; 0.64 s warm after an edit.
+    That is acceptable for the gate, as ADR 0014 D2 accepted "~1 s more".
+  * `MICRORAKU_REQUIRE_ESP=1` turns that skip into a failure. The M9
+    exit criteria, `just test-qemu`'s Xtensa lane and `tools/run-hw` for
+    S3 boards set it.
+  * Why the gate may skip it: the core crates have no
+    architecture-specific `cfg` (grep, S3 core report §2.2), and the
+    Xtensa target offers more than `riscv32imc` and `thumbv6m` (32-bit
+    CAS through S32C1I), so a stable-clean change that builds for those
+    should not fail to compile for Xtensa. What the Xtensa line really
+    guards against is the compiler (ICEs, miscompiles), which only tier 1
+    and tier 2 catch. Keeping 180 MB from GitHub out of the default shell
+    keeps the gate working when a GitHub asset changes or vanishes.
+* **Link with `rust-lld`** from the esp toolchain (esp-hal 1.2.3's CI
+  tests it for S3 builds: `H12 ci.yml:310-347`; it works without GCC
+  libraries, `H12 CHANGELOG.md:291`), selected by the
+  `[target.xtensa-esp32s3-none-elf] linker = "rust-lld"` key in
+  `ports/esp/.cargo/config.toml`, not by rustflags (D3). No Xtensa GCC in
+  the flake (UNVERIFIED until linked). Never pass
+  `-C force-frame-pointers` on Xtensa (#286).
+* **Opt-level of the S3 firmware crate.** The repo's firmware crates
+  build at `opt-level = "s"`, not `"z"`, because at `"z"` the interpreter
+  loop's per-instruction accessors stay in flash
+  (`ports/rp2/Cargo.toml:121-128`, `ports/qemu`). `run_slice` is exactly
+  #289's "huge function" (fails at `s` with an `l32r` out of range, links
+  at `z`: S3 core report §1.2). Decision, in this order, each failure a
+  link error and so loud:
+  1. `"s"` as on the other ports;
+  2. `"s"` plus `-C llvm-args=-mtext-section-literals`, set by the
+     justfile's S3 recipes in `RUSTFLAGS` (the one place S3 builds start;
+     `tools/lib/runner.bash` otherwise unsets `RUSTFLAGS` for ports);
+  3. `"z"` for the port crate.
+
+  The RAM-placement check (D12) records the RAM-to-flash call count of
+  the choice that links, and `ports/esp/Cargo.toml` says in a comment
+  which one it was and why.
+* **#283 on our own code.** 1.97.0.0 stops with an ICE on a static's
+  address masked with `&` (S3 core report §1.2). The carve
+  (`(&raw const _stack_end_cpu0 as usize + A - 1) & !(A - 1)`),
+  `Heap::from_static`'s alignment and `stackfloor` have that shape, so an
+  ICE is expected (critic 0). Planned workaround: pass the address
+  through `core::hint::black_box` (stable) before masking. If that is not
+  enough, the fallback is esp `1.95.0.0`, the compiler of esp-hal 1.2.3's
+  MSRV CI job, whose upstream base equals the root pin, so the rule
+  below still holds.
+* **The first Xtensa compile is step 1 of the plan, not step 5**, and it
+  is run by the user (or by an agent with the user's explicit
+  permission), since this session's permission classifier refused the
+  esp `rustc` twice: `nix develop .#esp`, `rustc -vV`, the core crates,
+  `port-common` and `board-runtime`, a carve-shaped snippet (#283), and a
+  `run_slice`-sized function at `"s"` (#289). Every S3 decision below
+  rests on a compiler nobody here has run, so it is tested before any S3
+  port code exists.
+* Cost: about 180 MB per host system on the first `nix develop .#esp`,
+  not in cache.nixos.org; no x86_64-darwin build exists, and aarch64-linux
+  is missing for some releases (S3 core report §1.4). The flake defines
+  `devShells.esp` only where it has a hash, with
+  `lib.optionalAttrs (hashes ? ${system})`, so `nix flake check` and
+  `nix flake show` still evaluate on every system.
+
+## D2. Chip order: C6, then S3, then C3, all in M9
+
+| | ESP32-C6 | ESP32-S3 | ESP32-C3 | Pico 2, for reference |
+| --- | --- | --- | --- | --- |
+| Core, Rust target | RISC-V `riscv32imac`, upstream stable | Xtensa LX7 ×2 (core 1 stays off), `xtensa-esp32s3-none-elf`, esp fork (nightly) | RISC-V `riscv32imc` (no atomics), upstream stable | M33, `thumbv8m` |
+| Clock | 160 MHz | 240 MHz (esp-hal defaults to 80: the board sets it) | 160 MHz | 150 MHz |
+| RAM, radios off | 452,112 + 65,536 B | 341,760 + 73,744 B (+32 KiB with a 32 KB DCache) | 320,512 + 66,320 B | 520 KiB |
+| PSRAM | none | 2 MB Quad or 8 MB Octal on many modules | none | none |
+| FPU | none | single precision only | none | single + double coprocessor |
+| USB | USJ only, senses DTR | USJ **or** OTG FS (one shared PHY) | USJ only, no DTR | CDC via embassy-usb |
+| Tier 1 for its firmware | none: Espressif's C6 machine has no A extension; upstream `virt` runs only VM-core stand-ins | Espressif QEMU `esp32s3` (read); `sim -cpu esp32s3` for the VM core (idea) | Espressif QEMU `esp32c3` (read); upstream `virt` rv32imc for the VM core (measured) | `mps2-an505` |
+
+* **The C6 goes first.** Its compiler is the repo's own stable Rust, so
+  a failure during bring-up is a port bug, not a compiler bug. Of the
+  three it is the closest to the Pico 2 (RAM, atomics, a console that
+  senses DTR), so the first hardware run tests the port (USJ, MMU,
+  flash, watchdog, safe boot) rather than a tight budget. It is also
+  esp-hal's own HIL-rack board (M9 brief §2). It does **not** go first
+  for a tier-1 lane: the `virt` lanes run stand-ins, never `ports/esp`
+  code (critic 1). The port code it shares with the C3 (all but the MMU
+  routine and the DTR line) is executed before hardware on the C3's
+  Espressif QEMU lane (D12).
+* **The S3 is second, and it is an M9 exit criterion in its own right**,
+  not optional. The user asked for it, and it brings what no other board
+  has: PSRAM and USB OTG (M10's drive). It reuses everything the C6
+  proved and adds only what is new: the toolchain, Xtensa (windowed ABI,
+  IRAM loads, literal pools), PSRAM, and a USJ without DTR. Going first
+  would mix three unknowns: a port nobody has run, a compiler with open
+  miscompile bugs (#283 is silent on 1.98.1.0) that nothing here could
+  even execute, and a tier-1 lane that is unproven.
+* **The C3 is third on hardware.** After the C6 it is nearly free: the
+  same compiler, a no-atomics target `just check` already covers, the
+  C3/S3 console transport (no DTR), and tier-0 board checks for its
+  smaller RAM. Its firmware is built with the C6's in step 5 and, through
+  an `esp32c3-qemu` board with a UART0 console, is the first ESP firmware
+  that runs anywhere (step 7).
+* Not in M9: Wi-Fi/BLE (radio blobs, RAM), the LP core, the S3's second
+  core, the S3's USB-OTG console and drive (M10), the C5/C61/H2, the P4
+  (riscv32imafc), the S2.
+
+## D3. Port structure
+
+### Layout
+
+```text
+ports/esp/                 own workspace, resolver 3, rust-version = "1.95"; no rust-toolchain.toml
+  Cargo.toml               features: esp32c6 | esp32c3 | esp32s3 (exactly one; forwarded to esp-hal,
+                           esp-rtos, esp-storage, esp-bootloader-esp-idf); board-<name> implies its chip;
+                           standalone-repl (default); gc-psram (S3 boards with PSRAM, D7).
+                           Never enables portable-atomic/critical-section (esp-hal's esp32c3 feature
+                           enables unsafe-assume-single-core, and portable-atomic refuses both at once)
+  .cargo/config.toml       no rustflags (an environment RUSTFLAGS, even empty, would replace them:
+                           the justfile exports one, ports/rp2/.cargo/config.toml says the same);
+                           [target.xtensa-esp32s3-none-elf] linker = "rust-lld"; [env] with force = true
+                           for the esp-config keys of D9; aliases cargo c6 / c3; espflash runners;
+                           no [build] target and no [unstable] table
+  build.rs                 cargo:rustc-link-arg=-Tlinkall.x; board definition -> partition-table CSV and
+                           binary from the FlashPlan (D6); rom-functions.x into OUT_DIR plus
+                           rustc-link-search (D8); constants, prelude blob; one-sentence checks (two
+                           chips, a board whose chip does not match TARGET, an S3 build without the esp
+                           compiler, gc-psram on a board without PSRAM)
+  ld/rom-functions-<chip>.x  source of the generated OUT_DIR/rom-functions.x (D8)
+  src/                     main (esp_hal::main, esp_rtos::start, InterruptExecutor<1>), board (Platform),
+                           usj.rs (Transport on USB-Serial-JTAG), uart.rs (Transport on UART0, QEMU boards),
+                           flash.rs (esp-storage, MMU map, cache invalidate), heap.rs (the carve, D7),
+                           vm.rs (#[ram] run_slice in .rwtext), pins.rs, events.rs, timers.rs,
+                           led.rs (GPIO, active-low, WS2812 via RMT), safeboot.rs, watchdog.rs, guard.rs
+  src/chip/esp32c6.rs      MMU through SPI0 mmu_item_index/content, DTR line state
+  src/chip/esp32c3.rs      MMU through the MMU_TABLE peripheral
+  src/chip/riscv.rs        NAPOT trigger 2 (stable asm! on tselect/tdata1/tdata2/tcontrol), SP monitor
+  src/chip/esp32s3.rs      MMU, PSRAM (Octal/Quad, 40 MHz), region monitor + DBREAK0, SP-monitor probe
+  logic/                   esp-logic: host-tested tables and decisions for all three chips, board definitions
+  ram-func-allow-<arch>.txt
+```
+
+The S3 aliases (`cargo s3`, `cargo s3-xiao`) carry `-Zbuild-std`, so
+they only make sense under the esp compiler. The justfile, not the
+alias, picks the compiler.
+
+### Options
+
+| Option | For | Against |
+| --- | --- | --- |
+| **One `ports/esp` workspace, chip features** (chosen) | ADR 0014 D1's reasons: one copy of the board code and of `esp-logic`; esp-hal hides most chip differences behind one API (the probe is one source for C6 and C3; the S3 differs in a few modules) | Two compilers for one workspace; the justfile must pick the right one (D1) |
+| `ports/esp-riscv` and `ports/esp-xtensa` | each workspace has one compiler and can carry a `rust-toolchain.toml` | board code, `logic` and `build.rs` twice; fixes land twice (ADR 0014 rejected the same split for the RP2040) |
+| One crate per board | self-contained | N copies; the per-board part is data (ADR 0014 D6) |
+
+### Shared code, and what M9 changes in it
+
+* Reused as is: `port-common` (tether protocol, `FlashPlan`, program
+  store, prelude blob, line editor, TAP) and `board-runtime` (VM
+  lifecycle, console and standalone REPL, tether server, installs,
+  `GuardedHeap`, the `Platform` trait).
+* Moved into `port-common`, so both ports and M10's release matrix share
+  one schema:
+  1. **The run-time half of `BoardDef`** (`ReplLimits`, `ImageLimits`,
+     `Led`, pin names, clock, the `RUST_HEAP_IDLE`/`RUST_HEAP_LIMIT`
+     contract check) becomes `port_common::board`. Each port's logic
+     crate keeps its `Chip` and its link-time half. `xtask board` lists
+     the boards of both ports.
+  2. **The safe-boot policy.** `rp2_logic::safeboot::decide(scratch,
+     watchdog_timed_out)` takes RP inputs; it becomes
+     `port_common::safeboot::decide(record, last: ResetKind)` with a
+     port-neutral `ResetKind` (power-on, host or software reset,
+     watchdog, brown-out, other). Each port maps its chip's reasons onto
+     it (D10).
+  3. **The console drop policy** (D5) goes into `board-runtime`, so any
+     transport without line sensing can use it.
+* Changed outside the ports (step 2), each with the Picos' behaviour
+  unchanged:
+  1. **`examples/blink.raku`** says `Pin.new('LED', :out)` instead of
+     `Pin.new(25, :out)`. Pin 25 is a flash pin on the C6 and does not
+     exist on the S3 or C3, so the example would die on every ESP board
+     (critic 1). `hal-fake` already answers `LED` → 25, so host and QEMU
+     output stay the same; `t/qemu/blink.raku`, `react-blink.raku` and
+     the `run-blink` transcript are re-checked and keep their numbers
+     (they test pin numbers on purpose).
+  2. **Test pins.** `t/hw/edges.raku`, `latency-idle.raku` and
+     `latency-gc.raku` are untagged and use GPIO 2 and 3, which on the
+     C3-RUST-1 are the WS2812 and a strapping pin. Boards gain `TEST0`
+     and `TEST1` in `pins`, the same capability scheme as `LED`; `hal-fake`
+     and both Picos answer 2 and 3, and the three files use the names.
+  3. **The REPL's `:bootsel`** prints a sentence the board supplies
+     (`BoardInfo`) instead of the fixed "rebooting into the USB
+     bootloader: flash with picotool or copy a UF2"
+     (`ports/common/runtime/src/repl.rs:202-207`); the Picos keep their
+     sentence, and the `t/repl` help text stays the same everywhere.
+* `Platform::run_slice`'s documentation names `.data.ram_func.*`, which
+  is ARM-only; on ESP the RAM loop is esp-hal's `#[ram]` (`.rwtext`). On
+  the C3 and S3 the data-bus address of that SRAM is not executable, so
+  RAM code must go through `.rwtext` (M9 brief F16).
+* Chip-specific: the MMU and cache routine, the console's line state,
+  register bases, the reset-reason mapping, the watchdog block, the
+  stack backstop, reserved and strapping pins, PSRAM.
+
+### Board definitions (data, ADR 0014 D6)
+
+| Field | `esp32c6-devkitc` | `esp32s3-devkitc` | `esp32s3-xiao` | `esp32c3-rust` | `esp32s3-qemu` |
+| --- | --- | --- | --- | --- | --- |
+| Board | ESP32-C6-DevKitC-1-N8 v1.2 | ESP32-S3-DevKitC-1-N16R8 v1.1 (`esp32s3-devkitc-v10`: v1.0, LED on GPIO48) | Seeed XIAO ESP32S3 | ESP32-C3-DevKit-RUST-1 (or RUST-2) | Espressif QEMU `esp32s3` machine |
+| `chip` | `Esp32c6` | `Esp32s3` | `Esp32s3` | `Esp32c3` | `Esp32s3` |
+| flash chip / plan | 8 MB / `layout::ESP_4MB` | 16 MB Quad / `ESP_4MB` | 8 MB / `ESP_4MB` | 4 MB / `ESP_4MB` | `-drive if=mtd` 4 MB / `ESP_4MB` |
+| flash mode | DIO (D6) | DIO | DIO | DIO | DIO |
+| `psram` | none | Octal 8 MB, 40 MHz (D7), mode fixed (never `Auto`) | Octal 8 MB (S3R8), 40 MHz | none | Octal, `-m 8M` |
+| `console` | `UsbSerialJtag { senses_dtr: true }` | `UsbSerialJtag { senses_dtr: false }` | same | same | `Uart0 { tx: 43, rx: 44 }` |
+| `usb` identity | fixed `303a:1001`, serial = MAC | same | same | same | none |
+| `reserved` pins (refused) | USB 12, 13; SPI flash 24-26, 28-30 | USB 19, 20; SPI 26-32; Octal PSRAM 33-37; GPIO45 as an output | USB 19, 20; 26-32; 33-37 | USB 18, 19; SPI flash 12-17 | as the DevKitC, plus UART0 43, 44 |
+| `strapping` (warned) | 4, 5, 8, 9, 15 (C6 DS v1.6 Table 3-1) | 0, 3, 46 | 0, 3, 46 | 2, 8, 9 | |
+| `led` | `Ws2812 { gpio: 8 }` | `Ws2812 { gpio: 38 }` | `Gpio { gpio: 21, active_low: true }` | `Gpio { gpio: 7 }` (its WS2812 is on GPIO2) | none |
+| `TEST0`, `TEST1` (UNVERIFIED until the board's guide is checked in step 3) | 2, 3 | 4, 5 | 1, 2 (`D0`, `D1`) | 3, 4 | 4, 5 |
+| `boot_button` | GPIO9 | GPIO0 | GPIO0 | GPIO9 | none |
+| `ram` | D7 | D7 | D7 | D7 | D7, PSRAM profile |
+| `repl`, `images` | D7 | D7 | D7 | D7 | D7 |
+| `pins` | `GPIO0`…`GPIO30` and numbers | `GPIO0`…`GPIO48` | `GPIO0`…`GPIO48`, plus `D0`…`D10` (silkscreen) | `GPIO0`…`GPIO21` | |
+| `clock` | 160 MHz | 240 MHz | 240 MHz | 160 MHz | 240 MHz |
+
+Sources: M9 brief §4.2, S3 core report §9, esp-hal report §14 and the
+boards' guides cited there. The XIAO's USB wiring to the native PHY and
+its D-pin mapping are UNVERIFIED (read from CircuitPython's board files,
+not from a schematic). esp-hal's default CPU clock is 80 MHz on all
+three chips, so every board sets its `clock` with `CpuClock::max()` in
+`esp_hal::init` (critic 0). A sixth definition, **`esp32c3-qemu`**
+(Espressif QEMU's `esp32c3` machine, UART0 console on 21/20, the C3
+split), joins in M9 for the C3 firmware lane (D12). `esp32c3-devkitm-1`
+(UART0 console through its bridge) stays later.
+
+* **Pin names.** ESP boards print `GPIO<n>` or `IO<n>`. A board defines
+  its name prefix; numbers keep working everywhere; boards differ in
+  values, never in global names (ADR 0014 D6), so the VM build id stays
+  one per checkout.
+* **Octal-flash boards** (DevKitC-1-N32R8V, N32R16V, WROOM-2) are not
+  supported: esp-storage has no Octal-flash code (S3 core report §6).
+  `build.rs` refuses no board by flash type, since none of ours has one;
+  `docs/board.md` says so.
+
+## D4. Dependencies
+
+New crates, all in the port workspaces (the probe's `cargo tree -e
+normal,build` per chip minus every repo lockfile, measured here; esp-hal
+report §15; versions from the 1.2.3 probe's lockfile; licences
+MIT/Apache-2.0). Step 3 regenerates this list the same way for the C6
+and C3, step 6 for the S3; a crate missing here is added to this section
+in the same change:
+
+* **Espressif:** `esp-hal` (=1.2.3, `unstable`), `esp-hal-procmacros`,
+  `esp-rtos` (`embassy`), `esp-sync`, `esp-config`,
+  `esp-metadata-generated`, `esp-rom-sys`, `esp-storage`,
+  `esp-bootloader-esp-idf`, the PACs `esp32c6`, `esp32c3`, `esp32s3`.
+* **RISC-V runtime:** `esp-riscv-rt`, `riscv`, `riscv-pac`,
+  `riscv-macros`, `riscv-rt`, `riscv-rt-macros`, `riscv-target-parser`.
+* **Xtensa runtime:** `xtensa-lx`, `xtensa-lx-rt` (S3 only).
+* **esp-hal's own dependencies:** `delegate`, `instability`, `enumset`
+  (+ derive), `strum` (+ macros), `fugit`, `gcd`, `embedded-can`,
+  `ufmt-write`, `futures-task`, `futures-util`, `itoa`, `ryu`.
+* **esp-bootloader-esp-idf's:** `sha2` 0.11.3 and `hybrid-array` (normal
+  dependencies, so they are in the firmware's dependency graph; missing
+  from the draft, found by critic 1 and confirmed here).
+* **Build time only:** `serde_yaml`, `unsafe-libyaml`, `somni-*`,
+  `jiff`, `jiff-core`, `toml_edit` and its family (`toml_parser`,
+  `toml_datetime`), `winnow`, `proc-macro-crate`, `indoc`, `heck`; on the
+  C6 `object` (`memchr` is already in the tree).
+* **Already in the tree:** `critical-section`, `portable-atomic`,
+  `static_cell`, `embedded-alloc` (LLFF), the Embassy crates (esp-rtos
+  0.4 uses embassy-executor 0.10 and embassy-time-driver 0.2, the lines
+  `ports/rp2` uses).
+* **Tier 1 (`ports/qemu-esp`):** `riscv` and `riscv-rt` from this list;
+  `xtensa-lx-rt` if the `sim` lane works. Semihosting is about 20 lines
+  of `asm!` on RISC-V (a stable `asm!`), not `riscv-semihosting`.
+* **Flake (not crates, recorded here as AGENTS.md asks for tools that
+  enter the reference environment):**
+  * the default shell gains **espflash 4.7.0** from nixpkgs (esp-test
+    report §6): `tools/run-hw` flashes with it and the tier-1 firmware
+    lanes build their merged images with `espflash save-image --merge`;
+  * `devShells.esp` only: the esp 1.97.0.0 toolchain and Espressif's
+    QEMU `esp-develop-9.2.2-20261109` (`xtensa-softmmu` and
+    `riscv32-softmmu`, the latter now for the C3 firmware lane), both as
+    fixed-output fetches of release tarballs with `autoPatchelfHook`.
+* **Host side, no crate:** the tether client's modem-line control and
+  `USBDEVFS_RESET` use a hand-declared `extern "C" { fn ioctl(fd: c_int,
+  req: c_ulong, ...) -> c_int; }` (libc is linked by std anyway), with
+  per-OS constants (Linux `TIOCMGET` `0x5415`, `TIOCMSET` `0x5418`,
+  `USBDEVFS_RESET` `0x5514`; macOS `TIOCMGET` `0x4004_746A`, `TIOCMSET`
+  `0x8004_746D`; `TIOCM_DTR` 2 and `TIOCM_RTS` 4 on both), behind
+  `cfg(any(target_os = "linux", target_os = "macos"))`. `libc` or
+  `rustix` would be a new dependency for five constants (critic 1).
+
+Why each Espressif crate: esp-hal is the HAL (the alternative, esp-idf-hal,
+is rejected in D1); esp-rtos is the only maintained Embassy integration
+(esp-hal-embassy was merged into it, `H11 esp-rtos/CHANGELOG.md#L82`) and
+carries the embassy-time driver; esp-storage is the ROM flash driver,
+kept with its default `critical-section` feature, without which its ROM
+calls run with interrupts on and a flash-resident handler could fetch
+from flash mid-erase (`esp-storage-0.10.0/src/hardware.rs:7-30`);
+esp-bootloader-esp-idf provides the app descriptor the ESP-IDF
+bootloader requires and reads the partition table. Direct boot, which
+would avoid that bootloader, was removed from esp-hal (#903) and espflash
+(#577).
+
+**Not used:**
+
+* `esp-alloc`: its point is several heap regions, and D7 needs one
+  region per heap (`embedded-alloc` for the Rust heap, `gc::Heap` for
+  the GC heap, PSRAM included).
+* `esp-println`, `esp-backtrace`: we have our own console and panic
+  path, which avoids esp-println's `auto` mode choosing a dead USJ (S3
+  USB report §3.2). The panic path writes the crash record first (D10),
+  then the message to UART0, then at most one 64-byte FIFO's worth to the
+  USJ without waiting. UART0 alone would leave panics invisible on the
+  XIAO, whose UART0 is on header pins (critic 0); the crash record is
+  what safe boot and `INFO` show after the reset either way.
+* `esp-hal-smartled`: it pulls `thiserror`. The WS2812 is about 50 lines
+  on esp-hal's `rmt` driver.
+* Binary blobs: none for a build without radios. The release (M10)
+  redistributes espflash's prebuilt ESP-IDF 2nd-stage bootloader
+  (Apache-2.0, built from IDF `release/v6.1` at `9a97f6c`), which needs a
+  licence notice.
+
+No proc-macro or new dependency enters a core crate.
+
+## D5. Console and the host side
+
+### Per chip
+
+| | C6 | S3 (M9) | C3 | S3 (M10, not decided here) |
+| --- | --- | --- | --- | --- |
+| Transport | USJ | USJ | USJ | USB-OTG CDC (+ MSC) through embassy-usb |
+| `connected()` | DTR, from `USB_SERIAL_JTAG_DTR` (C6 TRM §32.3.2) | SOF frames seen within the last 100 ms (bus active, not "port open") | as the S3 | DTR, as the Pico |
+| `senses_disconnect()` | true | false | false | true |
+| Host reset | RTS=1/DTR=0 resets the chip in hardware (kept enabled: espflash and probe-rs rely on it) | same | same | firmware must implement it |
+| Identity | `303a:1001`, serial = MAC | same | same | own VID/PID/strings |
+
+**Why the S3 stays on USJ in M9** (the S3 USB report leaves it to the
+user, and recommends USJ for M9):
+
+* USJ costs nothing new: the C3's transport, espflash's hardware
+  auto-reset and probe-rs JTAG on the same cable, and the console
+  survives a firmware hang because it is hardware.
+* OTG removes the USJ from the host: one PHY, which esp-hal switches with
+  an RTC_CNTL override (`H12 esp-hal/src/usb/otg/ll/esp32s3.rs:1-5`).
+  Reflashing then needs a firmware hand-back of the PHY or BOOT+RESET;
+  ROM and bootloader output and panics move to UART0; and the released
+  `embassy-usb-synopsys-otg` has bugs fixed only in embassy git (EP0
+  transfers of 128 bytes or more, enumeration wedges) (S3 USB report
+  §1.2, §3).
+* All of that pays off only with the M10 drive, which needs its own
+  ADR anyway (the vendored MSC class, a FAT reader, a USB PID).
+* M9 leaves the door open at no cost: `Console::UsbOtg` is a reserved
+  board-definition variant, and `ports/rp2/src/usb.rs` can become generic
+  over the embassy-usb driver when M10 needs it (both esp-hal 1.2.3 and
+  embassy-rp 0.10 implement embassy-usb-driver 0.2).
+
+### The drop policy
+
+When no host reads, USJ TX fills and esp-hal's blocking `write` spins
+forever (`H11 esp-hal/src/usb_serial_jtag.rs#L183`); the TRM says to time
+out (C3 TRM §30.4). Decision, in `board-runtime`:
+
+* The VM writes into a TX ring (1 KiB); an Embassy task drains it into
+  the 64-byte USJ FIFO. The VM never waits on USB.
+* If the FIFO accepts nothing for 50 ms while the ring holds data, the
+  console enters **drop mode**: new output is discarded and counted, the
+  ring is cleared, and the FIFO is polled. The first byte the FIFO accepts
+  again ends drop mode, and the board writes one line, `[N bytes of output
+  dropped: no host was reading]`.
+* `INFO` reports `console-dropped`. The tether's frames carry CRCs
+  (ADR 0010), so a frame cut by drop mode is rejected and retried, never
+  misread. Host-to-board traffic is flow-controlled by USB (IDF
+  `usb-serial-jtag-console.rst#L88`), so uploads cannot overrun the board.
+* On the C6, DTR low gates output exactly as on the Pico, and the timeout
+  is the second line of defence.
+
+### The host side
+
+* **Finding a board.** USJ strings are fixed, so the
+  `usb-microraku_<product>` by-id name does not exist on ESP boards.
+  `microraku --board auto` first looks for that name (Picos). **On Linux
+  only**, it then lists ttys whose sysfs `idVendor:idProduct` is
+  `303a:1001`, sends `HELLO` to each with a 500 ms timeout, and uses the
+  one that answers as MicroRaku. Two answers are an error that lists
+  them, as two Picos are today. On Linux an open is one atomic (1,1)
+  (row "Linux open/close" above), so probing a board that runs other
+  firmware (a MicroPython REPL, say) costs it one unanswered line and no
+  reset. On macOS the open may pass through the reset or download line
+  states (UNVERIFIED), so `auto` does not probe ESP ttys there and says
+  "give `--board PORT` for an ESP board" (critic 0). `HELLO` (ADR 0014
+  D7) reports `board esp32s3-devkitc`, `chip esp32s3`, `repl full`.
+* **Line state.** RTS=1/DTR=0 resets the chip, and RTS=0/DTR=1 sets the
+  download flag (C3 TRM Table 30.3-2; the S3's table is the same, S3 TRM
+  §33.3; the C6's too). The tether client (`crates/tether/src/transport.rs`,
+  which today configures a tty only by running `stty`, and `stty` cannot
+  set RTS or DTR) gains the hand-declared `ioctl` of D4 and must:
+  * never set one line alone (`TIOCMBIS`/`TIOCMBIC` of a single bit); if
+    it sets lines, it sets both in one `TIOCMSET`;
+  * keep the Linux defaults otherwise: open (1,1), close with HUPCL (0,0),
+    both safe (read from `cdc-acm.c`, not run);
+  * on macOS, set (1,1) explicitly after open; whether the OS passes
+    through a bad state first is UNVERIFIED.
+  * Windows is not a target: `transport.rs` is unix-only today.
+  * Web Serial (M10, ADR 0017 follow-ups) leaves the lines undefined on
+    `open()`, so a page must call `setSignals` with both lines at once.
+* **Recovery for free.** Because the USJ is hardware, the host can reset
+  a hung board. `--reset` keeps its meaning, the protocol RESET
+  (`crates/port-host/src/main.rs:226`; `tools/run-hw` and the client's
+  own hint at `client.rs:389` rely on it). A new **`microraku --board
+  PORT --hard-reset`** sends RTS=1/DTR=0, then (1,1) in one `TIOCMSET`
+  each. It refuses with one sentence on a port that is not a tty, and on
+  Linux on a tty whose USB ID is not `303a:1001` (a hung board cannot
+  answer `HELLO`, so the ID decides; on macOS the given port is trusted). `tools/run-hw` tries `--reset`
+  first and `--hard-reset` when the board does not answer. Safe boot
+  counts that reset as deliberate (D10). A wedged USJ (esp-hal's HIL
+  rack sees them) is reset with `USBDEVFS_RESET` through a new `xtask
+  usb-reset <MAC>` (sysfs lookup by serial, the same `ioctl`), so
+  `tools/run-hw` (bash) needs no new tool; the udev rule for `303a:1001`
+  that lets the runner's user open the USB device goes into
+  `docs/board.md`.
+* **The board's own "reboot to bootloader"** (`Platform::reboot_to_bootloader`)
+  is not implemented on ESP: `RTC_CNTL_FORCE_DOWNLOAD_BOOT` sticks across
+  core resets and espflash 4.7.0 does not clear it (S3 USB report §3.3),
+  while espflash's own USJ sequence enters download mode without it. The
+  REPL's and console's `:bootsel` (`ports/common/runtime/src/repl.rs:202`)
+  prints the board's sentence (D3): "this board enters download mode
+  through espflash's reset (or hold BOOT and press RESET); nothing to
+  do".
+
+## D6. Flash
+
+### One plan for every ESP board
+
+The ESP boot chain is fixed: ROM, then the 2nd-stage bootloader at `0x0`
+(C3, C6 and S3), the partition table at `0x8000`, the factory app at
+`0x10000` (IDF `docs/en/api-guides/partition-tables.rst#L9-L20`).
+`port_common::layout::FlashPlan` already starts with a `firmware`
+region at offset 0, so all three go inside "firmware", and the RP2350's
+4 MiB plan fits unchanged as `layout::ESP_4MB`:
+
+| Region | Offset | Size | Partition-table entry (generated by `build.rs`) |
+| --- | --- | --- | --- |
+| bootloader, table, app | `0x00_0000` | 1 MiB | `factory, app, factory, 0x10000, 0xF0000` (960 KiB) |
+| slot A | `0x10_0000` | 512 KiB | `mr_slot_a, 0x40, 0x00, 0x100000, 0x80000` |
+| slot B | `0x18_0000` | 512 KiB | `mr_slot_b, 0x40, 0x01, 0x180000, 0x80000` |
+| header copies | `0x20_0000` | 2 × 4 KiB | `mr_hdr, 0x40, 0x02, 0x200000, 0x2000` |
+| prelude | `0x20_2000` | 128 KiB | `mr_prelude, 0x40, 0x03, 0x202000, 0x20000` |
+| littlefs | `0x22_2000` | 1,912 KiB | `littlefs, data, littlefs, 0x222000, 0x1DE000` |
+
+* MicroRaku's regions use an application-defined **type** `0x40` with
+  our own subtypes; IDF reserves the unlisted `data` subtypes
+  (`partition-tables.rst#L99-L105`, `#L196-L202`). Labels fit the
+  15-character limit. The app partition is 64 KB-aligned with a 4 KB
+  size (`#L220-L221`). No `nvs` or `phy_init` (no radio).
+* **One plan for 4, 8 and 16 MB boards.** The rest of a larger flash
+  stays unused in M9: littlefs is not used yet, and M10's S3 drive will
+  carve its region from there. One plan keeps M10's release matrix small.
+  The image header still carries the board's real flash size
+  (espflash `--flash-size`) for the bootloader; esp-storage itself reads
+  the size from the chip by RDID (`esp-storage-0.10.0/src/hardware.rs:54-79`).
+* **Firmware size.** RV32: Pico 2 firmware 655,108 B minus the 63,440 B
+  prelude blob, ×1.23, ≈ 728 KB, plus compiler-builtins' float helpers
+  (+5,666 B on the C6 probe, D8), ≈ 734 KB in a 960 KiB app partition
+  (ESTIMATE; no USB stack on USJ boards, so if anything less). Xtensa:
+  unknown (16/24-bit instructions may be denser than RV32IMC;
+  UNVERIFIED). The fit is checked by the firmware build recipe that
+  `just budgets` and `tools/run-hw` use, on what is flashed: the app
+  image from `espflash save-image` (without `--merge`), whose
+  flash-mapped segments are padded to 64 KB boundaries and so can exceed
+  the ELF's PT_LOAD sum (plausible, critic 1). `[flash]` keeps the ELF bytes for the ratchet (D13). If an
+  S3 firmware does not fit, the S3 boards get `layout::ESP_S3_8MB` with a
+  2 MiB firmware region (all S3 boards here have ≥ 8 MB); the program
+  partition then maps from MMU entry 32.
+* **At boot** the firmware reads the partition table with
+  esp-bootloader-esp-idf (measured: it links) and refuses to start, with
+  one sentence ("the partition table is not MicroRaku's: flash the
+  release image"), if it differs from the compiled plan.
+
+### XIP of the program partition
+
+* Map the program partition (slot A to the end of the prelude,
+  `0x10_0000`-`0x22_2000`, 1,187,840 B) once at boot: **19 MMU entries,
+  indices 16-34**, with **vaddr = data-window base + flash offset**, so
+  `Region::xip_addr(base)` works unchanged. Data windows: C3
+  `0x3C00_0000` (128 entries shared with the I-bus view); C6
+  `0x4200_0000` (one shared I/D window, 256 entries); S3 `0x3C00_0000`
+  (I and D share one linear space; the register crate has
+  `MMU_TABLE.entry: [ENTRY; 512]` and esp-hal's `map_psram` scans those
+  512 from the top, while esp-metadata says `mmu.entry_num = 384`: read
+  by critic 0; we use entries 0-162 at most, so either is ample).
+* The app uses only entries below 16 while it is at most 1 MiB (its
+  segments start at entry 0 with the 0x20 offset), which the plan
+  guarantees.
+* About 60 lines of port code per chip family, after esp-storage 0.10's
+  internal routine (find entry, write `paddr | valid`, invalidate:
+  `H12 esp-storage/src/mmu.rs#L76-L467`). esp-hal has no public API for
+  it.
+* **On the S3, map before `Psram::new`.** esp-hal maps PSRAM at the first
+  page after the last valid flash page; run first, it would take entries
+  from 16 up and collide (`H12 esp-hal/src/psram/esp32s3.rs:149-176`).
+  After our map, PSRAM starts at entry 35 (`0x3C23_0000`) and needs 128
+  entries for 8 MB. Read images through the D window only: the S3's
+  I-bus allows only 32-bit loads.
+
+### Writes and the cache
+
+* Writes go through esp-storage: ROM `esp_rom_spiflash_*` from RAM inside
+  a critical section (`H12 esp-storage/src/hardware.rs:7-30`), the same
+  discipline as the Picos. S3: esp-storage's multi-core strategy stays
+  `Error` (`common.rs:119`), so a stray start of core 1 is caught.
+* **After every write to a mapped range, `Cache_Invalidate_Addr(vaddr,
+  len)`** over exactly that range (slot, header copy). esp-storage
+  invalidates only after encrypted writes (`H12 esp-storage/src/hardware.rs#L32-L43`).
+* **A stale cache is made loud.** After an install and its invalidation,
+  the firmware computes the slot's CRC-32 through the XIP view
+  (`Region::xip_addr`) and compares it with the CRC the program store's
+  header already carries (`port_common::store`, which today checks it
+  through raw flash reads). A mismatch refuses to run the program with
+  one sentence ("the flash cache still shows the old program: reset the
+  board") instead of running the old one with no error (critic 1). QEMU's
+  cache uses the host's MMU, so no tier-1 lane can produce a stale line;
+  tier 2's re-install test (install, run, install a different image into
+  the same slot, run) is the only place this is exercised.
+* **Never a whole-cache invalidate on the S3.** With the GC heap in PSRAM
+  the DCache holds dirty heap lines; `Cache_Invalidate_DCache_All` would
+  throw away live objects. Only address-range invalidation of flash
+  vaddrs, which `flash.rs` asserts.
+* **Flash-write buffers are in internal RAM.** ESP-IDF turns the cache
+  off during flash writes, which makes PSRAM unreachable
+  (`external-ram.rst:219`); esp-storage does not turn it off (critic 0),
+  but a PSRAM line fill on SPI0 while SPI1 programs the flash contends on
+  the shared MSPI bus, and how the S3 arbitrates that is UNVERIFIED. So
+  every buffer passed to a flash write must be in internal RAM: the
+  install staging buffers already live in the Rust heap, which D7 keeps
+  internal on every profile. `flash.rs` refuses (an error, not a fault) a
+  source address in the PSRAM window, and no interrupt handler touches
+  the GC heap.
+
+### Bootloader, flash mode
+
+* **espflash's bundled ESP-IDF v6.1 bootloaders** (`EF
+  espflash/resources/bootloaders/`), pinned by espflash 4.7.0, which the
+  flake's default shell gains (D4; it is not in `flake.nix` today).
+  Building our own needs the IDF C toolchain, which the flake lacks.
+  The minimum chip revision those bootloaders accept, against the
+  revisions in stock, is UNVERIFIED.
+* **DIO** on every board (espflash's default bootloader). The `-qio`
+  variants are "never the default: a board may use the flash's WP and HD
+  pins for other things" (`EF manifest.yaml#L7-L10`). QIO is a later,
+  per-board change after tier 2 measures XIP-miss cost; CircuitPython uses
+  QIO 80 MHz on WROOM-1 boards.
+
+## D7. RAM
+
+### One shape, no linker script of our own
+
+| Option | For | Against |
+| --- | --- | --- |
+| **"Top stack, reclaimed Rust heap, carved GC heap"** (chosen) | esp-hal's linker scripts unchanged: the stack stays at the top of main RAM where esp-hal starts it; the Rust heap is a `#[ram(reclaimed)]` static (`H11 esp-hal-procmacros/src/ram.rs#L78-L87`); the GC heap is carved at boot from the bottom of esp-hal's `.stack` region (from `_stack_end_cpu0`, which already lies above `.bss`, `.noinit` and `.uninit`, to the guard below the stack), which needs no control of section order and no core change (`Heap::from_static`). One rule on three chips | The Rust heap is capped by the reclaimed region (64-72 KiB), so C3/C6/S3 get the Pico 1's image limits unless PSRAM frees main RAM |
+| C6 "Pico 2 parity" (M9 brief §6 option B): stack in the reclaimed region, Rust heap 96 KiB | 32 KiB RAM images, `max_depth` 32 | Needs an SP switch at boot (or our own linker script) and esp-rtos's main-thread stack checks turned off (UNVERIFIED); 40 KiB less GC heap; a second shape |
+| Our own linker script, stack at the bottom of RAM | an overflow faults outside RAM | Diverges from esp-hal's scripts at every bump; whether below-RAM accesses fault is UNVERIFIED per chip |
+
+The carve: at boot, before the VM exists, `heap.rs` computes
+`guard_top = stack_top − stack`, rounded **down** to 8 KiB on RISC-V
+only (the NAPOT trigger of D9 needs a naturally aligned range; the S3's
+region monitor and DBREAK do not), and takes:
+
+* `[_stack_end_cpu0 rounded up to 16, guard_top − 8 KiB)` as the GC heap
+  (or, on a `gc-psram` build, as the Rust heap). It starts at
+  `_stack_end_cpu0`, not at the end of `.bss`: `.noinit` and `.uninit`
+  follow `.bss` (`H12 esp-hal/ld/sections/rwdata.x:58-65`), and carving
+  from `.bss` would overlap any such static of any dependency (critic 0);
+* `[guard_top − 8 KiB, guard_top)` as the guard;
+* everything from `guard_top` to `stack_top` as the stack, so the
+  rounding gives the stack, never the heap, up to 8 KiB − 1 more.
+
+The guard is 8 KiB, larger than the largest frame (`Runtime::new`
+4,960 B). The address arithmetic goes through `core::hint::black_box`
+(D1, #283). The stack tops differ per chip and are not aligned (C6
+`0x4086_E610`, C3 `0x3FCC_E400`, S3 `0x3FCD_B700`), so tier 0 computes
+the exact split of every board from the linked ELF's symbols. esp-hal's
+own guard word and esp-rtos's re-armed watchpoint would land inside the
+GC heap and are turned off (D9); D9's guard replaces them. Interrupts run
+on the same stack on both architectures, so the margin covers an
+interrupt frame, as on the Pico 2.
+
+### The splits (ESTIMATE until tier 1 measures statics and stack peaks)
+
+Inputs: statics ≈ 31,240 B (M9 brief §6: the Pico 2's 22,976 B, the RAM
+loop +23%, the USB stack's rings replaced by console rings, plus
+esp-hal's baseline, which the 1.2.3 probe measures at ≈ 7.3 KB on C6
+and ≈ 7.1 KB on C3); Rust heap idle after boot `RUST_HEAP_IDLE` =
+11,885 B; GC heap used at boot 62,000 B; stacks: ×1.0-1.25 over the
+M33's 35,852 B at `max_depth` 32 for RV32, ×1.0-1.3 plus window spills
+for Xtensa (S3 core report §2.3).
+
+| | C6 | C3 | S3, internal (default) | S3, `gc-psram` |
+| --- | --- | --- | --- | --- |
+| Reclaimed region | Rust heap 64 KiB (of 65,536) | Rust heap 64 KiB (of 66,320) | Rust heap 72 KiB (73,728 of 73,744) | 72 KiB: flash bounce buffers, later M10's sector cache |
+| Main region | 452,112 | 320,512 | 341,760 | 341,760 |
+| − statics | 31,240 | 31,240 | 31,240 (Xtensa UNVERIFIED) | 31,240 |
+| − stack (asked, then + the 8 KiB rounding of the guard top) | 56 KiB (57,344) + 1,552 = 58,896 | 56 KiB + 1,024 = 58,368 | 64 KiB (65,536), no rounding | 64 KiB |
+| − guard | 8,192 | 8,192 | 8,192 | 8,192 |
+| = carved | GC heap **353,784 B (345 KiB)** | GC heap **222,712 B (217 KiB)** | GC heap **236,792 B (231 KiB)** | Rust heap **236,792 B (231 KiB)** |
+| GC heap | as carved | as carved | as carved | all of PSRAM: 8 MiB less its ATB, ≈ 8.26 MB |
+| GC free after boot (−62,000) | ≈ 292 KB | ≈ 161 KB | ≈ 175 KB | ≈ 8.2 MB |
+| Rust-heap contract (ADR 0014 D3; `RUST_HEAP_IDLE` is the Thumb figure until tier 1 measures `rust_heap_idle` per architecture) | 65,536 − 11,885 − 16,384 = 37,267 ≥ 32,768; reserve 53,651 ≥ 40,960 | same | 73,728 − 11,885 − 16,384 = 45,459 ≥ 32,768; reserve 61,843 ≥ 40,960 | 236,792 − 11,885 − 32,768 = 192,139 ≥ 32,768; reserve ≥ 49,152 |
+| `images` | Pico 1: RAM image 16 KiB, REPL budget 16, install headroom 16, `rust_heap_limit` 32 | Pico 1 | Pico 1 | Pico 2: 32, 16, 16, 32 KiB |
+| `repl` | `max_depth` 32, margin 6 KiB, `EVAL_STACK` 20 KiB, reserve 40 KiB | same | `max_depth` 32, margin 8 KiB, `EVAL_STACK` 20 KiB, reserve 40 KiB | as internal, reserve 48 KiB |
+
+For scale: the Pico 2 has a 320 KiB GC heap, the Pico 1 about 82 KB free
+after boot.
+
+* **Stacks and `max_depth` are decided by tier 1** (`repl-stack-peak-rv32`,
+  `-xtensa`), as ADR 0014 step 3 did for v6m. If the peak plus margin
+  does not fit, a board first gets a larger stack (8 KiB less GC heap
+  per increase), and falls to the Pico 1's `max_depth` 20 only if that is not
+  enough.
+* **Every ESP board runs the full (standalone REPL) profile.** RAM is
+  not their constraint; XIP and speed are. A `tethered` build still
+  exists (`--no-default-features`, ADR 0014 D3), but no board defaults
+  to it.
+* The 16 KiB RAM-image limit concerns `microraku --board run` and REPL
+  lines only; installed programs run from flash. Option B above is later
+  work, if 16 KiB proves tight on the C6.
+* Retained RAM for safe boot: RTC FAST 8 KiB (C3, S3) or LP SRAM 16 KiB
+  (C6), via `#[ram(unstable(rtc_fast, persistent))]` (D10).
+* The S3's DCache stays at esp-hal's default 64 KB: it serves flash
+  rodata (the bytecode images) and PSRAM. Cutting it to 32 KB for one
+  more 32 KiB RAM region is a tier-2 measurement, not an M9 default.
+
+### PSRAM on the S3
+
+* `gc-psram` is a Cargo feature for S3 boards whose definition has
+  `psram`. `heap.rs` calls `Psram::new` with the board's fixed mode
+  (never `Auto`, which esp-hal documents as not entirely reliable) at
+  **esp-hal's default 40 MHz**, after the program-partition map (D6), and
+  hands `Psram::raw_parts()` to `gc::Heap::from_static`. If PSRAM is not
+  detected, the board refuses to start with one sentence ("this firmware
+  needs PSRAM; flash the build without gc-psram"), rather than silently
+  using a different heap.
+* **Not 80 MHz.** esp-hal 1.2.3 selects a 160 MHz MSPI core clock for
+  `Freq80m` but skips the timing tuning ESP-IDF runs for Octal PSRAM at
+  80 MHz ("this is unsupported for now",
+  `esp-hal-1.2.3/src/psram/esp32s3.rs:1142-1145,1314`). A wrong sampling
+  point corrupts data without a fault, depends on temperature, and would
+  hit the GC heap (critic 0). 80 MHz is later work: it needs IDF's
+  tuning ported into esp-hal, or a tier-2 PSRAM memory test run hot and
+  cold.
+* Speed versus size: ADR 0015's lazy sweep and incremental marking make
+  pause work follow the live set, not the heap size, so an 8 MB heap
+  does not make pauses longer by itself. Marking chases pointers, and
+  each DCache miss costs a PSRAM line fill. Octal DTR at 40 MHz moves at
+  most 80 MB/s on the bus, half the 80 MHz rate behind the forum figures;
+  a 32-byte line fill with command, address and latency is then roughly
+  0.7-1.0 µs, 170-240 CPU cycles at 240 MHz (ESTIMATE, twice the draft's
+  80 MHz figure). A mark that missed on every line of a 160 KB live set
+  would add ≈ 5,000 fills ≈ 4-5 ms, spread over ADR 0015's incremental
+  slices. The bytecode in flash shares the same 64 KB DCache.
+* **Acceptance for making `gc-psram` the default on an S3 board**
+  (measured on tier 2 against the same board's internal build): the
+  tier-1 programs' total wall time at most 1.3× internal, `[gc]` pause
+  p99 at most 2× internal, and edge-to-`whenever` latency p99 at most
+  1.5× internal. Until a board has run it, the default stays internal
+  and `docs/board.md` says how to build the PSRAM firmware. The
+  thresholds are a judgment, not a measurement; they state what is
+  acceptable, so they stay as they were when the estimate above doubled
+  with the move to 40 MHz, which only makes passing less likely. If the
+  40 MHz build fails them, the board stays internal until 80 MHz is tuned
+  (later work), not until the thresholds move.
+* Hazards, all from D6: flash writes make PSRAM unreachable; no whole-
+  cache invalidation; stacks never in PSRAM (IDF keeps them out for the
+  same reason). Octal-PSRAM modules are rated to 65 °C (WROOM1 DS).
+  S32C1I on PSRAM is not needed: the GC heap holds no atomics.
+
+## D8. Num
+
+None of the three chips has a double-precision FPU (the S3's LX7 is
+single-precision only: `XCHAL_HAVE_DFP 0`). f64 lowers to `__adddf3` and
+friends, and esp-rom-sys's ROM scripts **assign** those symbols to mask-ROM
+addresses (`__adddf3 = 0x4000076c;` on the C3, `0x40002184` on the S3;
+the C6's "rvfp" set overrides libgcc's), without `PROVIDE`, so
+compiler-builtins is never linked (M9 brief F14, measured again on
+1.2.3 above).
+
+* **Decision: compiler-builtins for every float and 64-bit integer
+  helper on all three chips.** esp-rom-sys's build script always adds
+  `-lesp_rom_sys`, a linker script that says `INCLUDE "rom-functions.x"`,
+  so a port script under any other name changes nothing (measured by
+  critic 0: `rom-functions-esp32c6.x` left `__adddf3` in ROM). `build.rs`
+  therefore writes a file named exactly **`rom-functions.x`** into its
+  `OUT_DIR`, from `ld/rom-functions-<chip>.x`, with every `INCLUDE` of
+  esp-rom-sys's own `rom-functions.x` except `*.rom.libgcc.ld` and
+  `*.rom.rvfp.ld`, and emits `cargo:rustc-link-search` for it. The ROM's
+  spiflash, cache and other functions esp-hal needs stay.
+* That shadowing works because cargo passes the root package's `-L`
+  before esp-rom-sys's: observed, not documented. So a **post-link check**
+  in `just check` (RISC-V) and the S3 build recipe fails if any
+  `__*df*`, `__*sf*` or `__*di3` symbol is an absolute (`nm` type `a`/`A`,
+  what the ROM scripts' assignments produce) symbol or lies in the chip's
+  mask-ROM window from `0x4000_0000` (the measured ROM addresses above;
+  `esp-logic` holds each chip's window). A cargo change that reorders
+  `-L` then fails loudly.
+* Cost: +5,666 B of flash `.text` on the C6 probe (measured by critic 0,
+  22,738 → 28,404 B), in every ESP firmware.
+* **The float helpers stay in flash.** Before, the RAM loop's f64 calls
+  went to ROM; on the Pico 2 they are hardware. Now `__adddf3`,
+  `__muldf3` and the rest are flash `.text`, so D12's RAM-placement check
+  would list them. Decision for M9: they go into
+  `ram-func-allow-<arch>.txt` with that reason, and a Num-heavy program
+  pays an XIP-cache miss only when the helpers have been evicted. The
+  alternative, placing compiler-builtins' float objects in `.rwtext`
+  through esp-hal's `ESP_HAL_CONFIG_USE_RWTEXT_LD_HOOK` (`rwtext_hook.x`),
+  costs about 6 KB of IRAM, which on the C3 and S3 also takes the same
+  amount of DRAM through `.rwdata_dummy`, i.e. GC heap; it is decided by
+  tier 2's Num benchmarks (later work).
+* Why: tier 1 (`virt`, and the Xtensa lane) then runs exactly the
+  soft-float code the chip runs, so `t/spec/num*.raku`, `math-exact.raku`,
+  `coercions.raku`, `int64.raku`, `num-edges.raku` and the differential
+  test `t/diff/nums.raku` mean the same thing on every tier. The ROM
+  routines' NaN, infinity and rounding behaviour is undocumented (the C6
+  "rvfp" set is an Espressif variant), and the RP2040 showed that a ROM
+  can round conversions towards −∞ (ADR 0014 D4).
+* The ROM routines become a later, measured opt-in per chip: a
+  `t/hw/num-rom-esp.raku` A/B of speed and edge-case equality, as the
+  RP2040's shims were judged.
+* f32 appears only where `num32` natives round (ADR 0011); on the S3 the
+  conversion `__truncdfsf2` is soft anyway. Num stays f64 everywhere:
+  no PROFILE.md change.
+* Xtensa needs `compiler-builtins-mem` in `-Zbuild-std-features`
+  (`memcpy` and friends); RISC-V's prebuilt `core` already has them.
+
+## D9. Stack check
+
+* **Primary: ADR 0012's software floor**, from the carve: floor = stack
+  bottom (`stack_top − stack`) + the board's margin, taken in a small
+  frame (`stackfloor::floor_of`, ADR 0014 M6 step 3). The VM's own
+  recursion polls the same floor.
+* **esp-rtos's and esp-hal's own checks are switched off.** By default
+  esp-rtos treats `[_stack_end_cpu0, _stack_start_cpu0)` as its main
+  task's stack and re-arms a 4-byte watchpoint on `_stack_end_cpu0 + 60`
+  on every context switch, through `esp_hal::debugger::set_stack_watchpoint`,
+  which always takes trigger 0 (RISC-V) or DBREAK0 (Xtensa). After the
+  carve that word is **inside the GC heap**: the first GC write to it
+  would raise a breakpoint exception, and the re-arm would overwrite the
+  S3's DBREAK0 below (critic 0; "Measurements" row). esp-hal's
+  `stack-guard-monitoring` arms the same slot at init. So
+  `ports/esp/.cargo/config.toml` sets, in `[env]` with `force = true`
+  (so a developer's environment cannot turn them back on):
+
+  | Key | Value | Why |
+  | --- | --- | --- |
+  | `ESP_RTOS_CONFIG_HW_TASK_OVERFLOW_DETECTION` | `false` | the watchpoint in the GC heap |
+  | `ESP_HAL_CONFIG_STACK_GUARD_MONITORING` | `false` | the same slot, armed at init |
+  | `ESP_RTOS_CONFIG_SW_TASK_OVERFLOW_DETECTION` | `false` (already the default; stated so it stays) | it writes and checks a canary in the GC heap |
+  | `ESP_RTOS_CONFIG_STACK_POINTER_RANGE_CHECK` | left `true` | harmless, though useless: its range covers the whole carve |
+
+  The names are read from esp-config's prefix rule
+  (`esp-config-0.8.0/src/generate/mod.rs:369`) and the keys esp-rtos uses
+  (`esp-rtos-0.4.0/Cargo.toml:86-97`). A tier-0 test parses that file and
+  fails if a key is missing or different. esp-hal still writes its guard
+  value into that word in its start-up code, before `main` and so before
+  the carve (`esp-hal-1.2.3/src/soc/mod.rs:88,254-266`, and the Xtensa
+  start-up at `:200-225`); with these keys off, nothing reads it
+  afterwards, and esp-rtos writes its canary only with
+  `sw-task-overflow-detection` (`esp-rtos-0.4.0/src/task/mod.rs:521-537`).
+  `-Zstack-protector`, which would read it, is never used.
+* **Backstop on the C3 and C6:** a RISC-V debug trigger (`mcontrol`,
+  NAPOT, store, action = breakpoint exception) over the 8 KiB guard, on
+  **trigger 2**: trigger 0 is esp-hal's stack watchpoint slot and
+  trigger 1 its `write-vec-table-monitoring` slot (off, but kept free),
+  and both chips should have at least four triggers (IDF `soc_caps.h`
+  `SOC_CPU_WATCHPOINTS_NUM`, C3 8 and C6 4, from memory and not re-read:
+  UNVERIFIED; tier 2 reads `tinfo` and refuses to boot without a third). esp-hal's `set_watchpoint` is
+  `pub(crate)`, so `chip/riscv.rs` writes `tselect`, `tdata1`, `tdata2`
+  and `tcontrol.mte` itself with stable `asm!` (about 20 lines, the same
+  sequence as `esp-hal-1.2.3/src/debugger.rs:142-222`). It is precise:
+  the store does not happen. The C3's PMP is locked by the bootloader
+  (`H11 esp-hal/src/soc/mod.rs`), so a trigger is the only precise
+  option. The ASSIST_DEBUG SP monitor (an interrupt, C3 and C6) is armed
+  with the stack bottom as its lower bound, as a second signal.
+* **Backstop on the S3:**
+  * an ASSIST_DEBUG region-write monitor over the whole guard (an
+    interrupt, not precise; the guard is unused memory, so nothing live
+    is hit unless a single frame jumps 8 KiB);
+  * **DBREAK0 on the guard's top word**, through esp-hal's public
+    `debugger::set_stack_watchpoint` (4 bytes, precise), now free because
+    the keys above are off. A 64-byte DBREAK1 would need our own
+    `wsr dbreaka1` and so `asm_experimental_arch` in our crate (critic 0);
+    it is later work, if tier 2 shows the region monitor late;
+  * a **tier-2 probe of the S3's SP monitor.** esp-metadata's
+    `has_sp_monitor = false` describes esp-hal's driver, not the chip:
+    the esp32s3 register crate, generated from Espressif's register
+    description, has `CORE_0_SP_MIN`, `SP_MAX`, `SP_UNSTABLE`, `SP_PC`
+    and `MONTR_ENA.sp_spill_min_ena`/`sp_spill_max_ena`
+    (`esp32s3-0.36.0/src/assist_debug/cpu/`), while the S3 TRM v1.8 does
+    not document ASSIST_DEBUG at all (critic 0). An SP-below-minimum
+    interrupt fires before any store, which beats the region monitor, and
+    `SP_UNSTABLE` suggests it was built with window spills in mind. If
+    step 10's probe shows it working, it becomes the S3's second signal,
+    as on the C3/C6; whether it does is UNVERIFIED.
+
+  Whether the region monitor fires before damage is UNVERIFIED.
+* **The handler.** On RISC-V the trigger raises a breakpoint exception
+  that reaches esp-hal's `ExceptionHandler`, which panics
+  (`esp-hal-1.2.3/src/exception_handler/mod.rs`); our panic handler reads
+  trigger 2's `hit` bit (or `mtval` inside the guard) and records "stack
+  overflow" rather than "panic". The trap clears `tcontrol.mte`, so the
+  panic path's own frames in the guard do not re-trigger, and we reset
+  without `mret`. On the S3, with `stack-guard-monitoring` off, a DBREAK
+  hit goes to xtensa-lx-rt's `level6_interrupt`
+  (`esp-hal-1.2.3/src/interrupt/xtensa.rs:562-590`); the port provides
+  that handler if xtensa-lx-rt lets it be overridden (UNVERIFIED: its
+  source was not in the local registry), and otherwise the region and SP
+  monitors are the S3's backstop. Either way the handler writes "stack
+  overflow" into the persistent crash record (D10) and resets; safe boot
+  then reports it.
+* Triggers belong to the debugger when probe-rs is attached
+  (`H11 esp-hal/src/debugger.rs#L4`), so tier 2 runs the overflow check
+  with no probe session.
+* **Xtensa margin:** a window overflow spills a caller's registers into
+  the 16 bytes below its SP, and an interrupt spills every live window
+  (64 physical registers) plus xtensa-lx-rt's exception frame with FPU
+  state. The S3's margin starts at 8 KiB (ESTIMATE) and is measured on
+  tier 1 and tier 2.
+* What each tier can show (critic 1): the software floor runs, and must
+  catch the deliberate overflow, on every lane; the DBREAK on the
+  `esp32s3` firmware lane if Espressif's QEMU models it (UNVERIFIED);
+  the NAPOT trigger (upstream QEMU forces `match` to 0, and the `virt`
+  lanes run no ESP code anyway), the SP monitors and the region monitor
+  on hardware only (Espressif's QEMU has no ASSIST_DEBUG: S3 core report
+  §8).
+
+## D10. Watchdog, reset reasons and safe boot
+
+* **Watchdog.** `esp_hal::init` disables all four watchdogs
+  (`H11 esp-hal/src/lib.rs#L751-L763`). The port re-arms the RTC
+  watchdog (`RTC_CNTL` on the C3 and S3, `LP_WDT` on the C6) right after
+  init: stage 0, system reset, 8 s (`WATCHDOG_US`, the RP2 port's
+  period). It is fed where the RP2 port feeds it (every runtime slice
+  and idle). The super watchdog stays off (esp-hal turns it off; the RTC
+  watchdog covers a hang).
+* **Reset reasons** (`esp_hal::rtc_cntl::reset_reason`, measured to
+  link) map onto `port_common::safeboot::ResetKind`:
+
+  | `SocResetReason` | `ResetKind` | Counts as a crash |
+  | --- | --- | --- |
+  | `ChipPowerOn` | power-on | no |
+  | `CoreSw`, `Cpu0Sw` | software (our reset, or a panic or fault path, which writes the record first) | only if the record says panic/fault/overflow |
+  | `CoreUsbJtag`, `CoreUsbUart` | host reset (espflash, `--hard-reset`) | no (UNVERIFIED which code a host reset gives; tier 2 records it) |
+  | `CoreRtcWdt`, `SysRtcWdt`, `Cpu0RtcWdt`, `CoreMwdt*`, `Cpu0Mwdt*`, `SysSuperWdt` | watchdog | yes ("restarted after a hang: watchdog") |
+  | `SysBrownOut` | brown-out | no; the banner says so |
+  | anything else | other | no; `INFO` reports the code |
+
+* **The crash record**: a `#[ram(unstable(rtc_fast, persistent))]` word
+  pair with a magic and a checksum (esp-hal's documentation asks for one:
+  `H11 esp-hal-procmacros/src/lib.rs#L68-L95`). Every RTC/LP store
+  register is already claimed by ROM or IDF, so they are not used. It
+  survives the watchdog's system reset: "All reset levels (except Chip
+  Reset) maintain the data stored in internal memory" (S3 TRM v1.8
+  §7.1.1, read by critic 0; tier 2 confirms it per chip).
+* **"Refuse to start" is not a hang.** A refusal (the partition table,
+  missing PSRAM, a missing trigger) prints its sentence
+  on the console every few seconds and keeps feeding the watchdog, so the
+  board stays reachable by espflash and `--hard-reset`.
+* **The policy** is the port-neutral one from `port-common` (D3), the
+  same as the Picos': no autorun after repeated crashes, the reason in
+  the banner and `INFO`.
+* **The gesture.** The BOOT button is a strapping pin (GPIO9 on C3/C6,
+  GPIO0 on the S3): held at reset it enters ROM download mode. So "skip
+  autorun" is a BOOT press during the second after the banner, never a
+  hold at reset. Host-side `--uninstall` and Ctrl-C work as today.
+
+## D11. Pins, MMIO, PWM and the LED
+
+### Pins
+
+* `esp-logic::pins` per chip: valid GPIOs; **reserved pins are refused**
+  ("GPIO19 is the USB console on this board"): the console's USB pins,
+  flash and PSRAM pins of the module (from the module, not the chip: C6
+  DS §2.3.4), and on the S3 **GPIO45 as an output** (its level at reset
+  selects VDD_SPI: high selects 1.8 V and a 3.3 V flash then fails to
+  boot; S3 DS Table 3-1). Reconfiguring the USB pins makes the USJ
+  vanish until BOOT+RESET (IDF `usb-serial-jtag-console.rst#L22-L23`).
+* **Strapping pins are warned about once**, on `Pin.new` as an output
+  (C3: 2, 8, 9; C6: 4, 5, 8, 9, 15; S3: 0, 3, 46): an external load on
+  them can change the boot mode. The C6's MTMS/GPIO4 and MTDI/GPIO5 were
+  missing from the draft (C6 DS v1.6 Table 3-1, critic 0).
+* **`TEST0` and `TEST1`** resolve through the board's `pins` like `LED`
+  (D3's table); they are what `t/hw`'s edge and latency tests use, and
+  the runner needs them unconnected.
+* Edges: esp-hal GPIO interrupts in the Embassy executor, through the
+  shared re-arm budget (`edgebudget`) as on the Picos.
+
+### MMIO allow-lists
+
+`esp-logic::mmio` holds one table per chip, using the RP2 rule engine
+(ranges, access kinds, value rules). The C3 and S3 share several base
+addresses (GPIO `0x6000_4000`, IO_MUX `0x6000_9000`, LEDC `0x6001_9000`)
+with different register layouts, so `?mmio <chip>` refusing an image
+compiled for another chip (ADR 0014 D7) matters here. Allowed (C3/C6
+bases: esp-hal report §12; S3: the table above):
+
+| Block | Registers | Access |
+| --- | --- | --- |
+| GPIO | `OUT`, `OUT_W1TS/W1TC`, `ENABLE`, `ENABLE_W1TS/W1TC` (and `OUT1*`/`ENABLE1*` on the S3), `IN`/`IN1`; `FUNCn_OUT_SEL_CFG` of non-reserved pins n | read; write except bits of reserved pins |
+| GPIO matrix inputs | `FUNCy_IN_SEL_CFG` only for the input signals y of user-facing peripherals (LEDC has none; PCNT and RMT inputs when their tables come), by signal index, with the pad field limited to non-reserved pins. **This register is indexed by the input signal, not the pin** (critic 0): allowing it "for non-reserved pins" would let a program re-route a signal the firmware uses, such as UART0 RX on the QEMU boards | read; write as stated, everything else refused |
+| IO_MUX | the pad registers of non-reserved pins | read, write |
+| LEDC | timer and channel registers | read, write |
+| SYSTIMER | the unit-0 update trigger and its value registers (the count behind `now`) | the trigger: write; value: read |
+| C6 only: MCPWM, PCNT | later, with tests | — |
+
+Refused (`BadAddress` or `AccessDenied`): the MMU table, SPI0/SPI1 and
+EXTMEM (flash, cache, PSRAM), the watchdogs (TIMG WDT, RTC/LP WDT),
+ASSIST_DEBUG, the interrupt matrix, USB_SERIAL_JTAG, USB_WRAP and
+RTC_CNTL's `usb_conf` (the console), SYSTEM/PCR clock and reset control,
+eFuse, and output bits of reserved pins. `t/hw/mmio-<chip>.raku`, tagged
+`# requires: chip <chip>`, checks each table on the board; the host and
+QEMU keep answering `rp2350` (ADR 0014 D6).
+
+### PWM
+
+There is no `PWM` class today: on the Pico 2, PWM is MMIO on the PWM
+slices (`docs/board.md`). M9 keeps that model: LEDC's registers and the
+GPIO matrix's `FUNCn_OUT_SEL_CFG` are in the allow-list, and the firmware
+turns LEDC's clock on at boot (clock gating is refused to programs).
+`t/hw/edge-storm-esp.raku` drives a pin from LEDC at 1 MHz, as the Pico
+2's test uses a PWM slice. A portable `PWM` class (LEDC, the RP2's
+slices) is a PROFILE.md and HAL change, so it needs its own ADR (later).
+
+### The LED as a capability
+
+`Pin.new('LED', :out)` (ADR 0014 D6) resolves through the board's
+`led`, which gains two kinds:
+
+* `Gpio { gpio, active_low }`: the plain LED (RUST-1 GPIO7; XIAO S3
+  GPIO21, active-low). For `LED`, high means on: on an active-low LED
+  the write is inverted, and reads return the logical level. The pin by
+  number stays raw.
+* `Ws2812 { gpio }`: the DevKits' addressable LED (C6 GPIO8, S3 v1.1
+  GPIO38, v1.0 GPIO48). `LED` is then a **virtual pin**: a write drives
+  the LED on (a fixed dim white) or off through about 50 lines of RMT
+  code; a read returns the last written level; **`.toggle`** writes the
+  inverse of that level (blink uses it); edges, pulls and MMIO on `LED`
+  are refused with "LED on this board is an RGB LED driven by the
+  firmware".
+* `examples/blink.raku`, once it says `Pin.new('LED', :out)` (D3, step
+  2), runs on every board, which is what the capability rule is for. As
+  it stands today (`Pin.new(25, :out)`) it would die on every ESP board.
+
+The name resolves to a pseudo pin id only the ESP `Pins` implementation
+knows; no native changes, so one VM build id per checkout holds. An
+`RGB` API is outside PROFILE.md (later, with an ADR).
+
+## D12. Testing tiers
+
+### Tier 0 (`just gate`, host)
+
+* `esp-logic` tests all three chips' tables: MMIO allow-lists, reserved
+  and strapping pins (GPIO45 refused as an S3 output), reset-reason
+  mapping, MMU arithmetic (plan to entries and vaddrs; no collision with
+  the app for firmware ≤ 1 MiB; PSRAM after entry 34), partition-table
+  CSV and binary generation with a round trip, every board's RAM split
+  and Rust-heap contract, the plan's app partition against the 1 MiB
+  MMU limit, and the console drop policy (with `hal-fake`'s virtual clock); the esp-config keys of
+  D9 in `ports/esp/.cargo/config.toml`; the run-hw board selection and
+  the tether client's line-state logic against a fake tty.
+* The `board-runtime` simulator runs the `board` transcripts with each
+  ESP board's `repl` values, as M6 did for the Pico.
+* `just check`: `ports/esp` for every RISC-V board (both profiles where
+  they differ) on stable, then D8's post-link symbol check; the Xtensa
+  line of D1 when the esp compiler is present. `MICRORAKU_PRELUDE=none`,
+  as `ports/rp2`.
+
+### Tier 1 (`just test-qemu`)
+
+A new workspace **`ports/qemu-esp`**: stand-ins for the ESP cores, as
+`ports/qemu` is for the M33, with the same suite runner (`port-common`),
+the same 82 tier-1 programs, the tether checks and the transcripts, and
+each ESP board's split mirrored as ADR 0014 did for the Pico. These
+stand-ins never execute `ports/esp` code (partition check, MMU map,
+esp-storage, the carve, the guard, watchdog, crash record, USJ), so two
+**firmware lanes** run the real `ports/esp` images on Espressif's QEMU.
+
+| Lane | Machine | Runs | In `just test-qemu` |
+| --- | --- | --- | --- |
+| `rv32imac` (C6 core) | upstream `qemu-system-riscv32 -M virt -bios none -cpu rv32`, `-icount shift=8,sleep=off`, semihosting TAP and exit, CLINT alarm, 16550 tether UART, program store in RAM-backed or `-drive if=pflash` flash (UNVERIFIED) | VM-core suite and tether board with the C6 split | always (the dev shell has QEMU 11.1.2) |
+| `rv32imc` (C3 core) | same, `-cpu rv32,a=false,zawrs=false` (any AMO traps: measured) | same, C3 split | always |
+| `esp32c3` firmware (C3) | Espressif QEMU `qemu-system-riscv32 -M esp32c3`, the merged image (`espflash save-image --merge`) of board `esp32c3-qemu` (UART0 console), `-icount` | boot chain, partition table, MMU map, XIP of slots, esp-storage writes, the carve, watchdog, crash record and safe boot, `rom-functions.x`, the tether checks and transcripts, the tier-1 programs through the tether | in the esp shell; required with `MICRORAKU_REQUIRE_ESP=1` |
+| `xtensa` (S3 core) | first choice: Espressif QEMU `-M sim -cpu esp32s3 -semihosting -icount sleep=off`, the shift chosen in step 7 against its timer as for the other lanes (upstream's `sim` machine with the fork's `esp32s3` core; `EQ target/xtensa/cores.list`, `hw/xtensa/sim.c`): UNVERIFIED that it runs. The `sim` machine has no serial device, so no tether here (critic 1); `-M lx60-nommu -cpu esp32s3` (an xtfpga machine with a 16550) is an untried alternative | VM-core suite and stack peaks with the S3 split | when the esp compiler and Espressif QEMU resolve; required with `MICRORAKU_REQUIRE_ESP=1` |
+| `esp32s3` firmware (S3) | Espressif QEMU `-M esp32s3`, the merged image of board `esp32s3-qemu` (UART0 console, `-m 8M` PSRAM, `-icount`) | as the `esp32c3` firmware lane, plus PSRAM init and a PSRAM GC heap; if the `sim` lane does not work, the tier-1 programs carry the S3's compiler check | same as `xtensa` |
+
+* **The firmware lanes are driven by `tools/run-hw`** in its existing
+  simulated-board mode (`MICRORAKU_HW_RUNNER=none`,
+  `MICRORAKU_HW_PORT=tcp:…` on QEMU's `-serial tcp:`; `tools/run-hw`'s
+  header: "with runner `none` and a simulated board this runs the whole
+  runner without hardware"). So step 8's run-hw changes (transcripts,
+  install and autorun, packages, the expected skips) are exercised
+  without hardware too (critic 1). The `esp32c3` machine's boot of an
+  esp-hal merged image and its UART RX are read, not run, and its eFuse
+  defaults may need an eFuse image for the IDF v6.1 bootloader to accept
+  the chip revision (UNVERIFIED, steps 1 and 7).
+* **icount per lane.** `runners.toml` gets per-lane settings, as one
+  global `icount` (`tools/run-qemu:88`) no longer fits:
+  `[qemu.rv32] icount = "shift=8,sleep=off"`. The `virt` CLINT ticks
+  every 100 ns, so an instruction must last more than two ticks (256 ns
+  at shift 8), the rule the M33 lane's shift 7 follows for its 50 ns
+  timer; `sleep=off` keeps `sleep`/`react` instant and deterministic, as
+  on the M33 (critic 1: the draft's `shift=0` without `sleep=off` waited
+  in real time). `cycles.rs` on RV32 reads `minstret`, which QEMU derives
+  from icount under `-icount` (`target/riscv/csr.c`, from memory:
+  UNVERIFIED until the lane runs).
+* What tier 1 measures before any board: RV32 and Xtensa firmware
+  sizes, icounts (`[qemu]` budgets from the Espressif lanes only once two
+  runs agree, as their determinism is UNVERIFIED), stack peaks
+  (`repl-stack-peak-rv32`, `-xtensa`, and D3.4's 64-deep operations),
+  the poll gap, `rust_heap_idle` per architecture, the deliberate
+  overflow against the software floor on every lane (D9 says which
+  hardware backstop each lane can and cannot show), and the
+  RAM-placement check. Not the cache invalidation: QEMU's cache uses the
+  host's MMU, so a missing `Cache_Invalidate_Addr` passes there (D6).
+* **The Xtensa lanes are the S3's only defence against the compiler
+  before hardware**: every esp toolchain bump re-runs them in full (D1).
+* **RAM placement per architecture** (ADR 0006 counts ARM thunks today):
+  RISC-V disassembles `.rwtext` with the flake's `llvm-objdump` and lists
+  `jal`/`jalr` targets outside RAM; Xtensa needs no disassembler: every
+  RAM-to-flash call loads its target from a literal pool in `.rwtext`,
+  so the check lists the words in `.rwtext`'s literals that fall in the
+  flash I-window `0x4200_0000`-`0x4400_0000`, maps them to symbols and
+  compares with `ram-func-allow-xtensa.txt`. If D1's opt-level fallback
+  needs `-mtext-section-literals`, literals sit between instructions in
+  `.rwtext`, and the scan then reads every aligned word of the section:
+  an instruction that looks like a flash address gives a spurious entry
+  (seen, allow-listed with a reason), never a missed call. Both lists
+  start with compiler-builtins' float helpers (D8). Where the
+  `llvm-objdump` in the toolchain's llvm-tools sysroot is found
+  (`tools/lib/runner.bash` already looks there; it is not on `PATH`),
+  RISC-V uses it.
+* Espressif QEMU's C6 machine has no A extension (`EQ
+  target/riscv/esp_cpu.c#L800`) and is not used. Wokwi is never a tier
+  (account, token, quota).
+* Packaging: Espressif QEMU (`xtensa-softmmu` and `riscv32-softmmu`) as
+  fixed-output fetches of the release tarballs plus `autoPatchelfHook`
+  in `devShells.esp` (S3 core report §8). nixpkgs's QEMU 11.1.2
+  derivation applies patches that may not fit the 9.2.2 fork, so
+  `qemu.override` with the fork's source is the fallback. Running it was
+  refused for the esp-test report, so its first run is part of step 1's
+  user-run smoke test.
+
+### Tier 2 (`just test-hw`)
+
+* **`tools/run-hw`** (esp-test report §6):
+  * an `espflash` runner (default for ESP boards; `probe-rs` stays an
+    option): `espflash flash --chip <chip> --port <tty>
+    --partition-table <generated> --flash-size <board> --flash-mode dio
+    --non-interactive <elf>`;
+  * `[hw.boards.<name>]` with `board`, `chip`, `usb_serial = "<MAC>"`,
+    `probe = "303a:1001:<MAC>"` (probe-rs splits at most three times for
+    the MAC's colons);
+  * the tty resolved through sysfs (`idVendor`, `idProduct`, `serial`);
+  * the per-board `flock` keyed by board name, because the tty
+    re-enumerates;
+  * close the console, flash, wait for re-enumeration by MAC, then
+    `microraku --board PORT --info` and check `HELLO`'s board;
+  * `--reset` (protocol) when a board stops answering, then
+    `--hard-reset` (lines), then `xtask usb-reset <MAC>` for a wedged USJ,
+    and BOOT+RESET by hand as the last resort (D5).
+* What runs, per board: the tier-1 programs; the transcripts with their
+  expected skips; install and autorun of `examples/blink.raku`; the
+  re-install cache test (D6); packages; the `t/hw` files, with the
+  untagged edge and latency tests on the board's `TEST0`/`TEST1` and the
+  chip-tagged ones (MMIO, edges through LEDC); Num; the deliberate
+  overflow and the S3's SP-monitor probe (D9); safe boot; the crash
+  record across a watchdog reset; the tether's open and close without a
+  reset (Linux); `--hard-reset`'s reset reason (D10); the
+  esp-rtos tick's share (100 Hz by default, `H11 esp-rtos/esp_config.yml#L4`;
+  lowered if it shows in latency or idle budgets); on S3 boards with
+  PSRAM, the internal and `gc-psram` builds side by side (D7's
+  acceptance).
+* **Boards to buy** (prices from searches, UNVERIFIED unless noted):
+
+  | Role | Board | Qty | Why | Price |
+  | --- | --- | --- | --- | --- |
+  | S3, primary | Espressif ESP32-S3-DevKitC-1-N16R8 (v1.1) | 2 | 16 MB Quad flash, 8 MB Octal PSRAM; native USB **and** a USB-UART port (recovery without buttons; UART0 like the QEMU board); M10's OTG drive | ≈ $13 |
+  | S3, small | Seeed XIAO ESP32S3 | 1 | plain active-low LED, one USB port: tests BOOT+RESET recovery and the active-low `LED` | ≈ $7 |
+  | C6, primary | Espressif ESP32-C6-DevKitC-1-N8 (v1.2) | 2 | DTR-sensing USJ plus a USB-UART port; esp-hal's HIL board | $9.95 (Adafruit #5672, read 2026-12-03) |
+  | C3 | Espressif ESP32-C3-DevKit-RUST-1, or RUST-2 | 1 | plain LED on GPIO7, native USJ; esp-hal's `rustboard` | ≈ $16-19 |
+
+  Two of each primary board, so one bricked or wedged board does not stop
+  the runner. Avoid the Octal-flash S3 variants (N32R8V, N32R16V,
+  WROOM-2). A hub with per-port power switching is suggested, not
+  researched. No external debug probe is needed.
+
+## D13. Budgets
+
+* `[flash]`: `microraku_esp32c6_devkitc_bytes`, `microraku_esp32c3_rust_bytes`,
+  `microraku_esp32s3_devkitc_bytes` (and `_psram`), the `ports/qemu-esp`
+  firmwares, and `-rv32`/`-xtensa` variants of `vm_bytes_max` and
+  `vm_compiler_bytes_max`: the M33 key's 768 KiB design ceiling would be
+  ≈ 764 KB on RV32 (ESTIMATE), too close to share one key.
+* `[qemu]`: `-rv32` and `-rv32imc` keys for icounts, stack peaks and
+  `rust_heap_idle`; `-xtensa` keys for stack peaks, `rust_heap_idle` and,
+  once two runs agree, icounts; the firmware lanes' keys with a
+  `-c3fw`/`-s3fw` suffix on the same terms.
+* `[hw.<board>]` and `[gc.<board>]` per board (including
+  `[gc.esp32s3-devkitc-psram]`), as ADR 0014 D8 defined them.
+* `[ram]`: the one exactly-ratcheted table ADR 0014 defined, with board
+  prefixes as its `pico_`/`pico2_` keys (critic 1):
+  `esp32c6_devkitc_static_bytes`, `…_thread_stack_bytes`,
+  `…_rust_heap_after_boot_bytes`, `…_gc_free_after_boot_bytes`, and so on
+  per board. `static_bytes` and `thread_stack_bytes` come from the ELF,
+  so they are recorded without hardware (D14 M9a); the two after-boot
+  keys come from the firmware lanes for `esp32c3-qemu` and
+  `esp32s3-qemu`, and from tier 2 for the real boards.
+* **Unmeasured keys pass silently** in `xtask budgets` (status "not
+  measured", `crates/xtask/src/budgets.rs:136`), and it takes the newest
+  ELF per key (`budgets.rs:329-335`). So outside the esp shell the S3
+  `[flash]` and `-xtensa` keys are "not measured" or would be read from
+  a stale ELF. `xtask budgets` therefore counts the S3 and firmware-lane
+  keys as measured only under `MICRORAKU_REQUIRE_ESP=1`, and otherwise
+  prints them as skipped (critic 1).
+* Step 0's re-base comes first, so ESP keys are measured on the same
+  compiler as the rest.
+
+## D14. M9 exit criteria
+
+M9 has two stages (critic 1). Every earlier hardware milestone closed on
+hardware: M2 and M3 "done on 2026-12-03 on a Pico 2", M6 with `just
+test-hw` on a Pico 1 and no gap clause (`docs/milestones.md`). A rule
+that let M9 close before any ESP board exists would also make "a board
+that fails blocks M9" moot, since the failure would arrive after the
+close. And the user asked to "support esp32 s3", which a build nobody
+ran on an S3 does not yet do.
+
+**M9a "built and emulated"** (no hardware; all must hold):
+
+1. The repo is on Rust 1.95.0 and every re-based budget carries its
+   reason.
+2. `just check` builds the core crates and `ports/esp` for every board:
+   RISC-V on stable, with D8's post-link float check; and with
+   `MICRORAKU_REQUIRE_ESP=1`, the core crates, `port-common`,
+   `board-runtime` and the S3 boards for `xtensa-esp32s3-none-elf` on
+   esp 1.97.0.0 (or the D1 fallback, if step 1 needed it). Agents can
+   meet the Xtensa half only after step 1's run by the user (critic 1).
+3. Tier 0: the `esp-logic` tests, the esp-config key test, the per-board
+   simulator configs, and the run-hw selection and line-state tests pass
+   in `just gate`.
+4. Tier 1: the rv32imac and rv32imc lanes pass the tier-1 programs, the
+   tether checks and the transcripts, with their expected skips. In the
+   esp shell with `MICRORAKU_REQUIRE_ESP=1`, the `esp32c3` and `esp32s3`
+   firmware lanes, driven by `tools/run-hw` with runner `none`, pass the
+   tier-1 programs through the tether, the transcripts, and the install
+   and autorun of `examples/blink.raku`; the Xtensa `sim` lane passes the
+   VM-core suite if it runs (if not, that is written down, and the
+   `esp32s3` lane carries the compiler check). The deliberate overflow
+   is caught by the software floor on every lane; whether the `esp32s3`
+   lane also shows the DBREAK is recorded either way.
+5. Every ESP firmware's app image (`espflash save-image`) fits its app
+   partition; its `[flash]` and stack figures, the RV32 `[qemu]` icounts,
+   the ELF-derived `[ram]` keys (`static_bytes`, `thread_stack_bytes`) of
+   every board, and the after-boot `[ram]` keys of the two QEMU boards
+   are in `budgets.toml`.
+6. Docs updated (step 9), and `docs/milestones.md` renumbered with M9a
+   recorded as "done: built and emulated; silicon UNVERIFIED (C6, S3,
+   C3)".
+
+**M9b "on silicon"** (per chip; M9 is done only when all three hold):
+
+7. `just test-hw` passes on an ESP32-C6-DevKitC-1, an
+   ESP32-S3-DevKitC-1 (internal heap, and the `gc-psram` build) and an
+   ESP32-C3-DevKit-RUST-1, with exactly the expected skips.
+8. `examples/blink.raku` installs and autoruns after a reset on each
+   (the WS2812 LED on the DevKits, GPIO7 on the RUST-1).
+9. A deliberate stack overflow ends in a reset that safe boot reports,
+   and a crash loop stops autorun, on each; which backstop fired is
+   recorded (the NAPOT trigger on C3/C6; DBREAK0, the region monitor or
+   the SP-monitor probe on the S3).
+10. The re-install cache test passes, with the XIP CRC check (D6);
+    opening and closing the console on Linux does not reset the chip;
+    `--reset`, `--hard-reset` and `HELLO` work; the crash record survives
+    a watchdog reset.
+11. `[hw.<board>]`, `[gc.<board>]` and the after-boot `[ram]` keys are
+    recorded; D7's PSRAM acceptance is decided for the S3.
+
+Rules:
+
+* The XIAO S3 and the DevKitC v1.0 definitions are built, sized and
+  checked in M9a; on hardware they run `just test-hw` when they are on
+  the runner, but they do not gate M9b.
+* M10 may start after M9a (release design, the host release, Pico
+  releases), but **must not publish an ESP firmware for a chip whose M9b
+  is open**.
+* A criterion that a board fails blocks M9b for that chip; a failure
+  found after M9 closed reopens it, and the release for that chip is
+  withdrawn until it passes again.
+* Closing M9b later needs no new ADR: it is a status note in
+  `docs/milestones.md`.
+
+## Implementation plan (M9, in order)
+
+0. **Toolchain.** Rust 1.95.0 in `rust-toolchain.toml` and every
+   `rust-version`; `just budgets`, re-base with reasons. Exit: `just
+   gate`, `just test-qemu`, and `just test-hw` on the Pico 2 (and the
+   Pico 1 if it is on the runner) pass.
+1. **Xtensa smoke test, run by the user.** The flake gains espflash
+   4.7.0 in the default shell, and the `esp-rust` package (esp 1.97.0.0
+   and its `rust-src`), Espressif's QEMU (`xtensa-softmmu`,
+   `riscv32-softmmu`) and `devShells.esp` (with
+   `lib.optionalAttrs (hashes ? ${system})`); the justfile's compiler
+   resolution (`RUSTC`/`RUSTDOC`, `rustup run esp`), its version check
+   and the skip and `MICRORAKU_REQUIRE_ESP` rules (D1). Then the user (or
+   an agent with the user's explicit permission, since this session's
+   classifier refused both binaries) runs in `nix develop .#esp`:
+   `rustc -vV`; a scratch-crate `cargo check -Zbuild-std=core,alloc
+   --target xtensa-esp32s3-none-elf` of the core crates, `port-common`
+   and `board-runtime`; a carve-shaped snippet (#283) with and without
+   `black_box`; a `run_slice`-sized function at `"s"` (#289); and both
+   Espressif QEMU machines on an esp-hal hello-world merged image (with
+   an eFuse image if the bootloader wants one). Exit: `nix develop .#esp`
+   works on x86_64-linux; the results, and any fallback D1 then picks
+   (opt-level, esp 1.95.0.0), are written into `docs/milestones.md`'s M9
+   notes. Until this step is done the S3 steps (6, 7) wait; steps 2-5
+   and 8 do not depend on it.
+2. **Shared code.** `port_common::board` (the run-time `BoardDef`, the
+   contract check), `port_common::safeboot` with `ResetKind`, the
+   console drop policy in `board-runtime`, `run_slice`'s docs, the
+   board-supplied `:bootsel` sentence, `TEST0`/`TEST1` (hal-fake and both
+   Picos answer 2 and 3) and the three `t/hw` files that use them,
+   `examples/blink.raku` on `'LED'`. `ports/rp2` keeps its behaviour.
+   Exit: gate, test-qemu (unchanged numbers), Pico 2 test-hw.
+3. **`ports/esp` skeleton and `esp-logic`**: the three chips' tables and
+   the board definitions (five boards and `esp32c3-qemu`; `esp32s3-qemu`
+   in step 6), partition-table generation, `.cargo/config.toml` (no
+   rustflags, the esp-config keys) with its tier-0 test, `xtask board`
+   for both ports, the D4 crate list regenerated for C6/C3, and the
+   Xtensa line of `just check`, run from `ports/esp` with `-p`. Exit:
+   tier-0 tests; `just check` builds the C6 and C3 boards (a firmware
+   that boots to the banner on esp-hal, by construction unrun) and, in
+   the esp shell, checks the core crates for Xtensa.
+4. **`ports/qemu-esp` RISC-V lanes** with the C6 and C3 splits and
+   `[qemu.rv32] icount = "shift=8,sleep=off"`. Exit: both lanes in `just
+   test-qemu`; `-rv32` budgets, `rust_heap_idle` included; the measured
+   stack peaks fix the C6/C3 stacks and `max_depth` in the board
+   definitions.
+5. **C6 and C3 firmware**: USJ console and drop policy (UART0 on
+   `esp32c3-qemu`), flash with MMU map, invalidation and the XIP CRC
+   check, partition check, the carve (from `_stack_end_cpu0`) and the
+   guard on trigger 2, the SP monitor, watchdog, crash record, safe boot,
+   the panic path, LED (GPIO and WS2812 with `toggle`), LEDC clock, MMIO
+   tables (IN_SEL by signal), `HELLO`, `rom-functions.x` and the
+   post-link check. Exit: every RISC-V board links; the post-link check
+   passes; each app image fits; sizes in `[flash]`; the ELF `[ram]`
+   keys; the RAM-placement check passes with the float helpers
+   allow-listed.
+6. **S3 firmware**: `chip/esp32s3.rs` (240 MHz, rust-lld, the opt-level
+   step 1 chose, `black_box` in the carve, region monitor, DBREAK0 and
+   the SP-monitor probe, PSRAM at 40 MHz after the MMU map,
+   internal-only flash buffers, the UART0-plus-USJ panic path), the S3
+   boards (DevKitC v1.1 and v1.0, XIAO, `esp32s3-qemu`), `gc-psram`, the
+   D4 crate list for the S3. Exit: every S3 board links with
+   `MICRORAKU_REQUIRE_ESP=1`; sizes in `[flash]`; the app image fits
+   (else `ESP_S3_8MB`).
+7. **Tier 1 on Espressif's QEMU**: the `esp32c3` and `esp32s3` firmware
+   lanes through `tools/run-hw` with runner `none`, then an attempt at
+   the Xtensa `sim` lane. Exit: M9a criterion 4's esp-shell half holds;
+   `-xtensa` stack budgets; the S3 stack and margin fixed from the
+   measured peak; Espressif icount budgets only after two runs agree.
+8. **Host side**: `run-hw`'s espflash runner, MAC selection, lock by
+   board, re-enumeration wait, `xtask usb-reset`; the tether client's
+   hand-declared `ioctl`, line-state rules and `--hard-reset`;
+   `--board auto` with `HELLO` probing on Linux only; the udev rule in
+   `docs/board.md`. Exit: tier-0 tests of the selection and line-state
+   logic (a fake tty); step 7's lanes still pass.
+9. **Docs**: AGENTS.md (toolchain 1.95.0; the Xtensa line in
+   `ports/esp` and `devShells.esp`; crate table rows for `esp-logic` in
+   `ports/esp/logic` (may depend on `hal`, `port-common`) and
+   `ports/qemu-esp`), design.md (the toolchain rule and the tier table),
+   `docs/testing.md`, `docs/board.md` (an ESP section per chip: pins,
+   test pins, MMIO tables, LED, console, recovery, udev), and
+   `docs/milestones.md` (renumber; M9a and M9b rows from D14; the M10
+   row unchanged in substance, plus its "no ESP firmware with M9b open"
+   rule). Exit: the M9a criteria all hold, and M9a is recorded.
+10. **Tier 2, per board as it arrives**: C6, then S3 (both builds), then
+    C3. Exit: the M9b criteria per chip; M9 is done when all three hold.
+
+## Rejected
+
+* Staying on Rust 1.90 with the EOL esp-hal 1.1.2 (D1).
+* A `rust-toolchain.toml` in `ports/esp` (D1): rustup would force one
+  compiler on both architectures.
+* Building the C3/C6 with the esp toolchain (D1): a nightly compiler with
+  open backend bugs for no gain.
+* ESP-IDF + `std` through esp-idf-hal (D1).
+* Separate `ports/esp-riscv` and `ports/esp-xtensa` workspaces, or a
+  crate per board (D3).
+* The S3 first (D2): three unknowns at once.
+* esp-alloc, esp-println, esp-backtrace, esp-hal-smartled (D4).
+* The S3's console on USB-OTG in M9 (D5): flashing workarounds and
+  known bugs in the released OTG driver, paid for before the drive
+  needs it.
+* Firmware-side reboot to the ROM downloader with
+  `FORCE_DOWNLOAD_BOOT` (D5): the flag sticks.
+* Turning off the C6's USJ hardware reset (`USB_UART_CHIP_RST_DIS`)
+  (D5): espflash and probe-rs rely on it.
+* Burning eFuses (PHY selection, download modes).
+* Partition subtypes under `data` for our regions (D6): IDF reserves
+  them.
+* Direct boot (removed upstream) and our own bootloader build (D6).
+* An 8 or 16 MB plan for larger boards in M9 (D6): nothing uses the space
+  yet.
+* Whole-cache invalidation after a write (D6): loses PSRAM heap lines.
+* A linker script of our own, the stack at the bottom of RAM, or the
+  C6's Pico 2 parity split in M9 (D7).
+* The GC heap in PSRAM by default before tier 2 measures it (D7).
+* PSRAM `Auto` mode, and Octal PSRAM at 80 MHz without esp-hal timing
+  tuning (D7): the draft's choice, rejected in review because a wrong
+  sampling point corrupts the heap silently.
+* Carving the GC heap from the end of `.bss` (D7): overlaps `.noinit`
+  and `.uninit`. Aligning the S3's guard to 8 KiB: nothing there needs
+  it.
+* The ROM's float routines by default (D8), and a port linker script
+  under any name but `rom-functions.x` (D8: it changes nothing).
+* Placing the float helpers in `.rwtext` in M9 (D8): about 6 KB of RAM
+  before any measurement says it helps.
+* esp-hal's guard word, or esp-rtos's hardware task-overflow detection,
+  as a backstop (D9): one word inside the GC heap, on the slot our own
+  guard needs.
+* A 64-byte DBREAK1 in M9 (D9): our own Xtensa `asm!` and a nightly
+  feature in our crate, for a backstop behind three others.
+* `libc` or `rustix` for five ioctl constants, and `usbutils` in the
+  flake for `usbreset` (D4, D5): a hand-declared `ioctl` and an `xtask`
+  subcommand do the same with no new dependency or tool.
+* Giving `--reset` the line-reset meaning (D5): `tools/run-hw` and the
+  client's hints rely on it being the protocol RESET.
+* Probing every `303a:1001` tty with `HELLO` on macOS (D5): the open may
+  pass through the reset or download state.
+* Rustflags in `ports/esp/.cargo/config.toml` (D3): any `RUSTFLAGS` in
+  the environment, which the justfile exports, replaces them.
+* Running the Xtensa check of the core crates in the root workspace
+  (D1): it would put `-Zbuild-std` in the root workspace, against
+  AGENTS.md.
+* Closing M9 with hardware criteria listed as gaps (D14): the draft's
+  rule, replaced by M9a/M9b.
+* A "hold BOOT at reset" safe-boot gesture (D10): that enters download
+  mode.
+* A `PWM` or `RGB` class in M9 (D11): PROFILE.md changes.
+* Octal-flash S3 boards (D3).
+* Espressif QEMU's C6 machine and Wokwi as tiers (D12); a tether on the
+  Xtensa `sim` machine, which has no serial device (D12).
+* `-icount shift=0` without `sleep=off` on the RISC-V lanes (D12):
+  waits in real time.
+* A deep-sleep builtin (it drops the USJ console), and the S3's second
+  core.
+
+## Later work
+
+* M10: the S3's USB-OTG console (shared `usb.rs` over embassy-usb, own
+  VID/PID, panics on UART0, the PHY hand-back for flashing) and the "save
+  `main.raku`" drive (vendored MSC class, a read-only FAT12/16 reader,
+  a region carved from the S3's flash), in M10's ADR; per-(chip, board)
+  merged images from `espflash save-image --merge` with
+  `SOURCE_DATE_EPOCH`; the ESP-IDF bootloader's licence notice; a board
+  blob partition (`mr_board`) if M10 chooses per-chip firmware.
+* `gc-psram` as the S3 default once D7's acceptance holds; the GC heap's
+  ATB in internal SRAM with the arena in PSRAM; a 32 KB DCache trial.
+* Octal PSRAM at 80 MHz: needs ESP-IDF's MSPI timing tuning ported into
+  esp-hal (or an esp-hal release that has it), or a tier-2 PSRAM memory
+  test run hot and cold.
+* The C6's Pico 2 parity split (stack in the reclaimed region, 32 KiB
+  images).
+* QIO flash per board; the ROM float routines as a measured opt-in;
+  compiler-builtins' float helpers in `.rwtext` through esp-hal's
+  `rwtext` hook, if tier 2's Num benchmarks show XIP misses.
+* A 64-byte DBREAK1 on the S3 (our own `asm!` under
+  `asm_experimental_arch`), if tier 2 shows the region monitor late and
+  the SP-monitor probe fails.
+* `-M lx60-nommu -cpu esp32s3` (an xtfpga machine with a 16550) as a
+  tethered Xtensa core lane, if the `sim` lane is not enough.
+* A portable `PWM` class; an `RGB` API for the WS2812 LEDs; MCPWM and
+  PCNT tables on the C6 (with their `IN_SEL` signals).
+* The `esp32c3-devkitm-1` (UART0) board.
+* Wi-Fi/BLE, the LP core, deep sleep, the S3's second core, the ESP32-P4
+  (riscv32imafc), C5, C61, H2, S2.
+* An Espressif USB PID (needed for the S3's OTG console; available once
+  the project is public).
+
+## Consequences
+
+* MicroRaku runs on three ESP chips and two architectures with one port.
+  A board-code fix lands once; one esp-hal version serves all three
+  chips.
+* The whole repo moves to Rust 1.95.0, re-basing budgets once. Later
+  esp-hal minors will move it again, each time with the esp channel.
+* The S3 brings the first non-upstream compiler into the project, kept
+  out of the core crates and of the default shell. The gate stays
+  independent of a GitHub download; the price is that a change can pass
+  `just gate` and fail the Xtensa line, caught by `just check` in the esp
+  shell, by tier 1 and by the M9 exit run. The S3 is only as trustworthy
+  as its compiler, which has open miscompile bugs, so every esp toolchain
+  bump re-runs tier 1 and tier 2. Nobody here has run that compiler yet:
+  the S3 plan depends on the user's run in step 1.
+* ESP boards are found by `303a:1001` and `HELLO` on Linux (by an
+  explicit port elsewhere), not by USB strings, and the host can
+  hard-reset a hung board over the same cable (`--hard-reset`).
+* C3/C6/S3 boards get the Pico 1's RAM-image limits (16 KiB) and much
+  more GC heap than the Pico 1 (≈ 217-345 KiB, ESTIMATE); an S3 with
+  PSRAM can have an ≈ 8 MB GC heap at 40 MHz, as an opt-in until
+  measured.
+* Every ESP firmware carries compiler-builtins' float code (+5.7 KB) and
+  a post-link check that depends on cargo's `-L` order staying as
+  observed.
+* Programs with raw register addresses are chip-specific on four chips
+  now; `?mmio`, `Board::chip()` and requirement tags keep that explicit.
+  PWM stays MMIO.
+* `examples/blink.raku` names `'LED'`, and the untagged `t/hw` tests
+  name `TEST0`/`TEST1`, on every board including the Picos.
+* `just test-qemu` gains two RISC-V core lanes always, and in the esp
+  shell two firmware lanes (C3, S3) plus the Xtensa core lane;
+  `just test-hw` runs once per configured board.
+* M9 ends in two steps: M9a can close without hardware, M9 itself only
+  on silicon, and M10 publishes no ESP firmware before that.
+* No image format, value tag, tether protocol or PROFILE.md change: M9
+  firmwares load the same images as the Picos.
+
+## Open questions
+
+Settled in review (see "Review"): the esp toolchain stays out of the
+default shell, now that the Xtensa compile probe is step 1 (critic 0);
+the root pin is Rust 1.95.0, esp-hal 1.2.3's MSRV (critic 0); if the
+`sim` lane does not run, the `esp32s3` firmware lane carries the tier-1
+programs, and no icount from an Espressif lane enters `budgets.toml`
+until two runs agree (critic 0).
+
+Still open, for the user and for tier 2:
+
+1. **The S3 console in M9:** USJ (decided here, and both critics agree)
+   or USB-OTG CDC now? The user may value an S3 that enumerates as
+   "MicroRaku" with DTR sensing over zero-effort flashing; the S3 USB
+   report calls this the user's call.
+2. **The S3's internal split:** a 64 KiB stack and 8 KiB margin are
+   guesses for the windowed ABI, fixed by step 7's measured peak. The
+   8 KiB guard is plausible now that esp-rtos's watchpoint is off
+   (critic 0); whether the region monitor fires in time, and whether the
+   SP-monitor probe works, only tier 2 shows.
+3. **The C6 split:** the uniform shape (345 KiB GC heap, 16 KiB images)
+   or Pico 2 parity (≈ 307 KiB GC heap, 32 KiB images, an SP switch)?
+4. **D7's PSRAM acceptance thresholds** (1.3× wall time, 2× pause p99,
+   1.5× latency p99): judgment, not measurement, and at 40 MHz less
+   likely to be met.
+5. **Board naming** (`esp32s3-devkitc` and `esp32s3-devkitc-v10` for the
+   LED's revision) until M10's board blob makes it data.
+6. **The DevKitC-1 v1.0/v1.1 LED pin**: can a board detect its revision,
+   or must the user pick the firmware?
+7. **Who runs step 1**, and when: the user, or an agent the user
+   explicitly allows to run the esp `rustc` and Espressif's QEMU.
+
+Still UNVERIFIED, decided by the steps that name them:
+
+* Toolchain (step 1): every Xtensa compile (the classifier refused the
+  toolchain here, and the critics did not try); whether #283 hits our
+  code and `black_box` avoids it; whether #289 hits `run_slice` at
+  `"s"`; rust-lld for an S3 firmware of our shape; the Xtensa code size
+  and stack factor; cargo's `RUSTC` handling with the esp cargo.
+* Espressif QEMU (steps 1, 7): whether it runs at all here; the `sim`
+  lane; the `esp32c3` and `esp32s3` machines booting our merged images,
+  their UART RX, and whether they need an eFuse image; their icount
+  determinism; DBREAK modelling.
+* Upstream QEMU (step 4): `minstret` under `-icount` on `virt`; the
+  program store in `-drive if=pflash`.
+* On real chips (step 10): the MMU mapping, cache invalidation and the
+  PSRAM ordering; Octal PSRAM at 40 MHz and its speed; SPI0/SPI1
+  arbitration during flash writes; whether the region monitor fires
+  before damage; whether the S3's undocumented SP monitor works; the
+  trigger count (`tinfo`) on C3/C6; whether xtensa-lx-rt lets the port
+  provide `level6_interrupt`; the reset reason of a host reset; the
+  esp-rtos tick's cost.
+* Boards: the `TEST0`/`TEST1` choices against each board's guide; the
+  XIAO S3's USB wiring and pin map; the bootloader's minimum chip
+  revision against the revisions in stock; all board prices; the S3
+  errata (not read).
+* Host: USJ line handling on macOS.
+
+Read in review and no longer UNVERIFIED: the esp-config key names (D9);
+the S3's MMU entry count (512 in the register crate, 384 in
+esp-metadata; either is ample, D6); the crash record surviving a
+watchdog system reset (S3 TRM §7.1.1, D10); esp-rtos's stack checks
+against the carve (they conflict, and are turned off, D9).
+
+## Review
+
+Two critics reviewed the draft on 2026-12-03: critic 0 on the embedded
+hardware and esp-hal (against the esp-hal 1.2.3, esp-rtos 0.4.0,
+esp-storage 0.10.0 and esp-rom-sys 0.1.5 sources, the register crates
+and the TRMs, plus one C6 link experiment), critic 1 on project fit and
+testing (against the repo, plus a gate-cost measurement). The reviser
+re-read every cited source line that was available locally (esp-hal,
+esp-rtos, esp-storage, esp-rom-sys, the esp32s3 register crate, and the
+repo files) and found each finding below as stated, then re-ran the
+probe's `cargo tree` for D4's list. No Xtensa compile and no Espressif
+QEMU run happened in review either.
+
+### Accepted
+
+| Finding | Severity | Change |
+| --- | --- | --- |
+| c0 H1: esp-hal 1.2.3 runs Octal PSRAM at 80 MHz without timing tuning | high | D7: 40 MHz, estimates redone (≈ 0.7-1.0 µs per line fill), 80 MHz to later work; the Rejected entry reversed |
+| c0 H2: esp-rtos's default watchpoint lands inside the carved GC heap and takes trigger 0/DBREAK0 | high | D9: four esp-config keys in `[env]` with `force = true`, a tier-0 test of them; NAPOT on trigger 2 |
+| c1 H1: `examples/blink.raku` uses pin 25, which no ESP board has free | high | D3, D11: the example changes to `'LED'`; WS2812 `toggle` |
+| c1 H2: line control needs `ioctl`, which `tether` lacks; `--reset` already means the protocol RESET | high | D4, D5: hand-declared `ioctl`, `--hard-reset`, `xtask usb-reset`, Windows dropped |
+| c1 H3: the gap rule let M9 close with no silicon run | high | D14: M9a/M9b; M10 publishes no ESP firmware with M9b open; a later failure reopens M9 |
+| c1 H4: no tier-1 lane ran the RISC-V firmware | high | D12: `esp32c3-qemu` board and an `esp32c3` firmware lane in M9; both firmware lanes driven by `tools/run-hw` runner `none`; D2 reworded |
+| c0 M1: the ROM float scripts are included whatever the port names its script | medium-high | D8: the port script is named exactly `rom-functions.x`; post-link symbol check; +5,666 B recorded; float helpers allow-listed in flash for M9 |
+| c0 M2: a 64-byte DBREAK1 needs our own Xtensa `asm!` | medium | D9: esp-hal's public 4-byte DBREAK0 on the guard's top word (option b); DBREAK1 to later work |
+| c0 M3: the S3 has SP-monitor registers, undocumented and without an esp-hal driver | medium | D9: reworded; a tier-2 SP-monitor probe |
+| c0 M4 + c1 M1 + c1 M7: #283/#289 hit our code shapes; the firmware crates build at `"s"`; nobody here can run the compiler | medium | D1: opt-level chain `"s"` → `-mtext-section-literals` → `"z"`; `black_box`; esp 1.95.0.0 fallback; the compile probe and the Espressif QEMU smoke run become step 1, run by the user |
+| c0 M5: the carve must start at `_stack_end_cpu0`; 8 KiB alignment shifts the split | medium | D7: carve from `_stack_end_cpu0`, align only on RISC-V, the rounding goes to the stack; C6 345 KiB, C3 217 KiB, S3 unchanged |
+| c0 M6: `FUNCy_IN_SEL_CFG` is per input signal | medium | D11: allowed per user-facing signal only |
+| c1 M2: the esp cargo would take the stable `rustc` from `PATH`; a mismatch should skip, not fail | medium | D1: `RUSTC`/`RUSTDOC`, `rustup run esp`, skip line unless `MICRORAKU_REQUIRE_ESP=1` |
+| c1 M3: rustflags in `.cargo/config.toml` are replaced by the environment's `RUSTFLAGS` | medium | D3: link args from `build.rs`, `linker = "rust-lld"` key, no rustflags |
+| c1 M4: `-icount shift=0` without `sleep=off` | medium | D12: `[qemu.rv32] icount = "shift=8,sleep=off"`, `minstret` |
+| c1 M5: overflow and invalidation coverage overclaimed on tier 1 | medium | D9/D12: per-lane mechanism list; invalidation removed from QEMU coverage; the XIP CRC self-check (D6) |
+| c1 M6: the Xtensa `sim` machine has no UART | medium | D12: the `sim` lane runs the VM-core suite and stack peaks only |
+| c1 M8: the untagged `t/hw` tests use GPIO 2/3 | medium | D3, D11: `TEST0`/`TEST1` per board |
+| c0 L1: esp-storage does not turn the cache off; it reads the flash size by RDID | low-medium | D6 rationale restated, internal-buffer rule kept; D4 keeps esp-storage's default features |
+| c0 L2: `--board auto` probes foreign boards | low-medium | D5: probing on Linux only |
+| c0 L3.1-6 | low | C6 strapping 4, 5; `CpuClock::max()` on every board; S3 MMU count read; crash-record retention read; the root-workspace nightly question settled by running the Xtensa check in `ports/esp` (with c1 N1); panic text to UART0 plus a bounded USJ write |
+| c1 L1: espflash missing from the flake; app fit measured on the ELF | low-medium | D4: espflash in the default shell; D6: fit checked on `espflash save-image` output |
+| c1 L2: budget mechanics | low | D13: S3 keys measured only under `MICRORAKU_REQUIRE_ESP=1`; `[ram]` with board prefixes; ELF `[ram]` keys in M9a; `rust_heap_idle` per architecture |
+| c1 L3: flake systems; QEMU eFuse | low | D1: `lib.optionalAttrs`; eFuse image in step 1 and UNVERIFIED |
+| c1 L4: `sha2`, `hybrid-array` missing from D4 | low | D4: added, plus `jiff-core`; the list now comes from `cargo tree` per chip |
+| c1 N1: `-Zbuild-std` in the root workspace | nit | D1: the Xtensa check runs from `ports/esp` with `-p` |
+| c1 N2: the bootloader command is `:bootsel`, and its message is Pico-specific | nit | D3, D5: the sentence comes from the board |
+
+### Accepted in part
+
+* **c0 L2** suggested "a remembered MAC" as a macOS alternative to
+  `--board PORT`. Not adopted: it adds host-side state for one OS;
+  `--board PORT` is enough until macOS line handling is verified.
+* **c0 H2** listed `ESP_RTOS_CONFIG_SW_TASK_OVERFLOW_DETECTION=false` as
+  a change; it is already the default (`esp-rtos-0.4.0/esp_config.yml:20-23`).
+  It is still set explicitly, so a future default change cannot turn it
+  on.
+* **c0 M2** offered (a) a nightly feature in our crate or (b) esp-hal's
+  4-byte watchpoint. (b) is chosen, but with a caveat the critics did
+  not raise: with `stack-guard-monitoring` off, an Xtensa DBREAK hit no
+  longer reaches esp-hal's breakpoint handler but xtensa-lx-rt's
+  `level6_interrupt` (`esp-hal-1.2.3/src/interrupt/xtensa.rs:562-590`),
+  so the port must provide that handler, which is UNVERIFIED.
+* **c0 M1**'s `.rwtext` option for the float helpers is kept as later
+  work, not M9, because it costs GC heap on the C3 and S3 before any
+  measurement shows a need.
+
+### Rejected
+
+None of the findings was rejected outright. One correction to a
+critic's fix: **c0 H2** suggested putting our NAPOT guard on trigger 2
+through esp-hal; esp-hal's `set_watchpoint` is `pub(crate)`
+(`debugger.rs:191`), so `chip/riscv.rs` writes the trigger CSRs itself
+with stable `asm!` (D9).
+
+### Added by the reviser
+
+* D9: what the RISC-V panic path does after a trigger hit (`hit` bit,
+  `tcontrol.mte` cleared by the trap, no `mret`), and the `tinfo` check
+  for a third trigger.
+* D10: a refusal to start keeps feeding the watchdog and repeats its
+  sentence, so the board stays reachable.
+* D14: the XIAO and DevKitC v1.0 definitions are built in M9a but do not
+  gate M9b.

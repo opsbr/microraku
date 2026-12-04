@@ -2,7 +2,9 @@
 
 Status: Accepted (2026-12-03), after review (see "Review"). Plans
 milestone M6 "RP2040" (`docs/milestones.md`); the ESP32 port moves from
-M6 to M7. Amends ADR 0006 (the port layout: `ports/rp2350` becomes
+M6 to M7 (the milestones were renumbered after this ADR: the ESP32
+port is M9, ADR 0018, and "M8 Distribution" below is M10, ADR 0019,
+which amends D6). Amends ADR 0006 (the port layout: `ports/rp2350` becomes
 `ports/rp2`, `rp2350-logic` becomes `rp2-logic`), ADR 0010 (`HELLO`
 appends the chip and the REPL kind under protocol 1; mismatch messages
 say which side is older), ADR 0012 (the stack floor comes from a linker

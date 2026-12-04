@@ -302,7 +302,7 @@ Milestones have exit criteria, not dates. The first big one is M2: a blink progr
 
 &#91;embedded content: Milestones · stages and their exit criteria (the working list is `docs/milestones.md`)\]
 
-Work through M1 needs no hardware, so getting boards and a Debug Probe can happen in parallel with M1. M6 brings the RP2040 into one `ports/rp2` with the RP2350 (ADR 0014); the second port (ESP32) is M7, after it; see open questions.
+Work through M1 needs no hardware, so getting boards and a Debug Probe can happen in parallel with M1. M6 brings the RP2040 into one `ports/rp2` with the RP2350 (ADR 0014); M7 makes the runtime real-time (GC pauses and constant tables, ADRs 0015 and 0016), M8 adds the browser playground (ADR 0017), M9 the second port (ESP32-C6, S3 and C3, ADR 0018) and M10 distribution (ADR 0019); see open questions.
 
 ## Open questions
 
@@ -316,8 +316,11 @@ Work through M1 needs no hardware, so getting boards and a Debug Probe can happe
 - [x] License: Artistic-2.0, the same as mutsu, roast and the Raku ecosystem (`LICENSE`; vendored code keeps its own, see the README).
 - [x] Modules and packages: M5 (ADR 0013, done): `use` of project and package modules linked into one image, and `microraku pkg` over the zef ecosystem index, limited to `MicroRaku::` distributions.
 - [ ] RP2040 (M6, ADR 0014 accepted, in progress: `ports/rp2` with chip features and board definitions serves the Pico 2 and builds for the Pico (RP2040 chip support, step 5: split stacks with MPU guards, boot2, boot-ROM doubles; step 7: `tools/run-hw` runs each board definition's pool and the budgets are per board; not run on a Pico 1 yet)): `ports/rp2` for both chips, the standalone REPL with `max_depth` 20 and the real stack check as backstop, or a board that says it is tethered-only, a Pico 1 in tier 2. What needs a Pico 1 is UNVERIFIED in the ADR.
-- [ ] Second target (M7, after M6 RP2040). Recommended: ESP32-C6 or C3 (RISC-V, upstream Rust targets, esp-hal with Embassy, Espressif's QEMU fork for tier 1). ESP32-S3 (Xtensa) needs Espressif's forked toolchain but brings PSRAM. Port work in either case: mapping the program partition into the flash cache window for XIP, the ESP partition table, flash writes with the cache disabled, and USB-serial for the REPL.
-- [ ] Distribution (M8, not designed): releases from the board definitions, per-chip firmware plus a board blob (ADR 0014 D6).
+- [ ] GC pauses (M7, ADR 0015 accepted): stop-the-world fixes, lazy sweep, `GC` control from Raku and idle collection, boot objects out of the mark; incremental marking only through a measured go/no-go gate.
+- [ ] Constant tables (M7, ADR 0016 accepted): bytecode format 1.3 with list, map and pair constants read from flash, `constant` evaluated at compile time into the image.
+- [ ] Browser playground (M8, ADR 0017 accepted): `ports/wasm`, the board runtime in a Worker with a virtual board panel, built and served locally.
+- [ ] Second target (M9, ADR 0018 accepted): `ports/esp` on esp-hal 1.2.3 and Rust 1.95 for the ESP32-C6, then the ESP32-S3 (Xtensa, Espressif's `esp` toolchain, optional PSRAM heap), then the ESP32-C3; M9a "built and emulated" needs no hardware, M9b "on silicon" needs the three boards.
+- [ ] Distribution (M10, ADR 0019 accepted): per-board builds (amending ADR 0014 D6: no per-chip firmware plus board blob), a release directory with a manifest and checksums, `microraku doctor`/`flash`/`console`/`watch`, and the USB drive where the board can do it.
 
 ## References
 
