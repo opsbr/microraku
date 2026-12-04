@@ -563,10 +563,15 @@ Tier 2 (`just test-hw`, `tools/run-hw`) runs once per board definition
 attached or configured (`runners.local.toml`, `MICRORAKU_HW_BOARDS`;
 docs/board.md, "Which boards"; a configured board that is not attached
 is a `Bail out!` before the first pool is built), each with its own
-firmware, in one TAP stream. Its board selection and locks are tested
-without a board by `tools/test-run-hw` (`just test-qemu`: fake
-`/dev/serial/by-id` and `/sys/bus/usb/devices` directories and
-`MICRORAKU_HW_DRY_RUN=1`). The skips by requirement tag of a run of the
+firmware, in one TAP stream. Its board selection, locks and runners are
+tested without a board by `tools/test-run-hw` (`just run-hw-selftest`,
+in the gate since M9 step 8: fake `/dev/serial/by-id`,
+`/sys/bus/usb/devices` and `/dev` directories, `MICRORAKU_HW_DRY_RUN=1`;
+the Picos, and ESP boards by MAC, ADR 0018 D12). ESP boards (ADR 0018)
+flash with espflash, are found by their MAC through sysfs after every
+reset, and run one more test of their own: the console's open and close
+leave the chip running and `--hard-reset` restarts it (docs/board.md,
+"An ESP board on the computer"). The skips by requirement tag of a run of the
 default set must be exactly the board's lines of `t/hw/expected-skips.txt`
 (ADR 0014 D8: on a Pico, the 18 files of D8's table); any other is a
 failed runner check. The programs that need an event script or arguments
@@ -697,7 +702,7 @@ The tools are written against this `microraku` CLI (crate `port-host`):
   flash holds (format 2: the prelude images, then the sorted table of the
   global names the prelude defines, which the board reads in place from
   flash; ADR 0014 D3), and `--board PORT [FILE.raku | -e CODE | --install FILE |
-  --uninstall | --info | --reset]` compiles on the host and runs on a board
+  --uninstall | --info | --reset | --hard-reset]` compiles on the host and runs on a board
   (REPL without a program; exit status = the program's, 2 when the board
   cannot be used); see `docs/board.md`.
 
@@ -713,7 +718,9 @@ normaliser and oracle rules, the TOML subset and budget comparison, ELF
 sizing, the `xtask` binary end to end (`tests/cli.rs`: relative paths, the
 `say 1` probe, side-file checks), and the shell tools (`tests/tools.rs` runs
 `summarize-cargo-test` on captured cargo output, including crashed test
-binaries, and `stop-hook` against fake gates).
+binaries, and `stop-hook` against fake gates), and `usb-reset`'s sysfs
+lookup by MAC with a fake device tree (the `USBDEVFS_RESET` `ioctl` itself
+only on a file, where it must fail cleanly).
 
 ## The tethered board on the host (M2)
 
@@ -724,7 +731,7 @@ on the host with the real VM; no board is needed
 | Where | Command | What |
 | --- | --- | --- |
 | `ports/common` (`port-common`, `board-runtime`) | `cargo test` in `ports/common` | COBS, CRC-32, frames (every single-bit flip rejected), `HELLO`/`POLL`/`INFO` payloads, flash plans, the NOR flash simulator, the prelude blob (format 2, with its name table), the console state machine (plain lines, frame capture, reply cache, NAKs, idle return to plain text, `POLL` packing), the console drop policy (`txdrain`), board pin names and the Rust-heap contract (`board`), the safe-boot decision per reset kind (`safeboot`) and the **power-loss tests** of the program store |
-| `crates/tether` | `cargo test -p tether` | end to end: the host client drives the runtime on a simulated board (`board-runtime` feature `sim`: `hal-fake`, simulated flash, in-process loopback); `tests/source.rs`: programs compiled on the board (`run_source`, `install_source`, ADR 0017 D1) print, exit and fail as the host-compiled image run with `EXEC` does for every `t/qemu` program (`modules.raku` aside: no module files on a board), survive the install power cuts, and refuse oversized RAM programs and a second run while one runs |
+| `crates/tether` | `cargo test -p tether` | the modem-line rules against a fake tty (`lines::FakeUsj` models an ESP USB-Serial-JTAG's reset and download states: `--hard-reset` resets and boots the app, every set changes both lines in one `TIOCMSET`, the other modem bits survive), the real `ioctl` on a file that is no tty, USB identities from a fake sysfs (`usb`), `--board auto` with a fake `HELLO` probe of ESP ttys and `--hard-reset`'s refusals (`transport`, ADR 0018 D5); end to end: the host client drives the runtime on a simulated board (`board-runtime` feature `sim`: `hal-fake`, simulated flash, in-process loopback); `tests/source.rs`: programs compiled on the board (`run_source`, `install_source`, ADR 0017 D1) print, exit and fail as the host-compiled image run with `EXEC` does for every `t/qemu` program (`modules.raku` aside: no module files on a board), survive the install power cuts, and refuse oversized RAM programs and a second run while one runs |
 | `crates/port-host` | `cargo test -p port-host --test board` | the `microraku --board` CLI against a simulated board on a TCP or Unix socket |
 
 All three run in `just unit`: the last two in `cargo test --workspace`,

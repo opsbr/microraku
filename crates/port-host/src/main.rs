@@ -19,6 +19,8 @@
 //! microraku --board PORT --uninstall | --info | --reset
 //!     PORT: a serial device (/dev/ttyACM0), tcp:HOST:PORT, unix:PATH or auto
 //!     (docs/board.md)
+//! microraku --board PORT --hard-reset      reset an ESP board through its
+//!     USB-Serial-JTAG's RTS/DTR lines (a hung board too; ADR 0018 D5)
 //! microraku --repl-echo                    REPL printing prompts and echoing
 //!     piped input, as a terminal session reads (t/repl transcripts)
 //! microraku --board PORT --repl-transcripts [--typed] FILE...  run t/repl transcripts
@@ -67,7 +69,7 @@ fn usage() -> ExitCode {
          \x20      microraku [--no-prelude] --run-image IMAGE.mrbc...\n\
          \x20      microraku --compile-prelude --blob -o PRELUDE.mrpl\n\
          \x20      microraku --board PORT [--disasm] [FILE.raku | -e CODE | --install FILE.raku]\n\
-         \x20      microraku --board PORT --uninstall | --info | --reset\n\
+         \x20      microraku --board PORT --uninstall | --info | --reset | --hard-reset\n\
          \x20      microraku --board PORT --repl-transcripts [--typed] FILE...\n\
          \x20      microraku pkg add|install|update|remove|list|search|check|prune ...  (microraku pkg help)\n\
          \x20      microraku [--repl-echo]  (REPL)"
@@ -236,6 +238,7 @@ fn main() -> ExitCode {
                 break;
             }
             "--reset" => board_action = Some(tether::session::Action::Reset),
+            "--hard-reset" => board_action = Some(tether::session::Action::HardReset),
             // Test tool (tools/test-qemu-tether): a `test-commands`
             // firmware overflows its stack on purpose.
             "--test-overflow" => board_action = Some(tether::session::Action::TestOverflow),
@@ -305,7 +308,7 @@ fn main() -> ExitCode {
         );
     }
     if board_action.is_some() {
-        eprintln!("microraku: --install, --uninstall, --info and --reset need --board PORT");
+        eprintln!("microraku: --install, --uninstall, --info, --reset and --hard-reset need --board PORT");
         return usage();
     }
     if opts.chip.is_some() && compile_file.is_none() {
@@ -421,7 +424,7 @@ fn board_main(
 
         (Some(_), Some(_)) => {
             eprintln!(
-                "microraku: give a program, or one of --install, --uninstall, --info, --reset"
+                "microraku: give a program, or one of --install, --uninstall, --info, --reset, --hard-reset"
             );
             return usage();
         }

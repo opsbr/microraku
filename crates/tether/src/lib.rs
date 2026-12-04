@@ -7,7 +7,11 @@
 //! host needs for that, used by `microraku --board PORT` (`port-host`):
 //!
 //! * [`transport`]: serial devices (raw mode via `stty`), TCP (QEMU's
-//!   `-serial tcp`) and Unix sockets; `--board auto`.
+//!   `-serial tcp`) and Unix sockets; `--board auto`; `--hard-reset`.
+//! * [`lines`]: the modem lines DTR and RTS, set only together (ADR 0018
+//!   D5).
+//! * [`usb`]: USB identities of ttys from sysfs (ESP boards are
+//!   `303a:1001`).
 //! * [`link`]: the reliable request/reply link (COBS frames with CRC-32,
 //!   sequence numbers, retransmission on timeouts and NAKs).
 //! * [`client`]: the board commands (handshake with version checks, run a
@@ -27,11 +31,13 @@
 pub mod ceval;
 pub mod client;
 pub mod front;
+pub mod lines;
 pub mod link;
 pub mod session;
 pub mod sigint;
 pub mod transcript;
 pub mod transport;
+pub mod usb;
 
 
 pub use client::{Board, Captured, Error, JobEnd, Output, StdOutput};

@@ -111,9 +111,14 @@ late for `uaccess`):
     SUBSYSTEM=="usb", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="000f", MODE="0660", GROUP="plugdev", TAG+="uaccess"
     # microraku's console (USB CDC; pid.codes test ID 1209:0001)
     SUBSYSTEM=="tty", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0001", MODE="0660", GROUP="dialout", TAG+="uaccess"
+    # ESP32 boards' USB-Serial-JTAG (C3, C6, S3; 303a:1001 on every chip):
+    # the console (tty), and the USB device for `xtask usb-reset` (ADR 0018)
+    SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", ATTRS{idProduct}=="1001", MODE="0660", GROUP="dialout", TAG+="uaccess"
+    SUBSYSTEM=="usb", ATTRS{idVendor}=="303a", ATTRS{idProduct}=="1001", MODE="0660", GROUP="plugdev", TAG+="uaccess"
     # Keep ModemManager from probing the console with AT commands
     ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0001", ENV{ID_MM_DEVICE_IGNORE}="1"
     ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="000c", ENV{ID_MM_DEVICE_IGNORE}="1"
+    ATTRS{idVendor}=="303a", ATTRS{idProduct}=="1001", ENV{ID_MM_DEVICE_IGNORE}="1"
       '';
     })
   ];
@@ -365,7 +370,7 @@ Welcome to microraku on pico2 (compiled here, run on the board). Ctrl-D to exit,
 
 | `PORT` | Meaning |
 | --- | --- |
-| `auto` | the only `/dev/serial/by-id/` entry naming `microraku` or `Pico` |
+| `auto` | the one board attached: a `/dev/serial/by-id/` entry naming `microraku` or `Pico`, or (Linux only) an ESP board's USB-Serial-JTAG (USB `303a:1001`) that answers `HELLO` within 0.5 s; two boards are an error that lists them |
 | `/dev/ttyACM0`, `/dev/serial/by-id/...` | that serial device |
 | `tcp:HOST:PORT` | a TCP socket (QEMU's `-serial tcp::PORT,server`) |
 | `unix:PATH` | a Unix socket |
@@ -697,6 +702,8 @@ From mild to drastic:
 2. **`microraku --board auto --uninstall`**: removes the installed
    program; the next power-up starts with the console only.
 3. **`microraku --board auto --reset`**, or unplug and plug in again.
+   (An ESP board has more: `--hard-reset` and `xtask usb-reset`, see
+   "ESP32 boards".)
 4. A program that crashes the firmware at power-up: after three crash
    resets the board boots once without it (see "Safe boot"); then
    `--uninstall` it.
@@ -784,6 +791,9 @@ First run on a new board, in order (each step narrows down what broke):
    30 s of boot, give `safe boot: autorun skipped`; the next reset
    autoruns again. (Halting the core does not work: the watchdog pauses
    while the core is halted.)
+
+ESP boards are named by their MAC in a table (`usb_serial`) and flashed
+with espflash: see "ESP32 boards".
 
 `tools/run-hw` itself runs without hardware against a simulated board:
 `MICRORAKU_HW_RUNNER=none MICRORAKU_HW_BOARDS=pico2 MICRORAKU_HW_PORT=tcp:127.0.0.1:PORT` points
@@ -1065,11 +1075,79 @@ UNVERIFIED on silicon):
 
 The S3 needs Espressif's esp toolchain 1.97.0.0 (`nix develop .#esp`,
 ADR 0018 D1); until the user's first run of it (ADR 0018 step 1) no S3
-firmware exists. Flashing (`cargo run` with these features: espflash over
-the board's USB-Serial-JTAG; unrun), the udev rule for `303a:1001`,
-recovery (`--hard-reset`, BOOT+RESET) and `tools/run-hw` for ESP boards
-come with step 8. Octal-flash S3 boards (DevKitC-1-N32R8V, N32R16V,
+firmware exists. Octal-flash S3 boards (DevKitC-1-N32R8V, N32R16V,
 WROOM-2) are not supported: esp-storage has no Octal-flash code.
+
+### An ESP board on the computer (ADR 0018 D5; none has been attached yet)
+
+Everything in this section is built and tested against fake devices
+only (M9 step 8); no ESP board has been on this project's runner.
+
+* **Permissions**: the udev rules above (`303a:1001`: the tty for the
+  console, the USB device for `xtask usb-reset`).
+* **Finding it**: the console is the chip's USB-Serial-JTAG (USJ), USB
+  `303a:1001` on the C3, C6 and S3 whatever firmware runs, with the
+  chip's MAC as its serial number:
+  `/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_<MAC>-if00`.
+  `microraku --board auto` finds a Pico by name first; then, **on Linux
+  only**, it sends `HELLO` to every `303a:1001` tty (0.5 s each) and uses
+  the one that answers as MicroRaku (a board running other firmware
+  just sees one line it does not understand: Linux opens the port without
+  resetting the chip, see below). On macOS give the port
+  (`--board /dev/cu.usbmodem…`).
+* **Flashing**: `tools/build-esp BOARD` (above), then
+
+  ```sh
+  espflash flash --skip-update-check --chip esp32c6 --port /dev/ttyACM0 \
+    --partition-table ports/esp/partitions.csv --flash-size 8mb --flash-mode dio \
+    ports/esp/target/riscv32imac-unknown-none-elf/release/microraku-esp32c6-devkitc.elf
+  ```
+
+  (`--chip esp32c3 --flash-size 4mb` and the C3 ELF for the C3-RUST).
+  espflash resets the chip into its ROM's download mode and back through
+  the USJ itself; no button is needed. `tools/run-hw` does the same.
+* **The modem lines.** On a USJ, RTS=1 with DTR=0 holds the chip in
+  reset and RTS=0 with DTR=1 sets its download flag. `microraku` never
+  sets one line alone: Linux raises both together on open and drops both
+  together on close, which does nothing to the chip (read from Linux's
+  `cdc-acm.c`, UNVERIFIED on a board), and `microraku` leaves that alone;
+  on macOS it sets both to 1 after opening (whether macOS passes through
+  another state first is UNVERIFIED). A terminal program that sets DTR
+  or RTS alone can reset the board or leave it in download mode; one that
+  leaves the lines as the OS sets them is safe (UNVERIFIED per program).
+* **Recover**, from mild to drastic:
+  1. Ctrl-C, `--uninstall`, `--reset` as on a Pico.
+  2. **`microraku --board PORT --hard-reset`**: RTS=1/DTR=0 for 0.1 s,
+     then both up, one request each (`TIOCMSET`): the chip resets in
+     hardware, so this works on a hung firmware. Safe boot treats it as a
+     host reset, not a crash. It refuses `auto` (a hung board cannot
+     answer), `tcp:`/`unix:` ports, and on Linux any tty that is not
+     `303a:1001`.
+  3. **`cargo run -p xtask -- usb-reset MAC`**: Linux's `USBDEVFS_RESET`
+     on the board's USB device, found by its MAC in sysfs, for a USJ that
+     stopped responding at all (esp-hal's own test rack sees such
+     wedges). Needs the `SUBSYSTEM=="usb"` rule above.
+  4. **Hold BOOT and press RESET**: the ROM's download mode, then flash
+     with espflash. (BOOT pressed during the first second after a reset,
+     instead, skips autorun once: see above.)
+  5. Unplug and plug in again.
+* **`tools/run-hw`**: name each board by its MAC in `runners.local.toml`
+  (`[hw.boards.c6-a]`, `board = "esp32c6-devkitc"`, `usb_serial =
+  "F4:12:FA:…"`; `runners.local.toml.example`). Without a table, a run
+  does not guess which definition an attached `303a:1001` is (the ID
+  names no board) and says how to name it; `MICRORAKU_HW_BOARDS=esp32c6-devkitc`
+  takes the one ESP board on USB. The runner builds with
+  `tools/build-esp`, flashes with espflash (the runner of every ESP
+  pool, unless `MICRORAKU_HW_RUNNER=none`), finds the tty again by MAC
+  after every reset (its name can change when it re-enumerates), checks
+  that `HELLO` names the pool's board, and locks
+  `/tmp/microraku-board-<definition>-<MAC>.lock`. A board that does not
+  answer is sent `--reset`, then `--hard-reset`, then `xtask usb-reset`.
+  Its own test on ESP boards: three opens and closes of the console must
+  leave the chip running (`--info`'s `uptime-ms` goes on), and
+  `--hard-reset` must restart it with a plain banner. The overflow test
+  expects "restarted after a stack overflow" (trigger 2). The boards'
+  lines in `t/hw/expected-skips.txt` are written at their first run.
 
 ## Without a board
 

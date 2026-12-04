@@ -40,8 +40,12 @@ pub enum Action {
     Uninstall,
     /// Print board statistics.
     Info,
-    /// Reboot the board.
+    /// Reboot the board (the protocol's `RESET`).
     Reset,
+    /// Reset an ESP board through its console's modem lines
+    /// (`--hard-reset`, ADR 0018 D5): works on a board that hangs, needs
+    /// no handshake.
+    HardReset,
     /// Overflow the board's stack on purpose (`--test-overflow`; a
     /// `test-commands` firmware only, ADR 0014 D8): it must fault and
     /// reset.
@@ -105,6 +109,18 @@ pub fn main_with(
 ) -> u8 {
     if let Action::Transcripts { files } = &action {
         return transcripts(port, files);
+    }
+    if action == Action::HardReset {
+        return match transport::hard_reset(port) {
+            Ok(m) => {
+                eprintln!("microraku: {m}");
+                0
+            }
+            Err(m) => {
+                eprintln!("microraku: {m}");
+                2
+            }
+        };
     }
     let mut front = match FrontEnd::new() {
         Ok(f) => f,

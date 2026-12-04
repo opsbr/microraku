@@ -433,6 +433,32 @@ impl<T: HostTransport> Board<T> {
     }
 }
 
+/// Whether the device behind `t` answers `HELLO` as a microraku board
+/// within `timeout` (one try; any protocol version counts), for `--board
+/// auto`'s probe of ESP boards (ADR 0018 D5). A board that answered is
+/// sent `BYE`, back to its plain console.
+pub fn answers_hello<T: HostTransport>(t: T, timeout: Duration) -> bool {
+    let mut link = Link::new(
+        t,
+        LinkConfig {
+            timeout,
+            retries: 0,
+        },
+    );
+    let mut w = Writer::new();
+    w.bytes(&HELLO_MAGIC).u16(PROTOCOL_VERSION);
+    let ours = match link.request(cmd::HELLO, &w.finish()) {
+        Ok(r) if r.status == status::OK => {
+            !matches!(Hello::decode(&r.payload), Err(HelloError::NotABoard))
+        }
+        _ => false,
+    };
+    if ours {
+        let _ = link.request(cmd::BYE, &[]);
+    }
+    ours
+}
+
 /// The bytecode format this host checks the board against: the one its
 /// compiler writes ([`IMAGE_VERSION`]), unless
 /// `MICRORAKU_TETHER_IMAGE_VERSION=MAJOR.MINOR` is set. That variable is a

@@ -2310,3 +2310,101 @@ nothing of Espressif's was executed, and the `esp32c3` QEMU lane is step
   resets, the gesture, the WS2812's timing, MMIO on the chips, and every
   stack figure of the firmware's own frames (the 56 KiB stack keeps
   `BOARD_STACK_EXTRA`'s 7,211 B from the Pico 2).
+
+**Step 8** (2026-12-04, the host side; no ESP board attached, nothing of
+Espressif's executed; the Pico 2 is the only board):
+
+* Landed:
+  * `crates/tether`: `lines` (the hand-declared `ioctl` with Linux's and
+    macOS's `TIOCMGET`/`TIOCMSET`, `TIOCM_DTR`/`TIOCM_RTS`; a
+    `ModemLines` trait with only get and set-all, so no line can be set
+    alone; `set_lines` keeps the other modem bits; `hard_reset` is
+    RTS=1/DTR=0 for 100 ms, then (1,1)), `usb` (a tty's USB identity from
+    `/sys/class/tty/<name>/device`, the `303a:1001` ttys with their MACs),
+    `--board auto` (by-id names first, then on Linux every `303a:1001`
+    tty asked `HELLO` with one 500 ms try, `BYE` after an answer; two
+    boards are an error listing them; elsewhere a sentence asks for
+    `--board PORT`), macOS's explicit (1,1) after the open, and
+    `transport::hard_reset` (`microraku --board PORT --hard-reset`): it
+    refuses `auto`, `tcp:`/`unix:` and, on Linux, a tty that is not
+    `303a:1001` or not on USB, each with one sentence; the port given is
+    trusted on macOS.
+  * `xtask usb-reset MAC` (`USBDEVFS_RESET` `0x5514` on
+    `/dev/bus/usb/BBB/DDD`, found by `idVendor`/`idProduct`/`serial` in
+    `/sys/bus/usb/devices`, the same hand-declared `ioctl`) and `xtask ram
+    ELF` (a firmware copy's ELF `[ram]` figures, `budgets::ram_values`).
+  * `tools/run-hw`: the ESP definitions join the pools; an ESP board is
+    named by its MAC (`usb_serial`, any case; an optional `chip` is
+    checked) and its tty is looked up by that MAC in sysfs on every use,
+    so a re-enumeration under another `ttyACM` name does not matter; the
+    lock is `microraku-board-<definition>-<MAC in capitals>.lock`; the
+    build is `tools/build-esp`, the RAM-placement check
+    `tools/check-esp-elf`, the `[ram]` check `xtask ram` plus `--info`'s
+    two after-boot figures; the espflash runner (`espflash flash
+    --skip-update-check --non-interactive --chip C --port TTY
+    --partition-table ports/esp/partitions.csv --flash-size <the board's>
+    --flash-mode dio ELF`); test 1 checks that `HELLO`'s board is the
+    pool's; a silent ESP board gets `--hard-reset` half way through the
+    wait and `xtask usb-reset` at three quarters, and `reset_board` falls
+    back from `--reset` to `--hard-reset`; a new test (9) on ESP boards:
+    three opens and closes of the console leave `--info`'s `uptime-ms`
+    growing, and `--hard-reset` restarts the board with its plain name;
+    the overflow test (now 10) expects "restarted after a stack overflow"
+    and builds `ports/esp` with `test-commands`. The udev rules for
+    `303a:1001` (tty and USB device, ModemManager off) and the user's
+    side (finding, flashing, line rules, recovery, the runner) are in
+    `docs/board.md`.
+  * Tier 0 (`just gate`): 9 new tether unit tests (the line rules against
+    `lines::FakeUsj`, a fake tty that models the USJ's reset and download
+    states and records every request; the real `ioctl` on a plain file;
+    `usb` and `--board auto` against a fake sysfs with a fake `HELLO`
+    probe; `--hard-reset`'s refusals), `usb-reset`'s lookup by MAC, and
+    `tools/test-run-hw` (5 new checks: an ESP board without a table, one
+    by MAC with its lock, runner and tty, the tables that cannot run, a
+    pool named without tables, the runners each port refuses), which
+    moves from `just test-qemu` into the gate as `just run-hw-selftest`
+    (about 4 s); and D12's "the simulator per board": the board
+    transcripts, typed and pasted, on the simulated board with each ESP
+    board's REPL and image limits (`port-host`'s `tests/repl.rs`, once
+    per distinct set; `esp-logic` is a dev-dependency there, in-repo, no
+    new crate), so M9a criterion 3 holds in `just gate`.
+* Measured without hardware: `tools/run-hw` with runner `none`,
+  `MICRORAKU_HW_BOARDS=esp32c6-devkitc` and `MICRORAKU_HW_PORT` on the
+  rv32imac QEMU tether board (the C6's split; it calls itself
+  `qemu-virt`, so test 1 notes the name instead of checking it when a
+  port is given) took every ESP branch but flashing: `tools/build-esp`,
+  `check-esp-elf`, `xtask ram`, 115 of 118 tests passed. The three
+  failures are `t/hw` programs that need `--info`'s `idle-pct` fields,
+  which the QEMU board does not report; the skips by requirement tag
+  (14 files) had no `esp32c6-devkitc` line in `t/hw/expected-skips.txt`,
+  a runner check, as intended until a real board's first run writes it.
+* **Differs from the plan:**
+  * Without tables an ESP board is not picked up by itself: `303a:1001`
+    names no board, so a run says how to name it (or, when
+    `MICRORAKU_HW_BOARDS` names one ESP definition, takes the single ESP
+    board on USB; espflash refuses another chip and test 1 checks the
+    board). D12's "lock keyed by board name" is the definition and MAC,
+    the scheme the Picos' locks already use, which is just as
+    independent of the tty's name.
+  * D12's `probe = "303a:1001:<MAC>"` (probe-rs over the USJ's JTAG) is
+    not wired up: the probe-rs runner is refused for ESP pools, espflash
+    for Pico pools; picotool, the `[hw]` default, becomes espflash for an
+    ESP pool.
+  * `--hard-reset` refuses `auto` rather than picking the one
+    `303a:1001` tty; its second `TIOCMSET` failing with `EIO`/`ENODEV`
+    (the USJ left USB with the chip's reset) counts as done.
+  * `--board auto` probes the ESP ttys even when a Pico is found by
+    name, so a Pico and an answering ESP board are "several boards", as
+    two Picos are.
+  * The Pico runs gain the line test as a skip: a Pico 2 run is 118
+    tests with 9 expected skips (117 and 8 before).
+  * `t/hw/expected-skips.txt` has no ESP lines yet (above).
+* Step 7's lanes, which this step's exit names, do not exist yet (they
+  need Espressif's QEMU, step 1's run); the run above is the closest
+  stand-in.
+* UNVERIFIED: everything on a real ESP board and USJ: that Linux's open
+  and close leave the chip running (read from `cdc-acm.c`), the
+  `--hard-reset` sequence and its reset reason, `USBDEVFS_RESET` on a
+  USJ, espflash's flash and reset over our ports, the re-enumeration
+  wait, the `HELLO` probe's 500 ms against a real board, the udev rules,
+  and macOS's line handling.

@@ -52,6 +52,13 @@ commands:
       the board definitions of both ports (ports/rp2/logic, ports/esp/logic):
       list the boards (or one port's), print a board's `KEY VALUE` lines, or
       one value (for the shell tools)
+  ram ELF
+      the budgets.toml [ram] figures of a board's firmware copy
+      (microraku-<board>[-tethered].elf) that come from the ELF, as
+      `ram.KEY VALUE` lines (tools/run-hw's RAM check of ESP boards)
+  usb-reset MAC
+      reset the USB device of the ESP board whose USB-Serial-JTAG serial is
+      MAC (USB 303a:1001; Linux USBDEVFS_RESET, ADR 0018 D5): a wedged USJ
 
 exit status: 0 ok (or SKIP), 1 failures, 2 usage or setup error";
 
@@ -85,6 +92,34 @@ fn run(args: &[String]) -> Result<i32, String> {
         "board" => {
             let args = Args::parse(rest, &[], &["port"])?;
             print!("{}", board::run(args.value("port"), &args.positional)?);
+            Ok(0)
+        }
+        "ram" => {
+            let args = Args::parse(rest, &[], &[])?;
+            let [elf] = args.positional.as_slice() else {
+                return Err(String::from("usage: xtask ram ELF"));
+            };
+            let p = Path::new(elf);
+            let bytes = std::fs::read(p).map_err(|e| format!("cannot read {elf}: {e}"))?;
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let name = name.strip_suffix(".elf").unwrap_or(name);
+            let values = budgets::ram_values(name, &bytes);
+            if values.is_empty() {
+                return Err(format!(
+                    "{elf}: no [ram] figures (not a board's microraku-<board>.elf copy?)"
+                ));
+            }
+            for (k, v) in values {
+                println!("{k} {v}");
+            }
+            Ok(0)
+        }
+        "usb-reset" => {
+            let args = Args::parse(rest, &[], &[])?;
+            let [mac] = args.positional.as_slice() else {
+                return Err(String::from("usage: xtask usb-reset MAC"));
+            };
+            println!("{}", xtask::usbreset::run(mac)?);
             Ok(0)
         }
         "pkg-fixtures" => cmd_pkg_fixtures(&root, rest),

@@ -18,3 +18,18 @@ usb_serial = "0123456789ABCDEF"     # the USB serial (ls /dev/serial/by-id, pico
 [hw.boards.pico1-a]
 board = "pico"
 usb_serial = "E6614103E7000000"     # the USB serial (lsusb, picotool info): the flash unique id
+
+# ESP boards (ADR 0018; uncomment one per board on this machine). Their
+# console is the chip's USB-Serial-JTAG, USB 303a:1001 on every chip, so
+# the board is named by its MAC, the serial number Linux shows in
+# /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_<MAC>-if00
+# (`espflash board-info` prints it too). tools/run-hw flashes them with
+# espflash.
+#
+# [hw.boards.c6-a]
+# board = "esp32c6-devkitc"
+# usb_serial = "F4:12:FA:00:00:00"
+#
+# [hw.boards.c3-a]
+# board = "esp32c3-rust"
+# usb_serial = "60:55:F9:00:00:00"

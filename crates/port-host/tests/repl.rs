@@ -160,8 +160,12 @@ fn board_repl_prints_the_transcripts_typed_and_pasted() {
 /// of the transcripts written for `max_depth` 32.
 #[test]
 fn board_repl_with_the_picos_limits_prints_the_transcripts() {
-    let run = rp2_logic::boards::PICO.run;
-    let config = Config {
+    board_transcripts(config_of(&rp2_logic::boards::PICO.run), "pico");
+}
+
+/// The simulator's settings for a board's REPL and image limits.
+fn config_of(run: &port_common::board::RunTime) -> Config {
+    Config {
         max_ram_image: run.images.max_ram_image as usize,
         repl_budget: run.images.repl_budget as usize,
         install_headroom: run.images.install_headroom as usize,
@@ -170,8 +174,36 @@ fn board_repl_with_the_picos_limits_prints_the_transcripts() {
         eval_stack: run.repl.eval_stack as usize,
         repl_heap_reserve: run.repl.heap_reserve as usize,
         ..Config::default()
-    };
-    board_transcripts(config, "pico");
+    }
+}
+
+/// ADR 0018 D12 (tier 0, M9a criterion 3): the board transcripts on a
+/// simulated board with every ESP board's REPL and image limits
+/// (`esp_logic::boards`: 16 KiB RAM images, `max_depth` 32, the 40 KiB
+/// REPL reserve), once per distinct set of limits.
+#[test]
+fn board_repl_with_each_esp_boards_limits_prints_the_transcripts() {
+    let mut done: Vec<(Vec<u32>, Vec<&str>)> = Vec::new();
+    for b in esp_logic::boards::BOARDS.iter() {
+        let (r, i) = (&b.run.repl, &b.run.images);
+        let key = vec![
+            r.max_depth,
+            r.stack_margin,
+            r.eval_stack,
+            r.heap_reserve,
+            i.max_ram_image,
+            i.repl_budget,
+            i.install_headroom,
+        ];
+        match done.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, names)) => names.push(b.name),
+            None => done.push((key, vec![b.name])),
+        }
+    }
+    for (_, names) in &done {
+        let b = esp_logic::boards::by_name(names[0]).expect("board");
+        board_transcripts(config_of(&b.run), &names.join("/"));
+    }
 }
 
 fn board_transcripts(config: Config, what: &str) {

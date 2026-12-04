@@ -34,5 +34,6 @@ pub mod spec;
 pub mod tap;
 pub mod toml;
 pub mod uf2;
+pub mod usbreset;
 pub mod util;
 pub mod wasm;

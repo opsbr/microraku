@@ -109,6 +109,7 @@ dependencies = [
  "builtins",
  "bytecode",
  "compiler",
+ "esp-logic",
  "gc",
  "hal",
  "hal-fake",

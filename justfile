@@ -68,8 +68,17 @@ check:
 # Tier 0: unit tests + spec tests + fudged roast subset + differential tests,
 # then the spec tests and difftests again in the image-object stress mode
 # (ADR 0016 D10), then the browser playground's spec files and board
-# transcripts (wasm-spec).
-test-host: unit spec roast difftest image-lists wasm-spec
+# transcripts (wasm-spec), then the tier-2 runner's board selection
+# (run-hw-selftest).
+test-host: unit spec roast difftest image-lists wasm-spec run-hw-selftest
+
+# tools/run-hw's board selection, locks and runners without a board (fake
+# /dev/serial/by-id, sysfs and runners.local.toml; the Picos, and the ESP
+# boards by MAC, ADR 0018 D12), about 4 s. In the gate since M9 step 8 (M9a
+# criterion 3); the tether client's line rules and `--board auto` against
+# a fake tty are unit tests of crates/tether (`unit`).
+run-hw-selftest:
+    tools/test-run-hw
 
 # Unit tests: the root workspace, then the port workspaces' host-testable
 # crates (ports/common: tether protocol, program store with its power-loss
@@ -164,9 +173,10 @@ playground-serve:
 difftest:
     cargo run --quiet -p xtask -- difftest
 
-# Tier 1: VM core on Cortex-M33 under QEMU mps2-an505, then the runners'
-# self-tests (tools/run-qemu: broken programs and suites are caught;
-# tools/run-hw: its board selection and locks, without a board), then the
+# Tier 1: VM core on Cortex-M33 under QEMU mps2-an505, then the runner's
+# self-test (tools/run-qemu: broken programs and suites are caught;
+# tools/run-hw's, its board selection and locks, is in the gate:
+# run-hw-selftest), then the
 # M2 workflow (`microraku --board`: REPL, run, install, power cuts) against
 # the shared board runtime on the QEMU tether board; then the thumbv6m
 # lane (ADR 0014 D8): the same suite and workflow as ARMv6-M code (the
@@ -179,7 +189,6 @@ difftest:
 test-qemu:
     tools/run-qemu
     tools/test-run-qemu
-    tools/test-run-hw
     tools/test-qemu-tether
     MICRORAKU_QEMU_TARGET=thumbv6m-none-eabi tools/run-qemu
     MICRORAKU_QEMU_TARGET=thumbv6m-none-eabi tools/test-qemu-tether

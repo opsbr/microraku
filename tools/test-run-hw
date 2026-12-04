@@ -25,7 +25,19 @@
 #  6. no board at all, and an unknown definition in MICRORAKU_HW_BOARDS:
 #     bail-outs;
 #  7. `--list` leaves out the programs a board run cannot pass (an event
-#     script or arguments).
+#     script or arguments);
+#  8. ESP boards (ADR 0018 D5, D12; fake USB 303a:1001 devices whose
+#     serial is the MAC, with a tty under their interface): one attached
+#     without tables is not run, and the run (or its bail-out) says how to
+#     name it;
+#  9. a table naming an ESP board by its MAC (any case): its pool, its
+#     lock by definition and MAC, the espflash runner, its tty found
+#     through sysfs;
+# 10. ESP tables that cannot run: the board not attached, no usb_serial,
+#     a chip that is not the definition's: bail-outs;
+# 11. no tables, the ESP pool named by MICRORAKU_HW_BOARDS: the one ESP
+#     board on USB by its MAC; two are a bail-out;
+# 12. runners: probe-rs is refused for an ESP pool, espflash for a Pico's.
 set -uo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -35,7 +47,7 @@ trap 'rm -rf "$work"' EXIT
 
 n=0
 failed=0
-plan=7
+plan=12
 echo "1..$plan"
 
 # ok STATUS NAME: one TAP line, passing when STATUS is 0.
@@ -72,8 +84,8 @@ lacks() {
 
 # setup: empty fake device directories and no runners.local.toml.
 setup() {
-    rm -rf "$work/by-id" "$work/usb" "$work/local.toml"
-    mkdir -p "$work/by-id" "$work/usb"
+    rm -rf "$work/by-id" "$work/usb" "$work/dev" "$work/local.toml"
+    mkdir -p "$work/by-id" "$work/usb" "$work/dev"
 }
 
 # console DEFINITION_PRODUCT SERIAL: a board running microraku.
@@ -91,12 +103,25 @@ bootsel() {
     echo "$2" >"$d/serial"
 }
 
+# esp MAC TTY: an ESP board's USB-Serial-JTAG (303a:1001, serial = MAC)
+# with its tty TTY under its interface, as Linux's sysfs shows it, and the
+# tty's node in the fake /dev.
+esp() {
+    local d="$work/usb/1-$RANDOM"
+    mkdir -p "$d/${d##*/}:1.0/tty/$2"
+    echo 303a >"$d/idVendor"
+    echo 1001 >"$d/idProduct"
+    echo "$1" >"$d/serial"
+    : >"$work/dev/$2"
+}
+
 # dry [ENV=VALUE...]: run-hw in dry-run mode on one program; output in
 # $work/out, exit status in `rc`.
 dry() {
     env -u MICRORAKU_HW_BOARDS -u MICRORAKU_BOARD -u MICRORAKU_HW_PORT \
         MICRORAKU_HW_DRY_RUN=1 MICRORAKU_HW_RUNNER=picotool \
         MICRORAKU_HW_BY_ID="$work/by-id" MICRORAKU_HW_USB_DEVICES="$work/usb" \
+        MICRORAKU_HW_DEV="$work/dev" \
         MICRORAKU_RUNNERS_LOCAL="$work/local.toml" "$@" "$run_hw" "$root/examples/blink.raku" >"$work/out" 2>&1
     rc=$?
 }
@@ -181,5 +206,97 @@ lacks "$work/list" '^t/spec/board-pins\.raku' || r=1
 lacks "$work/list" '^examples/button\.raku' || r=1
 lacks "$work/list" 'SKIP' || r=1
 ok $r "--list: the default set without the programs that need an event script or arguments"
+
+# 8.
+setup
+console microraku-pico2 AAAA1111
+esp F4:12:FA:00:00:01 ttyACM3
+dry
+r=0
+[[ $rc == 0 ]] || { echo "#   exit $rc"; r=1; }
+has "$work/out" '^# dry-run: pools pico2$' \
+    'an ESP board is attached \(USB 303a:1001, MAC F4:12:FA:00:00:01\): name it in runners\.local\.toml' || r=1
+setup
+esp F4:12:FA:00:00:01 ttyACM3
+dry
+[[ $rc == 2 ]] || { echo "#   exit $rc (ESP only)"; r=1; }
+has "$work/out" '^Bail out! run-hw: no board found' 'MAC F4:12:FA:00:00:01\): name it' || r=1
+ok $r "an ESP board without a table is not run; the run says how to name it"
+
+# 9.
+setup
+esp F4:12:FA:00:00:01 ttyACM3
+esp F4:12:FA:00:00:02 ttyACM4
+cat >"$work/local.toml" <<'EOF2'
+[hw.boards.c6-a]
+board = "esp32c6-devkitc"
+usb_serial = "f4:12:fa:00:00:02"
+EOF2
+dry
+r=0
+[[ $rc == 0 ]] || { echo "#   exit $rc"; r=1; }
+has "$work/out" '^# dry-run: pools esp32c6-devkitc$' \
+    '^# dry-run: esp32c6-devkitc board c6-a lock .*/microraku-board-esp32c6-devkitc-F4_12_FA_00_00_02\.lock$' \
+    "^# dry-run: esp32c6-devkitc board c6-a runner espflash port $work/dev/ttyACM4\$" || r=1
+lacks "$work/out" 'also lock' || r=1
+ok $r "an ESP board's table: found by its MAC, locked by definition and MAC, flashed with espflash"
+
+# 10.
+r=0
+setup
+cat >"$work/local.toml" <<'EOF2'
+[hw.boards.c6-a]
+board = "esp32c6-devkitc"
+usb_serial = "F4:12:FA:00:00:02"
+EOF2
+dry
+[[ $rc == 2 ]] || { echo "#   exit $rc (absent)"; r=1; }
+has "$work/out" '^Bail out! run-hw: no esp32c6-devkitc board attached: none of c6-a' || r=1
+esp F4:12:FA:00:00:02 ttyACM0
+cat >"$work/local.toml" <<'EOF2'
+[hw.boards.c6-a]
+board = "esp32c6-devkitc"
+EOF2
+dry
+[[ $rc == 2 ]] || { echo "#   exit $rc (no MAC)"; r=1; }
+has "$work/out" "^Bail out! run-hw: ESP board 'c6-a' has no usb_serial" || r=1
+cat >"$work/local.toml" <<'EOF2'
+[hw.boards.c6-a]
+board = "esp32c6-devkitc"
+chip = "esp32c3"
+usb_serial = "F4:12:FA:00:00:02"
+EOF2
+dry
+[[ $rc == 2 ]] || { echo "#   exit $rc (chip)"; r=1; }
+has "$work/out" '^Bail out! run-hw: \[hw.boards.c6-a\] has chip = "esp32c3", but its board esp32c6-devkitc is an esp32c6' || r=1
+ok $r "ESP tables that cannot run: not attached, no MAC, the wrong chip"
+
+# 11.
+r=0
+setup
+esp F4:12:FA:00:00:07 ttyACM1
+dry MICRORAKU_HW_BOARDS=esp32c3-rust
+[[ $rc == 0 ]] || { echo "#   exit $rc"; r=1; }
+has "$work/out" '^# dry-run: pools esp32c3-rust$' \
+    '^# dry-run: esp32c3-rust board esp32c3-rust lock .*/microraku-board-esp32c3-rust-F4_12_FA_00_00_07\.lock$' \
+    "^# dry-run: esp32c3-rust board esp32c3-rust runner espflash port $work/dev/ttyACM1\$" || r=1
+esp F4:12:FA:00:00:08 ttyACM2
+dry MICRORAKU_HW_BOARDS=esp32c3-rust
+[[ $rc == 2 ]] || { echo "#   exit $rc (two)"; r=1; }
+has "$work/out" '^Bail out! run-hw: several ESP boards attached' || r=1
+ok $r "no tables, the ESP pool named: the one ESP board on USB; two bail out"
+
+# 12.
+r=0
+setup
+esp F4:12:FA:00:00:07 ttyACM1
+dry MICRORAKU_HW_BOARDS=esp32c3-rust MICRORAKU_HW_RUNNER=probe-rs
+[[ $rc == 2 ]] || { echo "#   exit $rc (probe-rs)"; r=1; }
+has "$work/out" '^Bail out! run-hw: board esp32c3-rust: runner probe-rs is not set up for ESP boards' || r=1
+console microraku-pico2 AAAA1111
+dry MICRORAKU_HW_BOARDS=pico2 MICRORAKU_HW_RUNNER=espflash
+[[ $rc == 2 ]] || { echo "#   exit $rc (espflash)"; r=1; }
+has "$work/out" '^Bail out! run-hw: board pico2: espflash flashes ESP boards only' || r=1
+ok $r "runners: probe-rs refused for an ESP pool, espflash for a Pico's"
 
 [[ $failed -eq 0 ]] || { echo "# test-run-hw: $failed of $n checks FAILED"; exit 1; }

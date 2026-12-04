@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Tier-2 runner: flash the microraku firmware (with its prelude) onto real
-# boards (a Pico 2, a Pico), then run Raku programs on them over the tether
-# protocol and compare each with the host, printing TAP.
+# boards (a Pico 2, a Pico, ESP32 boards: ADR 0018), then run Raku programs
+# on them over the tether protocol and compare each with the host, printing
+# TAP.
 #
 #   tools/run-hw [--list] [ELF] [FILE.raku...]
 #
 # Boards (ADR 0014 D8): every board has a board definition (`pico2`,
-# `pico` in ports/rp2/logic, read with `xtask board`). The boards of one
+# `pico` in ports/rp2/logic; `esp32c6-devkitc`, `esp32c3-rust`, ... in
+# ports/esp/logic; read with `xtask board`). The boards of one
 # definition are a pool; a run goes through each pool selected, one after
 # the other, and takes the first free board of each:
 #   - with [hw.boards.NAME] tables (runners.toml, and the machine's
@@ -19,7 +21,17 @@
 #     its USB product string (`microraku-pico2`, running microraku) or, in
 #     BOOTSEL, from its chip (USB 2e8a:000f is an RP2350, 2e8a:0003 an
 #     RP2040; read from /sys/bus/usb/devices, the IDs `picotool info`
-#     reports); two boards of one definition need tables;
+#     reports); two boards of one definition need tables. An ESP board is
+#     never picked this way: its console is the chip's USB-Serial-JTAG,
+#     USB 303a:1001 whatever runs (ADR 0018 D5), which names no board; the
+#     run says how to name one it sees;
+#   - an ESP board is named by its MAC, the USJ's USB serial number
+#     (`usb_serial = "F4:12:FA:..."`, any case); its tty is looked up in
+#     /sys/bus/usb/devices by that MAC each time, since the tty's name
+#     changes when the board re-enumerates. Without tables, a pool named by
+#     MICRORAKU_HW_BOARDS takes the one ESP board on USB (two need tables);
+#     espflash refuses a chip that is not the definition's, and test 1
+#     checks the board `HELLO` names;
 #   - MICRORAKU_HW_BOARDS=pico2 (a comma- or space-separated list of board
 #     definitions) limits a run to those pools, in that order; one named
 #     but not attached is a `Bail out!` (exit 2);
@@ -33,12 +45,17 @@
 # serial>.lock` when its serial is known (configured or found), whether
 # a run has tables or not (a git worktree reads the main checkout's
 # runners.local.toml), else the table's name; an unconfigured Pico 2 also
-# takes `microraku-board-default.lock`, the M5 runner's.
+# takes `microraku-board-default.lock`, the M5 runner's. An ESP board's
+# lock is its definition and MAC (in capitals), so the tty's new name after
+# a reset never matters.
 # Without ELF, each pool builds the host `microraku` and ports/rp2 for its
 # board definition and its default size profile (whose build bakes the
 # prelude compiled by that host tool into the ELF), copies cargo's
 # `microraku-rp2` to `microraku-<board>.elf` (and writes
-# `microraku-<board>.uf2`) next to it; an ELF given runs on one pool only.
+# `microraku-<board>.uf2`) next to it; an ESP pool builds with
+# tools/build-esp (`microraku-<board>.elf`, its post-link checks and its
+# app image, checked against the app partition); an ELF given runs on one
+# pool only.
 # Without programs, runs the tier-1 set (`tools/run-qemu --list`:
 # t/qemu/*.raku and the spec files t/qemu/spec-list.txt selects, examples
 # included) minus those that need an event script or extra arguments,
@@ -50,15 +67,24 @@
 # Steps:
 #   1. builds, prints the size report and checks the RAM-placed interpreter
 #      loop's flash calls against ports/rp2/ram-func-allow.txt (as
-#      tools/run-qemu does on tier 1);
+#      tools/run-qemu does on tier 1; an ESP firmware with
+#      tools/check-esp-elf: its float helpers and all of `.rwtext`);
 #   2. picks a board of the pool (above) and takes its lock, so one run uses
 #      a board at a time;
 #   3. flashes and resets it with the selected runner (probe-rs or picotool;
-#      `none` uses the firmware as it is, e.g. after a UF2 drag-and-drop,
-#      and only reboots the board with `microraku --board PORT --reset`);
+#      espflash for ESP boards: `espflash flash --chip C --port TTY
+#      --partition-table ports/esp/partitions.csv --flash-size F
+#      --flash-mode dio ELF`, which resets the chip into its ROM's download
+#      mode and back through the USJ; `none` uses the firmware as it is,
+#      e.g. after a UF2 drag-and-drop, and only reboots the board with
+#      `microraku --board PORT --reset`);
 #   4. waits for the firmware's USB console (/dev/serial/by-id/
-#      usb-microraku_<USB product>_<serial>-if00) and `microraku --board PORT
-#      --info` (test 1: the board is up and its prelude matches); test 2
+#      usb-microraku_<USB product>_<serial>-if00; an ESP board's tty by its
+#      MAC, after it re-enumerated) and `microraku --board PORT --info`
+#      (test 1: the board is up, it is a board of this pool's definition
+#      and its prelude matches; an ESP board silent half way through the
+#      wait gets `--hard-reset`, its USJ's line reset, and at three
+#      quarters `xtask usb-reset MAC`, the USB device's reset); test 2
 #      checks the board's RAM figures against budgets.toml [ram] (statics
 #      and thread stack from the ELF, GC heap free and Rust heap idle after
 #      boot from `--info`);
@@ -112,12 +138,17 @@
 #   8. where the board has a handler stack of its own (the RP2040),
 #      `--info`'s handler-stack-peak after everything, as
 #      hw.<board>.handler_stack_peak_bytes;
-#   9. a deliberate stack overflow (ADR 0014 D8): a firmware built with
+#   9. on an ESP board (Linux), the console's modem lines (ADR 0018 D5):
+#      opening and closing its tty leaves the chip running (`--info`'s
+#      uptime goes on), and `--hard-reset` restarts it as a host reset, not
+#      a crash; skipped on a Pico (its console has no line reset);
+#  10. a deliberate stack overflow (ADR 0014 D8): a firmware built with
 #      the `test-commands` feature (never a release build) is flashed, told
 #      to overflow its stack (`microraku --board PORT --test-overflow`),
 #      and must come back with safe boot's report (the Pico 2: "restarted
 #      after a fault", its MSPLIM fault; a Pico: "restarted after a stack
-#      overflow (likely)" after the lockup and the 8 s watchdog, E1), the
+#      overflow (likely)" after the lockup and the 8 s watchdog, E1; an ESP
+#      board: "restarted after a stack overflow", trigger 2), the
 #      time to the reset printed as `# overflow-reset-ms`; then a
 #      requested reset clears it and the run's own firmware is flashed
 #      back. Skipped with runner `none`, which cannot flash.
@@ -130,8 +161,11 @@
 #
 # Settings come from runners.toml [hw]; the environment overrides them, the
 # tier-specific variable first (tools/lib/runner.bash):
-#   MICRORAKU_HW_RUNNER   probe-rs | picotool | none; MICRORAKU_RUNNER is
-#                         used only if it names a tier-2 runner
+#   MICRORAKU_HW_RUNNER   probe-rs | picotool | espflash | none; MICRORAKU_RUNNER
+#                         is used only if it names a tier-2 runner. An ESP
+#                         pool flashes with espflash unless the runner is
+#                         `none` (picotool, the default, becomes espflash;
+#                         probe-rs is refused), a Pico pool never with it
 #   MICRORAKU_HW_TIMEOUT  seconds for flash + enumeration (or MICRORAKU_TIMEOUT)
 #   MICRORAKU_HW_PROGRAM_TIMEOUT  seconds per program (runners.toml
 #                         program_timeout)
@@ -152,15 +186,17 @@
 #   MICRORAKU_HW_DRY_RUN  1: print the pools, each pool's boards and the lock
 #                         a run would take, then stop (nothing is built or
 #                         flashed; tools/test-run-hw)
-#   MICRORAKU_HW_BY_ID, MICRORAKU_HW_USB_DEVICES  where the consoles
-#                         (/dev/serial/by-id) and USB devices
-#                         (/sys/bus/usb/devices) are looked up (tests)
+#   MICRORAKU_HW_BY_ID, MICRORAKU_HW_USB_DEVICES, MICRORAKU_HW_DEV  where the
+#                         consoles (/dev/serial/by-id), USB devices
+#                         (/sys/bus/usb/devices) and tty nodes (/dev) are
+#                         looked up (tests)
 #   MICRORAKU_BIN         host microraku to use instead of building port-host
 #   CARGO_TARGET_DIR      where the builds go (default: each workspace's target/)
 #
-# Tools are called by name from PATH: cargo, flock, timeout, cmp, probe-rs or
-# picotool, and readelf (or llvm-readelf / Rust llvm-tools) for the size
-# report. The console lookup uses Linux's /dev/serial/by-id.
+# Tools are called by name from PATH: cargo, flock, timeout, cmp, probe-rs,
+# picotool or espflash (with --skip-update-check: it never goes to the
+# network), and readelf (or llvm-readelf / Rust llvm-tools) for the size
+# report. The console lookup uses Linux's /dev/serial/by-id and sysfs.
 set -euo pipefail
 
 runner_name="run-hw"
@@ -168,7 +204,7 @@ runner_tier=hw
 # shellcheck source=lib/runner.bash source-path=SCRIPTDIR
 source "$(dirname "${BASH_SOURCE[0]}")/lib/runner.bash"
 
-pick_runner picotool probe-rs picotool none
+pick_runner picotool probe-rs picotool espflash none
 timeout_s="$(tier_env TIMEOUT || setting timeout 60)"
 program_timeout="${MICRORAKU_HW_PROGRAM_TIMEOUT:-$(setting program_timeout 60)}"
 profile="$(tier_env PROFILE || setting profile release)"
@@ -176,6 +212,7 @@ lock_dir="$(setting lock_dir /tmp)"
 lock_wait="$(setting lock_wait 600)"
 by_id="${MICRORAKU_HW_BY_ID:-/dev/serial/by-id}"
 usb_devices="${MICRORAKU_HW_USB_DEVICES:-/sys/bus/usb/devices}"
+dev_dir="${MICRORAKU_HW_DEV:-/dev}"
 dry_run="${MICRORAKU_HW_DRY_RUN:-}"
 port_dir="$root/ports/rp2"
 allow_file="$port_dir/ram-func-allow.txt"
@@ -246,20 +283,32 @@ fi
 # ---- board definitions and pools (ADR 0014 D8) ---------------------------------
 
 require cargo
-# Every board definition of the rp2 port (rp2_logic::boards), with its chip
-# and the USB product string its firmware enumerates as. The ESP boards
-# (`xtask board --port esp`, ADR 0018) join with the espflash runner in
-# M9 step 8.
+# Every board definition of both ports, with its chip and port: the rp2
+# port's (rp2_logic::boards) with the USB product string its firmware
+# enumerates as, then the ESP port's (esp_logic::boards, ADR 0018), whose
+# console is the chip's USB-Serial-JTAG: USB 303a:1001 with the chip's MAC
+# as its serial number, whatever firmware runs, so an ESP board is found
+# by that MAC (`usb_serial` in its [hw.boards.NAME] table), never by USB
+# strings.
 board_list="$(cd "$root" && cargo run --quiet -p xtask -- board --port rp2)" || die "xtask board failed"
-declare -A def_chip=() def_product=()
+esp_list="$(cd "$root" && cargo run --quiet -p xtask -- board --port esp)" || die "xtask board --port esp failed"
+declare -A def_chip=() def_product=() def_port=()
 defs=()
 while read -r d c; do
     [[ -n $d ]] || continue
     defs+=("$d")
     def_chip[$d]="$c"
+    def_port[$d]=rp2
     def_product[$d]="$(cd "$root" && cargo run --quiet -p xtask -- board --port rp2 "$d" usb_product)" ||
         die "xtask board $d failed"
 done <<<"$board_list"
+while read -r d c; do
+    [[ -n $d ]] || continue
+    defs+=("$d")
+    def_chip[$d]="$c"
+    def_port[$d]=esp
+    def_product[$d]=""
+done <<<"$esp_list"
 [[ ${#defs[@]} -gt 0 ]] || die "xtask board lists no board definitions"
 
 is_def() {
@@ -298,6 +347,36 @@ detect_attached() {
     done
     shopt -u nullglob
     return 0
+}
+
+# esp_attached: one line per ESP board on USB, "MAC TTY": every USB
+# 303a:1001 device in /sys/bus/usb/devices (the chip's USB-Serial-JTAG,
+# ADR 0018 D5; its serial number is the MAC), with the tty its interface
+# lists under `tty/` (as $dev_dir/ttyACMn; "-" while there is none). Any
+# firmware, or none: the USJ is hardware.
+esp_attached() {
+    local dev t tty
+    shopt -s nullglob
+    for dev in "$usb_devices"/*; do
+        [[ -r $dev/idVendor && -r $dev/idProduct ]] || continue
+        [[ $(<"$dev/idVendor") == 303a && $(<"$dev/idProduct") == 1001 ]] || continue
+        tty=-
+        for t in "$dev"/*/tty/*; do
+            tty="$dev_dir/${t##*/}"
+            break
+        done
+        echo "$(cat "$dev/serial" 2>/dev/null || echo -) $tty"
+    done
+    shopt -u nullglob
+    return 0
+}
+
+# esp_tty_of MAC: the tty of the ESP board with that MAC (any case), or
+# nothing while it is not on USB. The tty's name can change when the board
+# re-enumerates (after a flash or a reset), so it is looked up each time.
+esp_tty_of() {
+    # (awk reads to the end: an early exit would be a SIGPIPE under pipefail.)
+    esp_attached | awk -v m="$1" 'toupper($1) == toupper(m) && $2 != "-" && !t { t = $2 } END { if (t) print t }'
 }
 
 # The configured boards ([hw.boards.NAME] of runners.toml and
@@ -355,10 +434,18 @@ if [[ -z ${_MICRORAKU_HW_GROUP:-} ]]; then
         for d in "${defs[@]}"; do
             awk -v d="$d" '$1 == d { found = 1 } END { exit !found }' <<<"$attached" && add_group "$d"
         done
+        # An ESP board's USB ID does not name its board (ADR 0018 D5): one
+        # attached is run only when a table or MICRORAKU_HW_BOARDS names it.
+        esp_note=""
+        esp_macs="$(esp_attached | awk '{ printf "%s%s", sep, $1; sep = " " }')"
+        [[ -z $esp_macs ]] ||
+            esp_note="an ESP board is attached (USB 303a:1001, MAC $esp_macs): name it in runners.local.toml ([hw.boards.NAME] board = \"DEFINITION\", usb_serial = \"MAC\"; see runners.local.toml.example), or set MICRORAKU_HW_BOARDS to its definition"
         [[ ${#groups[@]} -gt 0 ]] ||
             die "no board found: no microraku board on USB and none in BOOTSEL" \
                 "connect one (hold BOOTSEL while plugging in a board without microraku firmware)," \
-                "or name the boards in runners.local.toml (see runners.local.toml.example)"
+                "or name the boards in runners.local.toml (see runners.local.toml.example)" \
+                ${esp_note:+"$esp_note"}
+        [[ -z $esp_note ]] || echo "run-hw: $esp_note" >&2
     fi
     if [[ -n ${MICRORAKU_HW_PORT:-} && ${#groups[@]} -ne 1 ]]; then
         die "MICRORAKU_HW_PORT names one board, but this run has ${#groups[@]} board definitions (${groups[*]})" \
@@ -393,7 +480,7 @@ if [[ -z ${_MICRORAKU_HW_GROUP:-} ]]; then
     # One TAP stream: each pool's run without its plan, its tests numbered
     # on and prefixed with its definition. A pool that bails out ends the
     # run there (exit 2).
-    per_group=$((10 + ${#programs[@]}))
+    per_group=$((11 + ${#programs[@]}))
     echo "1..$((per_group * ${#groups[@]}))"
     status=0
     off=0
@@ -431,9 +518,12 @@ fi
 
 hw_board="$_MICRORAKU_HW_GROUP"
 is_def "$hw_board" || die "no board definition '$hw_board'" "the board definitions: ${defs[*]}"
-# The board definition (rp2_logic::boards): target, Cargo feature, USB
-# product string, firmware file name and probe-rs chip.
-board_info="$(cd "$root" && cargo run --quiet -p xtask -- board --port rp2 "$hw_board")" ||
+# rp2 or esp: the port whose firmware this pool runs.
+board_port="${def_port[$hw_board]}"
+# The board definition (rp2_logic::boards, esp_logic::boards): target,
+# Cargo feature, firmware file name, and the rp2 boards' USB product
+# string and probe-rs chip, the ESP boards' espflash chip and flash.
+board_info="$(cd "$root" && cargo run --quiet -p xtask -- board --port "$board_port" "$hw_board")" ||
     die "xtask board $hw_board failed"
 board_value() {
     sed -n "s/^$1 //p" <<<"$board_info"
@@ -449,10 +539,28 @@ case $size_profile in
     tethered) build_features=(--no-default-features --features "$board_feature"); board_elf="$(board_value elf_tethered)" ;;
     *) die "board $hw_board: unknown size profile '$size_profile' (full or tethered)" ;;
 esac
-chip="$(board_value probe_chip)"
-# The firmware's USB strings (manufacturer `microraku`, the board's
-# product), as Linux names the console in /dev/serial/by-id.
-usb_prefix="usb-microraku_$(board_value usb_product)_"
+if [[ $board_port == esp ]]; then
+    # The runner of an ESP pool (ADR 0018 D12): espflash over the board's
+    # USB-Serial-JTAG (picotool, the [hw] default, cannot flash an ESP
+    # chip), or none.
+    case $runner in
+        picotool | espflash) runner=espflash ;;
+        none) ;;
+        *) die "board $hw_board: runner $runner is not set up for ESP boards" "use MICRORAKU_HW_RUNNER=espflash (the default for them) or none" ;;
+    esac
+    chip="$(board_value espflash_chip)"
+    flash_size="$(($(board_value flash_chip_bytes) / 1048576))mb"
+    flash_mode="$(board_value flash_mode)"
+    port_dir="$root/ports/esp"
+    usb_prefix=""
+else
+    [[ $runner != espflash ]] ||
+        die "board $hw_board: espflash flashes ESP boards only" "use MICRORAKU_HW_RUNNER=picotool, probe-rs or none"
+    chip="$(board_value probe_chip)"
+    # The firmware's USB strings (manufacturer `microraku`, the board's
+    # product), as Linux names the console in /dev/serial/by-id.
+    usb_prefix="usb-microraku_$(board_value usb_product)_"
+fi
 echo "# board definition: $hw_board ($(board_value chip), $size_profile firmware)"
 
 # ---- board selection ---------------------------------------------------------
@@ -467,6 +575,15 @@ add_board() {
     tty="$(toml_get "hw.boards.$name" tty || true)"
     [[ $runner == probe-rs && -z $probe ]] &&
         die "board '$name' has no probe" "set probe = \"VID:PID:SERIAL\" in [hw.boards.$name] (runners.local.toml; see: probe-rs list)"
+    if [[ $board_port == esp ]]; then
+        local c
+        c="$(toml_get "hw.boards.$name" chip || true)"
+        [[ -z $c || $c == "$(board_value chip)" ]] ||
+            die "[hw.boards.$name] has chip = \"$c\", but its board $hw_board is an $(board_value chip)"
+        [[ -n $usb || -n $tty || -n ${MICRORAKU_HW_PORT:-} ]] ||
+            die "ESP board '$name' has no usb_serial" \
+                "set usb_serial = \"MAC\" in [hw.boards.$name]: its USB-Serial-JTAG's serial number, the chip's MAC (ls /dev/serial/by-id: usb-Espressif_USB_JTAG_serial_debug_unit_<MAC>-if00)"
+    fi
     candidates+=("$name ${probe:--} ${usb:--} ${tty:--}")
 }
 
@@ -477,6 +594,9 @@ present() {
     local usb="$3" tty="$4"
     if [[ $tty != - ]]; then
         [[ -e $tty ]]
+    elif [[ $board_port == esp ]]; then
+        [[ $usb != - ]] &&
+            awk -v m="$usb" 'toupper($1) == toupper(m) { f = 1 } END { exit !f }' <<<"$(esp_attached)"
     elif [[ $usb != - ]]; then
         [[ -e $by_id/$usb_prefix$usb-if00 ]] ||
             awk -v d="$hw_board" -v s="$usb" '$1 == d && $2 == s { f = 1 } END { exit !f }' <<<"$(detect_attached)"
@@ -492,6 +612,8 @@ present() {
 lock_file() {
     local name probe usb tty id
     read -r name probe usb tty <<<"$1"
+    # A MAC in any case is one board (sysfs prints it in capitals).
+    [[ $board_port != esp ]] || usb="${usb^^}"
     if [[ $usb != - ]]; then id="$hw_board-$usb"; else id="$name"; fi
     echo "$lock_dir/microraku-board-${id//[^A-Za-z0-9._-]/_}.lock"
 }
@@ -505,6 +627,22 @@ elif [[ ${#boards[@]} -gt 0 ]]; then
     done
 elif [[ -n ${MICRORAKU_HW_PORT:-} ]]; then
     candidates+=("$hw_board - - -")
+elif [[ $board_port == esp ]]; then
+    # No tables, the pool named (MICRORAKU_HW_BOARDS): the one ESP board on
+    # USB, by its MAC. espflash refuses a chip other than the definition's,
+    # and test 1 checks the board `HELLO` names.
+    mapfile -t found < <(esp_attached | awk '{ print $1 }' | sort -u)
+    if [[ ${#found[@]} -gt 1 ]]; then
+        die "several ESP boards attached (MACs ${found[*]})" \
+            "name them in runners.local.toml ([hw.boards.NAME] board = \"$hw_board\", usb_serial = \"MAC\"; see runners.local.toml.example)"
+    elif [[ ${#found[@]} -eq 1 ]]; then
+        candidates+=("$hw_board - ${found[0]} -")
+        auto_board=1
+    else
+        die "no $hw_board board attached: no ESP board on USB (303a:1001)" \
+            "connect it by its USB-Serial-JTAG port (on a DevKitC-1 the port marked USB, not UART)," \
+            "or leave $hw_board out with MICRORAKU_HW_BOARDS"
+    fi
 else
     # No tables: the one attached board of this definition.
     mapfile -t found < <(detect_attached | awk -v d="$hw_board" '$1 == d { print $2 }' | sort -u)
@@ -554,6 +692,11 @@ fi
 if [[ -n $dry_run ]]; then
     for c in "${candidates[@]}"; do
         echo "# dry-run: $hw_board board ${c%% *} lock $(lock_file "$c")"
+        if [[ $board_port == esp ]]; then
+            read -r _ _ u t <<<"$c"
+            [[ $t != - ]] || t="$(esp_tty_of "$u")"
+            echo "# dry-run: $hw_board board ${c%% *} runner $runner port ${t:--}"
+        fi
     done
     [[ -n $auto_board && $hw_board == pico2 ]] && echo "# dry-run: $hw_board also lock $lock_dir/microraku-board-default.lock"
     exit 0
@@ -571,7 +714,19 @@ else
 fi
 [[ -x $mr ]] || die "no host microraku at $mr"
 mr="$(realpath "$mr")"
-if [[ -z $elf ]]; then
+if [[ -z $elf && $board_port == esp ]]; then
+    # tools/build-esp: the firmware with its prelude, its post-link checks,
+    # and its app image (`espflash save-image`) checked against the app
+    # partition (ADR 0018 D6); the ELF is what espflash flashes.
+    esp_build="$(MICRORAKU_BIN="$mr" "$root/tools/build-esp" "$hw_board" "$size_profile")" || {
+        printf '%s\n' "$esp_build"
+        die "tools/build-esp $hw_board $size_profile failed"
+    }
+    printf '%s\n' "$esp_build"
+    bin="$(sed -n 's/^# app-image: //p' <<<"$esp_build")"
+    [[ -n $bin ]] || die "tools/build-esp printed no app image"
+    elf="$root/${bin%.bin}.elf"
+elif [[ -z $elf ]]; then
     # The firmware's build.rs compiles the prelude with this host tool.
     MICRORAKU_BIN="$mr" build_port "$port_dir" microraku-rp2 "$triple" "$profile" \
         "${build_features[@]}"
@@ -624,7 +779,14 @@ echo "# runner: $runner"
 # ---- size report and RAM placement ---------------------------------------------
 
 report_firmware "$elf" | tee "$report"
-if grep -Eq '^# ram-func-flash-call: _(Z|R)' "$report"; then
+if [[ $board_port == esp ]]; then
+    # D8's float check and D12's RAM placement (every call from .rwtext
+    # into flash allow-listed), as tools/build-esp ran them.
+    if ! "$root/tools/check-esp-elf" -q "$elf" "$hw_board" >"$work/esp-check" 2>&1; then
+        sed 's/^/# /' "$work/esp-check"
+        runner_failures+=("tools/check-esp-elf $hw_board: the float helpers or the RAM placement (above)")
+    fi
+elif grep -Eq '^# ram-func-flash-call: _(Z|R)' "$report"; then
     mapfile -t mangled < <(sed -n 's/^# ram-func-flash-call: \(_[ZR].*\)/\1/p' "$report" | sort -u)
     for t in "${mangled[@]}"; do echo "# ram-func-flash-call NOT DEMANGLED: $t"; done
     runner_failures+=("${#mangled[@]} flash call(s) from the RAM-placed interpreter loop could not be demangled")
@@ -650,6 +812,9 @@ find_port() {
         port="$MICRORAKU_HW_PORT"
     elif [[ $tty_path != - ]]; then
         [[ -e $tty_path ]] && port="$tty_path"
+    elif [[ $board_port == esp ]]; then
+        # By the MAC in sysfs: the tty's name can change on re-enumeration.
+        [[ $usb_serial != - ]] && port="$(esp_tty_of "$usb_serial")"
     elif [[ $usb_serial != - ]]; then
         [[ -e $by_id/$usb_prefix$usb_serial-if00 ]] && port="$by_id/$usb_prefix$usb_serial-if00"
     else
@@ -660,6 +825,13 @@ find_port() {
             die "several microraku boards on USB" "set usb_serial in runners.toml [hw.boards.$name]: ${matches[*]}"
         [[ ${#matches[@]} -eq 1 ]] && port="${matches[0]}"
     fi
+    return 0
+}
+
+# track_port: after a reset, the ESP board's tty again (find_port): it can
+# come back under another name. A Pico's by-id name stays.
+track_port() {
+    [[ $board_port != esp ]] || find_port
     return 0
 }
 
@@ -712,6 +884,28 @@ flash_board() {
                 die "no board found: picotool could not load $name" "put the $hw_board board in BOOTSEL mode (hold BOOTSEL while plugging it in)"
             fi
             ;;
+        espflash)
+            # ADR 0018 D12: espflash over the board's USB-Serial-JTAG, with
+            # the plan's partition table (ports/esp/partitions.csv) and the
+            # board's flash; espflash's bundled ESP-IDF bootloader. It
+            # resets the chip into download mode and back by its own USJ
+            # sequence; nothing of ours has the port open meanwhile.
+            find_port
+            [[ -n $port ]] ||
+                die "no board found: $name (MAC $usb_serial) has no USB-Serial-JTAG tty" \
+                    "is its USB-Serial-JTAG port (not a USB-UART bridge) connected to this host?"
+            if ! espflash flash --skip-update-check --non-interactive --chip "$chip" --port "$port" \
+                --partition-table "$port_dir/partitions.csv" --flash-size "$flash_size" \
+                --flash-mode "$flash_mode" "$elf" >"$flash_log" 2>&1; then
+                cat "$flash_log" >&2
+                die "espflash could not flash board $name" \
+                    "hold BOOT and press RESET (the ROM's download mode), then run again;" \
+                    "a wedged USB-Serial-JTAG: cargo run -p xtask -- usb-reset $usb_serial"
+            fi
+            # The chip restarts and its USJ re-enumerates; wait_board finds
+            # it again by its MAC.
+            sleep 1
+            ;;
         none)
             # Nothing to flash, but a reboot, so the REPL statistics the
             # standalone-REPL check reads from `:info` (peaks since boot) are
@@ -730,7 +924,7 @@ flash_board() {
 # (saved in FILE, default $work/info), within timeout_s; sets `port`, and
 # `info_ok` when it did.
 wait_board() {
-    local deadline=$((SECONDS + timeout_s)) out="${1:-$work/info}"
+    local deadline=$((SECONDS + timeout_s)) out="${1:-$work/info}" step=0
     # Right after a reset the device re-enumerates: the node may be missing
     # or not answering yet. `--info` exits 2 while the board cannot be used.
     port=""
@@ -742,6 +936,21 @@ wait_board() {
             info_ok=1
             break
         fi
+        # An ESP board still silent half way: the line reset (`--hard-reset`,
+        # which works on a hung firmware); at three quarters, the USB
+        # device's reset for a wedged USJ (`xtask usb-reset`; ADR 0018 D12).
+        if [[ $board_port == esp && $runner != none && -z ${MICRORAKU_HW_PORT:-} ]]; then
+            if ((step == 0 && SECONDS >= deadline - timeout_s / 2)) && [[ -n $port ]]; then
+                step=1
+                echo "# run-hw: $name does not answer: microraku --board $port --hard-reset"
+                timeout -k 2 10 "$mr" --board "$port" --hard-reset >/dev/null 2>&1 </dev/null || true
+            elif ((step == 1 && SECONDS >= deadline - timeout_s / 4)) && [[ $usb_serial != - ]]; then
+                step=2
+                echo "# run-hw: $name still does not answer: xtask usb-reset $usb_serial"
+                (cd "$root" && timeout -k 2 20 cargo run --quiet -p xtask -- usb-reset "$usb_serial") \
+                    >/dev/null 2>&1 </dev/null || true
+            fi
+        fi
         sleep 0.5
     done
 }
@@ -750,8 +959,9 @@ flash_board "$elf"
 wait_board
 
 # Tests 1-6, the programs, the tethered REPL, packages, constant tables,
-# the overflow (the multi-pool plan above counts the same).
-total=$((6 + ${#programs[@]} + 4))
+# the console's modem lines, the overflow (the multi-pool plan above
+# counts the same).
+total=$((6 + ${#programs[@]} + 5))
 echo "1..$total"
 if [[ -z $info_ok ]]; then
     echo "not ok 1 - board info"
@@ -762,6 +972,19 @@ if [[ -z $info_ok ]]; then
         sed 's/^/# /' "$work/info.err"
         echo "Bail out! run-hw: board $name at $port does not answer microraku --board --info"
     fi
+    exit 2
+fi
+# The firmware on the board is this pool's (HELLO's board; on an ESP
+# board, which espflash found by MAC, a check that the MAC is right). A
+# port given (MICRORAKU_HW_PORT) may be a simulated board under another
+# name (the QEMU tether boards are `qemu-…`): noted, not checked.
+got_board="$(awk '$1 == "board" { print $2; exit }' "$work/info")"
+if [[ $got_board != "$hw_board" && -n ${MICRORAKU_HW_PORT:-} ]]; then
+    echo "# note: the board at $port says it is ${got_board:-?}, not $hw_board (MICRORAKU_HW_PORT: not checked)"
+elif [[ $got_board != "$hw_board" ]]; then
+    echo "not ok 1 - board info"
+    sed 's/^/# info: /' "$work/info"
+    echo "Bail out! run-hw: board $name at $port says it is a ${got_board:-?} board, not $hw_board"
     exit 2
 fi
 echo "ok 1 - board info"
@@ -993,29 +1216,48 @@ ram_static="$(sed -n 's/^# ram-data-bss-bytes: //p' "$report")"
 ram_stack="$(sed -n 's/^# ram-thread-stack-bytes: //p' "$report")"
 ram_code="$(sed -n 's/^# ram-code-bytes: //p' "$report")"
 # The tethered size profile has a RAM split of its own (ADR 0014 D3).
+# Keys use underscores (`esp32c6_devkitc_static_bytes`).
 ram_board="$hw_board"
 [[ $size_profile == tethered ]] && ram_board="${hw_board}_tethered"
-{
-    echo "ram.${ram_board}_static_bytes $ram_static"
-    echo "ram.${ram_board}_thread_stack_min $ram_stack"
-    echo "ram.${ram_board}_ram_code_bytes $ram_code"
-    echo "ram.${ram_board}_gc_free_after_boot_min $(info_field "$work/info" heap-free-boot)"
-    echo "ram.${ram_board}_rust_heap_idle_bytes $(info_field "$work/info" rust-heap-idle)"
-} >"$work/ram.metrics"
+ram_board="${ram_board//-/_}"
+if [[ $board_port == esp ]]; then
+    # An ESP board's ELF figures are the carve's (ADR 0018 D7, D13): the
+    # statics up to `_stack_end_cpu0`, the stack, the GC heap and
+    # `.rwtext`, as `xtask budgets` reads them.
+    (cd "$root" && cargo run --quiet -p xtask -- ram "$elf") >"$work/ram.metrics" 2>"$work/ram.err" ||
+        problems+=("xtask ram: $(head -c 200 "$work/ram.err")")
+    {
+        echo "ram.${ram_board}_gc_free_after_boot_min $(info_field "$work/info" heap-free-boot)"
+        echo "ram.${ram_board}_rust_heap_idle_bytes $(info_field "$work/info" rust-heap-idle)"
+    } >>"$work/ram.metrics"
+else
+    {
+        echo "ram.${ram_board}_static_bytes $ram_static"
+        echo "ram.${ram_board}_thread_stack_min $ram_stack"
+        echo "ram.${ram_board}_ram_code_bytes $ram_code"
+        echo "ram.${ram_board}_gc_free_after_boot_min $(info_field "$work/info" heap-free-boot)"
+        echo "ram.${ram_board}_rust_heap_idle_bytes $(info_field "$work/info" rust-heap-idle)"
+    } >"$work/ram.metrics"
+fi
 while read -r key value; do
     [[ -n $value ]] || problems+=("no value for $key (size report or --info)")
 done <"$work/ram.metrics"
 check_metrics <"$work/ram.metrics"
 tap_result "RAM: statics, thread stack, GC heap free and Rust heap after boot (budgets.toml [ram])"
 
-# reset_board: `microraku --board PORT --reset`. When it fails, sets
-# `reset_problem` to a problem line with its exit status and what it said
-# on standard error, and returns 1.
+# reset_board: `microraku --board PORT --reset`; on an ESP board that does
+# not answer it, `--hard-reset` (its USJ's lines, ADR 0018 D12). When both
+# fail, sets `reset_problem` to a problem line with the exit status and
+# what was said on standard error, and returns 1.
 reset_board() {
     local status=0
     reset_problem=""
     timeout -k 2 10 "$mr" --board "$port" --reset >/dev/null 2>"$work/reset.err" </dev/null || status=$?
     [[ $status -eq 0 ]] && return 0
+    if [[ $board_port == esp && -c $port ]] &&
+        timeout -k 2 10 "$mr" --board "$port" --hard-reset >/dev/null 2>>"$work/reset.err" </dev/null; then
+        return 0
+    fi
     reset_problem="--reset failed (exit status $status): $(tr '\n' ' ' <"$work/reset.err" | head -c 300 || true)"
     return 1
 }
@@ -1032,7 +1274,9 @@ reboot_board() {
     reset_board || return 1
     sleep 1
     while [[ $SECONDS -lt $until ]]; do
-        timeout -k 2 10 "$mr" --board "$port" --info >/dev/null 2>"$work/reset.err" </dev/null && return 0
+        track_port
+        [[ -n $port ]] &&
+            timeout -k 2 10 "$mr" --board "$port" --info >/dev/null 2>"$work/reset.err" </dev/null && return 0
         sleep 0.5
     done
     reset_problem="no --info within ${timeout_s}s of the reset: $(tr '\n' ' ' <"$work/reset.err" | head -c 300 || true)"
@@ -1420,6 +1664,7 @@ else
             sleep 0.5
             opened=""
             for ((i = 0; i < timeout_s * 10; i++)); do
+                track_port
                 if [[ -c $port ]] && console_open 2>/dev/null; then
                     opened=1
                     break
@@ -1541,6 +1786,7 @@ else
         sleep 0.5
         opened=""
         for ((i = 0; i < timeout_s * 10; i++)); do
+            track_port
             if [[ -c $port ]] && console_open 2>/dev/null; then
                 opened=1
                 break
@@ -1633,7 +1879,61 @@ if timeout -k 2 10 "$mr" --board "$port" --info >"$work/info.end" 2>/dev/null </
     fi
 fi
 
-# 9. A deliberate stack overflow (ADR 0014 D8), on a firmware built with
+# 9. The console's modem lines (ADR 0018 D5, D12; M9b criterion 10): on
+# Linux an ESP board keeps running when its USB-Serial-JTAG console is
+# opened and closed (the kernel raises DTR and RTS together and drops both
+# together: (1,1) and (0,0) do nothing), and `--hard-reset` (RTS=1/DTR=0,
+# then both up, one TIOCMSET each) restarts it: `--info`'s uptime starts
+# again, and safe boot does not count the host's reset as a crash (the
+# plain board name). A Pico's console is its firmware's USB CDC, which has
+# no line reset.
+n=$((n + 1))
+problems=()
+: >"$work/hw.diag"
+lines_desc="the console's open and close leave an ESP board running; --hard-reset restarts it"
+if [[ $board_port != esp ]]; then
+    echo "ok $n - $lines_desc # SKIP $hw_board: no line reset (its console is the firmware's USB CDC)"
+elif [[ ! -c $port ]]; then
+    echo "ok $n - $lines_desc # SKIP $port is not a tty"
+elif [[ $(uname -s) != Linux ]]; then
+    echo "ok $n - $lines_desc # SKIP the line rules are checked on Linux (macOS: UNVERIFIED)"
+else
+    timeout -k 2 10 "$mr" --board "$port" --info >"$work/info.l0" 2>/dev/null </dev/null || true
+    up0="$(info_field "$work/info.l0" uptime-ms)"
+    for _ in 1 2 3; do
+        # The console opened and closed, as a terminal program does.
+        { exec 3<>"$port" && exec 3>&-; } 2>/dev/null || problems+=("cannot open $port")
+        sleep 0.3
+    done
+    timeout -k 2 10 "$mr" --board "$port" --info >"$work/info.l1" 2>/dev/null </dev/null || true
+    up1="$(info_field "$work/info.l1" uptime-ms)"
+    echo "#     uptime ${up0:-?} ms, after three opens and closes ${up1:-?} ms" >>"$work/hw.diag"
+    if [[ -z $up0 || -z $up1 ]]; then
+        problems+=("no uptime-ms in --info")
+    elif ((up1 <= up0)); then
+        problems+=("the board restarted when its console was opened and closed (uptime $up0 ms, then $up1 ms)")
+    fi
+    if ! timeout -k 2 10 "$mr" --board "$port" --hard-reset >"$work/hard.out" 2>&1 </dev/null; then
+        problems+=("--hard-reset: $(head -c 200 "$work/hard.out")")
+    else
+        sleep 1
+        wait_board "$work/info.hard"
+        up2="$(info_field "$work/info.hard" uptime-ms)"
+        echo "#     after --hard-reset: uptime ${up2:-?} ms" >>"$work/hw.diag"
+        if [[ -z $info_ok ]]; then
+            problems+=("no --info within ${timeout_s}s of --hard-reset")
+        else
+            [[ -n $up2 && -n $up1 ]] && ((up2 < up1)) ||
+                problems+=("--hard-reset did not restart the board (uptime ${up1:-?} ms, then ${up2:-?} ms)")
+            got="$(info_text "$work/info.hard" board)"
+            [[ $got == "$hw_board" ]] ||
+                problems+=("board after --hard-reset: '$got', expected '$hw_board' (a host reset is no crash)")
+        fi
+    fi
+    tap_result "$lines_desc"
+fi
+
+# 10. A deliberate stack overflow (ADR 0014 D8), on a firmware built with
 # board-runtime's `test-commands` (a tether request that recurses with
 # 1 KiB frames; never in a release build): the stack guard must stop it and
 # the next boot say so. The Pico 2's MSPLIM makes it a fault that safe boot
@@ -1655,7 +1955,7 @@ elif [[ $runner == probe-rs && $(board_value chip) == rp2350 ]]; then
 else
     start=$SECONDS
     run_elf="$elf"
-    MICRORAKU_BIN="$mr" build_port "$port_dir" microraku-rp2 "$triple" "$profile" \
+    MICRORAKU_BIN="$mr" build_port "$port_dir" "microraku-$board_port" "$triple" "$profile" \
         "${build_features[@]}" --features test-commands
     # Not `.elf`: `xtask budgets` measures every `microraku-*.elf` copy.
     test_elf="$(dirname "$elf")/${board_elf%.elf}.overflow-test"
@@ -1663,6 +1963,8 @@ else
     elf="$run_elf"
     case $(board_value chip) in
         rp2040) want="$hw_board (restarted after a stack overflow (likely))"; min_ms=6000 ;;
+        # Trigger 2 over the guard (ADR 0018 D9): recorded as an overflow.
+        esp32*) want="$hw_board (restarted after a stack overflow)"; min_ms=0 ;;
         *) want="$hw_board (restarted after a fault)"; min_ms=0 ;;
     esac
     flash_board "$test_elf"
