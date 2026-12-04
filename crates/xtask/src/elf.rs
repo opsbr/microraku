@@ -1,6 +1,8 @@
 //! Flash usage of an ELF image: the summed size of sections that occupy
 //! space in the image (`SHF_ALLOC` and not `SHT_NOBITS`): `.text`,
-//! `.rodata`, `.data` (its load image), vector tables and so on.
+//! `.rodata`, `.data` (its load image), vector tables and so on. And a
+//! firmware's RAM figures ([`ram_figures`]): its statics and the stack
+//! thread mode runs on.
 
 const SHF_ALLOC: u64 = 0x2;
 const SHT_NOBITS: u32 = 8;
@@ -64,6 +66,91 @@ pub fn flash_bytes(bytes: &[u8]) -> Result<u64, String> {
     Ok(total)
 }
 
+/// A firmware's RAM, read from its ELF32 image (budgets.toml `[ram]`, ADR
+/// 0014 D8; the same figures `tools/lib/runner.bash`'s `elf_report` prints).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RamFigures {
+    /// `.data` + `.bss`: the statics, without the static heaps (`.uninit`).
+    pub static_bytes: u64,
+    /// The stack thread mode runs on: `__microraku_thread_stack_bottom` ..
+    /// `__microraku_thread_stack_top` where the firmware has split stacks
+    /// (the RP2040), else cortex-m-rt's `_stack_end` .. `_stack_start`;
+    /// `None` without either pair.
+    pub thread_stack_bytes: Option<u64>,
+}
+
+/// Reads [`RamFigures`] from a little-endian ELF32 image.
+pub fn ram_figures(bytes: &[u8]) -> Result<RamFigures, String> {
+    if !is_elf(bytes) || bytes.len() < 0x34 {
+        return Err("not an ELF file".into());
+    }
+    if bytes[4] != 1 || bytes[5] != 1 {
+        return Err("only little-endian ELF32 is supported".into());
+    }
+    let u16_at = |o: usize| -> Result<usize, String> {
+        bytes
+            .get(o..o + 2)
+            .map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])))
+            .ok_or_else(|| "truncated".to_string())
+    };
+    let u32_at = |o: usize| -> Result<u32, String> {
+        bytes
+            .get(o..o + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .ok_or_else(|| "truncated".to_string())
+    };
+    let shoff = u32_at(0x20)? as usize;
+    let (shentsize, shnum, shstrndx) = (u16_at(0x2e)?, u16_at(0x30)?, u16_at(0x32)?);
+    // (name offset, type, offset, size, link) of each section.
+    let mut sections = Vec::with_capacity(shnum);
+    for i in 0..shnum {
+        let base = shoff + i * shentsize;
+        sections.push((
+            u32_at(base)? as usize,
+            u32_at(base + 4)?,
+            u32_at(base + 16)? as usize,
+            u32_at(base + 20)? as usize,
+            u32_at(base + 24)? as usize,
+        ));
+    }
+    let name_at = |table: usize, off: usize| -> Result<&[u8], String> {
+        let &(_, _, start, size, _) = sections.get(table).ok_or("no string table")?;
+        let s = bytes
+            .get(start + off..start + size)
+            .ok_or("string out of range")?;
+        Ok(&s[..s.iter().position(|&c| c == 0).unwrap_or(s.len())])
+    };
+    let mut static_bytes = 0u64;
+    let mut symbols = [None::<u32>; 4];
+    const NAMES: [&[u8]; 4] = [
+        b"__microraku_thread_stack_bottom",
+        b"__microraku_thread_stack_top",
+        b"_stack_end",
+        b"_stack_start",
+    ];
+    for &(name, ty, off, size, link) in &sections {
+        let n = name_at(shstrndx, name)?;
+        if n == b".data" || n == b".bss" {
+            static_bytes += size as u64;
+        }
+        if ty == SHT_SYMTAB {
+            for e in (off..off + size).step_by(16) {
+                let sym = name_at(link, u32_at(e)? as usize)?;
+                if let Some(k) = NAMES.iter().position(|&w| w == sym) {
+                    symbols[k] = Some(u32_at(e + 4)?);
+                }
+            }
+        }
+    }
+    let span = |lo: Option<u32>, hi: Option<u32>| Some(u64::from(hi?.checked_sub(lo?)?));
+    Ok(RamFigures {
+        static_bytes,
+        thread_stack_bytes: span(symbols[0], symbols[1]).or(span(symbols[2], symbols[3])),
+    })
+}
+
+const SHT_SYMTAB: u32 = 2;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,5 +198,123 @@ mod tests {
         let mut img = elf32(&[(1, 2, 3)]);
         img.truncate(0x40);
         assert!(flash_bytes(&img).is_err());
+    }
+
+    /// An ELF32 image with named sections (name, type, size) and, when
+    /// `symbols` is not empty, a symbol table holding them (name, value).
+    fn named(sections: &[(&str, u32, u32)], symbols: &[(&str, u32)]) -> Vec<u8> {
+        // Contents: the section names, the symbol names, the symbols.
+        let mut shstr = vec![0u8];
+        let mut strtab = vec![0u8];
+        let mut syms = vec![0u8; 16];
+        let mut all: Vec<(String, u32, u32)> = sections
+            .iter()
+            .map(|&(n, t, s)| (n.to_string(), t, s))
+            .collect();
+        if !symbols.is_empty() {
+            for &(n, v) in symbols {
+                let mut e = vec![0u8; 16];
+                e[..4].copy_from_slice(&(strtab.len() as u32).to_le_bytes());
+                e[4..8].copy_from_slice(&v.to_le_bytes());
+                syms.extend(e);
+                strtab.extend(n.bytes());
+                strtab.push(0);
+            }
+            all.push((".symtab".into(), SHT_SYMTAB, 0));
+            all.push((".strtab".into(), 3, 0));
+        }
+        all.push((".shstrtab".into(), 3, 0));
+        let names: Vec<u32> = all
+            .iter()
+            .map(|(n, ..)| {
+                let o = shstr.len() as u32;
+                shstr.extend(n.bytes());
+                shstr.push(0);
+                o
+            })
+            .collect();
+        let shnum = all.len() + 1;
+        let shoff = 0x34u32;
+        let data = shoff as usize + shnum * 40;
+        let mut b = vec![0u8; data];
+        b[..4].copy_from_slice(b"\x7fELF");
+        b[4] = 1;
+        b[5] = 1;
+        b[0x20..0x24].copy_from_slice(&shoff.to_le_bytes());
+        b[0x2e..0x30].copy_from_slice(&40u16.to_le_bytes());
+        b[0x30..0x32].copy_from_slice(&(shnum as u16).to_le_bytes());
+        b[0x32..0x34].copy_from_slice(&((shnum - 1) as u16).to_le_bytes());
+        let symtab = shnum - 3;
+        for (i, (n, ty, size)) in all.iter().enumerate() {
+            let (off, size, link) = match n.as_str() {
+                ".symtab" => (b.len(), syms.len(), symtab + 1),
+                ".strtab" => (b.len(), strtab.len(), 0),
+                ".shstrtab" => (b.len(), shstr.len(), 0),
+                _ => (0, *size as usize, 0),
+            };
+            match n.as_str() {
+                ".symtab" => b.extend(&syms),
+                ".strtab" => b.extend(&strtab),
+                ".shstrtab" => b.extend(&shstr),
+                _ => {}
+            }
+            let sh = shoff as usize + (i + 1) * 40;
+            b[sh..sh + 4].copy_from_slice(&names[i].to_le_bytes());
+            b[sh + 4..sh + 8].copy_from_slice(&ty.to_le_bytes());
+            b[sh + 16..sh + 20].copy_from_slice(&(off as u32).to_le_bytes());
+            b[sh + 20..sh + 24].copy_from_slice(&(size as u32).to_le_bytes());
+            b[sh + 24..sh + 28].copy_from_slice(&(link as u32).to_le_bytes());
+        }
+        b
+    }
+
+    #[test]
+    fn ram_figures_of_both_stack_layouts() {
+        let secs = [
+            (".text", 1, 1000),
+            (".data", 1, 300),
+            (".bss", SHT_NOBITS, 40),
+            (".uninit", SHT_NOBITS, 65536),
+        ];
+        // One stack (the RP2350): cortex-m-rt's symbols.
+        let one = named(
+            &secs,
+            &[
+                ("_stack_end", 0x2007_58a0),
+                ("_stack_start", 0x2008_2000),
+                ("main", 1),
+            ],
+        );
+        assert_eq!(
+            ram_figures(&one).unwrap(),
+            RamFigures {
+                static_bytes: 340,
+                thread_stack_bytes: Some(51_040)
+            }
+        );
+        // Split stacks (the RP2040): the thread stack's own symbols win.
+        let split = named(
+            &secs,
+            &[
+                ("_stack_end", 0x2004_1000),
+                ("_stack_start", 0x2004_2000),
+                ("__microraku_thread_stack_bottom", 0x2000_0000),
+                ("__microraku_thread_stack_top", 0x2000_8000),
+            ],
+        );
+        assert_eq!(
+            ram_figures(&split).unwrap().thread_stack_bytes,
+            Some(32_768)
+        );
+        // Neither pair: no thread stack figure.
+        let none = named(&secs, &[]);
+        assert_eq!(
+            ram_figures(&none).unwrap(),
+            RamFigures {
+                static_bytes: 340,
+                thread_stack_bytes: None
+            }
+        );
+        assert!(ram_figures(b"hello").is_err());
     }
 }

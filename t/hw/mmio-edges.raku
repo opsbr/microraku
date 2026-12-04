@@ -23,7 +23,7 @@
 #    `Pin.new(2, ...)` afterwards routes GPIO 2 back to SIO.
 #
 # Prints TAP and `# metric hw.KEY VALUE` lines, which tools/run-hw checks
-# against budgets.toml [hw]. On the host (hal-fake) phase 1 passes too;
+# against budgets.toml [hw.<board>]. On the host (hal-fake) phase 1 passes too;
 # phase 2 is skipped there, because only the board has the PWM block.
 use Test;
 use Board;

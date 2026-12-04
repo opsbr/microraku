@@ -10,12 +10,12 @@
 # run, not what an earlier phase left in the heap. And it must not
 # saturate the CPU, or the median measures a growing queue instead of the
 # event path: tools/run-hw reads the share of the run the CPU slept from
-# `--info` and checks it against budgets.toml [hw] (a run with no sleep
+# `--info` and checks it against budgets.toml [hw.<board>] (a run with no sleep
 # at all fails):
 #
 # hw-info-metric: hw.edge_gc_idle_pct_min idle-pct
 #
-# Prints TAP and `# metric hw.KEY VALUE` lines (budgets.toml [hw]).
+# Prints TAP and `# metric hw.KEY VALUE` lines (budgets.toml [hw.<board>]).
 use Test;
 use Board;
 plan 3;

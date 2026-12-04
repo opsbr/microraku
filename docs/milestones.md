@@ -172,5 +172,10 @@ was not included in the exported draft; this list is the working version.)
   guards, boot2, the stack-paint lockup classification, the RP2040-E1
   watchdog, the RP2040 MMIO table and pins, and the boot-ROM double
   shims; it boots and runs the standalone REPL on the rp2040js emulator
-  (79,648 B of GC heap free after boot there). Nothing has run on a
-  Pico 1 yet.
+  (79,648 B of GC heap free after boot there). Step 7 without a Pico 1
+  (2026-12-03): `tools/run-hw` runs every board definition's pool
+  (`runners.local.toml`, `MICRORAKU_HW_BOARDS`; a configured board that
+  is not attached bails out), the per-board `[hw.pico2]`/`[gc.pico2]`
+  and `[hw.pico]`/`[gc.pico]` tables (the Pico's not set) and the exact
+  `[ram]` table (the Pico 2's recorded, the Pico's from its ELF only),
+  `t/hw/gc-40k.raku`. Nothing has run on a Pico 1 yet.

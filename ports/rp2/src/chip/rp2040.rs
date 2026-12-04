@@ -8,7 +8,8 @@
 //! - **Two stacks** ([`start`]). cortex-m-rt boots on the main stack
 //!   (MSP), 4 KiB at the top of SRAM5 (`_stack_start`/`_stack_end`, from
 //!   the board definition through `build.rs`). [`start`] arms the MPU
-//!   guards, paints the stack bottoms, and moves thread mode to the
+//!   guards, paints the thread stack's bottom and the handler stack (whose
+//!   peak `INFO` reports, [`handler_stack_peak`]), and moves thread mode to the
 //!   process stack (PSP) at the bottom of SRAM
 //!   (`__microraku_thread_stack_bottom` .. `_top`) through a
 //!   `global_asm!` trampoline; the runtime, the VM and the compiler run
@@ -63,6 +64,8 @@ extern "C" {
     static __microraku_thread_stack_top: u32;
     /// Lowest address of the handler stack (MSP), from `memory.x`.
     static _stack_end: u32;
+    /// Top of the handler stack (the initial MSP), from `memory.x`.
+    static _stack_start: u32;
 }
 
 /// The board's split stacks (`rp2_logic::boards::SplitMap`).
@@ -124,10 +127,19 @@ pub fn start(firmware: extern "C" fn() -> !) -> ! {
     };
     PAINT_DISTURBED.store(!intact, Ordering::Relaxed);
     init_mpu();
-    // SAFETY: as above.
+    // The whole handler stack up to 256 bytes below this frame is
+    // painted, not only its lowest bytes, so its peak can be read later
+    // ([`handler_stack_peak`]); the 256 bytes cover the frames of the
+    // calls below. No interrupt is enabled yet.
+    let handler_paint = (stack_pointer() & !3)
+        .saturating_sub(256)
+        .saturating_sub(handler as usize)
+        .max(stackpaint::HANDLER_BYTES);
+    // SAFETY: as above; the handler range ends 256 bytes below the live
+    // frames on MSP.
     unsafe {
         paint(thread, stackpaint::THREAD_BYTES);
-        paint(handler, stackpaint::HANDLER_BYTES);
+        paint(handler, handler_paint);
     }
     // SAFETY: the thread stack is RAM nothing else uses (`memory.x`);
     // `firmware` never returns, so nothing on MSP below this frame is
@@ -139,6 +151,21 @@ pub fn start(firmware: extern "C" fn() -> !) -> ! {
 /// boot, a likely stack overflow (`rp2_logic::safeboot::likely_stack_overflow`).
 pub fn stack_paint_disturbed() -> bool {
     PAINT_DISTURBED.load(Ordering::Relaxed)
+}
+
+/// The deepest the handler stack (MSP) has reached since boot: its top
+/// less the lowest word whose paint [`start`] laid down is gone (`INFO`
+/// `handler-stack-peak`, ADR 0014 D8). Interrupts may push frames while it
+/// reads, so it can miss a frame that comes and goes meanwhile.
+pub fn handler_stack_peak() -> Option<usize> {
+    let bottom = core::ptr::addr_of!(_stack_end) as usize;
+    let top = core::ptr::addr_of!(_stack_start) as usize;
+    let mut p = bottom;
+    // SAFETY: word-aligned RAM of the handler stack; volatile reads only.
+    while p < top && unsafe { (p as *const u32).read_volatile() } == PAINT {
+        p += 4;
+    }
+    Some(top - p)
 }
 
 /// Whether `bytes / 4` words from `p` all hold the paint.

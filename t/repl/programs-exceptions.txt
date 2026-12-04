@@ -7,7 +7,7 @@
 # holds one program's image and caches has no room left to compile the
 # next). The Pico (RP2040) must run them in its standalone REPL (ADR 0014
 # D3, acceptance); tools/run-hw runs programs-*.txt apart from the other
-# transcripts, so the [hw] REPL budgets stay the short lines'.
+# transcripts, so the [hw.<board>] REPL budgets stay the short lines'.
 # `2 ** 40` is no overflow (Int is 64-bit now; the program's comment
 # predates that).
 # targets: host board tethered

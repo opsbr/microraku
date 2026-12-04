@@ -4,7 +4,7 @@
 # drops 1.6 KB arrays (about ten collections). The pause is the VM's own
 # measurement (`gc-max-pause-us` of `microraku --board --info`, timed on
 # the 1 MHz system timer); the line below tells tools/run-hw to read it
-# after the program and check it against budgets.toml [gc] max_pause_us:
+# after the program and check it against budgets.toml [gc.<board>] max_pause_us:
 #
 # hw-info-metric: gc.max_pause_us gc-max-pause-us
 #

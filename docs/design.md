@@ -250,7 +250,7 @@ Testing has three tiers. More than 90% of agent iterations run on tier 0 (host);
 
 - probe-rs is the default tier-2 runner (picotool with UF2 works too): `cargo run` flashes, resets and streams defmt logs.
 - Flashing over SWD recovers a hung firmware. A uhubctl-capable USB hub can power-cycle boards, so unattended runs recover.
-- One lock per board. Several Pico 2 boards serve parallel agents.
+- One lock per board. The boards of one board definition (a Pico 2, a Pico) are a pool: several of one serve parallel agents, and `just test-hw` runs each pool configured, one after the other (ADR 0014 D8; `runners.local.toml` names a machine's boards).
 - Wokwi (cloud) is not used for high-frequency agent runs. Consider it only for peripheral-level regression tests in CI.
 
 **Ratchets**
@@ -260,7 +260,8 @@ Testing has three tiers. More than 90% of agent iterations run on tier 0 (host);
 - Passing roast tests after fudging (never decreases)
 - Flash usage: VM alone and VM with the compiler (first targets were about 100 KB and 300 KB; measured 2026-12-03: the parser and compiler add ~230 KB, ADR 0012)
 - Peak heap across the benchmark set
-- Maximum GC pause on the board (tier 2)
+- Maximum GC pause and the other tier-2 timings, per board (`[hw.<board>]`, `[gc.<board>]`)
+- RAM per board: statics, thread stack, GC heap free and Rust heap after boot (`[ram]`, exact)
 - QEMU instruction counts per benchmark
 - Incremental test-cycle time (target: under 10 seconds)
 
@@ -274,7 +275,7 @@ Most development is done by coding agents, so the entry points and pass/fail cri
 just check        # cargo check (type errors only)
 just test-host    # tier 0: unit tests + fudged roast subset + differential tests
 just test-qemu    # tier 1: VM core on M33, size and instruction counts
-just test-hw      # tier 2: real hardware (takes a board lock, runs serially)
+just test-hw      # tier 2: real hardware, each board definition's pool in turn (board locks, runs serially)
 just budgets      # measure ratchet metrics and print the diff
 just gate         # check + test-host; what every harness hook calls
 ```
@@ -314,7 +315,7 @@ Work through M1 needs no hardware, so getting boards and a Debug Probe can happe
 - [ ] Tethered REPL protocol over USB CDC (framing, retransmission on errors).
 - [x] License: Artistic-2.0, the same as mutsu, roast and the Raku ecosystem (`LICENSE`; vendored code keeps its own, see the README).
 - [x] Modules and packages: M5 (ADR 0013, done): `use` of project and package modules linked into one image, and `microraku pkg` over the zef ecosystem index, limited to `MicroRaku::` distributions.
-- [ ] RP2040 (M6, ADR 0014 accepted, in progress: `ports/rp2` with chip features and board definitions serves the Pico 2 and builds for the Pico (RP2040 chip support, step 5: split stacks with MPU guards, boot2, boot-ROM doubles; not run on a Pico 1 yet)): `ports/rp2` for both chips, the standalone REPL with `max_depth` 20 and the real stack check as backstop, or a board that says it is tethered-only, a Pico 1 in tier 2. What needs a Pico 1 is UNVERIFIED in the ADR.
+- [ ] RP2040 (M6, ADR 0014 accepted, in progress: `ports/rp2` with chip features and board definitions serves the Pico 2 and builds for the Pico (RP2040 chip support, step 5: split stacks with MPU guards, boot2, boot-ROM doubles; step 7: `tools/run-hw` runs each board definition's pool and the budgets are per board; not run on a Pico 1 yet)): `ports/rp2` for both chips, the standalone REPL with `max_depth` 20 and the real stack check as backstop, or a board that says it is tethered-only, a Pico 1 in tier 2. What needs a Pico 1 is UNVERIFIED in the ADR.
 - [ ] Second target (M7, after M6 RP2040). Recommended: ESP32-C6 or C3 (RISC-V, upstream Rust targets, esp-hal with Embassy, Espressif's QEMU fork for tier 1). ESP32-S3 (Xtensa) needs Espressif's forked toolchain but brings PSRAM. Port work in either case: mapping the program partition into the flash cache window for XIP, the ESP partition table, flash writes with the cache disabled, and USB-serial for the REPL.
 - [ ] Distribution (M8, not designed): releases from the board definitions, per-chip firmware plus a board blob (ADR 0014 D6).
 

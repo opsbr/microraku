@@ -1264,6 +1264,66 @@ UNVERIFIED):
   v6m (the `Runtime` in `main`'s frame and the `Vm` in it grew). Budgets
   in `budgets.toml` with the reasons.
 
+**Step 7, without a Pico 1** (2026-12-03, after merging step 5; only a
+Pico 2 was on the runner, so everything that needs RP2040 silicon is
+still open and UNVERIFIED):
+
+* Landed as decided: `tools/run-hw` board selection (Tier 2, items 1-8):
+  pools per board definition, `MICRORAKU_HW_BOARDS`, `MICRORAKU_BOARD`, a
+  configured pool with no board attached is a `Bail out!` (exit 2) before
+  anything is built, detection without tables by USB product string or,
+  in BOOTSEL, by chip, the probe-rs chip from the board definition (the
+  `[hw] chip` setting is gone), the build after the pool is chosen (the
+  board definition's default size profile), a lock per physical board
+  released before the next pool, `runners.local.toml` (gitignored, read
+  over `runners.toml`; `runners.local.toml.example` committed). Several
+  pools give one TAP stream, tests numbered on and prefixed `[pico2]`.
+  The per-board tables `[hw.pico2]`/`[gc.pico2]` (the former `[hw]`/
+  `[gc]`, values unchanged) and `[hw.pico]`/`[gc.pico]` (every key 0, not
+  set: "not measured" until a Pico 1 is on the runner); run-hw prints
+  `# metric hw.<board>.KEY`, `xtask budgets --hw-log` reads the
+  sub-tables and says per key why one is not measured ("no pico board in
+  LOG"). The exact `[ram]` table: statics and thread stack from the ELF
+  (`xtask budgets` reads `microraku-<board>.elf`, run-hw its size
+  report), GC heap free and Rust heap after boot from `--info` (run-hw's
+  new test 2); recorded for the Pico 2 (22,680 / 51,040 / 262,592 /
+  11,176 B) and the Pico's ELF figures (25,060 / 32,768 B); the Pico's
+  `--info` figures stay 0. `[flash] microraku_pico_bytes` recorded from
+  the main checkout. `t/hw/gc-40k.raku` (40 KB live, every board,
+  `gc-free 68000`) with `gc.<board>.max_pause_40k_us` and
+  `hw.<board>.gc_40k_stall_max_us`. `[hw.<board>]
+  programs_stack_peak_bytes` (the 50-line programs, run on a board reset
+  for them so the peak is theirs) and, where `--info` has it,
+  `handler_stack_peak_bytes`.
+* `handler-stack-peak` on the RP2040 (left open by steps 5 and 6): the
+  firmware now paints the whole handler stack at boot (up to 256 bytes
+  below `start`'s frame) and `INFO` reports its top less the lowest
+  disturbed word. On rp2040js (an emulator, not evidence for silicon) the
+  full firmware boots, runs the REPL and reports 1,000 B, the figure
+  step 5 read from the emulator's memory.
+* Deviations: (1) `MICRORAKU_HW_PORT` is accepted with `MICRORAKU_BOARD`
+  or with a `MICRORAKU_HW_BOARDS` of one definition (the simulated-board
+  runs have no board table). (2) BOOTSEL boards are recognised by their
+  USB IDs in `/sys/bus/usb/devices` (2e8a:0003 RP2040, 2e8a:000f RP2350,
+  what `picotool info` reports), not by parsing `picotool info`. (3) A
+  board found without tables locks under its definition's name and also
+  takes the M5 lock name `default`, so a run-hw of an older checkout
+  waits for it. (4) The thread-stack key is `<board>_thread_stack_min`
+  (more is better: on the Pico 2 it is what the statics leave), not
+  `_bytes`. (5) The programs' peak is `programs_stack_peak_bytes`, since
+  `repl_stack_peak_bytes` is the transcripts'. (6) run-hw runs a board's
+  default size profile only; a tethered-profile run (step 6's deviation
+  8) is still not done. (7) run-hw's plan was one short since the
+  programs check was added (95 tests, plan 94); with the RAM check it is
+  `8 + programs`, and the checks are renumbered (the REPL checks are 3-6).
+* Still open for M6, all needing a Pico 1: `just test-hw` on it with the
+  expected skips, the `[hw.pico]`/`[gc.pico]` and `[ram]` `--info`
+  figures, the deliberate overflow and E1, D3's acceptance (and with it
+  step 3's open points: `t/spec/deep-data.raku` on the Pico split, the
+  REPL heap reserve), the Num micro-benchmarks, and the `chip rp2040`
+  files D8 lists (`mmio-rp2040`, `edge-storm-rp2040`, the REPL and
+  example variants), which are not written yet.
+
 ## Rejected
 
 * Two workspaces or a crate per board (D1): duplicated board code.

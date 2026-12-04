@@ -7,7 +7,7 @@
 # holds one program's image and caches has no room left to compile the
 # next). The Pico (RP2040) must run them in its standalone REPL (ADR 0014
 # D3, acceptance); tools/run-hw runs programs-*.txt apart from the other
-# transcripts, so the [hw] REPL budgets stay the short lines'.
+# transcripts, so the [hw.<board>] REPL budgets stay the short lines'.
 # targets: host board tethered
 > {
 * # Loops, arrays and hashes: the container code paths (allocation, growth,

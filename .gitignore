@@ -9,3 +9,5 @@ agent-blocked.md
 .gate-disabled
 # Rakudo writes precompiled modules next to module sources (raku -Ilib).
 .precomp/
+# A machine's boards for tools/run-hw (runners.local.toml.example).
+/runners.local.toml

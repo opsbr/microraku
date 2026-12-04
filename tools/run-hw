@@ -1,16 +1,38 @@
 #!/usr/bin/env bash
-# Tier-2 runner: flash the microraku firmware (with its prelude) onto a real
-# Pico 2, then run Raku programs on it over the tether protocol and compare
-# each with the host, printing TAP.
+# Tier-2 runner: flash the microraku firmware (with its prelude) onto real
+# boards (a Pico 2, a Pico), then run Raku programs on them over the tether
+# protocol and compare each with the host, printing TAP.
 #
 #   tools/run-hw [--list] [ELF] [FILE.raku...]
 #
-# The board definition is the Pico 2's (`pico2` in ports/rp2/logic, read
-# with `xtask board`; several board definitions are ADR 0014 D8, M6 step
-# 7). Without ELF, builds the host `microraku` and ports/rp2 for the board
-# (whose build bakes the prelude compiled by that host tool into the ELF)
-# and copies cargo's `microraku-rp2` to `microraku-pico2.elf` (and writes
-# `microraku-pico2.uf2`) next to it.
+# Boards (ADR 0014 D8): every board has a board definition (`pico2`,
+# `pico` in ports/rp2/logic, read with `xtask board`). The boards of one
+# definition are a pool; a run goes through each pool selected, one after
+# the other, and takes the first free board of each:
+#   - with [hw.boards.NAME] tables (runners.toml, and the machine's
+#     untracked runners.local.toml, read over it: serials are per machine;
+#     runners.local.toml.example shows one), the pools are their `board`
+#     values. A configured pool with no board attached is a `Bail out!`,
+#     unless MICRORAKU_HW_BOARDS leaves it out, so a missing board never
+#     looks like a pass;
+#   - without tables, the attached boards: each one's definition comes from
+#     its USB product string (`microraku-pico2`, running microraku) or, in
+#     BOOTSEL, from its chip (USB 2e8a:000f is an RP2350, 2e8a:0003 an
+#     RP2040; read from /sys/bus/usb/devices, the IDs `picotool info`
+#     reports); two boards of one definition need tables;
+#   - MICRORAKU_HW_BOARDS=pico2 (a comma- or space-separated list of board
+#     definitions) limits a run to those pools, in that order; one named
+#     but not attached is a `Bail out!` (exit 2);
+#   - MICRORAKU_BOARD=NAME pins one [hw.boards.NAME].
+# Several pools give one TAP stream: one plan, the tests numbered on, each
+# description prefixed with `[DEFINITION]`. Each pool's run is this script
+# again (_MICRORAKU_HW_GROUP names its definition), so its board lock is
+# released before the next pool starts.
+# Without ELF, each pool builds the host `microraku` and ports/rp2 for its
+# board definition and its default size profile (whose build bakes the
+# prelude compiled by that host tool into the ELF), copies cargo's
+# `microraku-rp2` to `microraku-<board>.elf` (and writes
+# `microraku-<board>.uf2`) next to it; an ELF given runs on one pool only.
 # Without programs, runs the tier-1 set (`tools/run-qemu --list`:
 # t/qemu/*.raku and the spec files t/qemu/spec-list.txt selects, examples
 # included) minus those that need an event script or extra arguments,
@@ -19,22 +41,26 @@
 #   1. builds, prints the size report and checks the RAM-placed interpreter
 #      loop's flash calls against ports/rp2/ram-func-allow.txt (as
 #      tools/run-qemu does on tier 1);
-#   2. picks a board from runners.toml [hw.boards.*] (or auto-detects a single
-#      attached one) and takes its lock, so one run uses a board at a time;
+#   2. picks a board of the pool (above) and takes its lock, so one run uses
+#      a board at a time;
 #   3. flashes and resets it with the selected runner (probe-rs or picotool;
 #      `none` uses the firmware as it is, e.g. after a UF2 drag-and-drop,
 #      and only reboots the board with `microraku --board PORT --reset`);
 #   4. waits for the firmware's USB console (/dev/serial/by-id/
-#      usb-microraku_microraku-pico2_*-if00) and `microraku --board PORT
-#      --info` (test 1: the board is up and its prelude matches);
+#      usb-microraku_<USB product>_<serial>-if00) and `microraku --board PORT
+#      --info` (test 1: the board is up and its prelude matches); test 2
+#      checks the board's RAM figures against budgets.toml [ram] (statics
+#      and thread stack from the ELF, GC heap free and Rust heap idle after
+#      boot from `--info`);
 #   4b. the standalone REPL (ADR 0012) on the plain console, as a person at
-#      a terminal uses it (tests 2-5, about 9 s): the shared transcripts
+#      a terminal uses it (tests 3-6, about 12 s): the shared transcripts
 #      t/repl/*.txt typed and pasted (`microraku --board PORT
 #      --repl-transcripts`; their line latencies and the board's `:info`
-#      REPL statistics are checked against budgets.toml [hw] repl_*),
-#      then t/repl/programs*.txt, the 50-line programs ADR 0014 measured
-#      the compiler with (their peaks printed, not budgeted: they would
-#      dwarf the short lines' figures); Ctrl-C of a sleep, an over-long line (typed, and inside a pasted
+#      REPL statistics are checked against budgets.toml [hw.<board>] repl_*),
+#      then, after a reset, t/repl/programs*.txt, the 50-line programs ADR
+#      0014 measured the compiler with (their stack peak is
+#      hw.<board>.programs_stack_peak_bytes; the rest printed, not
+#      budgeted: they would dwarf the short lines' figures); Ctrl-C of a sleep, an over-long line (typed, and inside a pasted
 #      sub, whose rest must be discarded) and out of memory while
 #      compiling; then the tethered tool's `-e` and `--install` (of
 #      examples/blink.raku, only when that or nothing is installed: the
@@ -48,20 +74,25 @@
 #   6. t/hw/*.raku run on the board only (they measure real time and real
 #      pads, so there is no host reference): one passes when it exits 0
 #      with a complete, passing TAP plan and every `# metric TABLE.KEY
-#      VALUE` line it prints is within budgets.toml [TABLE] KEY (`*_min`:
-#      at least; anything else: at most; 0 or absent: not checked). A
+#      VALUE` line it prints is within budgets.toml [TABLE.<board>] KEY
+#      (`hw` and `gc` have a table per board definition, e.g. [hw.pico2];
+#      `*_min`: at least; anything else: at most; 0 or absent: not
+#      checked). A
 #      leading comment `# hw-info-metric: TABLE.KEY FIELD` adds a metric
 #      read from `microraku --board --info` after the run (`idle-pct`: the
 #      share of the run the CPU spent in WFI, from `idle-ms` and
 #      `uptime-ms` before and after). Metric lines are echoed as
-#      `# metric TABLE.KEY VALUE` for `xtask budgets --hw-log`;
+#      `# metric TABLE.<board>.KEY VALUE` for `xtask budgets --hw-log`;
 #   7. packages (ADR 0013, about 10 s): t/pkg/app copied to a temp dir,
 #      `microraku pkg install` from the fixture registry (`xtask
 #      pkg-fixtures`, offline), its main.raku on the host and with --board;
 #      then a program of the project `--install`ed, the board reset, its
 #      autorun output (the package's) read on the console, and `use` in the
 #      standalone REPL that continues after it (linked modules only); the
-#      board's previous program (blink.raku, or none) is restored.
+#      board's previous program (blink.raku, or none) is restored;
+#   8. where the board has a handler stack of its own (the RP2040),
+#      `--info`'s handler-stack-peak after everything, as
+#      hw.<board>.handler_stack_peak_bytes.
 # Exits 0 only for a complete, passing TAP stream (1 = tests failed or timed
 # out, 2 = could not run, e.g. no board found).
 #
@@ -76,8 +107,13 @@
 #   MICRORAKU_HW_PORT     the board's port as `microraku --board` takes it
 #                         (a tty, tcp:HOST:PORT, unix:PATH), instead of the
 #                         by-id lookup; with runner `none` and a simulated
-#                         board this runs the whole runner without hardware
+#                         board this runs the whole runner without hardware.
+#                         Names one board: only with MICRORAKU_BOARD or a
+#                         MICRORAKU_HW_BOARDS of one definition
+#   MICRORAKU_HW_BOARDS   the board definitions to run (above)
 #   MICRORAKU_BOARD       use only this [hw.boards.NAME]
+#   MICRORAKU_RUNNERS_LOCAL  the machine's runners.local.toml (default: the
+#                         repository root's)
 #   MICRORAKU_BIN         host microraku to use instead of building port-host
 #   CARGO_TARGET_DIR      where the builds go (default: each workspace's target/)
 #
@@ -100,23 +136,6 @@ lock_wait="$(setting lock_wait 600)"
 by_id=/dev/serial/by-id
 port_dir="$root/ports/rp2"
 allow_file="$port_dir/ram-func-allow.txt"
-
-# The board definition (rp2_logic::boards): target, Cargo feature, USB
-# product string, firmware file name and probe-rs chip.
-hw_board=pico2
-require cargo
-board_info="$(cd "$root" && cargo run --quiet -p xtask -- board "$hw_board")" ||
-    die "xtask board $hw_board failed"
-board_value() {
-    sed -n "s/^$1 //p" <<<"$board_info"
-}
-triple="$(board_value target)"
-board_feature="$(board_value feature)"
-board_elf="$(board_value elf)"
-chip="$(setting chip "$(board_value probe_chip)")"
-# The firmware's USB strings (manufacturer `microraku`, the board's
-# product), as Linux names the console in /dev/serial/by-id.
-usb_prefix="usb-microraku_$(board_value usb_product)_"
 
 [[ $timeout_s =~ ^[0-9]+$ ]] || die "timeout must be whole seconds, got '$timeout_s'"
 [[ $program_timeout =~ ^[0-9]+$ ]] || die "program_timeout must be whole seconds, got '$program_timeout'"
@@ -170,6 +189,280 @@ if [[ -n $list_only ]]; then
     exit 0
 fi
 
+# ---- board definitions and pools (ADR 0014 D8) ---------------------------------
+
+require cargo
+# Every board definition (rp2_logic::boards), with its chip and the USB
+# product string its firmware enumerates as.
+board_list="$(cd "$root" && cargo run --quiet -p xtask -- board)" || die "xtask board failed"
+declare -A def_chip=() def_product=()
+defs=()
+while read -r d c; do
+    [[ -n $d ]] || continue
+    defs+=("$d")
+    def_chip[$d]="$c"
+    def_product[$d]="$(cd "$root" && cargo run --quiet -p xtask -- board "$d" usb_product)" ||
+        die "xtask board $d failed"
+done <<<"$board_list"
+[[ ${#defs[@]} -gt 0 ]] || die "xtask board lists no board definitions"
+
+is_def() {
+    [[ -n $1 && -n ${def_chip[$1]+x} ]]
+}
+
+# detect_attached: one line per attached board, "DEFINITION SERIAL HOW":
+# HOW is `console` for a board running microraku (its USB product string
+# names the definition, /dev/serial/by-id) and `bootsel` for one in BOOTSEL
+# (its USB ID names the chip, /sys/bus/usb/devices: 2e8a:0003 RP2040,
+# 2e8a:000f RP2350; one line per definition of that chip).
+detect_attached() {
+    local f rest product serial d dev chip
+    shopt -s nullglob
+    for f in "$by_id"/usb-microraku_*-if00; do
+        rest="${f##*/usb-microraku_}"
+        rest="${rest%-if00}"
+        product="${rest%_*}"
+        serial="${rest##*_}"
+        for d in "${defs[@]}"; do
+            [[ ${def_product[$d]} == "$product" ]] && echo "$d $serial console"
+        done
+    done
+    for dev in /sys/bus/usb/devices/*; do
+        [[ -r $dev/idVendor && -r $dev/idProduct ]] || continue
+        [[ $(<"$dev/idVendor") == 2e8a ]] || continue
+        case $(<"$dev/idProduct") in
+            0003) chip=rp2040 ;;
+            000f) chip=rp2350 ;;
+            *) continue ;;
+        esac
+        serial="$(cat "$dev/serial" 2>/dev/null || true)"
+        for d in "${defs[@]}"; do
+            [[ ${def_chip[$d]} == "$chip" ]] && echo "$d ${serial:--} bootsel"
+        done
+    done
+    shopt -u nullglob
+    return 0
+}
+
+# The configured boards ([hw.boards.NAME] of runners.toml and
+# runners.local.toml) and their definitions.
+mapfile -t boards < <(toml_subtables hw.boards)
+board_def_of() {
+    local d
+    d="$(toml_get "hw.boards.$1" board)" ||
+        die "[hw.boards.$1] has no board = \"DEFINITION\"" "the board definitions: ${defs[*]} (runners.local.toml.example)"
+    is_def "$d" || die "[hw.boards.$1] has board = \"$d\", which is no board definition" "the board definitions: ${defs[*]}"
+    echo "$d"
+}
+
+# MICRORAKU_HW_BOARDS: the definitions to run, in order.
+wanted_list="${MICRORAKU_HW_BOARDS:-}"
+read -ra wanted <<<"${wanted_list//,/ }"
+for w in "${wanted[@]}"; do
+    is_def "$w" || die "MICRORAKU_HW_BOARDS names '$w', which is no board definition" "the board definitions: ${defs[*]}"
+done
+
+if [[ -z ${_MICRORAKU_HW_GROUP:-} ]]; then
+    groups=()
+    add_group() {
+        local g
+        for g in "${groups[@]}"; do [[ $g == "$1" ]] && return 0; done
+        groups+=("$1")
+    }
+    if [[ -n ${MICRORAKU_BOARD:-} ]]; then
+        printf '%s\n' "${boards[@]}" | grep -qxF "$MICRORAKU_BOARD" ||
+            die "no board '$MICRORAKU_BOARD' in runners.toml or runners.local.toml" "configured boards: ${boards[*]:-none}"
+        g="$(board_def_of "$MICRORAKU_BOARD")"
+        if [[ ${#wanted[@]} -gt 0 ]] && ! printf '%s\n' "${wanted[@]}" | grep -qxF "$g"; then
+            die "MICRORAKU_BOARD=$MICRORAKU_BOARD is a $g board, which MICRORAKU_HW_BOARDS (${wanted[*]}) leaves out"
+        fi
+        groups=("$g")
+    elif [[ ${#boards[@]} -gt 0 ]]; then
+        configured=()
+        for b in "${boards[@]}"; do configured+=("$(board_def_of "$b")"); done
+        if [[ ${#wanted[@]} -gt 0 ]]; then
+            for w in "${wanted[@]}"; do
+                printf '%s\n' "${configured[@]}" | grep -qxF "$w" ||
+                    die "MICRORAKU_HW_BOARDS names $w, but no [hw.boards.*] table has board = \"$w\"" \
+                        "configured: ${boards[*]} (runners.toml, runners.local.toml)"
+                add_group "$w"
+            done
+        else
+            for c in "${configured[@]}"; do add_group "$c"; done
+        fi
+    elif [[ ${#wanted[@]} -gt 0 ]]; then
+        for w in "${wanted[@]}"; do add_group "$w"; done
+    elif [[ -n ${MICRORAKU_HW_PORT:-} ]]; then
+        die "MICRORAKU_HW_PORT names one board: set MICRORAKU_HW_BOARDS to its board definition (${defs[*]}) or MICRORAKU_BOARD"
+    else
+        attached="$(detect_attached)"
+        for d in "${defs[@]}"; do
+            awk -v d="$d" '$1 == d { found = 1 } END { exit !found }' <<<"$attached" && add_group "$d"
+        done
+        [[ ${#groups[@]} -gt 0 ]] ||
+            die "no board found: no microraku board on USB and none in BOOTSEL" \
+                "connect one (hold BOOTSEL while plugging in a board without microraku firmware)," \
+                "or name the boards in runners.local.toml (see runners.local.toml.example)"
+    fi
+    if [[ -n ${MICRORAKU_HW_PORT:-} && ${#groups[@]} -ne 1 ]]; then
+        die "MICRORAKU_HW_PORT names one board, but this run has ${#groups[@]} board definitions (${groups[*]})" \
+            "set MICRORAKU_HW_BOARDS to one of them"
+    fi
+    if [[ ${#groups[@]} -eq 1 ]]; then
+        _MICRORAKU_HW_GROUP="${groups[0]}" exec "${BASH_SOURCE[0]}" "$@"
+    fi
+    [[ -z $elf ]] ||
+        die "an ELF is built for one board definition, but this run has ${#groups[@]} (${groups[*]})" \
+            "set MICRORAKU_HW_BOARDS to the ELF's"
+    # One TAP stream: each pool's run without its plan, its tests numbered
+    # on and prefixed with its definition. A pool that bails out ends the
+    # run there (exit 2).
+    per_group=$((8 + ${#programs[@]}))
+    echo "1..$((per_group * ${#groups[@]}))"
+    status=0
+    off=0
+    for g in "${groups[@]}"; do
+        echo "# board definition: $g"
+        set +e
+        _MICRORAKU_HW_GROUP="$g" "${BASH_SOURCE[0]}" "$@" | awk -v off="$off" -v g="$g" '
+            /^1\.\.[0-9]+$/ { next }
+            match($0, /^(not )?ok [0-9]+/) {
+                head = substr($0, 1, RLENGTH)
+                rest = substr($0, RLENGTH + 1)
+                num = head
+                sub(/^(not )?ok /, "", num)
+                verdict = substr(head, 1, length(head) - length(num))
+                if (rest ~ /^ - /) rest = " - [" g "] " substr(rest, 4)
+                else rest = " - [" g "]" rest
+                print verdict (num + off) rest
+                fflush()
+                next
+            }
+            { print; fflush() }'
+        rc=${PIPESTATUS[0]}
+        set -e
+        case $rc in
+            0) ;;
+            1) status=1 ;;
+            *) exit "$rc" ;;
+        esac
+        off=$((off + per_group))
+    done
+    exit "$status"
+fi
+
+# ---- this pool's board definition --------------------------------------------
+
+hw_board="$_MICRORAKU_HW_GROUP"
+is_def "$hw_board" || die "no board definition '$hw_board'" "the board definitions: ${defs[*]}"
+# The board definition (rp2_logic::boards): target, Cargo feature, USB
+# product string, firmware file name and probe-rs chip.
+board_info="$(cd "$root" && cargo run --quiet -p xtask -- board "$hw_board")" ||
+    die "xtask board $hw_board failed"
+board_value() {
+    sed -n "s/^$1 //p" <<<"$board_info"
+}
+triple="$(board_value target)"
+board_feature="$(board_value feature)"
+# The board's default size profile (ADR 0014 D3): the full firmware, or
+# the tethered one without the compiler.
+case $(board_value default_profile) in
+    full) build_features=(--features "$board_feature"); board_elf="$(board_value elf)" ;;
+    tethered) build_features=(--no-default-features --features "$board_feature"); board_elf="$(board_value elf_tethered)" ;;
+    *) die "board $hw_board: unknown size profile '$(board_value default_profile)'" ;;
+esac
+chip="$(board_value probe_chip)"
+# The firmware's USB strings (manufacturer `microraku`, the board's
+# product), as Linux names the console in /dev/serial/by-id.
+usb_prefix="usb-microraku_$(board_value usb_product)_"
+echo "# board definition: $hw_board ($(board_value chip), $(board_value default_profile) firmware)"
+
+# ---- board selection ---------------------------------------------------------
+# The boards of this pool (found before the build, so an absent board bails
+# out at once; locked after it, so the build does not hold a board). Each candidate is "NAME PROBE USB_SERIAL TTY";
+# unset fields are "-".
+candidates=()
+add_board() {
+    local name="$1" probe usb tty
+    probe="$(toml_get "hw.boards.$name" probe || true)"
+    usb="$(toml_get "hw.boards.$name" usb_serial || true)"
+    tty="$(toml_get "hw.boards.$name" tty || true)"
+    [[ $runner == probe-rs && -z $probe ]] &&
+        die "board '$name' has no probe" "set probe = \"VID:PID:SERIAL\" in [hw.boards.$name] (runners.local.toml; see: probe-rs list)"
+    candidates+=("$name ${probe:--} ${usb:--} ${tty:--}")
+}
+
+# present NAME PROBE USB_SERIAL TTY: whether that board is on USB (running
+# microraku or in BOOTSEL); a board with neither serial nor tty is present
+# when any board of this definition is.
+present() {
+    local usb="$3" tty="$4"
+    if [[ $tty != - ]]; then
+        [[ -e $tty ]]
+    elif [[ $usb != - ]]; then
+        [[ -e $by_id/$usb_prefix$usb-if00 ]] ||
+            awk -v d="$hw_board" -v s="$usb" '$1 == d && $2 == s { f = 1 } END { exit !f }' <<<"$(detect_attached)"
+    else
+        awk -v d="$hw_board" '$1 == d { f = 1 } END { exit !f }' <<<"$(detect_attached)"
+    fi
+}
+
+# The lock of a board found without tables: its definition's name, since
+# only one board of a definition may be attached then.
+auto_board=""
+if [[ -n ${MICRORAKU_BOARD:-} ]]; then
+    add_board "$MICRORAKU_BOARD"
+elif [[ ${#boards[@]} -gt 0 ]]; then
+    for b in "${boards[@]}"; do
+        [[ $(board_def_of "$b") == "$hw_board" ]] && add_board "$b"
+    done
+elif [[ -n ${MICRORAKU_HW_PORT:-} ]]; then
+    candidates+=("$hw_board - - -")
+else
+    # No tables: the one attached board of this definition.
+    mapfile -t found < <(detect_attached | awk -v d="$hw_board" '$1 == d { print $2 }' | sort -u)
+    if [[ ${#found[@]} -gt 1 ]]; then
+        die "several $hw_board boards attached (USB serials ${found[*]})" \
+            "name them in runners.local.toml ([hw.boards.NAME] board = \"$hw_board\", usb_serial = ...; see runners.local.toml.example)"
+    elif [[ ${#found[@]} -eq 1 ]]; then
+        candidates+=("$hw_board - ${found[0]} -")
+        auto_board=1
+    elif [[ $runner == probe-rs ]]; then
+        # Not on USB: use the one attached probe, if there is exactly one.
+        mapfile -t probes < <(probe-rs list 2>/dev/null | sed -n 's/^.* -- \([0-9a-fA-F]\{4\}:[0-9a-fA-F]\{4\}[^ ]*\).*$/\1/p')
+        case ${#probes[@]} in
+            0) die "no board found: probe-rs lists no debug probe" \
+                "connect the $hw_board board through a Raspberry Pi Debug Probe (check udev permissions with: probe-rs list)," \
+                "or flash it by hand (BOOTSEL + the UF2 from: cargo run -p xtask -- uf2 ELF) and use MICRORAKU_HW_RUNNER=none" ;;
+            1) candidates+=("${probes[0]//:/-} ${probes[0]} - -") ;;
+            *) die "several debug probes found; pick one" "add [hw.boards.NAME] tables to runners.local.toml or set MICRORAKU_BOARD; probes: ${probes[*]}" ;;
+        esac
+    else
+        die "no $hw_board board attached: none on USB running microraku (product $(board_value usb_product)) and no $(board_value chip) in BOOTSEL" \
+            "connect one (hold BOOTSEL while plugging in a board without microraku firmware)," \
+            "or leave $hw_board out with MICRORAKU_HW_BOARDS (e.g. MICRORAKU_HW_BOARDS=$(printf '%s\n' "${defs[@]}" | grep -vxF "$hw_board" | head -n 1))"
+    fi
+fi
+[[ ${#candidates[@]} -gt 0 ]] || die "no [hw.boards.*] table has board = \"$hw_board\""
+
+# A configured pool with no board attached is a bail-out (ADR 0014 D8): a
+# missing board must never look like a pass. probe-rs reaches boards that
+# are not on USB, and a given port is the caller's.
+if [[ $runner != probe-rs && -z ${MICRORAKU_HW_PORT:-} && -z $auto_board ]]; then
+    attached_candidates=()
+    for c in "${candidates[@]}"; do
+        # shellcheck disable=SC2086 # the four fields
+        present $c && attached_candidates+=("$c")
+    done
+    if [[ ${#attached_candidates[@]} -eq 0 ]]; then
+        names=()
+        for c in "${candidates[@]}"; do names+=("${c%% *}"); done
+        die "no $hw_board board attached: none of ${names[*]} is on USB (running microraku or in BOOTSEL)" \
+            "connect one, or leave $hw_board out with MICRORAKU_HW_BOARDS"
+    fi
+    candidates=("${attached_candidates[@]}")
+fi
+
 # ---- build -------------------------------------------------------------------
 
 if [[ -n ${MICRORAKU_BIN:-} ]]; then
@@ -185,7 +478,7 @@ mr="$(realpath "$mr")"
 if [[ -z $elf ]]; then
     # The firmware's build.rs compiles the prelude with this host tool.
     MICRORAKU_BIN="$mr" build_port "$port_dir" microraku-rp2 "$triple" "$profile" \
-        --features "$board_feature"
+        "${build_features[@]}"
     # One binary name for every board: the copy names the board (and is
     # what `xtask budgets` measures as flash.microraku_<board>_bytes), with
     # its UF2 next to it for BOOTSEL drag-and-drop.
@@ -202,40 +495,7 @@ report="$(mktemp "${TMPDIR:-/tmp}/run-hw-report.XXXXXX")"
 work="$(mktemp -d "${TMPDIR:-/tmp}/run-hw.XXXXXX")"
 trap 'rm -rf "$report" "$work"' EXIT
 
-# ---- board selection ---------------------------------------------------------
-# Each candidate is "NAME PROBE USB_SERIAL TTY"; unset fields are "-".
-candidates=()
-add_board() {
-    local name="$1" probe usb tty
-    probe="$(toml_get "hw.boards.$name" probe || true)"
-    usb="$(toml_get "hw.boards.$name" usb_serial || true)"
-    tty="$(toml_get "hw.boards.$name" tty || true)"
-    [[ $runner == probe-rs && -z $probe ]] &&
-        die "board '$name' has no probe" "set probe = \"VID:PID:SERIAL\" in runners.toml [hw.boards.$name] (see: probe-rs list)"
-    candidates+=("$name ${probe:--} ${usb:--} ${tty:--}")
-}
-
-mapfile -t boards < <(toml_subtables hw.boards)
-if [[ -n ${MICRORAKU_BOARD:-} ]]; then
-    printf '%s\n' "${boards[@]}" | grep -qxF "$MICRORAKU_BOARD" ||
-        die "no board '$MICRORAKU_BOARD' in runners.toml" "configured boards: ${boards[*]:-none}"
-    add_board "$MICRORAKU_BOARD"
-elif [[ ${#boards[@]} -gt 0 ]]; then
-    for b in "${boards[@]}"; do add_board "$b"; done
-elif [[ $runner == probe-rs ]]; then
-    # No boards configured: use the one attached probe, if there is exactly one.
-    mapfile -t probes < <(probe-rs list 2>/dev/null | sed -n 's/^.* -- \([0-9a-fA-F]\{4\}:[0-9a-fA-F]\{4\}[^ ]*\).*$/\1/p')
-    case ${#probes[@]} in
-        0) die "no board found: probe-rs lists no debug probe" \
-            "connect a Pico 2 through a Raspberry Pi Debug Probe (check udev permissions with: probe-rs list)," \
-            "or flash it by hand (BOOTSEL + the UF2 from: cargo run -p xtask -- uf2 ELF) and use MICRORAKU_HW_RUNNER=none" ;;
-        1) candidates+=("${probes[0]//:/-} ${probes[0]} - -") ;;
-        *) die "several debug probes found; pick one" "add [hw.boards.NAME] tables to runners.toml or set MICRORAKU_BOARD; probes: ${probes[*]}" ;;
-    esac
-else
-    candidates+=("default - - -")
-fi
-
+# ---- board lock ----------------------------------------------------------------
 # Take the first free board lock; if all are busy, wait for the first one.
 mkdir -p "$lock_dir"
 board=""
@@ -253,6 +513,12 @@ if [[ -z $board ]]; then
     echo "run-hw: all boards busy; waiting up to ${lock_wait}s for $name" >&2
     exec 9>>"$lock"
     flock -w "$lock_wait" 9 || die "timed out after ${lock_wait}s waiting for board lock $lock"
+fi
+if [[ -n $auto_board ]]; then
+    # Before M6 an unconfigured board's lock was `default`: a run-hw of an
+    # older checkout takes that one, so this run takes it too.
+    exec 8>>"$lock_dir/microraku-board-default.lock"
+    flock -w "$lock_wait" 8 || die "timed out after ${lock_wait}s waiting for board lock $lock_dir/microraku-board-default.lock"
 fi
 read -r name probe usb_serial tty_path <<<"$board"
 echo "# board: $name"
@@ -344,7 +610,7 @@ case "$runner" in
         [[ $usb_serial != - ]] && pico_args+=(--ser "$usb_serial")
         if ! picotool "${pico_args[@]}" >"$flash_log" 2>&1; then
             cat "$flash_log" >&2
-            die "no board found: picotool could not load $name" "put the Pico 2 in BOOTSEL mode (hold BOOTSEL while plugging it in)"
+            die "no board found: picotool could not load $name" "put the $hw_board board in BOOTSEL mode (hold BOOTSEL while plugging it in)"
         fi
         ;;
     none)
@@ -374,7 +640,9 @@ while [[ $SECONDS -lt $deadline ]]; do
     sleep 0.5
 done
 
-total=$((1 + 3 + ${#programs[@]} + 1 + 1))
+# Tests 1-6, the programs, the tethered REPL, packages (the multi-pool
+# plan above counts the same).
+total=$((6 + ${#programs[@]} + 2))
 echo "1..$total"
 if [[ -z $info_ok ]]; then
     echo "not ok 1 - board info"
@@ -401,15 +669,28 @@ info_field() {
     awk -v k="$2" '$1 == k { print $2; exit }' "$1" 2>/dev/null || true
 }
 
-# budget_of TABLE.KEY: its value in budgets.toml ("" if absent).
+# budget_of TABLE.KEY: its value in budgets.toml ("" if absent); TABLE may
+# be dotted (`hw.pico2.KEY`: KEY in [hw.pico2]).
 budget_of() {
-    (config="$root/budgets.toml" && toml_get "${1%%.*}" "${1#*.}") 2>/dev/null || true
+    (config="$root/budgets.toml" && toml_get "${1%.*}" "${1##*.}") 2>/dev/null || true
 }
 
-# check_metric TABLE.KEY VALUE: records the metric for the TAP stream and
-# returns 1, with the reason in `why`, when it is outside its budget.
+# board_key TABLE.KEY: the key in this board's table: `hw` and `gc` have one
+# per board definition (`hw.KEY` becomes `hw.pico2.KEY`); others as given
+# (`[ram]` keys name the board themselves).
+board_key() {
+    case $1 in
+        hw.* | gc.*) echo "${1%%.*}.$hw_board.${1#*.}" ;;
+        *) echo "$1" ;;
+    esac
+}
+
+# check_metric TABLE.KEY VALUE: records the metric (in this board's table,
+# board_key) for the TAP stream and returns 1, with the reason in `why`,
+# when it is outside its budget.
 check_metric() {
-    local key="$1" value="$2" budget
+    local key value="$2" budget
+    key="$(board_key "$1")"
     echo "#     metric $key $value" >>"$work/hw.diag"
     echo "# metric $key $value" >>"$work/hw.metrics"
     budget="$(budget_of "$key")"
@@ -490,7 +771,7 @@ run_board_only() {
 }
 
 # ---- the standalone REPL (ADR 0012) ------------------------------------------------
-# Tests 2-4 use the board's plain USB console as a person at a terminal
+# Test 2 checks the RAM figures; tests 3-5 use the board's plain USB console as a person at a terminal
 # does (no tethered protocol). They come before the programs, so every
 # tethered run after them also shows framed mode working after REPL use.
 
@@ -565,7 +846,42 @@ tap_result() {
     cat "$work/hw.diag"
 }
 
-# 2. The shared transcripts, typed and pasted, as on the host. The board
+# 2. The board's RAM (ADR 0014 D8, budgets.toml [ram], deterministic): the
+# statics (.data + .bss) and the thread stack from the ELF's size report,
+# the GC heap free and the Rust heap in use right after the VM booted from
+# `--info` (heap-free-boot, rust-heap-idle).
+n=$((n + 1))
+problems=()
+: >"$work/hw.diag"
+ram_static="$(sed -n 's/^# ram-data-bss-bytes: //p' "$report")"
+ram_stack="$(sed -n 's/^# ram-thread-stack-bytes: //p' "$report")"
+{
+    echo "ram.${hw_board}_static_bytes $ram_static"
+    echo "ram.${hw_board}_thread_stack_min $ram_stack"
+    echo "ram.${hw_board}_gc_free_after_boot_min $(info_field "$work/info" heap-free-boot)"
+    echo "ram.${hw_board}_rust_heap_idle_bytes $(info_field "$work/info" rust-heap-idle)"
+} >"$work/ram.metrics"
+while read -r key value; do
+    [[ -n $value ]] || problems+=("no value for $key (size report or --info)")
+done <"$work/ram.metrics"
+check_metrics <"$work/ram.metrics"
+tap_result "RAM: statics, thread stack, GC heap free and Rust heap after boot (budgets.toml [ram])"
+
+# reboot_board: resets the board and waits until `--info` answers again
+# (for peaks since boot that hold one test's figures alone). Returns 1 if
+# it does not come back.
+reboot_board() {
+    local until=$((SECONDS + timeout_s))
+    timeout -k 2 10 "$mr" --board "$port" --reset >/dev/null 2>&1 </dev/null || return 1
+    sleep 1
+    while [[ $SECONDS -lt $until ]]; do
+        timeout -k 2 10 "$mr" --board "$port" --info >/dev/null 2>&1 </dev/null && return 0
+        sleep 0.5
+    done
+    return 1
+}
+
+# 3. The shared transcripts, typed and pasted, as on the host. The board
 # was just flashed (or booted), so `:info`'s REPL statistics are these
 # transcripts' alone (with MICRORAKU_HW_RUNNER=none, everything since the
 # board's boot).
@@ -602,15 +918,21 @@ grep -E '^# repl-(lines-timed|line-slowest)' "$work/tr.tap" | sed 's/^# /#     /
 check_metrics <"$work/repl.metrics"
 tap_result "standalone REPL: t/repl transcripts on the USB console, as on the host"
 
-# 2b. The 50-line programs and the dense class of ADR 0014 (t/repl/
+# 4. The 50-line programs and the dense class of ADR 0014 (t/repl/
 # programs*.txt), typed and pasted, after the statistics above were
-# taken; the board's peaks since boot (now theirs where larger) are
-# printed for the record.
+# taken, on a board reset for them (on a tty), so the board's peaks since
+# boot are theirs: the stack peak is budgeted (hw.<board>.
+# programs_stack_peak_bytes, the headroom of the 50-line programs, ADR
+# 0014 D8), the rest printed for the record.
 n=$((n + 1))
 problems=()
 : >"$work/hw.diag"
 start=$SECONDS
 status=0
+was_reset=""
+if [[ -c $port ]]; then
+    if reboot_board; then was_reset=1; else problems+=("the board did not answer --info after a reset"); fi
+fi
 (cd "$root" && timeout -k 2 120 "$mr" --board "$port" --repl-transcripts t/repl/programs*.txt) \
     >"$work/prog.tap" 2>"$work/prog.err" </dev/null || status=$?
 if [[ $status -ne 0 ]] || grep -q '^not ok' "$work/prog.tap"; then
@@ -621,9 +943,14 @@ fi
 echo "#     $(grep -cE '^ok ' "$work/prog.tap" || true) runs passed; $((SECONDS - start))s" >>"$work/hw.diag"
 grep -E '^# repl-(line-us-max|line-slowest)|^# repl-info (repl-compile-us-max|repl-stack-peak|repl-heap-peak|rust-heap-peak) ' "$work/prog.tap" |
     sed 's/^# /#     programs: /' >>"$work/hw.diag" || true
+if [[ -n $was_reset ]]; then
+    sed -n 's/^# repl-info repl-stack-peak \([0-9]*\)$/hw.programs_stack_peak_bytes \1/p' "$work/prog.tap" >"$work/prog.metrics"
+    [[ -s $work/prog.metrics ]] || problems+=("the programs' run printed no :info repl-stack-peak")
+    check_metrics <"$work/prog.metrics"
+fi
 tap_result "standalone REPL: the 50-line programs (t/repl/programs*.txt), as on the host"
 
-# 3. What only a real board shows: Ctrl-C of a sleep (real time; the
+# 5. What only a real board shows: Ctrl-C of a sleep (real time; the
 # simulator's clock is virtual), an over-long line typed and inside a
 # pasted sub (the paste's rest is discarded), and an input too big for the
 # free Rust heap (three times: an error, never a reset, and the third try
@@ -705,7 +1032,7 @@ if [[ -c $port ]]; then
     tap_result "standalone REPL: Ctrl-C of a sleep, an over-long line, out of memory while compiling"
 fi
 
-# 4. The tethered tool after REPL use: `-e`, and `--install` (blink.raku
+# 6. The tethered tool after REPL use: `-e`, and `--install` (blink.raku
 # re-installed when it is the installed program; installed and
 # uninstalled again on a board without one; another program is left
 # alone, as tools/run-hw never replaces a user's program). Before the
@@ -844,7 +1171,7 @@ fi
 # session (`:new`) has none of them (docs/board.md, "Programs with
 # modules"). The board ends with the program it had: blink.raku is
 # re-installed (or nothing, if nothing was); a board with another program
-# skips the install part, as test 4 does. About 10 s.
+# skips the install part, as test 6 does. About 10 s.
 n=$((n + 1))
 problems=()
 : >"$work/hw.diag"
@@ -962,6 +1289,16 @@ else
             problems+=("installed afterwards: $(info_field "$work/info.inst" installed), was $installed")
         echo "#     $((SECONDS - start))s" >>"$work/hw.diag"
         tap_result "$pkg_desc"
+    fi
+fi
+
+# The handler stack's peak over the whole run, where the board has a
+# handler stack of its own (the RP2040's `--info` handler-stack-peak).
+if timeout -k 2 10 "$mr" --board "$port" --info >"$work/info.end" 2>/dev/null </dev/null; then
+    hsp="$(info_field "$work/info.end" handler-stack-peak)"
+    if [[ -n $hsp ]]; then
+        echo "# handler-stack-peak: $hsp"
+        check_metric hw.handler_stack_peak_bytes "$hsp" || runner_failures+=("$why")
     fi
 fi
 

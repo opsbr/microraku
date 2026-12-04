@@ -14,7 +14,7 @@
 # fires). The 100 Hz timer is only reported, not checked: while the ring
 # is full of edges its ticks are dropped too (one shared ring, ADR 0005;
 # docs/board.md "Throughput"). Prints TAP and
-# `# metric hw.KEY VALUE` lines (budgets.toml [hw]); on the host, which has
+# `# metric hw.KEY VALUE` lines (budgets.toml [hw.<board>]); on the host, which has
 # no PWM block, the PWM part is skipped.
 use Test;
 use Board;

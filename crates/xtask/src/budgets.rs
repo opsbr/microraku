@@ -11,7 +11,9 @@
 //! | `flash.vm_bytes_max` | the `# flash-bytes` line of `tools/run-qemu` (the firmware it built and ran) when the qemu group runs; else the newest ELF `microraku-qemu` (tier 1, VM core only), `vm` or `*-vm` under `ports/*/target/<triple>/{size,release}/` or `$CARGO_TARGET_DIR/<triple>/{size,release}/` |
 //! | `flash.vm_compiler_bytes_max` | the `# tether-flash-bytes` line of `tools/test-qemu-tether` (its `repl` group runs with the qemu group); else the newest `microraku-qemu-tether` (the tether firmware: VM, board runtime, parser and compiler, ADR 0012), `vm-compiler` or `*-vm-compiler` ELF, as above |
 //! | `heap.peak_bytes_max` | max `"peak_bytes"` of `microraku --stats` over `t/bench/*.raku` |
-//! | `gc.max_pause_us`, `hw.*` | tier 2: the `# metric` lines of a `tools/run-hw` log passed as `--hw-log` (`crate::hwlog`) |
+//! | `hw.<board>.*`, `gc.<board>.*` | tier 2: the `# metric` lines of a `tools/run-hw` log passed as `--hw-log` (`crate::hwlog`); one table per board definition (`[hw.pico2]`, `[hw.pico]`) |
+//! | `ram.<board>_static_bytes`, `ram.<board>_thread_stack_min` | the board's firmware ELF `microraku-<board>.elf` (`.data` + `.bss`; the thread stack's linker symbols), found as the flash ELFs are, or the same lines of a `tools/run-hw` log |
+//! | `ram.<board>_gc_free_after_boot_min`, `ram.<board>_rust_heap_idle_bytes` | a `tools/run-hw` log (`--info`'s `heap-free-boot` and `rust-heap-idle` after the flash) |
 //! | `qemu.<bench>` | `# icount <bench> <n>` lines printed by `tools/run-qemu`, and by the `repl` group of `tools/test-qemu-tether` (`repl-compile`, `repl-stack-peak`) |
 //! | `flash.vm_bytes_v6m_max`, `flash.vm_compiler_bytes_v6m_max`, `qemu.<bench>-v6m` | the same on the thumbv6m lane (ADR 0014 D8): `MICRORAKU_QEMU_TARGET=thumbv6m-none-eabi` runs of both tools (the tether's `board` group adds `stack-peak-v6m`); ELFs under a `thumbv6m-none-eabi` target directory |
 
@@ -407,10 +409,16 @@ pub fn measure_flash_in(root: &Path, target_dir: Option<&Path>) -> Vec<Measureme
                         flash_key(&name)
                     };
                     let src = util::display_rel(root, &f);
-                    match best.iter_mut().find(|(k, ..)| *k == key) {
-                        Some(b) if b.3 >= modified => {}
-                        Some(b) => *b = (key, size, src, modified),
-                        None => best.push((key, size, src, modified)),
+                    let mut values = vec![(key, size)];
+                    if elf_copy {
+                        values.extend(ram_values(&name, &bytes));
+                    }
+                    for (key, size) in values {
+                        match best.iter_mut().find(|(k, ..)| *k == key) {
+                            Some(b) if b.3 >= modified => {}
+                            Some(b) => *b = (key, size, src.clone(), modified),
+                            None => best.push((key, size, src.clone(), modified)),
+                        }
                     }
                     found = true;
                 }
@@ -447,6 +455,28 @@ pub fn measure_flash_in(root: &Path, target_dir: Option<&Path>) -> Vec<Measureme
     }
     for (key, bytes, src, _) in best {
         out.push(Measurement::value(&key, bytes as f64, src));
+    }
+    out
+}
+
+/// The `[ram]` figures of a board's full-profile firmware copy
+/// `microraku-<board>.elf` (ADR 0014 D8): `ram.<board>_static_bytes` and
+/// `ram.<board>_thread_stack_min`, from the ELF (`crate::elf::ram_figures`);
+/// nothing for other ELFs. The figures `INFO` gives after boot come from a
+/// `tools/run-hw` log (`crate::hwlog`).
+pub fn ram_values(name: &str, bytes: &[u8]) -> Vec<(String, u64)> {
+    let Some(board) = name
+        .strip_prefix("microraku-")
+        .filter(|b| rp2_logic::boards::by_name(b).is_some())
+    else {
+        return Vec::new();
+    };
+    let Ok(r) = crate::elf::ram_figures(bytes) else {
+        return Vec::new();
+    };
+    let mut out = vec![(format!("ram.{board}_static_bytes"), r.static_bytes)];
+    if let Some(stack) = r.thread_stack_bytes {
+        out.push((format!("ram.{board}_thread_stack_min"), stack));
     }
     out
 }

@@ -3,7 +3,7 @@
 # spends in WFI (`idle-ms` of `microraku --board --info`), and
 # tools/run-hw turns the counts before and after the run into the share
 # of the run the CPU slept (`idle-pct`, which also covers sending the
-# program and booting its VM) and checks it against budgets.toml [hw]:
+# program and booting its VM) and checks it against budgets.toml [hw.<board>]:
 #
 # hw-info-metric: hw.idle_pct_min idle-pct
 #

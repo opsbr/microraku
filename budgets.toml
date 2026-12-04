@@ -335,11 +335,21 @@ microraku_qemu_tether_bytes = 626560  # [310616]
 # `Board::chip()`, pin names from the board definition) and the prelude
 # blob +416 (Board.raku).
 microraku_pico2_bytes = 659788  # [357000]
+# The Pico (RP2040, ADR 0014 D5: a 768 KiB firmware region), first
+# recorded 2026-12-03 (M6 step 7) from the main checkout's `tools/build-rp2
+# pico` and `tools/build-rp2 pico tethered` (release, thumbv6m): firmware
+# and prelude; the tethered profile has no parser or compiler. Built
+# here, not run on a Pico 1.
+microraku_pico_bytes = 688196
+microraku_pico_tethered_bytes = 419948
 
 [heap]
 peak_bytes_max = 0         # 0 = not measured yet
 
-[gc]
+[gc.pico2]
+# Per board definition since 2026-12-03 (M6 step 7, ADR 0014 D8): today's
+# [gc] and [hw] are the Pico 2's, moved here with their values unchanged;
+# tools/run-hw prints `# metric gc.pico2.KEY` for a run on a Pico 2.
 # Tier 2: the longest collection on a Pico 2 (RP2350 A4, 150 MHz) with
 # 100 KB live in the 384 KiB heap: t/hw/gc.raku, read from the board's
 # `gc-max-pause-us` by tools/run-hw (`xtask budgets --hw-log`). First
@@ -352,8 +362,13 @@ peak_bytes_max = 0         # 0 = not measured yet
 # (M4, five runs): 20,649-20,650 (was 22,732; -9%). The budget stays:
 # a board budget is never lowered by a ratchet run.
 max_pause_us = 28500       # tier 2
+# The same with 40 KB live (t/hw/gc-40k.raku, every board: ADR 0014 D3's
+# live set for the Pico; first measured 2026-12-03, M6 step 7, four
+# runs: 17,452-17,455 µs, the sweep of the whole 320 KiB heap dominating;
+# 100 KB live takes 20.4 ms). Worst + 25%.
+max_pause_40k_us = 21820
 
-[hw]
+[hw.pico2]
 # Tier 2 measurements on a Pico 2 (RP2350 A4, 150 MHz, XIP at 75 MHz),
 # printed by the board-only programs in t/hw as `# metric hw.KEY VALUE`
 # and checked by tools/run-hw (`xtask budgets --hw-log LOG` reads a saved
@@ -486,6 +501,9 @@ sleep_overshoot_max_us = 1120
 # The longest gap between two iterations of t/hw/gc.raku's loop, a
 # collection seen from Raku (measured 23,922-23,976).
 gc_stall_max_us = 30000
+# The same for t/hw/gc-40k.raku (40 KB live; M6 step 7, four runs:
+# 18,681-18,698). Worst + 25%.
+gc_40k_stall_max_us = 23380
 # Share of t/hw/idle.raku's run (3 s in a react with a 10 Hz timer, plus
 # sending the program and booting its VM) the CPU spent in WFI (measured
 # 93.5-93.7%). A board that polled instead would show about 0.
@@ -526,6 +544,99 @@ repl_compile_us_max = 17850
 repl_heap_peak_bytes = 15630
 repl_rust_heap_peak_bytes = 43300
 repl_stack_peak_bytes = 42544
+# `programs_stack_peak_bytes`: the deepest compile of t/repl/programs*.txt
+# (ADR 0014's 50-line programs and dense class, run on a board reset for
+# them, tools/run-hw check 4), the headroom the Pico's 32 KiB thread stack
+# must give (ADR 0014 D3). First measured 2026-12-03 (M6 step 7): 19,269
+# in five runs (the board's own count). + 25%, as the REPL figures above.
+programs_stack_peak_bytes = 24090
+
+[gc.pico]
+# The Pico (RP2040, ADR 0014 D8): not measured yet. No Pico 1 was on the
+# runner when the per-board tables were made (M6 step 7, 2026-12-03); M6
+# records these when one is (`just test-hw`, worst of four runs + 25%, as
+# for the Pico 2). 0 = not set: tools/run-hw checks nothing, `just
+# budgets` reports "not measured". t/hw/gc.raku needs more GC heap than
+# the Pico has (`# requires: gc-free`), so max_pause_us stays unmeasured
+# there; t/hw/gc-40k.raku (40 KB live) runs on it.
+max_pause_us = 0
+max_pause_40k_us = 0
+
+[hw.pico]
+# The Pico (RP2040): not measured yet, as [gc.pico]. The same keys as
+# [hw.pico2], all 0 (not set) until M6 records them on a Pico 1. Programs
+# tagged `chip rp2350` (edge-storm, mmio-edges) or needing more GC heap
+# (latency-gc) skip on the Pico, so their keys stay unset there.
+# `programs_stack_peak_bytes`: the deepest compile of t/repl/programs*.txt
+# (the 50-line programs, on a board reset for them), the headroom ADR 0014
+# D3 asks of the Pico's 32 KiB thread stack. `handler_stack_peak_bytes`:
+# `--info`'s handler-stack-peak after the whole run (the RP2040's 4 KiB
+# handler stack, painted at boot).
+edge_idle_latency_median_us = 0
+edge_idle_latency_max_us = 0
+edge_idle_lag_max_us = 0
+edge_gc_latency_median_us = 0
+edge_gc_latency_max_us = 0
+edge_gc_lag_max_us = 0
+edge_gc_idle_pct_min = 0
+edge_mmio_lag_median_us = 0
+edge_mmio_lag_max_us = 0
+edge_pwm_idle_latency_median_us = 0
+edge_pwm_idle_latency_max_us = 0
+edge_pwm_idle_stamp_jitter_us = 0
+edge_pwm_gc_latency_median_us = 0
+edge_pwm_gc_latency_max_us = 0
+edge_pwm_gc_stamp_jitter_us = 0
+edge_storm_elapsed_ms = 0
+timer_jitter_max_us = 0
+timer_drift_us = 0
+sleep_overshoot_median_us = 0
+sleep_overshoot_max_us = 0
+gc_stall_max_us = 0
+idle_pct_min = 0
+gc_40k_stall_max_us = 0
+repl_line_us_median = 0
+repl_line_us_max = 0
+repl_compile_us_max = 0
+repl_heap_peak_bytes = 0
+repl_rust_heap_peak_bytes = 0
+repl_stack_peak_bytes = 0
+programs_stack_peak_bytes = 0
+handler_stack_peak_bytes = 0
+
+[ram]
+# The boards' RAM (ADR 0014 D8), deterministic, so exact: a budget is the
+# measured value, `xtask budgets --ratchet` writes improvements, and any
+# growth must be raised here with its reason. Per board definition:
+# `<board>_static_bytes`: .data + .bss of microraku-<board>.elf (the
+#   statics without the static heaps; `xtask budgets` reads the newest ELF
+#   under ports/rp2/target, tools/run-hw the one it flashed);
+# `<board>_thread_stack_min`: the stack the runtime, the VM and the
+#   compiler run on, from the ELF's linker symbols (the Pico 2: what the
+#   statics leave of RAM, so it shrinks as they grow; the Pico: the board
+#   definition's split, 32 KiB);
+# `<board>_gc_free_after_boot_min`, `<board>_rust_heap_idle_bytes`: the GC
+#   heap free and the Rust heap in use once the VM has booted (`--info`
+#   heap-free-boot, rust-heap-idle right after the flash; tools/run-hw
+#   test 2).
+# The Pico's ELF figures are measured from `tools/build-rp2 pico` (the
+# firmware builds here); its `--info` figures need a Pico 1 on the runner
+# and stay 0 (not set) until M6 records them.
+# Recorded 2026-12-03 (M6 step 7) from the main checkout: the Pico 2's
+# from `just test-hw` (.data 13,372 + .bss 9,308; the stack from the end of
+# .uninit to the top of SRAM9), the Pico's from `tools/build-rp2 pico`
+# (.data 15,744, of it 15,160 the RAM-placed loop, + .bss 9,316; the
+# thread stack 0x2000_0000-0x2000_8000).
+pico2_static_bytes = 22680
+pico2_thread_stack_min = 51040
+pico2_gc_free_after_boot_min = 262592
+pico2_rust_heap_idle_bytes = 11176
+pico_static_bytes = 25060
+pico_thread_stack_min = 32768
+# Not measured: needs a Pico 1 (rp2040js, an emulator, read 79,616 and
+# 11,176 on M6 step 7's firmware; not a budget).
+pico_gc_free_after_boot_min = 0
+pico_rust_heap_idle_bytes = 0
 
 [qemu]
 # Exact guest instruction counts on the Cortex-M33 (`# icount` lines of

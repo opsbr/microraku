@@ -28,12 +28,33 @@ die() {
     exit 2
 }
 
-# toml_get TABLE KEY: prints the value of KEY in [TABLE] (quotes stripped);
-# fails when the key or the config file is absent. Understands the flat TOML
-# subset documented at the top of runners.toml.
+# config_files: the files toml_get and toml_subtables read, one per line:
+# for runners.toml, the machine's untracked runners.local.toml first
+# (MICRORAKU_RUNNERS_LOCAL overrides its path), so its values win; for any
+# other $config (budget_of reads budgets.toml), that file alone.
+config_files() {
+    local local_file="${MICRORAKU_RUNNERS_LOCAL:-$root/runners.local.toml}"
+    if [[ $config == "$root/runners.toml" && -f $local_file ]]; then
+        echo "$local_file"
+    fi
+    if [[ -f $config ]]; then echo "$config"; fi
+    return 0
+}
+
+# toml_get TABLE KEY: prints the value of KEY in [TABLE] (quotes stripped),
+# from the first of config_files that has it; fails when none has. Understands
+# the flat TOML subset documented at the top of runners.toml.
 toml_get() {
-    [[ -f $config ]] || return 1
-    awk -v table="$1" -v key="$2" '
+    local f
+    while read -r f; do
+        toml_get_in "$f" "$1" "$2" && return 0
+    done < <(config_files)
+    return 1
+}
+
+# toml_get_in FILE TABLE KEY: toml_get for one file.
+toml_get_in() {
+    awk -v table="$2" -v key="$3" '
         /^[[:space:]]*\[/ {
             t = $0
             sub(/^[[:space:]]*\[[[:space:]]*/, "", t)
@@ -55,19 +76,22 @@ toml_get() {
             found = 1
             exit
         }
-        END { exit !found }' "$config"
+        END { exit !found }' "$1"
 }
 
-# toml_subtables PREFIX: prints NAME for every [PREFIX.NAME] table, in order.
+# toml_subtables PREFIX: prints NAME for every [PREFIX.NAME] table of
+# config_files, once each, in order (runners.toml's after the local file's).
 toml_subtables() {
-    [[ -f $config ]] || return 0
+    local -a files
+    mapfile -t files < <(config_files)
+    [[ ${#files[@]} -gt 0 ]] || return 0
     awk -v prefix="$1." '
         /^[[:space:]]*\[/ {
             t = $0
             sub(/^[[:space:]]*\[[[:space:]]*/, "", t)
             sub(/[[:space:]]*\].*$/, "", t)
-            if (index(t, prefix) == 1) print substr(t, length(prefix) + 1)
-        }' "$config"
+            if (index(t, prefix) == 1 && !seen[t]++) print substr(t, length(prefix) + 1)
+        }' "${files[@]}"
 }
 
 # setting KEY DEFAULT: the value in this tier's table, or DEFAULT when absent.
@@ -201,6 +225,13 @@ find_readelf() {
 #   (XIP cache) access on the interpreter's hot path; the targets follow as
 #   `# ram-func-flash-call: <symbol>` lines (mangled here; report_firmware
 #   demangles them). Indirect calls are not counted.
+# - ram-data-bss-bytes: `.data` + `.bss`, the statics without the static
+#   heaps in `.uninit` (budgets.toml [ram] <board>_static_bytes).
+# - ram-thread-stack-bytes: the stack thread mode runs on (the runtime,
+#   the VM, the compiler): `__microraku_thread_stack_bottom` .. `_top` where
+#   the firmware has split stacks (the RP2040), else cortex-m-rt's
+#   `_stack_end` .. `_stack_start` (budgets.toml [ram]
+#   <board>_thread_stack_min). Absent when the ELF has neither pair.
 # - sections: NAME=BYTES for every allocated, non-empty section.
 elf_report() {
     "${readelf_cmd[@]}" --section-headers --program-headers --symbols --wide "$1" 2>/dev/null | awk '
@@ -230,11 +261,16 @@ elf_report() {
             # Name Type Addr Off Size ES Flg Lk Inf Al (Flg may be empty)
             if (NF >= 10 && $7 ~ /A/ && hex($5) > 0)
                 sections = sections " " $1 "=" hex($5)
+            if ($1 == ".data" || $1 == ".bss") data_bss += hex($5)
         }
         mode == "sym" && /^[[:space:]]*[0-9]+:/ {
             # Num Value Size Type Bind Vis Ndx Name
             if ($8 == "__sdata") sdata = hex($2)
             else if ($8 == "__edata") edata = hex($2)
+            else if ($8 == "_stack_start") stack_start = hex($2) + 1
+            else if ($8 == "_stack_end") stack_end = hex($2) + 1
+            else if ($8 == "__microraku_thread_stack_bottom") thread_bottom = hex($2) + 1
+            else if ($8 == "__microraku_thread_stack_top") thread_top = hex($2) + 1
             else if ($4 == "FUNC") {
                 nf++
                 faddr[nf] = hex($2); fsize[nf] = num($3); fname[nf] = $8
@@ -258,6 +294,12 @@ elf_report() {
             print "# ram-code-bytes: " code + 0
             print "# ram-func-flash-calls: " calls + 0
             printf "%s", targets
+            print "# ram-data-bss-bytes: " data_bss + 0
+            # (Symbol values are stored + 1, so 0 means absent.)
+            if (thread_bottom && thread_top)
+                print "# ram-thread-stack-bytes: " thread_top - thread_bottom
+            else if (stack_end && stack_start)
+                print "# ram-thread-stack-bytes: " stack_start - stack_end
             print "# sections:" sections
         }'
 }

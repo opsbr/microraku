@@ -7,7 +7,7 @@
 # holds one program's image and caches has no room left to compile the
 # next). The Pico (RP2040) must run them in its standalone REPL (ADR 0014
 # D3, acceptance); tools/run-hw runs programs-*.txt apart from the other
-# transcripts, so the [hw] REPL budgets stay the short lines'.
+# transcripts, so the [hw.<board>] REPL budgets stay the short lines'.
 # One line prints what MicroRaku does today, not what Rakudo does: `area`
 # says `unknown` for all three shapes (Rakudo: `rect 2x3; rect 4x4; circle
 # r=1`; a multi candidate whose parameter type is a class declared in the

@@ -126,6 +126,12 @@ impl Platform for Rp2Board {
         Some(safeboot::stack_size())
     }
 
+    /// The RP2040's handler stack (MSP) peak since boot, from its paint
+    /// (`chip::handler_stack_peak`); the RP2350 has one stack.
+    fn handler_stack_peak(&self) -> Option<usize> {
+        chip::handler_stack_peak()
+    }
+
     fn idle_us(&self) -> Option<u64> {
         Some(timers::idle_us())
     }

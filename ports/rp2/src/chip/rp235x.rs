@@ -63,6 +63,12 @@ pub fn start(firmware: extern "C" fn() -> !) -> ! {
     firmware()
 }
 
+/// The handler stack's peak: none, as the RP2350 runs handlers on its one
+/// stack.
+pub fn handler_stack_peak() -> Option<usize> {
+    None
+}
+
 /// Nothing to set up: the M33 has a single-precision FPU only, and
 /// doubles are compiler-builtins' soft-float (ADR 0014 D4 is the RP2040's).
 #[inline(always)]

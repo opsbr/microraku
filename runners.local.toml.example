@@ -1,0 +1,20 @@
+# runners.local.toml: this machine's boards for tools/run-hw (ADR 0014 D8).
+# Copy this file to runners.local.toml (untracked, .gitignore) and fill in
+# the serials; tools/run-* read it over runners.toml, same format (the flat
+# TOML subset described at the top of runners.toml).
+#
+# One table per physical board. `board` is its board definition (`pico2`,
+# `pico`: `cargo run -p xtask -- board`); the boards of one definition are a
+# pool. `just test-hw` runs every pool configured here, one after the other,
+# and a pool with no board attached is a `Bail out!`: on a machine without
+# a Pico, set MICRORAKU_HW_BOARDS=pico2 (or remove its table).
+
+[hw.boards.pico2-a]
+board = "pico2"
+usb_serial = "0123456789ABCDEF"     # the USB serial (ls /dev/serial/by-id, picotool info): the RP2350's chip id
+# probe = "2e8a:000c:E6633861A3123456"  # with runner probe-rs: its Debug Probe (probe-rs list)
+# tty = "/dev/ttyACM0"                  # optional: console device, overrides the by-id lookup
+
+[hw.boards.pico1-a]
+board = "pico"
+usb_serial = "E6614103E7000000"     # the USB serial (lsusb, picotool info): the flash unique id

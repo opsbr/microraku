@@ -14,7 +14,7 @@
 # collector load, in a VM of its own: run in one program, the second
 # phase's numbers depended on the heap the first one left behind.
 # Prints TAP and `# metric hw.KEY VALUE` lines, which tools/run-hw checks
-# against budgets.toml [hw].
+# against budgets.toml [hw.<board>].
 use Test;
 use Board;
 plan 2;

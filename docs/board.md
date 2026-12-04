@@ -594,8 +594,28 @@ while plugging it in; `MICRORAKU_HW_RUNNER=probe-rs` with a Debug Probe;
 waits for its console, and then runs every tier-1 program that needs no
 event script on the board with `microraku --board`, comparing stdout and
 exit status with the host, plus a REPL exchange. It prints TAP and exits
-0 (pass), 1 (failures) or 2 (no board, with the reason). Board selection
-and per-board locks are in `runners.toml [hw]`.
+0 (pass), 1 (failures) or 2 (no board, with the reason).
+
+**Which boards** (ADR 0014 D8). Every board has a board definition
+(`pico2`, `pico`). Without configuration, `tools/run-hw` finds the
+attached boards itself: a board running MicroRaku by its USB product
+string (`microraku-pico2`), one in BOOTSEL by its chip (USB `2e8a:000f`
+is an RP2350, `2e8a:0003` an RP2040), and runs one after the other, each
+with its own firmware build; two boards of one definition need a
+configuration. A machine names its boards in an untracked
+`runners.local.toml` (copy `runners.local.toml.example`; serials are per
+machine), one `[hw.boards.NAME]` table each with `board =` its definition
+and `usb_serial =`; the boards of one definition are a pool, and a run
+takes the first free board of each pool (per-board locks,
+`/tmp/microraku-board-NAME.lock`). Then every configured pool must have a
+board attached, or the run bails out (exit 2), so a missing Pico can
+never look like a pass. `MICRORAKU_HW_BOARDS=pico2` (definitions,
+comma-separated) runs only those, in that order, and bails out for one
+that is not attached; `MICRORAKU_BOARD=NAME` pins one board. Several
+pools give one TAP stream, each test prefixed with `[pico2]` or
+`[pico]`. On this project's runner only a Pico 2 is attached, so plain
+`just test-hw` runs the Pico 2 and `MICRORAKU_HW_BOARDS=pico just
+test-hw` bails out with `no pico board attached`.
 
 First run on a new board, in order (each step narrows down what broke):
 
@@ -634,7 +654,7 @@ First run on a new board, in order (each step narrows down what broke):
    while the core is halted.)
 
 `tools/run-hw` itself runs without hardware against a simulated board:
-`MICRORAKU_HW_RUNNER=none MICRORAKU_HW_PORT=tcp:127.0.0.1:PORT` points
+`MICRORAKU_HW_RUNNER=none MICRORAKU_HW_BOARDS=pico2 MICRORAKU_HW_PORT=tcp:127.0.0.1:PORT` points
 it at any `--board` port (the simulator in `board-runtime`'s `sim`
 feature, or the QEMU tether board described below).
 
@@ -651,10 +671,14 @@ MICRORAKU_HW_RUNNER=none tools/run-hw t/hw/*.raku | tee hw.log
 cargo run -p xtask -- budgets --skip cycle --skip roast --skip heap --skip qemu --hw-log hw.log
 ```
 
-Every metric is a budget in `budgets.toml` `[hw]` (and `[gc]
-max_pause_us`), the worst of four runs plus 25%; `tools/run-hw` fails a
-program that goes over one, or that loses or drops an event it should
-not.
+Every metric is a budget in the board's tables of `budgets.toml`,
+`[hw.pico2]` (and `[gc.pico2] max_pause_us`; the Pico's are `[hw.pico]`
+and `[gc.pico]`, not measured yet), the worst of four runs plus 25%;
+`tools/run-hw` fails a program that goes over one, or that loses or drops
+an event it should not. Its test 2 checks the board's RAM against
+`[ram]`, exactly: the statics (`.data` + `.bss`) and the thread stack
+from the ELF, the GC heap free and the Rust heap in use after the VM
+booted from `--info` (`heap-free-boot`, `rust-heap-idle`).
 
 **Edges without wires** (`t/hw/edges.raku`, 14 tests). GPIO 2 floats;
 `.pull('up')` and `('down')` move the pad, which raises the
@@ -807,7 +831,7 @@ tools/qemu-board --port 4555 trace-pins   # prints the LED's pin writes
 # in another terminal:
 microraku --board tcp:127.0.0.1:4555 examples/blink.raku
 microraku --board tcp:127.0.0.1:4555 --install examples/blink.raku
-MICRORAKU_HW_RUNNER=none MICRORAKU_HW_PORT=tcp:127.0.0.1:4555 tools/run-hw
+MICRORAKU_HW_RUNNER=none MICRORAKU_HW_BOARDS=pico2 MICRORAKU_HW_PORT=tcp:127.0.0.1:4555 tools/run-hw
 socat -,raw,echo=0,escape=0x1d TCP:127.0.0.1:4555   # the standalone REPL; Ctrl-] quits
 microraku --board tcp:127.0.0.1:4555 --repl-transcripts t/repl/*.txt   # TAP
 ```

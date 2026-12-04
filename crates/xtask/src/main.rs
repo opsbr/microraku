@@ -23,7 +23,7 @@ commands:
       compare t/diff/*.raku output with rakudo/mutsu
   budgets [--skip GROUP]... [--qemu-log FILE] [--hw-log FILE] [--ratchet] [--bin PATH]
       measure ratchet metrics (groups: cycle roast heap flash qemu) vs budgets.toml;
-      --hw-log reads the board's [hw] and [gc] measurements from a tools/run-hw log
+      --hw-log reads the boards' [hw.<board>], [gc.<board>] and [ram] measurements from a tools/run-hw log
   pkg-fixtures --out DIR
       write the fixture package registry (t/pkg/src as tarballs, plus
       DIR/index.json) for MICRORAKU_PKG_INDEX and MICRORAKU_PKG_MIRROR
@@ -446,8 +446,14 @@ fn cmd_budgets(root: &Path, rest: &[String]) -> Result<i32, String> {
         // of target directories.
         budgets::supersede(&mut m, q);
     }
-    // Tier 2 ([hw], [gc]): from a saved `tools/run-hw` log, if given.
-    m.extend(hwlog::measure(args.value("hw-log").map(Path::new)));
+    // Tier 2 ([hw.<board>], [gc.<board>], [ram]): from a saved
+    // `tools/run-hw` log, if given; its RAM figures supersede the ELF
+    // scan's (the firmware the run flashed). Every hardware budget left
+    // unmeasured says why (no log, no such board in it).
+    let hw_log = args.value("hw-log").map(Path::new);
+    budgets::supersede(&mut m, hwlog::measure(hw_log));
+    let missing = hwlog::unmeasured(&doc, &m, hw_log);
+    m.extend(missing);
     let rows = budgets::compare(&doc, &m);
     print!("{}", budgets::render(&rows));
     if args.flag("ratchet") {
