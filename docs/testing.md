@@ -446,7 +446,7 @@ times.
 static site `target/playground/` (`docs/playground.md`), and `xtask
 budgets` builds it again for `[wasm]` (`playground_wasm_bytes` and
 `playground_wasm_gzip_bytes`, the `wasm` group; `--skip wasm` leaves it
-out). Those two keys may exceed their budgets by 512 B and 128 B
+out). Those two keys may exceed their budgets by 1,024 B and 256 B
 (`budgets::tolerance`): the size depends a few hundred bytes on the
 checkout's path.
 

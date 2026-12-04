@@ -1319,9 +1319,13 @@ xtask unit tests) unless it says otherwise.
   437,786 and 437,829 B gzipped in three checkouts: remapping removes
   the paths' bytes but not every effect of the path (the cause was not
   identified; crate metadata hashes changing LTO's layout is the likely
-  one). D8's reason for remapping holds only to a few hundred bytes, so
-  `xtask budgets` gives the two `[wasm]` keys a tolerance of 512 B and
-  128 B. The fixes above grew the wasm to **1,087,936 B and 438,429 B
+  one), and the commit of these fixes measured 1,087,936 B here and
+  1,087,366 B (438,413 B gzipped) in a clone under the scratch
+  directory: a spread of 570 B. D8's reason for remapping holds only to
+  about a kilobyte, so `xtask budgets` gives the two `[wasm]` keys a
+  tolerance of 1,024 B and 256 B. The gzip size also moves by a few
+  bytes when only line numbers change (panic locations): 438,424 B
+  before a `rustfmt` of the port, 438,429 B after. The fixes above grew the wasm to **1,087,936 B and 438,429 B
   gzipped** (+1,379 and +588; `[wasm]` raised with a dated comment).
 * **D8's ceilings, the arithmetic for the decision.** The wasm is
   39,360 B raw and 28,829 B gzipped over them. Step 4's third option

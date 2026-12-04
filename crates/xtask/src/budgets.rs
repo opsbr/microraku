@@ -152,12 +152,13 @@ fn zero_is_unset(key: &str) -> bool {
 /// How far a `Max` key may exceed its budget and still be `ok`: the
 /// `[wasm]` sizes depend a few hundred bytes on the checkout's path (the
 /// same commit measured 1,086,226-1,086,566 B raw and 437,786-437,841 B
-/// gzipped in three checkouts, 2026-12-04, ADR 0017's status notes), so
+/// gzipped in three checkouts, and the review fixes' commit 1,087,366 and
+/// 1,087,936 B in two, 2026-12-04, ADR 0017's status notes), so
 /// one worktree's `just budgets` must not fail against another's figure.
 pub fn tolerance(key: &str) -> f64 {
     match key {
-        "wasm.playground_wasm_bytes" => 512.0,
-        "wasm.playground_wasm_gzip_bytes" => 128.0,
+        "wasm.playground_wasm_bytes" => 1024.0,
+        "wasm.playground_wasm_gzip_bytes" => 256.0,
         _ => 0.0,
     }
 }
@@ -973,10 +974,10 @@ mod tests {
             );
             (rows[0].status, rows[1].status, rows[0].note.clone())
         };
-        let (a, b, note) = st(1_000_009.0, 400_100.0);
+        let (a, b, note) = st(1_000_900.0, 400_200.0);
         assert_eq!((a, b), (Status::Ok, Status::Ok));
         assert!(note.contains("tolerance"), "{note}");
-        let (a, b, _) = st(1_000_513.0, 400_129.0);
+        let (a, b, _) = st(1_001_025.0, 400_257.0);
         assert_eq!((a, b), (Status::Regressed, Status::Regressed));
         let (a, _, _) = st(999_000.0, 400_000.0);
         assert_eq!(a, Status::Improved);

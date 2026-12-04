@@ -301,7 +301,7 @@ was not included in the exported draft; this list is the working version.)
     test exports out (−18 KB / −6.5 KB) would not get under either
     ceiling: a raise or a size pass is the maintainer's decision.
     `[wasm]` in `budgets.toml` holds the size as a ratchet (with a
-    512 B / 128 B tolerance: the size depends a little on the
+    1,024 B / 256 B tolerance: the size depends a little on the
     checkout's path).
   - Decided by the measured rules: the page keeps a 1 MiB Rust heap
     (9 of 68 programs need more than a Pico 2 leaves to compile on the

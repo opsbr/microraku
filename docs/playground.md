@@ -219,8 +219,8 @@ decision is open. The options and what each buys:
 `budgets.toml` `[wasm]` keeps the size as a ratchet: `just budgets` builds
 the wasm itself and measures it. The size depends a few hundred bytes on
 where the checkout is (the same commit measured 1,086,226–1,086,566 B in
-three checkouts), so `xtask budgets` allows these two keys 512 B and
-128 B over their budget. The page's other files add 72 KB (examples
+three checkouts, and 570 B apart in two), so `xtask budgets` allows these two keys 1,024 B and
+256 B over their budget. The page's other files add 72 KB (examples
 included).
 
 ## Tests

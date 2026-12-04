@@ -2209,11 +2209,12 @@ freelist-link-wrap-gc-overflows-v6m = 0
 # buffer checked against linear memory, slices run in 1,000-instruction
 # pieces with an output bound, the fast-forward clock mode, the "out of
 # Rust heap" report on fd 3, `mr_buffer` and `mr_panic`.
-# `xtask budgets` lets these two exceed their budget by 512 B and 128 B
+# `xtask budgets` lets these two exceed their budget by 1,024 B and 256 B
 # (`budgets::tolerance`): the same commit measured 1,086,226-1,086,566 B
 # and 437,786-437,841 B in three checkouts at different paths (the M8
-# review, 2026-12-04), so another worktree's build must not count as a
-# regression.
+# review, 2026-12-04), the fixes' commit 1,087,936 B here and 1,087,366 B
+# (438,413 B gzipped) in a clone, so another worktree's build must not
+# count as a regression.
 playground_wasm_bytes = 1087936
 playground_wasm_gzip_bytes = 438429
 
