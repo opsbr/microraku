@@ -20,9 +20,11 @@ pub(crate) const MARK: u8 = 3;
 const HOOK_STRESS: u8 = 1;
 const HOOK_WATCH: u8 = 2;
 
-/// Capacity of the fixed mark stack, in objects. When it overflows the
-/// collector falls back to rescanning the heap, so marking never allocates
-/// and never recurses.
+/// Capacity of the fixed mark stack, in entries. An entry is one object
+/// being traced, as (next word, end word), and the stack holds the path
+/// from a root (ADR 0015 D2), so this is the deepest path marked without
+/// the overflow rescan. When it overflows the collector falls back to
+/// rescanning the heap, so marking never allocates and never recurses.
 pub const MARK_STACK_LEN: usize = 64;
 
 /// Root stack capacity a new heap starts with (see [`Heap::set_root_capacity`]).
@@ -187,7 +189,10 @@ pub struct Heap {
     pub(crate) root_cap: usize,
     /// Where [`Heap::try_push`] stops: `root_cap - ROOT_RESERVE`.
     pub(crate) root_soft: usize,
-    pub(crate) mark_stack: [u32; MARK_STACK_LEN],
+    /// (next word, end word) of each object being traced: absolute
+    /// indices into `mem` (see `drain`); [`MARK_STACK_LEN`] entries at the
+    /// end of the region.
+    pub(crate) mark_stack: &'static mut [[u32; 2]],
     pub(crate) msp: usize,
     /// Every object marked while the mark stack was full lies in blocks
     /// `ovf_lo..=ovf_hi`; empty when `ovf_lo > ovf_hi`.
@@ -216,11 +221,17 @@ const fn meta_blocks(n: usize) -> usize {
     n.div_ceil(4).div_ceil(BLOCK_BYTES)
 }
 
+/// Blocks of the heap's region that hold the mark stack (512 B), after the
+/// ATB. In the region rather than in the `Heap` value, because boards keep
+/// the VM (and so the `Heap`) in stack frames, some of them twice while a
+/// session is opened or closed.
+const MARK_STACK_BLOCKS: usize = (MARK_STACK_LEN * 8).div_ceil(BLOCK_BYTES);
+
 impl Heap {
     /// A heap with an arena of `capacity_bytes` (rounded down to 16, at least
     /// one block), allocated with `alloc`. Block 0 is reserved, so
-    /// [`capacity`](Self::capacity) is 16 bytes less. The ATB is allocated in
-    /// the same 16-aligned allocation.
+    /// [`capacity`](Self::capacity) is 16 bytes less. The ATB and the mark
+    /// stack are allocated in the same 16-aligned allocation.
     ///
     /// # Panics
     ///
@@ -228,7 +239,7 @@ impl Heap {
     pub fn new(capacity_bytes: usize) -> Heap {
         let n = (capacity_bytes / BLOCK_BYTES).max(1);
         assert!(n <= MAX_BLOCKS, "gc: heap too large");
-        let total = n + meta_blocks(n);
+        let total = n + meta_blocks(n) + MARK_STACK_BLOCKS;
         let raw: *mut [Block] = Box::into_raw(vec![Block([0; 4]); total].into_boxed_slice());
         // SAFETY: `raw` comes from `Box::into_raw`, so it is valid, aligned
         // and unaliased; it is only freed in `Drop`, after `mem` and `atb`
@@ -237,10 +248,11 @@ impl Heap {
         Heap::from_region(region, n, NonNull::new(raw), total * BLOCK_BYTES)
     }
 
-    /// A heap that lives entirely in `buf` (arena and ATB), for boards that
-    /// place the heap in a dedicated RAM region. The buffer need not be
-    /// aligned; up to 15 bytes at each end are skipped. About 1/65 of the
-    /// buffer goes to the ATB. The root stack is still allocated with
+    /// A heap that lives entirely in `buf` (arena, ATB and mark stack), for
+    /// boards that place the heap in a dedicated RAM region. The buffer
+    /// need not be aligned; up to 15 bytes at each end are skipped. 512
+    /// bytes go to the mark stack and about 1/65 of the rest to the ATB.
+    /// The root stack is still allocated with
     /// `alloc` (see [`set_root_capacity`](Self::set_root_capacity)).
     ///
     /// The buffer's previous contents are irrelevant: everything the heap
@@ -248,16 +260,19 @@ impl Heap {
     ///
     /// # Panics
     ///
-    /// If the aligned buffer holds fewer than two blocks, or more than
-    /// [`MAX_BLOCKS`] arena blocks.
+    /// If the aligned buffer holds fewer than two blocks besides the mark
+    /// stack, or more than [`MAX_BLOCKS`] arena blocks.
     pub fn from_static(buf: &'static mut [u8]) -> Heap {
         let region_bytes = buf.len();
         // SAFETY: `Block` is `repr(C)` plain data (`[u32; 4]`) for which
         // every bit pattern is valid, so viewing initialised bytes as blocks
         // is sound; `align_to_mut` handles alignment.
         let (_, region, _) = unsafe { buf.align_to_mut::<Block>() };
-        let total = region.len();
-        assert!(total >= 2, "gc: static heap buffer too small");
+        assert!(
+            region.len() >= 2 + MARK_STACK_BLOCKS,
+            "gc: static heap buffer too small"
+        );
+        let total = region.len() - MARK_STACK_BLOCKS;
         // About 64/65 of the blocks for the arena (no overflow on 32-bit).
         let mut n = total - total.div_ceil(65);
         while n + meta_blocks(n) > total {
@@ -273,7 +288,12 @@ impl Heap {
         owned: Option<NonNull<[Block]>>,
         region_bytes: usize,
     ) -> Heap {
-        let (arena, meta) = region.split_at_mut(n);
+        let (arena, rest) = region.split_at_mut(n);
+        let (meta, stack) = rest.split_at_mut(rest.len() - MARK_STACK_BLOCKS);
+        // SAFETY: as for `mem` below; a block is two `[u32; 2]` entries.
+        let mark_stack: &'static mut [[u32; 2]] = unsafe {
+            core::slice::from_raw_parts_mut(stack.as_mut_ptr().cast::<[u32; 2]>(), MARK_STACK_LEN)
+        };
         // SAFETY: `Block` is `repr(C)` `[u32; 4]` with no padding, so a slice
         // of `n` blocks is exactly `4 * n` initialised, 16-aligned `u32`s.
         let mem: &'static mut [u32] =
@@ -285,7 +305,10 @@ impl Heap {
                 meta.len() * BLOCK_BYTES,
             )
         };
-        let atb = &mut meta_bytes[..n.div_ceil(4)];
+        // Whole 32-bit words (16 blocks each), so that the sweep can step
+        // a word at a time; the fields past `n` stay FREE. The metadata
+        // blocks hold them: `meta_blocks` rounds up to 16 bytes.
+        let atb = &mut meta_bytes[..n.div_ceil(16) * 4];
         atb.fill(0);
         mem[..4].fill(0);
         let capacity = (n - 1) * BLOCK_BYTES;
@@ -312,7 +335,7 @@ impl Heap {
             roots: Vec::with_capacity(DEFAULT_ROOT_CAPACITY),
             root_cap: DEFAULT_ROOT_CAPACITY,
             root_soft: DEFAULT_ROOT_CAPACITY - crate::roots::ROOT_RESERVE,
-            mark_stack: [0; MARK_STACK_LEN],
+            mark_stack,
             msp: 0,
             ovf_lo: usize::MAX,
             ovf_hi: 0,
@@ -341,6 +364,20 @@ impl Heap {
         let shift = (b & 3) * 2;
         let byte = &mut self.atb[b >> 2];
         *byte = (*byte & !(3 << shift)) | (v << shift);
+    }
+
+    /// The allocation table as little-endian words of 16 blocks (the sweep's
+    /// view).
+    #[inline]
+    pub(crate) fn atb_words(&mut self) -> &mut [u32] {
+        let len = self.atb.len() / 4;
+        let p = self.atb.as_mut_ptr();
+        debug_assert!(p as usize % 4 == 0 && self.atb.len() % 4 == 0);
+        // SAFETY: the table starts a 16-aligned `Block` region and its
+        // length is a multiple of 4 (`from_region`), so it is exactly `len`
+        // aligned `u32`s; every bit pattern is a valid `u32`, and the slice
+        // borrows `self` mutably, so nothing else aliases it.
+        unsafe { core::slice::from_raw_parts_mut(p.cast::<u32>(), len) }
     }
 
     /// Blocks in the object whose head is block `b` (1 + following TAILs).
@@ -1048,6 +1085,7 @@ impl Drop for Heap {
         if let Some(region) = self.owned.take() {
             self.mem = &mut [];
             self.atb = &mut [];
+            self.mark_stack = &mut [];
             // SAFETY: `region` came from `Box::into_raw` in `new` and is freed
             // exactly once (`owned` was taken); the references derived from
             // it have just been replaced, so nothing uses it afterwards.

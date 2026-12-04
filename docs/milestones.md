@@ -212,3 +212,10 @@ was not included in the exported draft; this list is the working version.)
   (`collect`, `info`, `trace`) and `VM.request-garbage-collection`,
   `xtask mmu`, `t/qemu/gc-boot.raku`, and the baseline keys on both
   tier-1 lanes and the Pico 2 (ADR 0015, "M7 status notes").
+  ADR 0015's "Step 1" (D2, D3, 2026-12-03) landed within D10's targets:
+  `gc` at opt-level 3, the table sweep, depth-first (next word, end
+  word) mark-stack entries in the heap's region (no overflow left in
+  the corpus), and an event path that allocates only the event (16 B per
+  `.rising` event, 48 per `.edges` event, 0 per tick); tier 1's
+  react-blink pause 1.92M -> 0.57M instructions (v6m 0.36x), the Pico 2's
+  19.5 -> 4.6 ms, `.edges` under GC max 24 -> 4.9-7.9 ms.

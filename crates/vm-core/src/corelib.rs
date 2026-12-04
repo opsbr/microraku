@@ -51,6 +51,7 @@ pub(crate) fn install(vm: &mut Vm) {
         Native::new("__class-attr", class_attr),
         Native::new("__class-method", class_method),
         Native::new("__class-compose", class_compose),
+        Native::new("__instance", instance_native),
     ];
     vm.register_subs(CLASS);
 
@@ -266,6 +267,33 @@ fn mu_bless(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
     let r = bless_named(vm, args, inst, cls);
     vm.heap.restore(mark);
     r?;
+    continue_build(vm, inst, 0)
+}
+
+/// `__instance(Type, v1, ..., vn)`, prelude-private: a new instance of
+/// `Type` whose first `n` attributes, in layout order, are `v1..vn`; the
+/// rest get their defaults and `TWEAK` runs, as with `bless`. For `$`
+/// attributes without a native type only (the caller's promise), and
+/// without the named arguments `bless` needs, which cost a Hash: the
+/// pump of `.edges` builds each event's Edge with it (ADR 0015 D3).
+fn instance_native(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
+    let n = args.len(vm);
+    let cls = vm.class_of(args.pos(vm, 0));
+    if vm.class_flags(cls) & CF_COMPOSED == 0 {
+        vm.compose(cls)?;
+    }
+    if n == 0
+        || vm.class_flags(cls) & CF_MMIO != 0
+        || n - 1 > vm.list_len(vm.field(cls, cw::LAYOUT))
+    {
+        return Err(vm.die_str("__instance: a class and at most one value per attribute"));
+    }
+    // The arguments stay rooted in the caller's registers.
+    let inst = vm.new_instance(cls)?;
+    for i in 1..n {
+        let v = args.pos(vm, i);
+        vm.set_field(inst, i, v.itemized());
+    }
     continue_build(vm, inst, 0)
 }
 

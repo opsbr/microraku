@@ -131,9 +131,17 @@ pub fn compare(doc: &toml::Doc, measurements: &[Measurement]) -> Vec<Row> {
     rows
 }
 
+/// A maximum of 0 means "not measured yet" (`heap.peak_bytes_max`, a
+/// board's keys before it was on the runner), except for the counts whose
+/// target is zero: mark-stack overflows (`*-gc-overflows`, ADR 0015 D10's
+/// "zero mark-stack overflows"), which a 0 budget must hold at 0.
+fn zero_is_unset(key: &str) -> bool {
+    !key.contains("-gc-overflows")
+}
+
 fn row(key: &str, budget: Option<f64>, m: Option<&Measurement>) -> Row {
     let dir = direction(key);
-    let budget = budget.filter(|b| !(dir == Direction::Max && *b == 0.0));
+    let budget = budget.filter(|b| !(dir == Direction::Max && *b == 0.0 && zero_is_unset(key)));
     let measured = m.and_then(|m| m.value);
     let note = m.map_or_else(|| "no measurement".to_string(), |m| m.note.clone());
     let status = match (budget, measured) {
@@ -855,6 +863,22 @@ mod tests {
         assert!(out.ends_with(
             "# budgets: 1 ok, 2 improved, 1 regressed, 2 without budget, 1 not measured\n"
         ));
+    }
+
+    #[test]
+    fn zero_overflows_is_a_budget() {
+        let doc = toml::parse("[qemu]\nreact-blink-gc-overflows = 0\npeak = 0\n").unwrap();
+        let rows = compare(
+            &doc,
+            &[
+                Measurement::value("qemu.react-blink-gc-overflows", 1.0, ""),
+                Measurement::value("qemu.peak", 5.0, ""),
+            ],
+        );
+        assert_eq!(rows[0].status, Status::Regressed);
+        assert_eq!(rows[1].status, Status::NoBudget);
+        let rows = compare(&doc, &[Measurement::value("qemu.react-blink-gc-overflows", 0.0, "")]);
+        assert_eq!(rows[0].status, Status::Ok);
     }
 
     #[test]

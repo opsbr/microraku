@@ -130,12 +130,22 @@ debug = true
 [profile.release.package.microraku-rp2]
 opt-level = "s"
 
+# The collector and allocator (`crates/gc`) at opt-level 3 (ADR 0015 D2):
+# measured -27..-33% GC pause on tier 1 for about +0.2 KB of flash, and
+# the allocator's fast path is in `gc` too. Every firmware build uses
+# one of these two profiles.
+[profile.release.package.gc]
+opt-level = 3
+
 # Same as release; kept separate so budgets can diverge later.
 [profile.size]
 inherits = "release"
 
 [profile.size.package.microraku-rp2]
 opt-level = "s"
+
+[profile.size.package.gc]
+opt-level = 3
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -17,6 +17,8 @@ pub(crate) fn install(vm: &mut Vm) {
         Native::new("__event-timer", event_timer),
         Native::new("__event-pin", event_pin),
         Native::new("__event-next", event_next),
+        Native::new("__event-edge", event_edge),
+        Native::new("__event-tick", event_tick),
         Native::new("__event-close", event_close),
         Native::new("__now-us", now_us),
         Native::new("__emit-outside", emit_outside),
@@ -98,25 +100,38 @@ fn subscription_arg(vm: &mut Vm, a: &Args) -> VmResult<Value> {
     Err(vm.die_str("not an event subscription"))
 }
 
-/// `&__event-next($sub)`: waits for the next event; `(Instant, edge)`
-/// (edge: True rising, False falling, Nil for a timer), or Nil once the
-/// subscription is closed.
+/// `&__event-next($sub)`: waits for the next event and returns its
+/// Instant (one 16-byte object, the only allocation per event), or Nil
+/// once the subscription is closed. The edge is read afterwards with
+/// `&__event-edge` (ADR 0015 D3).
 fn event_next(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let s = subscription_arg(vm, a)?;
-    let Some((t_us, code)) = vm.next_event(s)? else {
+    let Some((t_us, _)) = vm.next_event(s)? else {
         return Ok(Value::NIL);
     };
-    let t = vm.new_instant(t_us as f64 / 1e6, false)?;
-    let edge = match code {
+    vm.new_instant(t_us as f64 / 1e6, false)
+}
+
+/// `&__event-edge($sub)`: the edge of the event `&__event-next` returned
+/// last: True rising, False falling, Nil for a timer. No allocation.
+fn event_edge(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    let s = subscription_arg(vm, a)?;
+    Ok(match vm.last_event_code(s) {
         EV_RISING => Value::TRUE,
         EV_FALLING => Value::FALSE,
         _ => Value::NIL,
-    };
-    let mark = vm.heap.save();
-    vm.root(t.0)?;
-    let r = vm.new_list_from(0, &[t, edge]);
-    vm.heap.restore(mark);
-    r
+    })
+}
+
+/// `&__event-tick($sub)`: waits like `&__event-next` and returns True, or
+/// Nil once the subscription is closed, without making an Instant: the
+/// pump of `Supply.interval` emits a counter, not the time.
+fn event_tick(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    let s = subscription_arg(vm, a)?;
+    Ok(match vm.next_event(s)? {
+        Some(_) => Value::TRUE,
+        None => Value::NIL,
+    })
 }
 
 /// `&__event-close($sub)`.

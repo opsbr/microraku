@@ -10,6 +10,7 @@
 //!   Block 0 is reserved, so offset 0 never names an object (it backs the
 //!   `EMPTY` value word `0`).
 //! * A side table (the ATB) holds 2 bits per block: FREE, HEAD, TAIL, MARK.
+//!   It and the mark stack (512 bytes) follow the arena in the same region.
 //!   Allocation is first fit from a free-block hint. The collector is
 //!   non-moving and stop-the-world.
 //! * A [`Ref`] is an object's byte offset from the heap base, so heap dumps
@@ -44,11 +45,18 @@
 //!   aborted and frees nothing.
 //! * **Rust code that holds a heap value across any allocation must push it
 //!   on the root stack.** Interpreter registers and frames are VM roots.
-//! * Marking uses a fixed [`MARK_STACK_LEN`]-entry stack and never recurses
-//!   or allocates. On overflow it falls back to rescanning the heap for
-//!   marked objects (as MicroPython does), limited to the block range of the
-//!   overflowed objects and rewinding to the lowest one, so long chains are
-//!   linear whichever way their links point.
+//! * Marking is depth first on a fixed [`MARK_STACK_LEN`]-entry stack, kept
+//!   in the heap's region, and never recurses or allocates. An entry is an
+//!   object being traced as (next word, end word), so the stack holds the
+//!   path from a root: a wide object takes one entry, and a child found at
+//!   its parent's last word takes the parent's (ADR 0015 D2). On overflow
+//!   (chains deeper than the stack, linked through an earlier word) it
+//!   falls back to rescanning the heap for marked objects (as MicroPython
+//!   does), limited to the block range of the overflowed objects and
+//!   rewinding to the lowest one, so long chains are linear whichever way
+//!   their links point.
+//! * The sweep is table-driven: one allocation-table word (16 blocks) per
+//!   step, skipping words of free blocks and of an object's TAILs.
 //! * Object sizes are not stored: size queries ([`Heap::size_blocks`],
 //!   [`Heap::bytes`], ...) walk the allocation table and cost O(object
 //!   size). Word access ([`Heap::word`]) is O(1). Keep lengths the VM needs

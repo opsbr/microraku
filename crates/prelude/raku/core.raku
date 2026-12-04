@@ -790,7 +790,7 @@ class Supply {
                 __spawn({
                     my $i = 0;
                     loop {
-                        last unless __event-next($ev).defined;
+                        last unless __event-tick($ev).defined;
                         $s.emit($i++);
                     }
                 });

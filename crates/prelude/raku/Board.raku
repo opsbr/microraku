@@ -82,11 +82,13 @@ class Pin is export {
         Supply.new(tapper => -> $s {
             my $ev = __event-pin($pin, $mask);
             $s.on-close({ __event-close($ev) });
+            # No allocation per event but the Instant and, for `.edges`,
+            # the Edge, built positionally (no named-argument Hash).
             __spawn({
                 loop {
-                    my $e = __event-next($ev);
-                    last unless $e.defined;
-                    $s.emit($mask == 3 ?? Edge.new(pin => $pin, rising => $e[1], at => $e[0]) !! $e[0]);
+                    my $t = __event-next($ev);
+                    last unless $t.defined;
+                    $s.emit($mask == 3 ?? __instance(Edge, $pin, __event-edge($ev), $t) !! $t);
                 }
             });
         })

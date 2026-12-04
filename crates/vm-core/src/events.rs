@@ -20,7 +20,15 @@
 //! | 3 `INFO` | raw: source (`SourceId::raw`, bits 0–15), edges (bits 16–17), [`SF_CLOSED`] |
 //! | 4 `HEAD`, 5 `LEN` | raw: the event buffer's first slot and length |
 //! | 6 `DROPPED` | raw: events dropped because the buffer was full |
-//! | 7.. | raw: [`QUEUE`] slots of `[timestamp lo, timestamp hi, code]` |
+//! | 7 `LAST` | raw: the code of the event [`Vm::next_event`] returned last ([`EV_TIMER`] before any) |
+//! | 8.. | raw: [`QUEUE`] slots of `[timestamp lo, timestamp hi, code]` |
+//!
+//! `LAST` exists because the slot an event was read from cannot be read
+//! again: once a full buffer is popped, the next drain writes at
+//! `(HEAD + LEN) % QUEUE`, the slot just returned. So the prelude's pump
+//! reads the timestamp (`&__event-next`, an `Instant`) and then the edge
+//! (`&__event-edge`, from `LAST`) without the VM building a List for the
+//! pair (ADR 0015 D3).
 //!
 //! **Back-pressure.** The HAL ring is where overflow is meant to happen
 //! (it counts drops per source for `$pin.dropped`). So the drain stops
@@ -49,7 +57,8 @@ pub mod sw {
     pub const HEAD: usize = 4;
     pub const LEN: usize = 5;
     pub const DROPPED: usize = 6;
-    pub const RING: usize = 7;
+    pub const LAST: usize = 7;
+    pub const RING: usize = 8;
     /// Traced words (`NEXT`, `WAITER`, `CONSUMER`).
     pub const SCAN: u16 = 3;
 }
@@ -273,8 +282,9 @@ impl Vm {
     // ---- reading -----------------------------------------------------------------------
 
     /// The next event of subscription `s`: `(timestamp µs, code)` where the
-    /// code is [`EV_TIMER`], [`EV_RISING`] or [`EV_FALLING`]; `Ok(None)` once
-    /// it is closed. With nothing buffered the current coroutine parks
+    /// code is [`EV_TIMER`], [`EV_RISING`] or [`EV_FALLING`] (also kept in
+    /// the subscription, [`Vm::last_event_code`]); `Ok(None)` once it is
+    /// closed. With nothing buffered the current coroutine parks
     /// (`Err(Ctl::Block)`) until an event arrives or `s` is closed; the
     /// call is then retried.
     pub fn next_event(&mut self, s: Value) -> VmResult<Option<(u64, u32)>> {
@@ -296,7 +306,14 @@ impl Vm {
         let code = self.sub_word(s, at + 2);
         self.set_sub_word(s, sw::HEAD, ((head + 1) % QUEUE) as u32);
         self.set_sub_word(s, sw::LEN, (len - 1) as u32);
+        self.set_sub_word(s, sw::LAST, code);
         Ok(Some((hi << 32 | lo, code)))
+    }
+
+    /// The code of the event [`Vm::next_event`] returned last for `s`
+    /// ([`EV_TIMER`] before the first).
+    pub fn last_event_code(&self, s: Value) -> u32 {
+        self.sub_word(s, sw::LAST)
     }
 
     /// Events of `source` lost so far: dropped by the HAL's full ring, plus

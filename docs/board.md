@@ -743,11 +743,16 @@ after `Pin.new` again no stale edge arrives.
 | the same, this checkout (m3-fix, four runs; see below) | 1,566-1,575 | 1,901-1,958 |
 | the same for `.rising` (no `Edge` object) | 1,060 | |
 | `Edge.at` -> body, a 1.6 KB array dropped every 4.7 ms, 100 KB live (five runs) | 1,700-1,708 | 24,779-24,806 |
+| ADR 0015 step 1 (four runs): `.edges` idle | 1,056-1,059 | 1,330-1,364 |
+| the same under GC, 100 KB live (the program's stimulus times pre-sized) | 1,124-1,169 | 3,796-4,890 |
+| PWM `.rising` under GC (`t/hw/mmio-edges.raku`) | 809-869 | 6,813-7,658 |
 
 A `now` plus a native call take about 50 µs, so the interrupt, the edge
 task and the stamp take a few tens of µs. The rest of the latency is the
 VM's: finishing the body that made the edge, draining the ring, the
-Supply pump, `Edge.new` (224 µs) and the react's lock. Under load an edge
+Supply pump, `Edge.new` (224 µs; since ADR 0015 step 1 the pump builds
+the Edge positionally, and the idle median fell by ~0.5 ms) and the
+react's lock. Under load an edge
 waits behind the bodies queued before it and behind any collection. The
 idle figures of this checkout are ~12% above hw-events' with the same
 instruction counts on the M33 (and the same with the edge budget's wait
@@ -810,6 +815,9 @@ the rest is resuming the coroutine.
 | longest gap between two loop iterations, seen from Raku | 23,922-23,976 |
 | the same at M7 (ADR 0015 "metrics first", 320 KiB heap): pause / longest mark / longest sweep (`gc-max-pause-us`, `gc-max-mark-us`, `gc-max-sweep-us`) | 19,534-19,541 / 11,939-11,946 / 7,595 |
 | 40 KB live (`t/hw/gc-40k.raku`): pause / mark / sweep | 16,510-16,516 / 8,049-8,107 / 8,467 |
+| ADR 0015 step 1 (opt-level 3, table sweep, depth-first mark; four runs): pause / mark / sweep, 100 KB live | 4,570-4,573 / 4,258-4,260 / 312-313 |
+| the same, 40 KB live | 3,536-3,539 / 3,186-3,189 / 349-350 |
+| longest gap between two loop iterations (100 KB / 40 KB live) | 5,654-5,664 / 4,552-4,571 |
 
 **Idle** (`t/hw/idle.raku`): over the 3.2 s of a run that waits 3 s in a
 react with a 10 Hz timer (sending the program and booting its VM

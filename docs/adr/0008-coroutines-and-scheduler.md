@@ -71,9 +71,14 @@ the operation is **retried from the start** when its coroutine continues:
 
 * an instruction rewinds its pc to itself (frame flag `FF_RETRY`, so a
   throw while it waits is matched against handler ranges at that pc);
-* a native call pushes a *recall* continuation frame (`CONT_RECALL`)
-  holding the callee and its arguments (positional List, named Hash),
-  which re-issues the call through an ordinary call request;
+* a native called by a call instruction (`CALL`, `CALLM`, `CALLV`,
+  `CALLMV`, `SMATCH`) rewinds that instruction like any other: its
+  arguments are still in the frame's registers (ADR 0015 D3, 2026-12-03;
+  before, it pushed a recall frame and two Lists on every wait);
+* a native called from a call request pushes a *recall* continuation
+  frame (`CONT_RECALL`) holding the callee and its arguments (positional
+  List, named Hash), which re-issues the call through an ordinary call
+  request;
 * a continuation stays on top of its chain and re-runs with its saved
   result (`RET_DISCARD` does not overwrite `R1`).
 

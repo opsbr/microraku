@@ -70,7 +70,7 @@ builtins that call closures. Semantics follow Rakudo:
 
 ### HAL events: subscriptions the scheduler fills
 
-`vm-core::events`. A **subscription** (`kind::EVSUB`, 31 words: 3 traced,
+`vm-core::events`. A **subscription** (`kind::EVSUB`, 32 words: 3 traced,
 the rest raw) is opened by a native for a pin's edges
 (`subscribe_pin`) or a HAL periodic timer (`subscribe_timer`), and lives
 in the VM's subscription list, a GC root:
@@ -82,6 +82,7 @@ in the VM's subscription list, a GC root:
 | `CONSUMER` | the coroutine that reads it |
 | `INFO` | source (`SourceId`), edges, closed flag |
 | `HEAD`, `LEN`, `DROPPED` | its event buffer and VM-side drops |
+| `LAST` | the code of the event `next_event` returned last (ADR 0015 D3) |
 | ring | 8 × `[timestamp lo, hi, code]` |
 
 * The scheduler's drain (`poll_hal`, before it picks a coroutine) moves
@@ -91,9 +92,17 @@ in the VM's subscription list, a GC root:
   allocate**; ISRs still only push into the ring.
 * A tap of an event Supply is a **pump**: a *detached* task (no Promise,
   `Vm::spawn_detached`) looping on `&__event-next`, which returns the
-  next buffered event (an Instant and the edge) or parks the pump until
-  one arrives (`Ctl::Block`, retried as in ADR 0008), and emitting it to
-  the tap. The `whenever` body thus runs on the pump's coroutine, under
+  next buffered event's Instant or parks the pump until one arrives
+  (`Ctl::Block`, retried as in ADR 0008), and emitting it to the tap.
+  Amended by ADR 0015 D3 (2026-12-03): the edge is read afterwards with
+  `&__event-edge` (True rising, False falling, Nil for a timer, from the
+  subscription's `LAST` word: the buffer slot just read may be
+  overwritten by the next drain), `Supply.interval`'s pump waits with
+  `&__event-tick` (True, no Instant), and `.edges` builds each Edge with
+  the prelude-private `&__instance(Edge, pin, rising, at)` instead of
+  `Edge.new` with named arguments. So the runtime's own path allocates 16
+  B per `.rising` event (the Instant), 48 B per `.edges` event (with the
+  Edge) and nothing per tick, net (`crates/port-host/tests/react.rs`). The `whenever` body thus runs on the pump's coroutine, under
   the react's lock. An exception escaping a detached task is uncaught
   (the program dies, as an unhandled exception on Rakudo's thread pool
   does); inside a react the lock catches it first.

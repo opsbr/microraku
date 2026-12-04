@@ -26,9 +26,11 @@
 //! object and loading another's; the dispatch loop then simply continues
 //! with the new chain. An operation that cannot complete yet
 //! ([`Ctl::Reify`], [`Ctl::Block`]) is *retried* when its coroutine
-//! continues: an instruction rewinds its pc ([`FF_RETRY`]); a native call
-//! is re-issued by a "recall" continuation frame holding its arguments; a
-//! continuation re-runs with its saved result. Resuming a chain delivers
+//! continues: an instruction rewinds its pc ([`FF_RETRY`]), including a
+//! call instruction whose native cannot complete (its arguments are still
+//! in its registers); a native called from a call request is re-issued by
+//! a "recall" continuation frame holding its arguments; a continuation
+//! re-runs with its saved result. Resuming a chain delivers
 //! [`RET_DISCARD`] (nothing) to its top frame.
 //!
 //! **Dispatch**: [`run_loop`] is `#[inline(always)]` so a port can
@@ -568,7 +570,7 @@ fn run_impl(vm: &mut Vm, hal: &mut dyn Hal, budget: u32) -> Status {
                         npos: 1,
                         nnamed: 0,
                     };
-                    match call_value(vm, hal, y, src, a) {
+                    match call_value(vm, hal, y, src, a, true) {
                         Ok(f) => reload!(f),
                         Err(e) => Err(e),
                     }
@@ -753,7 +755,7 @@ fn run_impl(vm: &mut Vm, hal: &mut dyn Hal, budget: u32) -> Status {
                     npos: op::b(w) as u8,
                     nnamed: op::c(w) as u8,
                 };
-                match call_value(vm, hal, callee, src, a) {
+                match call_value(vm, hal, callee, src, a, true) {
                     Ok(f) => reload!(f),
                     Err(e) => Err(e),
                 }
@@ -771,7 +773,7 @@ fn run_impl(vm: &mut Vm, hal: &mut dyn Hal, budget: u32) -> Status {
                             npos: op::b(w) as u8 + 1,
                             nnamed: op::c(w) as u8,
                         };
-                        match call_value(vm, hal, m, src, a) {
+                        match call_value(vm, hal, m, src, a, true) {
                             Ok(f) => reload!(f),
                             Err(e) => Err(e),
                         }
@@ -786,7 +788,7 @@ fn run_impl(vm: &mut Vm, hal: &mut dyn Hal, budget: u32) -> Status {
                     Err(bad_flat_args(vm))
                 } else {
                     save_pc(vm, &ex);
-                    match call_value(vm, hal, callee, ArgSrc::Flat { list, named }, a) {
+                    match call_value(vm, hal, callee, ArgSrc::Flat { list, named }, a, true) {
                         Ok(f) => reload!(f),
                         Err(e) => Err(e),
                     }
@@ -803,7 +805,7 @@ fn run_impl(vm: &mut Vm, hal: &mut dyn Hal, budget: u32) -> Status {
                             Err(bad_flat_args(vm))
                         } else {
                             save_pc(vm, &ex);
-                            match call_value(vm, hal, m, ArgSrc::Flat { list, named }, a) {
+                            match call_value(vm, hal, m, ArgSrc::Flat { list, named }, a, true) {
                                 Ok(f) => reload!(f),
                                 Err(e) => Err(e),
                             }
@@ -1340,12 +1342,23 @@ fn build_args(vm: &mut Vm, src: ArgSrc) -> VmResult<Value> {
 }
 
 /// Calls any callable; the result goes to register `ret` of `vm.frame`.
+///
+/// `insn`: the call is the current instruction of `vm.frame` (`CALL`,
+/// `CALLM`, `CALLV`, `CALLMV`, `SMATCH`), whose argument registers stay
+/// as they are while it waits. A native that cannot complete yet then
+/// returns its `Ctl::Block`/`Ctl::Reify`, and the dispatch loop rewinds
+/// the instruction ([`FF_RETRY`]) as for any other; only a call from a
+/// request (no instruction to rewind) pushes a recall frame
+/// ([`suspend_native`]), which allocates a frame and two lists. So a
+/// prelude pump parked in `&__event-next` once per event allocates
+/// nothing for the wait (ADR 0015 D3).
 fn call_value(
     vm: &mut Vm,
     hal: &mut dyn Hal,
     callee: Value,
     src: ArgSrc,
     ret: usize,
+    insn: bool,
 ) -> Result<Flow, Ctl> {
     match vm.kind_of(callee) {
         kind::NATIVE => {
@@ -1358,6 +1371,9 @@ fn call_value(
                         return Err(cannot_lazy(vm, nat.name));
                     }
                     let c = Ctl::Reify(l, crate::object::REIFY_ALL);
+                    if insn {
+                        return Err(c);
+                    }
                     return suspend_native(vm, hal, callee, src, ret, c);
                 }
             }
@@ -1370,6 +1386,7 @@ fn call_value(
                     r => r,
                 },
                 Err(Ctl::Call(req)) => do_request(vm, hal, req, ret),
+                Err(c @ (Ctl::Reify(..) | Ctl::Block)) if insn => Err(c),
                 Err(c @ (Ctl::Reify(..) | Ctl::Block)) => {
                     suspend_native(vm, hal, callee, src, ret, c)
                 }
@@ -1457,7 +1474,7 @@ fn do_request_rooted(
             npos: npos as u8,
         }
     };
-    call_value(vm, hal, callee, src, target_ret)
+    call_value(vm, hal, callee, src, target_ret, false)
 }
 
 /// Delivers a result to register `ret` of `vm.frame`, running

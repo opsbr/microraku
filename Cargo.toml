@@ -71,6 +71,14 @@ panic = "abort"
 codegen-units = 1
 debug = false
 
+# The collector and allocator at opt-level 3, as in the firmware profiles
+# (ports/*/Cargo.toml, ADR 0015 D2), for C-based ports linking vm-capi.
+[profile.release.package.gc]
+opt-level = 3
+
 # size: same as release; kept separate so budgets can diverge later.
 [profile.size]
 inherits = "release"
+
+[profile.size.package.gc]
+opt-level = 3

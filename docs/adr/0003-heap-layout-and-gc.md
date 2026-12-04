@@ -51,6 +51,20 @@ eagerly (`free`, `grow`; not by the sweep), so net allocation since the last
 collection is known, the live bytes of the last sweep, the region's size,
 and the longest first-fit search (allocation-table words spanned).
 
+Amended by ADR 0015 D2 (2026-12-03, M7 step 1): the region holds the
+arena, the allocation table (whole 32-bit words) and the **mark stack**
+(64 entries, 512 B, so the `Heap` value stays small where boards keep it
+in stack frames). An entry is one object being traced, as (next word, end
+word): marking is depth first and resumable, the parent keeps the index
+where it stopped, a child found at a parent's last word takes the
+parent's entry, so the stack holds a path and a wide object takes one
+entry. A child that does not fit is marked and recorded for the overflow
+rescan, which stays for deep chains. The sweep is table-driven: one
+allocation-table word (16 blocks) per step, skipping words of FREE blocks
+and of TAILs (kept or freed whole), four 256-entry table lookups per
+other word. The `gc` crate builds at opt-level 3 in every firmware
+profile.
+
 ## Consequences
 
 - No reference counting; `DESTROY` (out of profile) would have no timing

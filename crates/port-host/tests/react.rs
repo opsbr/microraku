@@ -288,6 +288,71 @@ fn react_survives_gc_stress() {
     assert_eq!(w.timeline(25), blink_timeline(7));
 }
 
+/// Net heap bytes per event in the runtime's own event path (ADR 0015
+/// D3): bytes claimed minus bytes released eagerly over 1,000 events after
+/// 100 of warm-up, so the pump's and the body's frames (freed on return)
+/// do not count, and garbage does. The body only counts.
+fn net_bytes_per_event(tap: &str, script: impl Fn(u64) -> String) -> f64 {
+    const WARM: u64 = 100;
+    const EVENTS: u64 = 1_000;
+    let mut w = default_world();
+    let lines: String = (1..=WARM + EVENTS + 1).map(&script).collect();
+    w.script(&lines);
+    w.start(&format!(
+        "use Board; my $b = Pin.new(15, :in); my $n = 0;
+         react {{ whenever {tap} {{ $n++; done if $n == {} }} }}
+         say $n",
+        WARM + EVENTS + 1
+    ));
+    let net = |w: &World| {
+        let s = w.vm.heap.stats();
+        s.bytes_claimed as i64 - s.bytes_released_eager as i64
+    };
+    // At each wait every event so far has been handled; event k (from 1)
+    // arrives at k ms.
+    let (mut at_warm, mut at_end) = (None, None);
+    loop {
+        match w.vm.run(&mut w.hal, 10_000) {
+            Status::Yielded => continue,
+            Status::Done(_) => break,
+            Status::NeedsEvent => {
+                let t = w.hal.now_us();
+                if t == WARM * 1000 {
+                    at_warm = Some(net(&w));
+                }
+                if t == (WARM + EVENTS) * 1000 {
+                    at_end = Some(net(&w));
+                }
+                let d = w.vm.next_deadline();
+                if let Wake::Exhausted = w.hal.wait_for_event(d) {
+                    panic!("deadlock");
+                }
+            }
+            Status::Error(e) => panic!("uncaught: {}", w.vm.builtin_message(e)),
+        }
+    }
+    assert_eq!(
+        String::from_utf8(w.hal.take_console_output()).unwrap(),
+        format!("{}\n", WARM + EVENTS + 1)
+    );
+    let (a, b) = (at_warm.expect("warm-up wait"), at_end.expect("end wait"));
+    (b - a) as f64 / EVENTS as f64
+}
+
+#[test]
+fn the_event_path_allocates_at_most_its_event() {
+    let rising = net_bytes_per_event("$b.rising", |k| format!("at {k}ms pin 15 rising\n"));
+    let edges = net_bytes_per_event("$b.edges", |k| {
+        let e = if k % 2 == 1 { "rising" } else { "falling" };
+        format!("at {k}ms pin 15 {e}\n")
+    });
+    let ticks = net_bytes_per_event("Supply.interval(0.001, 0.001)", |_| String::new());
+    println!("net bytes per event: rising {rising}, edges {edges}, interval {ticks}");
+    assert!(rising <= 16.0, "rising: {rising} B per event");
+    assert!(edges <= 48.0, "edges: {edges} B per event");
+    assert!(ticks <= 0.0, "interval: {ticks} B per tick");
+}
+
 #[test]
 fn an_exception_in_a_tap_on_a_timer_is_uncaught() {
     let mut w = default_world();

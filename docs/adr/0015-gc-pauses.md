@@ -1,7 +1,8 @@
 # ADR 0015: GC pauses and real-time behaviour
 
 Status: Accepted (2026-12-03); the implementation plan's step 1, "metrics
-first", landed 2026-12-03 ("M7 status notes" at the end). Plans the GC half of milestone M7
+first", and step 2, D10's "Step 1" (D2, D3), landed 2026-12-03 ("M7
+status notes" at the end). Plans the GC half of milestone M7
 "Real-time runtime"; the other half, constant tables in the image, is ADR
 0016. When implemented it amends ADR 0003 (lazy sweep, an immortal boot
 prefix with a remembered set, the mark-stack entry, the store rule,
@@ -1233,3 +1234,115 @@ UNVERIFIED):
   cache conflicts (UNVERIFIED: no cache counters); the budgets were
   raised (worst + 25%) and step 1's opt-level-3 `gc` moves this code
   again, so it is re-measured there.
+
+**Step 1, the cheap stop-the-world fixes (D2, D3)** (implementation plan
+step 2, 2026-12-03; tier 1 on both QEMU lanes, `just test-hw` four times
+on a Pico 2; no Pico 1, so its column is the thumbv6m lane and the
+RP2040's silicon values are UNVERIFIED):
+
+* Landed as decided: `[profile.release.package.gc]` and
+  `[profile.size.package.gc]` at opt-level 3 in `ports/qemu`, `ports/rp2`
+  and the root workspace (for C ports linking vm-capi); the table-driven
+  sweep (`gc::collect::SWEEP`, 2 KiB); (next word, end word) mark-stack
+  entries, 64 of them, depth first, with the overflow rescan kept;
+  `deep_list_overflows_mark_stack_and_survives` still overflows, and the
+  wide-object test is inverted next to it
+  (`wide_object_does_not_overflow_mark_stack`); `&__event-next` returns
+  the Instant only and records the edge code in a new raw word `LAST`
+  (word 7, the ring from word 8: the subscription is 32 words, one more
+  block), `&__event-edge` reads it, `Supply.interval`'s pump waits with
+  `&__event-tick`; `.edges` builds its Edge with `&__instance(Edge, pin,
+  rising, at)` (a native in `vm_core::corelib`: slots in layout order,
+  then defaults and TWEAK as `bless`; the mechanism D3 left open);
+  `Edge.new(pin => ..., ...)` works as before. The net-bytes test is
+  `the_event_path_allocates_at_most_its_event` in
+  `crates/port-host/tests/react.rs` (1,000 events after 100 of warm-up).
+* **Changed by measurement** (the decisions stand; how they are met):
+  * **The event path allocated more than D3 counted.** Measured before
+    the change: 112 net bytes per `.rising` event, 144 per `.edges`
+    event and 112 per tick, not 48: every wait of a pump parks it in
+    `&__event-next`, and a native that blocked pushed a *recall*
+    continuation frame (ADR 0008) holding its arguments, i.e. a frame
+    (freed on resume) and two Lists (garbage), 64 B per park. A native
+    called by a call instruction now returns its `Ctl::Block`/`Reify`
+    and the dispatch loop rewinds the instruction (`FF_RETRY`), as for
+    any other instruction: its arguments are still in the frame's
+    registers. Only calls from call requests keep the recall frame (ADR
+    0008 amended). Measured after: **16 B per `.rising` event, 48 B per
+    `.edges` event, 0 B per tick** (D3's bounds exactly). The
+    allocation stream shrank for every program (below).
+  * **A child found at the parent's last word takes the parent's
+    entry** (not in D2's text): a list or a frame chain linked through
+    its last traced word then needs one entry. So the deep-chain test
+    links through the *first* word (each node's entry waits for its
+    leaf), which still overflows; a new test
+    (`list_linked_through_last_word_needs_no_rescan`) and the frame-chain
+    test (`link_first = false` no longer overflows) cover the other
+    order. No program of the corpus overflows on either lane any more
+    (react-blink 11 -> 0, gc-churn 1,947 -> 0, gc-boot 11 -> 0).
+  * **The mark stack lives in the heap's region**, after the allocation
+    table, not in the `gc::Heap` value. Inline, its 512 B (+256 B over
+    the old stack) raised every stack peak by ~3 x 256 B (+784 B on
+    `repl-stack-peak`, +732 on `stack-peak-v6m`): the boards keep the
+    `Vm` in the main frame and move it through `Session::open`, so the
+    heap exists in several frames at once. In the region it costs 512 B
+    of GC heap instead (Pico split: `heap-free-boot-v6m` 78,800 ->
+    78,256 with the three new natives; the Pico 2 262,128 -> 261,584)
+    and the stack peaks *fell* by 744-796 B against "metrics first"
+    (the old 256 B inline stack left the value too). D10's "RAM +256 B
+    (mark stack)" for the Pico 1 reads: GC heap -544 B, thread-stack
+    peak -760 B (`repl-stack-peak-v6m` 27,344) and -796 B
+    (`stack-peak-v6m` 24,420).
+  * **The sweep steps a table word (16 blocks)**, not a byte: a word of
+    FREE blocks or of TAILs is skipped (counted live, or freed whole
+    when an object being freed runs through it), any other word takes
+    four lookups; the table's counts are 5-bit fields so four entries
+    add without carries. The allocation table is rounded to whole words
+    (its blocks already were). The sweep of react-blink is 29,143
+    instructions on the M33 (875,858 before; the prototype's ESTIMATE was
+    ~166k), so the pause is now almost all mark.
+  * **Opt-level 3 measured against "z" with the new code** (tier 1):
+    react-blink pause 600,463 -> 569,386 (-5%), gc-churn 216.8M ->
+    199.3M instructions (-8%), subs-closures 45.8M -> 40.2M (-12%),
+    vm-boot -2.6%; on the v6m lane react-blink 817,081 -> 778,656 and
+    gc-churn-v6m 256.2M -> 239.9M; +1,024 B of flash on the M33. On the
+    Pico 2 the pause moved only 4,728 -> 4,573 µs, and the slowest REPL
+    compile rose (below).
+  * **Flash** grew more than the ESTIMATE (+2.6 KB): the tier-1 VM
+    +4,408 B (opt-level 3 +1,024, the sweep table 2,048, the rest the
+    sweep and mark loops, three natives and the instruction rewind), the
+    Pico 2 firmware +3,288 B; the v6m VM +2,424 B and the Pico firmware
+    +1,068 B (D10's Pico 1 "+~2.6 KB" holds).
+  * The two GC latency programs (`t/hw/latency-gc.raku`,
+    `latency-gc-40k.raku`) pre-size their array of stimulus times: its
+    growth let a collection land between `now` and the pull it times
+    (`edge_gc_40k_lag_max_us` read 4,286-4,292 µs, one whole pause, on
+    this firmware with the old program; 555-647 with the new).
+  * **Found, not fixed:** the Pico 2's slowest REPL compile
+    (`repl_compile_us_max`) reads 18,594-18,760 µs against 16,084 for the
+    "metrics first" firmware in the same session and 17,013 for this
+    tree with `gc` at "z", while tier 1 counts 0.17% fewer instructions
+    for it: code placement in XIP flash again, as the Num benchmarks'
+    move in "metrics first" (which this step's layout undid: num_add
+    23.1 -> 14.1 µs, num_mul 22.8 -> 13.7). UNVERIFIED (no cache
+    counters); the budget was raised (worst + 25%) and opt-level 3 kept.
+* **D10 row 1, measured** (tier 1 exact; the Pico 2 four runs):
+
+| Target | Measured |
+| --- | --- |
+| react-blink <= 0.85M (ESTIMATE 0.78M) | 569,386 (mark 540,202, rescan 41, sweep 29,143) |
+| gc-churn <= 1.3M | 892,693 (mark 834,578, sweep 58,074) |
+| zero mark-stack overflows, react-blink and gc-churn | 0 and 0 (gc-boot 0) |
+| react-blink MMU(1M) >= 10% | 43.0% (gc-churn 10.7%) |
+| `gc-boot-gc-max-mark` recorded | 249,014 (the boot set's mark with root enumeration; the ESTIMATE 0.20M excluded the roots) |
+| net bytes per event (D3) | 16 `.rising`, 48 `.edges`, 0 per tick |
+| Pico 2 pause <= 10 ms (ESTIMATE 8.1) | 4,570-4,573 µs (mark 4,258-4,260, sweep 312-313); 40 KB live 3,536-3,539 |
+| `.edges` under GC max <= 14 ms | 7,876-7,878 with the old program, 3,796-4,890 with the pre-sized one (median 1,114-1,169; was 23,933-24,087) |
+| PWM `.rising` under GC max lower by >= the pause reduction (~15 ms) | 6,813-8,096 (was 29,727-30,566: -22 ms) |
+| `.edges` idle median not above 1,542-1,548 | 1,056-1,059 |
+| per-phase board times recorded | yes; against react-blink about 7.9 ns per instruction for the mark and 10.7 for the sweep (ESTIMATE: t/hw/gc.raku is a different program of the same live size) |
+| Pico 1: pause <= 0.55x M6's value | v6m lane: react-blink 778,656 = 0.36x, gc-churn 1,276,177 = 0.36x the "metrics first" values (the RP2040's silicon UNVERIFIED) |
+| Pico 1: RAM +256 B, flash +~2.6 KB | GC heap -544 B, stack peaks -760/-796 B; flash +1,068 B (Pico firmware), +2,424 B (v6m VM) |
+
+  The v6m lane's MMU(1M): react-blink 22.1%, gc-churn 0 (its longest
+  pause, 1.28M instructions, is longer than the window).

@@ -327,6 +327,79 @@ fn large_objects() {
     h.verify().unwrap();
 }
 
+/// The table-driven sweep against the per-block rule: objects of 1 to 70
+/// blocks (whole table words of TAILs among them) at every alignment, kept
+/// or dropped at random, in heaps whose size is not a multiple of 16
+/// blocks. Counts, the first free block and the table must match.
+#[test]
+fn table_sweep_matches_the_per_block_rule() {
+    for seed in 1..40u32 {
+        let mut rng = Rng(seed * 7919);
+        let blocks = 200 + rng.below(300);
+        let mut h = heap(blocks * BLOCK_BYTES);
+        let mut objs = Vec::new();
+        while let Ok(r) = h.alloc(Header::new(K_RAW, 0, 0), rng.below(70 * 16)) {
+            objs.push(r);
+            if rng.below(4) == 0 {
+                // Leave a hole (an eager free), so FREE runs mix in.
+                let r = objs.pop().unwrap();
+                h.free(r);
+            }
+        }
+        let keep: Vec<Ref> = objs.iter().copied().filter(|_| rng.below(2) == 0).collect();
+        // The per-block rule (the sweep before ADR 0015 D2).
+        let n = h.capacity() / BLOCK_BYTES + 1;
+        let kept: BTreeSet<usize> = keep.iter().map(|r| r.block()).collect();
+        let (mut want, mut freeing) = (Vec::new(), false);
+        let (mut live_b, mut freed_b, mut live_o, mut freed_o) = (0, 0, 0, 0);
+        for b in 1..n {
+            let v = match h.atb_get(b) {
+                HEAD if kept.contains(&b) => {
+                    freeing = false;
+                    live_o += 1;
+                    live_b += 1;
+                    HEAD
+                }
+                HEAD => {
+                    freeing = true;
+                    freed_o += 1;
+                    freed_b += 1;
+                    FREE
+                }
+                TAIL if freeing => {
+                    freed_b += 1;
+                    FREE
+                }
+                TAIL => {
+                    live_b += 1;
+                    TAIL
+                }
+                _ => {
+                    freeing = false;
+                    FREE
+                }
+            };
+            want.push(v);
+        }
+        let first_free = want.iter().position(|&v| v == FREE).map_or(n, |i| i + 1);
+        let s = h.collect(keep.iter().map(|r| r.to_word()));
+        assert_eq!(
+            (s.live_objects, s.freed_objects),
+            (live_o, freed_o),
+            "seed {seed}"
+        );
+        assert_eq!(
+            (s.live_bytes, s.freed_bytes),
+            (live_b * BLOCK_BYTES, freed_b * BLOCK_BYTES),
+            "seed {seed}"
+        );
+        let got: Vec<u8> = (1..n).map(|b| h.atb_get(b)).collect();
+        assert_eq!(got, want, "seed {seed}");
+        assert_eq!(h.hint, first_free, "seed {seed}");
+        h.verify().unwrap();
+    }
+}
+
 #[test]
 fn fragmentation() {
     let mut h = heap(16 * 65); // 64 usable blocks
@@ -605,9 +678,17 @@ fn cycles() {
     assert_eq!(st.freed_objects, 4);
 }
 
-/// A linked list whose nodes also point at a traced leaf: DFS keeps pushing
-/// leaves, so the mark stack overflows and the rescan path runs.
+/// A linked list whose nodes link through their first word and also point
+/// at a traced leaf after it: each node's entry stays on the mark stack
+/// while its successor is traced (the leaf is still to come), so the path
+/// is the whole list, the mark stack overflows and the rescan path runs.
 fn deep_list(h: &mut Heap, n: usize) -> Ref {
+    deep_list_linked_at(h, n, 0)
+}
+
+/// [`deep_list`] with the link in word `link` (0 or 1) and the leaf in the
+/// other.
+fn deep_list_linked_at(h: &mut Heap, n: usize, link: usize) -> Ref {
     let mark = h.save();
     let head = h.push(0);
     for i in 0..n {
@@ -616,8 +697,8 @@ fn deep_list(h: &mut Heap, n: usize) -> Ref {
         h.set_word(leaf, 0, ((i as u32) << 1) | 1);
         h.push(leaf.to_word()); // held across the next allocation
         let nd = node(h, 2, 2);
-        h.set_word(nd, 0, leaf.to_word());
-        h.set_word(nd, 1, h.root(head));
+        h.set_word(nd, 1 - link, leaf.to_word());
+        h.set_word(nd, link, h.root(head));
         h.set_root(head, nd.to_word());
         h.restore(inner);
     }
@@ -642,9 +723,9 @@ fn deep_list_overflows_mark_stack_and_survives() {
     let mut i = n;
     while let Some(nd) = cur {
         i -= 1;
-        let leaf = ref_of(h.word(nd, 0));
+        let leaf = ref_of(h.word(nd, 1));
         assert_eq!(h.word(leaf, 0), ((i as u32) << 1) | 1);
-        cur = Ref::from_word(h.word(nd, 1));
+        cur = Ref::from_word(h.word(nd, 0));
     }
     assert_eq!(i, 0);
     let s = h.collect([]);
@@ -652,10 +733,26 @@ fn deep_list_overflows_mark_stack_and_survives() {
     assert_eq!(h.used(), 0);
 }
 
+/// The same list linked through its *last* word: the successor found there
+/// takes its predecessor's mark-stack entry, so the stack never holds more
+/// than a node and its leaf, and nothing overflows (ADR 0015 D2).
+#[test]
+fn list_linked_through_last_word_needs_no_rescan() {
+    let n = 5000;
+    let mut h = heap(n * 2 * 16 + 1024);
+    let list = deep_list_linked_at(&mut h, n, 1);
+    let s = h.collect([list.to_word()]);
+    assert_eq!((s.mark_overflows, s.rescan_blocks), (0, 0));
+    assert_eq!((s.live_objects, s.freed_objects), (2 * n, 0));
+    h.verify().unwrap();
+}
+
 /// Heap-frame-like chain: each frame has two traced leaves (themselves
 /// traced, so they occupy mark-stack slots) and, traced *last*, a link to
 /// its caller, which was allocated earlier and so sits at a lower address.
-/// With `link_first` the link is word 0 instead.
+/// With `link_first` the link is word 0 instead: then every frame's entry
+/// stays on the mark stack while its caller is traced, so the chain
+/// overflows (linked last, the caller takes the frame's entry).
 fn frame_chain(h: &mut Heap, n: usize, link_first: bool) -> Ref {
     let (link, l0, l1) = if link_first { (0, 1, 2) } else { (2, 0, 1) };
     let mark = h.save();
@@ -697,8 +794,10 @@ fn downward_chain_rescan_is_linear() {
                 "n={n} link_first={link_first}: rescan examined {} blocks of {blocks}",
                 s.rescan_blocks
             );
-            if !link_first {
+            if link_first {
                 assert!(s.mark_overflows > 0, "expected the overflow path");
+            } else {
+                assert_eq!(s.mark_overflows, 0, "a chain linked last fits one entry");
             }
             h.verify().unwrap();
             // Every frame and leaf intact.
@@ -735,10 +834,11 @@ fn interleaved_chains(chains: usize, len: usize) {
     let mut rng = Rng(7);
     for _ in 0..chains * len {
         let c = rng.below(chains);
+        // Linked first, so that the chains overflow (see `frame_chain`).
         let f = node(&mut h, 3, 3);
-        h.set_word(f, 2, h.root(tops[c]));
+        h.set_word(f, 0, h.root(tops[c]));
         h.set_root(tops[c], f.to_word());
-        for slot in 0..2 {
+        for slot in 1..3 {
             let leaf = node(&mut h, 1, 1);
             h.set_word(f, slot, leaf.to_word());
         }
@@ -778,8 +878,10 @@ fn long_plain_list_does_not_need_rescan() {
     assert_eq!(s.live_objects, 2000);
 }
 
+/// A wide object takes one mark-stack entry however many children it has
+/// (ADR 0015 D2; before, each traced child took one and 600 overflowed).
 #[test]
-fn wide_object_overflows_mark_stack() {
+fn wide_object_does_not_overflow_mark_stack() {
     let mut h = heap(64 * 1024);
     let n = 600;
     let arr = h.alloc(Header::new(K_NODE, 0, SCAN_ALL), n * 4).unwrap();
@@ -790,7 +892,7 @@ fn wide_object_overflows_mark_stack() {
         h.set_word(arr, i, child.to_word());
     }
     let s = h.collect([arr.to_word()]);
-    assert!(s.mark_overflows > 0);
+    assert_eq!((s.mark_overflows, s.rescan_blocks), (0, 0));
     assert_eq!(s.live_objects, 1 + 2 * n);
     h.verify().unwrap();
 }
@@ -1031,10 +1133,11 @@ fn emergency_reserve() {
 fn from_static_unaligned_buffer() {
     let buf: &'static mut [u8] = std::boxed::Box::leak(vec![0xEEu8; 4099].into_boxed_slice());
     let mut h = Heap::from_static(&mut buf[3..]);
-    // 4096 bytes minus alignment slack: ~1/65 goes to the ATB.
+    // 4096 bytes minus alignment slack and the mark stack (512 bytes):
+    // ~1/65 of the rest goes to the ATB.
     let blocks = h.capacity() / 16 + 1;
-    assert!(blocks * 16 + blocks.div_ceil(4) <= 4096);
-    assert!(blocks >= 250, "{blocks}");
+    assert!(blocks * 16 + blocks.div_ceil(4) + 512 <= 4096);
+    assert!(blocks >= 215, "{blocks}");
     h.verify().unwrap();
     let mut objs = Vec::new();
     while let Ok(r) = h.alloc(Header::new(1, 0, 1), 0) {

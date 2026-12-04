@@ -36,7 +36,12 @@ sub churn($n) {
 my @live;
 @live[24_999] = 0;
 
+# The times the stimulus was given, in place: the window from `now` to
+# the edge (the lag) holds no allocation but `now`'s Instant, so a
+# collection cannot land inside it because @pulled grew (ADR 0015 step 1
+# measured that as a 4.3 ms lag on the 40 KB program, one whole pause).
 my @pulled;
+@pulled[$EDGES - 1] = 0;
 my (@lag, @lat);
 my $made = 0;
 my $churned = 0;
@@ -50,7 +55,7 @@ react {
     }
     whenever Supply.interval(0.01) {
         if $made < $EDGES {
-            @pulled.push(now);
+            @pulled[$made] = now;
             $p.pull($made++ %% 2 ?? 'up' !! 'down');
         }
     }
