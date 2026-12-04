@@ -16,10 +16,11 @@ language scope lives in `PROFILE.md`.
 
 ```
 just check        # cargo check: host + every core crate for the embedded targets
-just test-host    # tier 0: unit tests + spec tests + fudged roast subset + difftests (+ spec and difftests in the image-object stress mode)
+just test-host    # tier 0: unit tests + spec tests + fudged roast subset + difftests (+ spec and difftests in the image-object stress mode) + the playground's spec/transcripts
 just test-qemu    # tier 1: VM core on Cortex-M33 (QEMU mps2-an505), size and icount; then as thumbv6m code with the Pico's split
 just test-hw      # tier 2: real boards, a Pico 2 and a Pico (per-board locks, runs serially)
 just firmware B   # an rp2 firmware without a board: ELF, UF2, size report (B = pico2, pico; then full|tethered)
+just test-wasm    # the browser playground: its wasm (size, paths), t/spec, transcripts, examples, real time under node
 just budgets      # measure ratchet metrics and print the diff against budgets.toml
 just gate         # check + test-host; what every harness hook calls
 ```
@@ -106,6 +107,8 @@ feature outside the profile, changing the bytecode format, the value tag scheme
   `pkg::fixture` (`xtask pkg-fixtures`). Package tests never use the network:
   `just` exports `MICRORAKU_PKG_OFFLINE=1`, and tests point
   `MICRORAKU_PKG_INDEX`/`MIRROR`/`CACHE` into a temporary directory.
+- `wasm-skip.txt`: `t/spec` files the browser playground cannot run (no
+  module files in the page), skipped by `just test-wasm` (ADR 0017 D9).
 - `flaky-tests.txt`: tests whose failure never blocks the gate.
 - Output is machine-readable (TAP/JSON) and short; on failure print only failing
   names and diffs.

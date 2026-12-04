@@ -1023,3 +1023,79 @@ Cloudflare free tier; picoperl's figures.
   waking a `react`, an install surviving a power cycle through the
   mirror with and without autorun, `:reset`, event scripts, and the
   panic hook's message on fd 2.
+
+**2026-12-04, step 4 (`xtask test-wasm`, `just test-wasm`).**
+
+* **Size (D8) is over both ceilings**: **1,086,460 B** after `wasm-opt`
+  and **437,719 B** gzipped, against 1,048,576 B and 409,600 B (the
+  ESTIMATE was ≈ 906 KB / ≈ 360 KB). V3 measured 885,965 B at 58b6bc3;
+  since then the firmwares grew 11–12 % (`microraku_pico2_bytes` 655,108
+  → 727,388, `vm_compiler_bytes_max` 620,936 → 696,152: M6's steps 5–6
+  and M7), the wasm 22.6 %: per crate its code is 1.8–2.6× the Thumb
+  code (before `wasm-opt`, function bodies against the Pico 2 ELF's
+  symbol sizes: compiler 213 vs 114 KB, parser 181 vs 81, vm-core 189 vs
+  113, builtins 140 vs 72, `alloc` 79 vs 30, `core` 92 vs 42; Thumb has
+  the machine outliner). The test exports are not "small": the event
+  script parser behind `mr_load_events` (`hal_fake::Script::parse`)
+  costs 18,218 B raw and 6,557 B gzipped, the panic hook 2,602 / 1,396 B.
+  Tried without effect worth keeping: `wasm-opt --converge` (−1 KB),
+  `--merge-similar-functions` (0), opt-level `s` (+247 KB) and 2 (+975
+  KB), `-C llvm-args=-inline-threshold=0` (−3.5 KB; negative thresholds
+  −14 KB at an unmeasured speed cost). Crossing a ceiling needs a
+  decision (D8); the options are a raise that accepts the measured
+  growth, a size pass (`core::fmt` in the compiler's messages, generic
+  instantiations: sorts, `BTreeMap`s; it would shrink the firmwares
+  too), and the test exports behind a feature the site's build leaves
+  out (−18 KB / −6.5 KB, but `test-wasm` would test another build).
+  Until then `just test-wasm` reports `FAIL wasm:size` and `FAIL
+  wasm:size-gzip`; the gate's part does not check the size (step 6's
+  `[wasm]` budgets will).
+* The path check passes: with the checkout and `CARGO_HOME` remapped the
+  wasm holds no `/home/`, `/tmp/` or `/nix/store/` (panic locations read
+  `microraku/crates/...`, std's `/rustc/<hash>/...`).
+* Spec: **64 of 67** `t/spec` files pass in virtual time (t/spec has 67
+  files now, not 58); the three module tests are in `wasm-skip.txt`.
+  `t/spec/board-names.raku` gained `playground` in its table of boards.
+* Transcripts: **43 runs ok** (typed and pasted), 6 skipped (5 by
+  requirement tags: the `-d20` variants and the RP2040's, and
+  `run-blink.txt` on a board without a program); `run-blink.txt` passes
+  on a second board that installed `examples/blink.raku` from source.
+  They run in real time, the page's clock (in virtual time blink ends
+  before the transcript's Ctrl-C). **Deviation:** `tools/wasm-console.mjs`
+  serves the board on a Unix socket and `microraku --board unix:PATH
+  --repl-transcripts` drives it (tether's existing runner over
+  `run_board`, with its `:info`-based `# installed:` and `# requires:`
+  selection, as tiers 1 and 2 use it), instead of a `HostTransport` over
+  the child's stdin/stdout inside xtask: that would make xtask depend on
+  tether and through it on the compiler and the VM, so every `cargo run
+  -p xtask` (spec, roast, difftest, budgets) would relink after each core
+  change. Without `--socket` the console is a terminal on stdin/stdout.
+* Examples: blink, button (with its events) and mmio-blink print what
+  the host prints, with its exit status; mmio-blink-rp2040 is skipped
+  (`chip rp2040`).
+* Real time: `sleep 0.2` took 0.2–2 s of wall time (the node process,
+  start-up included), a Stop of `loop { }` printed `Interrupted` with
+  exit 130, a 1 s toggle loop's Rust heap peak was **17,647 B** (bound
+  256 KiB).
+* **D7's heap rule: the playground keeps 1 MiB.** The guarded heap's
+  peak above idle (13,600 B idle; the Pico 2's is 12,232 B) while each of
+  the 68 spec files and examples compiles on the board (the source's
+  buffer included: the page holds the text, as a board compiling a file
+  from its drive would): the largest **210,440 B** (`long-literals.raku`,
+  absolute peak 223,816 B), and **10 of 68** need more than a Pico 2
+  leaves (128 KiB − 12,232 B idle − 8 KiB guard reserve = 110,648 B):
+  long-literals (210,440), constant-tables (200,736), gather-take
+  (160,442), int64 (157,610), constants (144,462), react (140,549),
+  long-literals-bare (139,549), lazy (135,562), supply (132,589), mmio
+  (118,002). `docs/playground.md` (step 6) lists them; they run on a
+  Pico 2 through `microraku --board`. Open question 1 stays for the user.
+* **D9's gate rule: the spec and transcript parts joined `just
+  test-host`** (`just wasm-spec`, `xtask test-wasm --gate`, skipped with
+  a note when node is not on `PATH`): warm, spec 1.0 s and transcripts
+  0.9 s, plus the wasm build (0.9 s warm, `wasm-opt` alone; about 6 s
+  when a core change relinks it). The examples, real-time checks and
+  compile peaks stay in `just test-wasm` (5.3 s warm, 11.5 s with a
+  relink).
+* `tools/microraku-wasm` is a CommonJS node script (it loads the shared
+  `tools/wasm-board.mjs` with `import()`), so it runs as an executable
+  without a `package.json`.

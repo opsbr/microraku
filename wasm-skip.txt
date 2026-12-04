@@ -1,0 +1,6 @@
+# Spec files the browser playground cannot run (`xtask test-wasm`, ADR 0017
+# D9): its board compiles with `use` finding the prelude's modules only (D7),
+# and the page has no files. Format as flaky-tests.txt: <suite>:<file>  # reason
+spec:t/spec/modules/exports.raku  # uses modules from t/spec/modules/lib (`use lib`): no module files in the page
+spec:t/spec/modules/order.raku  # the same: t/spec/modules/lib
+spec:t/spec/modules/pkg-app/uses-packages.raku  # needs microraku.lock and installed packages (`use` with :ver/:auth)

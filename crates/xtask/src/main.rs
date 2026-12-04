@@ -37,6 +37,11 @@ commands:
       convert a firmware ELF (all loadable segments, e.g. the Pico 2 firmware
       with its prelude) to UF2 for BOOTSEL drag-and-drop (default family
       rp2350-arm-s; --board takes the board's chip's), or describe a UF2 file
+  test-wasm [--gate] [--timeout SECS] [-j N]
+      the browser playground (ADR 0017): build the wasm (path check, size vs
+      the ceilings), then under node: t/spec (but wasm-skip.txt), the board
+      transcripts, the examples, the real-time checks, the compile peaks;
+      --gate: the build, t/spec and the transcripts only (just test-host)
   board [NAME [KEY]]
       the rp2 board definitions (ports/rp2/logic): list the boards, print a
       board's `KEY VALUE` lines, or one value (for the shell tools)
@@ -76,6 +81,7 @@ fn run(args: &[String]) -> Result<i32, String> {
             Ok(0)
         }
         "pkg-fixtures" => cmd_pkg_fixtures(&root, rest),
+        "test-wasm" => cmd_test_wasm(&root, rest),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             Ok(0)
@@ -139,6 +145,24 @@ fn cmd_spec(root: &Path, rest: &[String]) -> Result<i32, String> {
     let (report, code) = spec::run_spec(&opts);
     print!("{report}");
     Ok(code)
+}
+
+fn cmd_test_wasm(root: &Path, rest: &[String]) -> Result<i32, String> {
+    let args = Args::parse(rest, &["gate"], &["timeout", "jobs"])?;
+    let (_, doc) = read_budgets(root)?;
+    let idle = doc
+        .get("ram", "pico2_rust_heap_idle_bytes")
+        .and_then(|v| v.as_f64())
+        .map(|v| v as u64);
+    Ok(xtask::wasm::test_wasm(&xtask::wasm::TestOptions {
+        root: root.to_path_buf(),
+        timeout: timeout(&args, 30)?,
+        jobs: jobs(&args)?,
+        flaky: load_list(root, "flaky-tests.txt")?,
+        skip: load_list(root, "wasm-skip.txt")?,
+        pico2_rust_heap_idle: idle,
+        gate: args.flag("gate"),
+    }))
 }
 
 fn roast_dir(root: &Path) -> PathBuf {

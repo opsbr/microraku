@@ -48,8 +48,9 @@ check:
 
 # Tier 0: unit tests + spec tests + fudged roast subset + differential tests,
 # then the spec tests and difftests again in the image-object stress mode
-# (ADR 0016 D10).
-test-host: unit spec roast difftest image-lists
+# (ADR 0016 D10), then the browser playground's spec files and board
+# transcripts (wasm-spec).
+test-host: unit spec roast difftest image-lists wasm-spec
 
 # Unit tests: the root workspace, then the port workspaces' host-testable
 # crates (ports/common: tether protocol, program store with its power-loss
@@ -105,6 +106,22 @@ image-lists:
 
 roast:
     cargo run --quiet -p xtask -- roast
+
+# The browser playground's part of tier 0 (ADR 0017 D9: joined the gate at
+# M8 step 4, 1.9 s warm): its wasm built (with the path check), t/spec and
+# the board transcripts on it under node. Without node (outside the flake)
+# it is skipped with a note. `just test-wasm` runs all of it.
+wasm-spec:
+    if command -v node >/dev/null 2>&1; then cargo run --quiet -p xtask -- test-wasm --gate; else echo "# SKIP wasm-spec: node is not on PATH (the flake has it; ADR 0017)"; fi
+
+# The browser playground (ADR 0017 D9), its own entry: the wasm built as
+# D8 says (remapped paths, wasm-opt, no absolute paths, size against the
+# ceilings), then under node t/spec (but wasm-skip.txt), the board
+# transcripts typed and pasted, the examples against the host, the
+# real-time checks and the compile peaks of D7. Run it before a commit that
+# touches ports/wasm, board-runtime, hal-fake or the page.
+test-wasm:
+    cargo run --quiet -p xtask -- test-wasm
 
 difftest:
     cargo run --quiet -p xtask -- difftest

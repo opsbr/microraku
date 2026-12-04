@@ -1,0 +1,176 @@
+#!/usr/bin/env node
+// `microraku FILE` on the browser playground's wasm (ADR 0017 D9): runs a
+// program as the page's Run does (`mr_run`: compiled on the board, a fresh
+// session) under node, and prints what the board's console printed, as
+// the host prints it, exiting with the program's exit status.
+//
+//   tools/microraku-wasm [OPTIONS] FILE
+//   tools/microraku-wasm [OPTIONS] -e CODE
+//   tools/microraku-wasm --compile-peak FILE...
+//
+// Options (the host's names, through the test exports):
+//   --events FILE      an event script for the program (`hal-fake` format)
+//   --event-queue N    the HAL's event queue
+//   --heap-limit N     the GC heap (at most the board's 320 KiB)
+//   --real-time        the page's clock (default: virtual time, as the host)
+//   --stop-after SECS  press Ctrl-C after SECS of wall time (the page's Stop)
+//   --heap-report      print `# rust-heap-peak N` on stderr at the end
+//   --compile-peak     compile each FILE in a fresh board and print the
+//                      guarded Rust heap's peak while compiling, one line
+//                      each: `# compile-peak FILE idle=U peak=P delta=D ok|failed`
+//
+// The wasm is $MICRORAKU_WASM, else target/wasm/microraku.wasm (built by
+// `cargo run -p xtask -- test-wasm`). `tools/run-host --bin
+// tools/microraku-wasm` runs t/spec on it. Exit status: the program's; 2
+// for a usage error or a crash (the panic message on stderr).
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+
+function usage(msg) {
+  process.stderr.write(`microraku-wasm: ${msg}\nusage: tools/microraku-wasm [--events FILE] [--event-queue N] [--heap-limit N] [--real-time] [--stop-after SECS] [--heap-report] (FILE | -e CODE)\n       tools/microraku-wasm --compile-peak FILE...\n`);
+  process.exit(2);
+}
+
+function parseArgs(argv) {
+  const o = { files: [], eventQueue: 32, gcHeap: 320 * 1024, real: false, stopAfter: null, heapReport: false, compilePeak: false, code: null, events: null };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const val = () => {
+      if (i + 1 >= argv.length) usage(`${a} needs a value`);
+      return argv[++i];
+    };
+    switch (a) {
+      case '--events': o.events = val(); break;
+      case '--event-queue': o.eventQueue = Number(val()); break;
+      case '--heap-limit': o.gcHeap = Number(val()); break;
+      case '--real-time': o.real = true; break;
+      case '--stop-after': o.stopAfter = Number(val()); break;
+      case '--heap-report': o.heapReport = true; break;
+      case '--compile-peak': o.compilePeak = true; break;
+      case '-e': o.code = val(); break;
+      default:
+        if (a.startsWith('-') && a !== '-') usage(`unknown option ${a}`);
+        o.files.push(a);
+    }
+  }
+  if (!o.compilePeak && (o.code === null) === (o.files.length !== 1)) usage('give one FILE or -e CODE');
+  if (!Number.isInteger(o.eventQueue) || o.eventQueue < 1) usage('--event-queue needs a positive number');
+  if (!Number.isInteger(o.gcHeap) || o.gcHeap < 1) usage('--heap-limit needs a positive number');
+  return o;
+}
+
+/** A booted board at its first prompt; its console bytes go to `sink.out`. */
+async function boardAtPrompt(wb, module, o, sink) {
+  const board = await wb.Board.create(module, (fd, bytes) => {
+    if (fd === 1) sink.out.push(Buffer.from(bytes));
+    else process.stderr.write(bytes);
+  });
+  board.config(o.eventQueue, o.gcHeap);
+  board.boot(null, true);
+  board.setClock(o.real ? 0 : 1);
+  while (board.step(50) !== wb.IDLE);
+  sink.out.length = 0;
+  return board;
+}
+
+/** What the console printed for a program, as the host prints it. */
+function programText(raw) {
+  let t = raw.replaceAll('\r\n', '\n');
+  // The console ends the prompt's line before the program, and prints the
+  // next prompt and, for a failure, `[program ended: exit status N]` after.
+  if (t.startsWith('\n')) t = t.slice(1);
+  if (t.endsWith('> ')) t = t.slice(0, -2);
+  const m = t.match(/(^|\n)\[program ended: exit status \d+\]\n$/);
+  if (m) t = t.slice(0, t.length - m[0].length + m[1].length);
+  return t;
+}
+
+async function runOne(wb, module, o) {
+  const sink = { out: [] };
+  const board = await boardAtPrompt(wb, module, o, sink);
+  if (o.events !== null) {
+    let text;
+    try {
+      text = fs.readFileSync(o.events, 'utf8');
+    } catch (e) {
+      usage(`cannot read ${o.events}: ${e.message}`);
+    }
+    if (!board.loadEvents(text)) process.exit(2);
+  }
+  let name = '-e';
+  let src = o.code;
+  if (src === null) {
+    name = o.files[0];
+    try {
+      src = fs.readFileSync(name, 'utf8');
+    } catch (e) {
+      usage(`cannot read ${name}: ${e.message}`);
+    }
+  }
+  board.heapPeak(); // a new peak from here
+  if (board.run(name, src) === 2) usage('the board is busy');
+  const start = Date.now();
+  let stopped = false;
+  let result = null;
+  for (;;) {
+    const s = board.step(50);
+    result = result || board.outcome();
+    if (result && !board.busy()) {
+      // The end's prompt was flushed with the end.
+      break;
+    }
+    if (o.stopAfter !== null && !stopped && Date.now() - start >= o.stopAfter * 1000) {
+      stopped = true;
+      board.input(Buffer.from([3]));
+      continue;
+    }
+    if (s === wb.IDLE) {
+      let w = board.wakeInUs();
+      if (w < 0) w = 5000; // only input (a Stop) can wake it
+      if (o.stopAfter !== null && !stopped) w = Math.min(w, Math.max(0, start + o.stopAfter * 1000 - Date.now()) * 1000);
+      if (w >= 1000) await new Promise((r) => setTimeout(r, w / 1000));
+    }
+  }
+  process.stdout.write(programText(Buffer.concat(sink.out).toString('utf8')));
+  if (o.heapReport) process.stderr.write(`# rust-heap-peak ${board.heapPeak()}\n`);
+  return result.exit;
+}
+
+async function compilePeaks(wb, module, o) {
+  let failed = 0;
+  for (const f of o.files) {
+    const sink = { out: [] };
+    const board = await boardAtPrompt(wb, module, o, sink);
+    const src = fs.readFileSync(f, 'utf8');
+    const idle = board.heapUsed();
+    board.heapPeak(); // a new peak from here: the source's buffer and the compile
+    const r = board.run(f, src);
+    const peak = board.heapPeak();
+    if (r !== 0) failed++;
+    process.stdout.write(`# compile-peak ${f} idle=${idle} peak=${peak} delta=${peak - idle} ${r === 0 ? 'ok' : 'failed'}\n`);
+  }
+  return failed ? 1 : 0;
+}
+
+(async () => {
+  const o = parseArgs(process.argv.slice(2));
+  const wb = await import(path.join(__dirname, 'wasm-board.mjs'));
+  let module;
+  try {
+    module = await wb.compileModule();
+  } catch (e) {
+    process.stderr.write(`microraku-wasm: ${e.message}\n`);
+    process.exit(2);
+  }
+  let code;
+  try {
+    code = o.compilePeak ? await compilePeaks(wb, module, o) : await runOne(wb, module, o);
+  } catch (e) {
+    // A trap: the panic hook has written its message on stderr.
+    process.stderr.write(`microraku-wasm: the board crashed: ${e.message}\n`);
+    code = 2;
+  }
+  process.exitCode = code;
+})();

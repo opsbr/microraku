@@ -38,7 +38,9 @@ Exit status: 0 success (or SKIP), 1 failures, 2 usage or setup errors.
 
 ## Tier 0 on the host
 
-`just test-host` runs `unit`, `spec`, `roast` and `difftest`. `just gate` is
+`just test-host` runs `unit`, `spec`, `roast`, `difftest`, `image-lists`
+and `wasm-spec` (the browser playground's spec files and board
+transcripts, below). `just gate` is
 `just check` + `just test-host`. `just check` also type-checks the core
 crates for every embedded target (`thumbv6m-none-eabi` included), the
 shared board code for `thumbv6m-none-eabi` (`board-runtime` with and
@@ -59,6 +61,10 @@ run, plus what the RP2040 firmware decides without the chip: its MPU
 guard registers (`mpu`), which double operations its boot ROM may do and
 the ROM version check (`romfloat`), and how a stack paint turns a
 watchdog reset into a likely stack overflow (`stackpaint`, `safeboot`).
+`just check` also checks the browser playground's port (`ports/wasm`) for
+`wasm32-unknown-unknown`, and `just unit` runs its host tests (`cargo test`
+in `ports/wasm` with the host's prelude blob in `MICRORAKU_PRELUDE_BLOB`;
+the JS imports are stubs there: a per-thread clock and output capture).
 
 `just firmware BOARD [full|tethered]` (`tools/build-rp2`) builds one rp2
 firmware without a board: the ELF as `microraku-<board>[-tethered].elf`
@@ -308,6 +314,57 @@ description, which stays put when tests are added above it. The number form
 (`spec:t/spec/timer.raku#3`) also works but silently moves to another test
 when the file is renumbered. A description containing ` #` cannot be listed
 (it would start a comment); use a `*` prefix entry instead.
+
+## The browser playground: `just test-wasm` / `xtask test-wasm` (M8)
+
+ADR 0017 D9. `just test-wasm` is its own entry (run it before a commit that
+touches `ports/wasm`, `board-runtime`, `hal-fake` or the page); its spec and
+transcript parts are also in the gate (`just wasm-spec`, `xtask test-wasm
+--gate`, skipped with a note when node is not on `PATH`). Node (the
+flake's) is a test runtime only: no npm, no packages.
+
+1. **Build** (D8): the host `microraku` (test-fast, for the prelude blob),
+   then `cargo rustc --release --target wasm32-unknown-unknown --lib
+   --crate-type cdylib` in `ports/wasm` with `RUSTFLAGS` set to
+   `--remap-path-prefix=<checkout>=microraku
+   --remap-path-prefix=<CARGO_HOME>=cargo` (which also drops the
+   justfile's mold link flags), then `wasm-opt` with D8's flags into
+   `target/wasm/microraku.wasm`. It fails if the wasm contains `/home/`,
+   `/tmp/` or `/nix/store/`. Its size and `gzip -9n` size are printed and
+   checked against D8's ceilings (1,048,576 B and 409,600 B; not in the
+   gate part).
+2. **Spec**: every `t/spec` file but those in `wasm-skip.txt` (the module
+   tests: no module files in the page) through the spec runner with
+   `tools/microraku-wasm` as the binary, in virtual time, in parallel.
+   `tools/microraku-wasm FILE` is a node script that runs a program as the
+   page's Run does (compiled on the board, a fresh session) and prints the
+   console as the host prints it; it takes the host's `--events`,
+   `--event-queue` and `--heap-limit` (through the module's test exports),
+   and `--real-time`, `--stop-after SECS`, `--heap-report`,
+   `--compile-peak FILE...`. `tools/run-host --bin tools/microraku-wasm
+   FILES` runs spec files on it by hand.
+3. **Transcripts**: `node tools/wasm-console.mjs --socket PATH` serves the
+   board on a Unix socket, stepped as the page's Worker steps it (input
+   only between two `mr_step` calls, real time), and `microraku --board
+   unix:PATH --repl-transcripts t/repl/*.txt` runs every board transcript,
+   typed and pasted, through `tether::transcript::run_board`; those with
+   `# installed: NAME` once more on a board that installed `examples/NAME`
+   from source (`--install`). Without `--socket` the console is a
+   terminal for the board (Ctrl-] quits).
+4. **Examples**: `examples/*.raku` (with their `.events`) print what the
+   host prints, with its exit status.
+5. **Real time** (wall-clock bounds; list a flaky one in `flaky-tests.txt`
+   as `wasm:<name>`): `sleep 0.2` takes 0.2–2 s (`sleep-real-time`), a Stop
+   (Ctrl-C) of `loop { }` prints `Interrupted` with exit 130 (`stop-loop`),
+   a 1 s toggle loop keeps the Rust heap's peak under 256 KiB
+   (`toggle-heap`).
+6. **Compile peaks** (D7): each spec file and example compiled in a fresh
+   board; the guarded Rust heap's peak above idle (the source's buffer
+   included), and which would not fit a Pico 2's Rust heap (128 KiB minus
+   `[ram] pico2_rust_heap_idle_bytes` minus the compile guard's 8 KiB).
+
+The output ends with the build's, the spec part's and the transcripts'
+times.
 
 ## Budgets: `xtask budgets`
 

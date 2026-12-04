@@ -34,3 +34,4 @@ pub mod tap;
 pub mod toml;
 pub mod uf2;
 pub mod util;
+pub mod wasm;
