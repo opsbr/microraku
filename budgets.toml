@@ -342,7 +342,8 @@ vm_bytes_rv32imc_max = 436928
 # Lowered on 2026-12-04 by M8 step 2 (ADR 0017 D1): the install commit shared by `LOAD_END` and `install_source` (`commit_install`, out of line), `busy()` counting a pending REPL input, the last program's outcome for `take_outcome`; `run_source` and `install_source` themselves are not linked into a firmware (nothing calls them there): 696296 -> 696152 (-144).
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 696,152 -> 686,800 (-9352).
 # Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): the tether firmware: the shared pin names (TEST0, TEST1; pin_named +64 B), port_common::safeboot's decision over ResetKind (parse 40 -> 44 B, the Overflow and BrownOut arms), BoardInfo's `:bootsel` sentence and the INFO `console-dropped` hook: 686,800 -> 686,912 (+112).
-vm_compiler_bytes_max = 686912  # [307200 provisional]
+# Raised on 2026-12-04 by M9 step 5 (the ESP firmware, ADR 0018 D6): the program store asks `Flash::mapped_shows` before it commits an install (default true; the ESP flash checks the slot's CRC through its cache) and `StoreError::StaleCache` adds its message: 686,912 -> 687,000 (+88).
+vm_compiler_bytes_max = 687000  # [307200 provisional]
 # The tether firmware built for thumbv6m-none-eabi with the Pico's RAM
 # split (ADR 0014 D8), first recorded 2026-12-03 (M6 step 3): +26,656 B
 # (+4.3%) over the M33 build; besides Thumb-1 code, the v6m build adds
@@ -377,12 +378,15 @@ vm_compiler_bytes_max = 686912  # [307200 provisional]
 # Raised on 2026-12-04 by M8 step 2 (ADR 0017 D1): the install commit shared by `LOAD_END` and `install_source` (`commit_install`, out of line), `busy()` counting a pending REPL input, the last program's outcome for `take_outcome`; `run_source` and `install_source` themselves are not linked into a firmware (nothing calls them there); the ARMv6-M code grows where the Armv8-M code shrinks: 725808 -> 725888 (+80).
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 725,888 -> 710,132 (-15756).
 # Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): as vm_compiler_bytes_max: 710,132 -> 710,244 (+112).
-vm_compiler_bytes_v6m_max = 710244
+# Raised on 2026-12-04 by M9 step 5 (the ESP firmware, ADR 0018 D6): the program store asks `Flash::mapped_shows` before it commits an install (default true; the ESP flash checks the slot's CRC through its cache) and `StoreError::StaleCache` adds its message: 710,244 -> 710,332 (+88).
+vm_compiler_bytes_v6m_max = 710332
 # The tether firmware on the RISC-V lanes (`microraku-qemu-esp-tether`,
 # the C6's and the C3's settings), first recorded 2026-12-04 (M9 step 4):
 # 827,308 B on both, against the M33's 686,912 (+20%).
-vm_compiler_bytes_rv32_max = 827308
-vm_compiler_bytes_rv32imc_max = 827308
+# Raised on 2026-12-04 by M9 step 5 (the ESP firmware, ADR 0018 D6): the program store asks `Flash::mapped_shows` before it commits an install (default true; the ESP flash checks the slot's CRC through its cache) and `StoreError::StaleCache` adds its message; on RV32 LLVM also inlines and outlines the runtime's service path differently around it: 827,308 -> 827,804 (+496).
+vm_compiler_bytes_rv32_max = 827804
+# Raised on 2026-12-04 by M9 step 5 (the ESP firmware, ADR 0018 D6): the program store asks `Flash::mapped_shows` before it commits an install (default true; the ESP flash checks the slot's CRC through its cache) and `StoreError::StaleCache` adds its message; on RV32 LLVM also inlines and outlines the runtime's service path differently around it: 827,308 -> 827,804 (+496).
+vm_compiler_bytes_rv32imc_max = 827804
 # Per-ELF flash, first recorded 2026-12-03 (M2). pico2 (was rp2350) and
 # tether are the board firmwares (VM + board runtime + tether server + chip
 # HAL); pico2 includes the 60,048-byte prelude blob linked at the prelude partition,
@@ -534,7 +538,8 @@ microraku_qemu_prelude_bytes = 66320  # [60048]
 # Lowered on 2026-12-04 by M8 step 2 (ADR 0017 D1): the install commit shared by `LOAD_END` and `install_source` (`commit_install`, out of line), `busy()` counting a pending REPL input, the last program's outcome for `take_outcome`; `run_source` and `install_source` themselves are not linked into a firmware (nothing calls them there): 696296 -> 696152 (-144).
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 696,152 -> 686,800 (-9352).
 # Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): as vm_compiler_bytes_max: 686,800 -> 686,912 (+112).
-microraku_qemu_tether_bytes = 686912  # [310616]
+# Raised on 2026-12-04 by M9 step 5 (the ESP firmware, ADR 0018 D6): the program store asks `Flash::mapped_shows` before it commits an install (default true; the ESP flash checks the slot's CRC through its cache) and `StoreError::StaleCache` adds its message: 686,912 -> 687,000 (+88).
+microraku_qemu_tether_bytes = 687000  # [310616]
 # Raised on 2026-12-03 to 359,856 (M3 hw-events): HEAD 578d4a4 measured
 # 358,384 (+1,384 over the M2 value); M3 adds +1,472: `Pin.pull`
 # (prelude +400 B), the edge task's lost-edge check, the faster XIP setup
@@ -621,7 +626,8 @@ microraku_qemu_tether_bytes = 686912  # [310616]
 # Raised on 2026-12-04 by the reset fix (the `--reset` failures of tier 2, ADR 0017's M8 status notes): the USB transmit task confirms its last packet with a zero-length one before a reset (`usb::flushed`, `usb::drain`), and the runtime's `drain_tx` waits for `Transport::flushed`: 727388 -> 727668 (+280).
 # Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 727,668 -> 727,864 (+196).
 # Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): the shared board schema (port_common::board: pin names with TEST0/TEST1, the `:bootsel` sentence from the board), port_common::safeboot over ResetKind (two more banner arms) and the INFO `console-dropped` hook: 727,864 -> 728,080 (+216).
-microraku_pico2_bytes = 728080  # [357000]
+# Raised on 2026-12-04 by M9 step 5 (the ESP firmware, ADR 0018 D6): the program store asks `Flash::mapped_shows` before it commits an install (default true; the ESP flash checks the slot's CRC through its cache) and `StoreError::StaleCache` adds its message: 728,080 -> 728,168 (+88).
+microraku_pico2_bytes = 728168  # [357000]
 # The Pico (RP2040, ADR 0014 D5: a 768 KiB firmware region), first
 # recorded 2026-12-03 (M6 step 7) from the main checkout's `tools/build-rp2
 # pico` and `tools/build-rp2 pico tethered` (release, thumbv6m): firmware
@@ -655,7 +661,8 @@ microraku_pico2_bytes = 728080  # [357000]
 # Raised on 2026-12-04 by the reset fix (the `--reset` failures of tier 2, ADR 0017's M8 status notes): the USB transmit task confirms its last packet with a zero-length one before a reset (`usb::flushed`, `usb::drain`), and the runtime's `drain_tx` waits for `Transport::flushed`; the 768 KiB slot (786,432 B) still holds it, 27,008 B to spare. Built, not run on a Pico 1: 759096 -> 759424 (+328).
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 759,424 -> 752,636 (-6788).
 # Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): as microraku_pico2_bytes: 752,636 -> 752,900 (+264).
-microraku_pico_bytes = 752900
+# Raised on 2026-12-04 by M9 step 5 (the ESP firmware, ADR 0018 D6): the program store asks `Flash::mapped_shows` before it commits an install (default true; the ESP flash checks the slot's CRC through its cache) and `StoreError::StaleCache` adds its message: 752,900 -> 752,980 (+80).
+microraku_pico_bytes = 752980
 # Raised on 2026-12-03 by ADR 0015 step 2: +7,268 B to 435,172: as vm_bytes_max.
 # Raised on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark): +14,192 B to 449,364: as
 # vm_bytes_max.
@@ -670,13 +677,25 @@ microraku_pico_bytes = 752900
 # Raised on 2026-12-04 by the reset fix (the `--reset` failures of tier 2, ADR 0017's M8 status notes): the USB transmit task confirms its last packet with a zero-length one before a reset (`usb::flushed`, `usb::drain`), and the runtime's `drain_tx` waits for `Transport::flushed`. Built, not run on a Pico 1: 465188 -> 465516 (+328).
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 465,516 -> 463,228 (-2288).
 # Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): as microraku_pico2_bytes: 463,228 -> 463,460 (+232).
-microraku_pico_tethered_bytes = 463460
+# Raised on 2026-12-04 by M9 step 5 (the ESP firmware, ADR 0018 D6): the program store asks `Flash::mapped_shows` before it commits an install (default true; the ESP flash checks the slot's CRC through its cache) and `StoreError::StaleCache` adds its message: 463,460 -> 463,540 (+80).
+microraku_pico_tethered_bytes = 463540
 # The Pico 2's tethered-only profile (`tools/build-rp2 pico2 tethered`,
 # ADR 0014 D3), first recorded 2026-12-04 (the M7 review: measured, never
 # budgeted); exact. tools/run-hw runs the full profile only.
 # Raised on 2026-12-04 by the reset fix, as microraku_pico2_bytes (`tools/build-rp2 pico2 tethered` at HEAD and with the fix: .text +272): 444684 -> 444956 (+272).
 # Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 444,956 -> 446,596 (+1640).
 microraku_pico2_tethered_bytes = 446596
+# The ESP firmwares (ADR 0018 D13), first recorded 2026-12-04 (M9 step 5)
+# from `tools/build-esp` (release; the RISC-V boards on the stable 1.95.0),
+# which `xtask budgets` runs itself: the ELF's flash sections, prelude
+# included (it lives in the app image). Built, not run on an ESP chip.
+# Each app image (`espflash save-image`) must also fit its 983,040 B app
+# partition, which tools/build-esp checks: C6 942,528 B, C3-RUST 938,224
+# (tethered 609,088), esp32c3-qemu 938,176. Exact.
+microraku_esp32c6_devkitc_bytes = 939692
+microraku_esp32c3_rust_bytes = 935612
+microraku_esp32c3_rust_tethered_bytes = 582544
+microraku_esp32c3_qemu_bytes = 935578
 
 [heap]
 peak_bytes_max = 0         # 0 = not measured yet
@@ -1381,6 +1400,32 @@ pico2_tethered_ram_code_bytes = 14072
 # 11,176 on M6 step 7's firmware; not a budget).
 pico_gc_free_after_boot_min = 0
 pico_rust_heap_idle_bytes = 0
+# The ESP boards (ADR 0018 D13; board names with `_` for `-`), first
+# recorded 2026-12-04 (M9 step 5) from the ELFs `tools/build-esp` writes:
+# `_static_bytes` is main RAM up to esp-hal's `_stack_end_cpu0` (on the C3
+# with `.rwdata_dummy`, the shadow of the RAM code; D7's ESTIMATE was
+# 31,240), `_thread_stack_min` and `_gc_heap_min` the boot-time carve's
+# stack and GC heap (`esp_logic::boards::carve` from that symbol),
+# `_ram_code_bytes` the functions in `.rwtext` (the interpreter loop's
+# 14,960 B and esp-hal's and esp-rtos's RAM code). Exact. The after-boot
+# keys (`_gc_free_after_boot_min`, `_rust_heap_idle_bytes`) come from
+# Espressif QEMU's esp32c3 lane (step 7) and from the boards (step 10).
+esp32c6_devkitc_static_bytes = 34864
+esp32c6_devkitc_thread_stack_min = 58896
+esp32c6_devkitc_gc_heap_min = 350160
+esp32c6_devkitc_ram_code_bytes = 18334
+esp32c3_rust_static_bytes = 34168
+esp32c3_rust_thread_stack_min = 58368
+esp32c3_rust_gc_heap_min = 219776
+esp32c3_rust_ram_code_bytes = 18880
+esp32c3_rust_tethered_static_bytes = 32264
+esp32c3_rust_tethered_thread_stack_min = 58368
+esp32c3_rust_tethered_gc_heap_min = 221680
+esp32c3_rust_tethered_ram_code_bytes = 18880
+esp32c3_qemu_static_bytes = 33280
+esp32c3_qemu_thread_stack_min = 58368
+esp32c3_qemu_gc_heap_min = 220672
+esp32c3_qemu_ram_code_bytes = 19012
 
 [qemu]
 # Exact guest instruction counts on the Cortex-M33 (`# icount` lines of

@@ -17,6 +17,8 @@ publish = false
 # (root workspace) by path.
 
 [dependencies]
+# `HalError`, pins, edges and events of the pin and MMIO logic.
+hal = { path = "../../../crates/hal" }
 # The flash plan (`layout::ESP_4MB`), the run-time half of a board
 # definition (`board`) and the safe-boot policy's `ResetKind`. port-common
 # has no dependencies.
@@ -28,4 +30,5 @@ unsafe_code = "forbid"
 
 # Host tests compare values with `assert_eq!`, which needs `Debug`.
 [dev-dependencies]
+hal = { path = "../../../crates/hal", features = ["debug"] }
 port-common = { path = "../../common", features = ["debug"] }

@@ -500,9 +500,10 @@ fn cmd_budgets(root: &Path, rest: &[String]) -> Result<i32, String> {
     let q = (!skipped("qemu"))
         .then(|| budgets::measure_qemu(root, args.value("qemu-log").map(Path::new)));
     if !skipped("flash") {
-        // The rp2 firmwares (no board needed), so their flash and `[ram]`
-        // figures are this checkout's, not a stale ELF's.
-        let failed = budgets::build_rp2_firmwares(root);
+        // The rp2 and ESP firmwares (no board needed), so their flash and
+        // `[ram]` figures are this checkout's, not a stale ELF's.
+        let mut failed = budgets::build_rp2_firmwares(root);
+        failed.extend(budgets::build_esp_firmwares(root));
         m.extend(budgets::measure_flash(root));
         // A failed build's ELF would be a stale one: not measured.
         for f in failed {

@@ -80,8 +80,13 @@ pub struct RamFigures {
     /// The code copied to SRAM at reset: the sizes of the functions between
     /// cortex-m-rt's `__sdata` and `__edata` (the RAM-placed interpreter
     /// loop `vm::run_slice`, what is inlined into it, and the long-branch
-    /// thunks to flash; `elf_report`'s `ram-code-bytes`, ADR 0016 D10).
+    /// thunks to flash; `elf_report`'s `ram-code-bytes`, ADR 0016 D10). On
+    /// an ESP firmware (esp-hal's linker scripts) the functions in
+    /// `.rwtext`, `_rwtext_start` .. `_rwtext_end` (ADR 0018 D12).
     pub ram_code_bytes: u64,
+    /// esp-hal's `_stack_end_cpu0`, the end of the statics where the ESP
+    /// firmware's carve starts (ADR 0018 D7); `None` on other firmwares.
+    pub stack_end_cpu0: Option<u32>,
 }
 
 /// Reads [`RamFigures`] from a little-endian ELF32 image.
@@ -126,14 +131,17 @@ pub fn ram_figures(bytes: &[u8]) -> Result<RamFigures, String> {
         Ok(&s[..s.iter().position(|&c| c == 0).unwrap_or(s.len())])
     };
     let mut static_bytes = 0u64;
-    let mut symbols = [None::<u32>; 6];
-    const NAMES: [&[u8]; 6] = [
+    let mut symbols = [None::<u32>; 9];
+    const NAMES: [&[u8]; 9] = [
         b"__microraku_thread_stack_bottom",
         b"__microraku_thread_stack_top",
         b"_stack_end",
         b"_stack_start",
         b"__sdata",
         b"__edata",
+        b"_rwtext_start",
+        b"_rwtext_end",
+        b"_stack_end_cpu0",
     ];
     // (address without the Thumb bit, size) of every FUNC symbol.
     let mut funcs = Vec::new();
@@ -154,7 +162,13 @@ pub fn ram_figures(bytes: &[u8]) -> Result<RamFigures, String> {
         }
     }
     let span = |lo: Option<u32>, hi: Option<u32>| Some(u64::from(hi?.checked_sub(lo?)?));
-    let ram_code_bytes = match (symbols[4], symbols[5]) {
+    // esp-hal defines `__sdata` and `__edata` as absolute zeros; its RAM
+    // code is `.rwtext`.
+    let ram_code = match (symbols[6], symbols[7]) {
+        (Some(lo), Some(hi)) => (Some(lo), Some(hi)),
+        _ => (symbols[4], symbols[5]),
+    };
+    let ram_code_bytes = match ram_code {
         (Some(lo), Some(hi)) => funcs
             .iter()
             .filter(|&&(a, _)| (lo..hi).contains(&a))
@@ -166,6 +180,7 @@ pub fn ram_figures(bytes: &[u8]) -> Result<RamFigures, String> {
         static_bytes,
         thread_stack_bytes: span(symbols[0], symbols[1]).or(span(symbols[2], symbols[3])),
         ram_code_bytes,
+        stack_end_cpu0: symbols[8],
     })
 }
 
@@ -327,6 +342,7 @@ mod tests {
                 static_bytes: 340,
                 thread_stack_bytes: Some(51_040),
                 ram_code_bytes: 0,
+                stack_end_cpu0: None,
             }
         );
         // Split stacks (the RP2040): the thread stack's own symbols win.
@@ -351,6 +367,7 @@ mod tests {
                 static_bytes: 340,
                 thread_stack_bytes: None,
                 ram_code_bytes: 0,
+                stack_end_cpu0: None,
             }
         );
         assert!(ram_figures(b"hello").is_err());
@@ -370,5 +387,29 @@ mod tests {
             ],
         );
         assert_eq!(ram_figures(&img).unwrap().ram_code_bytes, 15_012);
+    }
+
+    #[test]
+    fn esp_firmwares_use_rwtext_and_stack_end_cpu0() {
+        // esp-hal: `__sdata`/`__edata` are absolute zeros, RAM code is
+        // `.rwtext`, the statics end at `_stack_end_cpu0`.
+        let img = named_funcs(
+            &[(".text", 1, 1000), (".data", 1, 300)],
+            &[
+                ("__sdata", 0),
+                ("__edata", 0),
+                ("_rwtext_start", 0x4080_07bc),
+                ("_rwtext_end", 0x4080_4fb8),
+                ("_stack_end_cpu0", 0x4080_8830),
+            ],
+            &[
+                ("run_slice", 0x4080_07bc, 14_960),
+                ("handle_interrupts", 0x4080_45b8, 294),
+                ("main", 0x4200_0100, 500),
+            ],
+        );
+        let r = ram_figures(&img).unwrap();
+        assert_eq!(r.ram_code_bytes, 15_254);
+        assert_eq!(r.stack_end_cpu0, Some(0x4080_8830));
     }
 }

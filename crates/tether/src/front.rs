@@ -186,6 +186,9 @@ impl FrontEnd {
             "" => None,
             "rp2350" => Some("rp2350"),
             "rp2040" => Some("rp2040"),
+            "esp32c6" => Some("esp32c6"),
+            "esp32c3" => Some("esp32c3"),
+            "esp32s3" => Some("esp32s3"),
             // A chip this host does not know (a later board): kept for
             // the session (a few bytes, once per connection).
             other => Some(Box::leak(other.to_owned().into_boxed_str())),

@@ -15,11 +15,11 @@ publish = false
 # stable Rust, the S3 with Espressif's esp toolchain, which the justfile
 # selects by name (ADR 0018 D1). A standalone workspace, as ports/rp2.
 #
-# Step 3 of ADR 0018's plan: the skeleton. The firmware boots, sets the
-# clock, starts esp-rtos and prints a banner on its console; the board
-# runtime, flash, the carve, the guard, the watchdog and safe boot come in
-# step 5, the S3 (the `esp32s3` feature, its boards and `gc-psram`) in
-# step 6.
+# Step 5 of ADR 0018's plan: the C6 and C3 firmware (the board runtime on
+# esp-hal: console, flash with the MMU map, the carve and its guard, the
+# watchdog, safe boot, the LED, MMIO). The S3 (the `esp32s3` feature, its
+# boards and `gc-psram`) comes in step 6. Built, linked and sized; no ESP
+# chip has run it (M9b).
 [workspace]
 # `logic/`: the firmware's decisions, the three chips' tables and the board
 # definitions, unit-tested on the host (`cargo test -p esp-logic --target
@@ -42,6 +42,11 @@ bench = false
 default = ["standalone-repl"]
 standalone-repl = ["board-runtime/standalone-repl"]
 
+# Test-only tether requests (`proto::cmd::TEST`: a deliberate stack
+# overflow, ADR 0014 D8), for tools/run-hw's overflow check. Never in a
+# release build.
+test-commands = ["board-runtime/test-commands"]
+
 # Boards: exactly one per build. Each implies its chip.
 board-esp32c6-devkitc = ["esp32c6"]
 board-esp32c3-rust = ["esp32c3"]
@@ -55,12 +60,17 @@ esp32c6 = ["esp-hal/esp32c6", "esp-rtos/esp32c6", "esp-storage/esp32c6", "esp-bo
 esp32c3 = ["esp-hal/esp32c3", "esp-rtos/esp32c3", "esp-storage/esp32c3", "esp-bootloader-esp-idf/esp32c3"]
 
 [dependencies]
-# The board runtime and the core crates it is built on, by path (step 5
-# runs it).
+# The board runtime and the core crates it is built on, by path.
 port-common = { path = "../common" }
 board-runtime = { path = "../common/runtime", default-features = false }
+hal = { path = "../../crates/hal" }
+vm-core = { path = "../../crates/vm-core" }
 # This port's decisions, chip tables and board definitions (host-tested).
 esp-logic = { path = "logic" }
+# The rp2 port's chip-free pieces, as ports/qemu-esp uses them: the HAL
+# timers' schedule (`timers::TimerTable`), the edge tasks' re-arm budget
+# (`edgebudget`) and the byte rings (`bytering`).
+rp2-logic = { path = "../rp2/logic" }
 
 # ADR 0018 D4: esp-hal 1.2.3 on all three chips, its `unstable` API (every
 # esp-hal bump is a port change of its own), the siblings at the versions
@@ -70,17 +80,31 @@ esp-logic = { path = "logic" }
 # descriptor the ESP-IDF bootloader requires and the partition-table
 # reader. Not used: esp-alloc, esp-println, esp-backtrace,
 # esp-hal-smartled.
-esp-hal = { version = "=1.2.3", features = ["unstable"] }
+# esp-hal without its default `exception-handler` (which panics with a
+# formatted trap frame): the port's own `ExceptionHandler` records a fault
+# or a stack overflow and resets (src/safeboot.rs).
+esp-hal = { version = "=1.2.3", default-features = false, features = ["unstable", "rt", "float-save-restore"] }
 esp-rtos = { version = "=0.4.0", features = ["embassy"] }
 esp-storage = "=0.10.0"
 esp-bootloader-esp-idf = "=0.6.0"
 
+# Embassy (esp-rtos's integration): the interrupt executor's tasks (the
+# console, the HAL timers, pin edges); the time driver is esp-rtos's, used
+# through embassy-time-driver (src/timers.rs), so embassy-time is not a
+# dependency.
+embassy-executor = "0.10.0"
+embassy-time-driver = "0.2.2"
+embassy-sync = "0.8.0"
+embassy-futures = "0.1.2"
+static_cell = "2.1.1"
 critical-section = "1.2.0"
 embedded-alloc = { version = "0.7.0", default-features = false, features = ["llff"] }
 
-# The partition table and the board selection, at build time.
+# The partition table, the board selection and the prelude blob's checks,
+# at build time.
 [build-dependencies]
 esp-logic = { path = "logic" }
+port-common = { path = "../common" }
 
 [profile.dev]
 opt-level = 1

@@ -188,6 +188,9 @@ pub enum StoreError<E = ()> {
     CrcMismatch,
     /// The flash is not memory-mapped, so the image cannot run in place.
     NotMapped,
+    /// The memory-mapped view still shows other bytes than the slot holds
+    /// (a flash cache that kept stale lines, `Flash::mapped_shows`).
+    StaleCache,
     /// The verifier rejected the image.
     Rejected(E),
     /// The header sequence number is exhausted (2^32 installs).
@@ -207,6 +210,7 @@ impl<E> StoreError<E> {
             StoreError::Incomplete => "the image was not completely transferred",
             StoreError::CrcMismatch => "the image read back from flash does not match its CRC",
             StoreError::NotMapped => "the flash is not memory-mapped",
+            StoreError::StaleCache => "the flash cache still shows the old program: reset the board",
             StoreError::Rejected(_) => "the image failed verification",
             StoreError::SeqExhausted => "header sequence numbers exhausted",
         }
@@ -463,6 +467,9 @@ impl ProgramStore {
         let bytes = flash
             .mapped(self.plan.slots[st.slot].offset, st.len)
             .ok_or(StoreError::NotMapped)?;
+        if !flash.mapped_shows(self.plan.slots[st.slot].offset, st.len, st.crc) {
+            return Err(StoreError::StaleCache);
+        }
         verify(bytes).map_err(StoreError::Rejected)?;
         self.write_header(
             flash,
@@ -649,6 +656,59 @@ mod tests {
         install(&mut f, &mut s, &b, "b.raku").unwrap();
         assert_eq!(booted(&mut f).unwrap().0, "b.raku");
         assert_eq!(f.overprograms(), 0, "never programs unerased bytes");
+    }
+
+    /// A flash whose mapped view never shows what was written (a cache
+    /// that kept stale lines, ADR 0018 D6).
+    struct StaleView(SimFlash);
+
+    impl Flash for StaleView {
+        fn sector_size(&self) -> u32 {
+            self.0.sector_size()
+        }
+        fn page_size(&self) -> u32 {
+            self.0.page_size()
+        }
+        fn read(&mut self, offset: u32, buf: &mut [u8]) -> Result<(), FlashError> {
+            self.0.read(offset, buf)
+        }
+        fn erase(&mut self, offset: u32, len: u32) -> Result<(), FlashError> {
+            self.0.erase(offset, len)
+        }
+        fn program(&mut self, offset: u32, data: &[u8]) -> Result<(), FlashError> {
+            self.0.program(offset, data)
+        }
+        fn mapped(&self, offset: u32, len: u32) -> Option<&'static [u8]> {
+            self.0.mapped(offset, len)
+        }
+        fn mapped_shows(&self, _offset: u32, _len: u32, _crc: u32) -> bool {
+            false
+        }
+    }
+
+    /// A stale cache refuses the install before its header is written:
+    /// the old program stays installed.
+    #[test]
+    fn a_stale_mapped_view_refuses_the_commit() {
+        let mut f = SimFlash::new(PLAN.flash_size, 4096, 256);
+        let a = image("a", 3);
+        let mut s = open(&mut f);
+        install(&mut f, &mut s, &a, "a").unwrap();
+        let mut stale = StaleView(f);
+        let mut s = ProgramStore::open(&mut stale, PLAN, &mut verifier);
+        let b = image("b", 4);
+        s.begin::<()>(b.len() as u32, crc32(&b), "b").unwrap();
+        for (i, c) in b.chunks(256).enumerate() {
+            s.write::<_, ()>(&mut stale, (i * 256) as u32, c).unwrap();
+        }
+        let r = s.commit(&mut stale, |_| Ok::<(), ()>(()));
+        assert_eq!(r, Err(StoreError::StaleCache));
+        assert_eq!(
+            StoreError::<()>::StaleCache.as_str(),
+            "the flash cache still shows the old program: reset the board"
+        );
+        let mut f = stale.0;
+        assert_eq!(booted(&mut f), Some((String::from("a"), a)));
     }
 
     #[test]

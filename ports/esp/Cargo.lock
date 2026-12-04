@@ -685,6 +685,7 @@ dependencies = [
 name = "esp-logic"
 version = "0.1.0"
 dependencies = [
+ "hal",
  "port-common",
 ]
 
@@ -1148,13 +1149,21 @@ version = "0.1.0"
 dependencies = [
  "board-runtime",
  "critical-section",
+ "embassy-executor",
+ "embassy-futures",
+ "embassy-sync 0.8.0",
+ "embassy-time-driver",
  "embedded-alloc",
  "esp-bootloader-esp-idf",
  "esp-hal",
  "esp-logic",
  "esp-rtos",
  "esp-storage",
+ "hal",
  "port-common",
+ "rp2-logic",
+ "static_cell",
+ "vm-core",
 ]
 
 [[package]]
@@ -1375,6 +1384,14 @@ dependencies = [
  "const-default",
  "libc",
  "rustversion",
+]
+
+[[package]]
+name = "rp2-logic"
+version = "0.1.0"
+dependencies = [
+ "hal",
+ "port-common",
 ]
 
 [[package]]

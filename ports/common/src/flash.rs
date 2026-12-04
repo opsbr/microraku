@@ -58,6 +58,18 @@ pub trait Flash {
     /// must drop every such slice (and every VM that holds one) before
     /// writing the range.
     fn mapped(&self, offset: u32, len: u32) -> Option<&'static [u8]>;
+
+    /// Whether the memory-mapped view of `len` bytes at `offset` shows the
+    /// bytes just written there, whose CRC-32 is `crc`: the program store
+    /// asks before it commits an install. A flash behind a cache the port
+    /// invalidates by address (the ESP32s, ADR 0018 D6) computes the CRC
+    /// through the mapped view, so a stale cache line is refused instead
+    /// of running the old program. The default (a view that cannot be
+    /// stale) says yes.
+    fn mapped_shows(&self, offset: u32, len: u32, crc: u32) -> bool {
+        let _ = (offset, len, crc);
+        true
+    }
 }
 
 #[cfg(any(test, feature = "sim"))]

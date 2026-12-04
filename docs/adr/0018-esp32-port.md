@@ -2180,3 +2180,133 @@ ESP chip ran anything, and nothing of Espressif's was executed):
 * UNVERIFIED: everything on ESP silicon and on Espressif's QEMU; whether
   the ESP firmware's own frames (esp-hal, esp-rtos, the USJ) add about
   what the Pico 2's add; `minstret` under `-icount`.
+
+**Step 5** (2026-12-04, the C6 and C3 firmware; no ESP chip ran anything,
+nothing of Espressif's was executed, and the `esp32c3` QEMU lane is step
+7's):
+
+* Landed: `ports/esp` is the board runtime on esp-hal 1.2.3 for the three
+  RISC-V boards (`src/`: `board` the `Platform`, `console` the
+  USB-Serial-JTAG with `board_runtime::txdrain`'s drop policy and UART0 on
+  `esp32c3-qemu`, `flash` esp-storage with the MMU map, invalidation, the
+  XIP CRC check and the partition-table check, `heap` the reclaimed-region
+  Rust heap and the carve, `guard` trigger 2 and the SP monitor,
+  `safeboot` the RTC watchdog, crash record, panic and exception handlers,
+  refusals and the BOOT gesture, `esphal`/`pins`/`led`/`timers`/`events`/
+  `clock` the VM's HAL with edge tasks, the WS2812 over RMT and MMIO,
+  `vm` the `#[esp_hal::ram]` loop), `HELLO` with `chip esp32c6`/`esp32c3`,
+  LEDC's clock on at boot, and `ld/rom-functions-<chip>.x` written as
+  `OUT_DIR/rom-functions.x` (D8). `esp-logic` gained `pins` (the HAL pin
+  semantics with the boards' refusals and the `LED` capability), `mmio`
+  (the C6 and C3 tables, `FUNCy_IN_SEL_CFG` by input signal), `guard`
+  (trigger 2's values, NAPOT ranges, the SP monitor's bounds), `crash`
+  (the record's check word) and `partitions::matches`: 40 tier-0 tests
+  (26 before). New tools: `tools/check-esp-elf` (D8's post-link check and
+  D12's RAM-placement check, run by `just check` after every RISC-V build)
+  and `tools/build-esp` (the firmware with its prelude, the checks, the app
+  image from `espflash save-image` and its fit; `just firmware-esp`, and
+  `xtask budgets` builds the four ESP firmwares with it).
+* Measured (RISC-V builds on the stable 1.95.0, with the prelude):
+  * App images (`espflash save-image`, the bytes of the app partition):
+    C6 942,528 B, C3-RUST 938,224 B (tethered 609,088 B), `esp32c3-qemu`
+    938,176 B, of 983,040 B: they fit, the C6's with 40,512 B (4.1%) to
+    spare. Without the prelude the C6's is 876,800 B. ELF flash bytes
+    (`[flash]`): C6 939,692, C3-RUST 935,612 (tethered 582,544),
+    `esp32c3-qemu` 935,578.
+  * D8 works as decided: `__adddf3` and every other float and 64-bit helper
+    are compiler-builtins' in flash (C6 `__adddf3` at `0x420d463a`); with
+    a fake `nm` reporting the ROM's absolute `0x400009f4`,
+    `tools/check-esp-elf` fails.
+  * Statics (`_stack_end_cpu0` less the RAM base): C6 34,864 B, C3-RUST
+    34,168 B (of which `.rwdata_dummy` mirrors the RAM code),
+    `esp32c3-qemu` 33,280 B; the carve then gives GC heaps of 350,160 B
+    (C6), 219,776 B (C3-RUST) and 220,672 B (`esp32c3-qemu`), stacks of
+    58,896 B and 58,368 B, and a guard of 8 KiB at an 8 KiB boundary.
+  * RAM code: `.rwtext` 18,334 B (C6), 18,880 B (C3-RUST), of which the
+    interpreter loop is 14,960 B (the tier-1 RISC-V lanes' figure); 102
+    (C6) and 104 (C3) calls into flash: the loop's are exactly the slow
+    paths `ports/qemu/ram-func-allow.txt` lists; the rest come from
+    esp-hal's and esp-rtos's own RAM code (trap and interrupt dispatch,
+    the scheduler, the timer tick) and are listed with that reason in
+    `ports/esp/ram-func-allow-rv32.txt`, as are the float helpers (D8),
+    which the loop reaches only through `arith`.
+* **Differs from the ESTIMATEs:**
+  * D6's firmware size (≈ 734 KB on RV32, the Pico 2's ×1.23 plus the
+    float helpers) is low: the C6's app image without the prelude is
+    876,800 B (+19%), about the tier-1 tether firmware (827,308 B) plus
+    esp-hal, esp-rtos and the port. The fit still holds, with the margin
+    above.
+  * D7's statics (≈ 31,240 B) are 34,864 B on the C6, so its GC heap is
+    350,160 B, not 353,776 (C3: 219,776, not 222,704). `STATIC_ALLOWANCE`
+    (40 KiB) still covers them.
+* **Differs from the plan:**
+  * **The prelude is in the app image.** An ESP app image holds only the
+    app partition, so a blob linked at the prelude region's address (the
+    Picos' way) would not be flashed by `espflash flash`. The firmware
+    carries it in its `.rodata` and `Flash::mapped` hands it out for the
+    plan's prelude region, which keeps firmware and prelude one ELF from
+    one build. The `mr_prelude` partition stays reserved. Cost: about
+    65 KB of the 960 KiB app partition (the margin above). If later growth
+    needs it, the blob can move to its partition with a separate write
+    (step 8's runner and step 7's merged image would then write it).
+  * **Shared code:** the XIP CRC check needs a hook in the program store:
+    `port_common::flash::Flash::mapped_shows(offset, len, crc)` (default
+    true) and `StoreError::StaleCache` ("the flash cache still shows the
+    old program: reset the board"), asked before the store commits an
+    install; a port-common test covers it. It costs the Picos' firmwares
+    80-88 B (the message). `board_runtime::txdrain::TxDrain::clear` empties
+    the ring when the C6's DTR drops, as the Picos' CDC does.
+  * **Refused pins** report `InvalidPin` ("invalid pin number"), not D11's
+    sentences ("GPIO19 is the USB console on this board"): those need an
+    error with a message in `hal`, a core-crate change. The data pin of a
+    WS2812 `LED` is refused by number too (RMT owns it). **Strapping pins
+    are not warned about**: the HAL has no warning channel (later).
+  * **The safe-boot gesture** is a BOOT press during the first second
+    after a reset, before the runtime starts (and so before its banner);
+    the banner then says "autorun skipped: BOOT was pressed". D10's
+    "anything else: `INFO` reports the code" is not done: an `Other` reset
+    reads as a clean boot.
+  * **esp-hal's `exception-handler` feature is off**: the port provides
+    `ExceptionHandler`, which records a stack overflow (trigger 2's `hit`
+    bit, or `mtval` or SP in the guard) or a fault without formatting the
+    trap frame; the panic handler writes the record, then its message and
+    location (no `core::fmt`) to UART0 and one FIFO's worth to the USJ.
+  * **Trigger 2's existence** is read back through `tselect` (a hart
+    without it reads another value) rather than through `tinfo`; without
+    it the firmware refuses to start. Whether the chips have it stays
+    UNVERIFIED (step 10).
+  * **The RAM-placement check covers all of `.rwtext`**, not only the
+    loop: esp-hal places its trap and interrupt dispatch and esp-rtos its
+    scheduler there.
+  * **`[ram]` keys**: `<board>_static_bytes`, `<board>_thread_stack_min`
+    (D13 wrote `…_thread_stack_bytes`; the existing `_min` direction rule
+    is kept), and two more from the ELF, `<board>_gc_heap_min` (the carve)
+    and `<board>_ram_code_bytes` (`.rwtext`).
+  * **No embassy-time**: the port's timer task and edge budget wait with a
+    15-line future over `embassy-time-driver` (esp-rtos's driver), so the
+    lockfile gains no crate; the port reuses `rp2-logic`'s chip-free
+    timer table, edge budget and byte rings by path, as `ports/qemu-esp`
+    does. The MMU map is the port's own (esp-storage's routine is
+    crate-private), and it refuses entries already in use and an MMU page
+    size other than 64 KiB.
+  * The S3's MMIO table comes with its firmware (step 6). No input signal
+    is writable through `FUNCy_IN_SEL_CFG` in M9 (D11: LEDC has none).
+* Budgets: 20 new keys at their measured values (`[flash]`
+  `microraku_esp32c6_devkitc_bytes`, `microraku_esp32c3_rust_bytes`,
+  `microraku_esp32c3_rust_tethered_bytes`, `microraku_esp32c3_qemu_bytes`;
+  `[ram]` `<board>_static_bytes`, `_thread_stack_min`, `_gc_heap_min`,
+  `_ram_code_bytes` for the four builds). Raised, each with a dated
+  comment, by the store's stale-cache check: the M33 tether firmware and
+  the Pico 2 +88 B, the v6m tether +88 B, the Pico +80 B (both profiles),
+  the RV32 tether firmwares +496 B (LLVM inlines and outlines the
+  runtime's service path differently around it). No `[qemu]` count moved.
+  Verified: `just gate`, `just test-qemu` (487 ok, as step 4), `just
+  test-wasm`, and `just test-hw` on the Pico 2 (117 of 117, the 8 expected
+  skips), left with `blink.raku` installed.
+* UNVERIFIED: everything on silicon and on Espressif's QEMU: the boot, the
+  console (DTR on the C6, SOF frames on the C3, the drop policy against a
+  real FIFO), the MMU map and invalidation, esp-storage writes, the carve,
+  trigger 2 and the SP monitor, the watchdog, the crash record across
+  resets, the gesture, the WS2812's timing, MMIO on the chips, and every
+  stack figure of the firmware's own frames (the 56 KiB stack keeps
+  `BOARD_STACK_EXTRA`'s 7,211 B from the Pico 2).

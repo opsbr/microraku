@@ -1,119 +1,144 @@
-//! MicroRaku on the ESP boards (ADR 0018): the skeleton of step 3.
+//! MicroRaku firmware for the ESP boards (ADR 0018): one port for the
+//! ESP32-C6 and the ESP32-C3 (RISC-V, built with the repo's stable Rust;
+//! the ESP32-S3 joins in step 6). Each build is for one board, whose
+//! definition (`esp_logic::boards`, selected by `build.rs` from the
+//! `board-*` feature) gives the flash plan, the RAM split, the console, the
+//! pins, the LED and the REPL's and images' limits.
 //!
-//! It boots through espflash's ESP-IDF bootloader (the app descriptor
-//! below), runs the CPU at the chip's maximum (`CpuClock::max()`: esp-hal
-//! defaults to 80 MHz), gives the Rust heap the reclaimed region (ADR 0018
-//! D7), starts esp-rtos (the Embassy integration and time driver) and
-//! prints a banner on the board's console, again every few seconds. No ESP
-//! chip has run it: it is built, linked and sized only (M9a), the first
-//! run is the `esp32c3` QEMU lane (step 7) or a board (step 10).
+//! The board runtime (`board-runtime`, shared with the Picos, tier 1 and
+//! the host simulator) does everything that is not about the chip: it
+//! boots the VM with the prelude, autoruns the installed program, serves
+//! the plain console and the tether protocol, runs programs and REPL lines,
+//! and installs programs power-loss safely. This crate plugs in the chip:
 //!
-//! Step 5 replaces the banner loop with the board runtime: the console
-//! transport and its drop policy, flash with the MMU map, the partition
-//! check, the GC-heap carve and its guard, the watchdog, the crash record
-//! and safe boot, the panic path, the LED, MMIO and `HELLO`.
+//! | Module | Provides |
+//! | --- | --- |
+//! | [`board`] | `Platform`: sleep, clock, reset, info, the stack check's floor |
+//! | [`console`] | the host link: USB-Serial-JTAG with the drop policy (UART0 on `esp32c3-qemu`) |
+//! | [`flash`] | the program partition: esp-storage, the MMU map, cache invalidation, the XIP check, the partition-table check |
+//! | [`heap`] | the Rust heap (reclaimed region) and the GC heap carved at boot |
+//! | [`guard`] | the stack backstop: debug trigger 2 over the guard, the SP monitor |
+//! | [`safeboot`] | watchdog, crash record, panic and exception handlers, safe boot, refusals |
+//! | [`esphal`], [`pins`], [`led`], [`timers`], [`events`], [`clock`] | the VM's HAL: GPIO and edges, the LED, HAL timers, the event ring, time, MMIO |
+//! | [`vm`] | the RAM-placed interpreter loop (`.rwtext`) |
+//! | [`prelude`] | the prelude blob, in the app's flash |
+//!
+//! **Execution model** (as on the Pico 2): esp-rtos runs `main` as its
+//! main task, which runs the runtime's synchronous main loop
+//! ([`board_runtime::Runtime::run`]) and sleeps in WFI when there is nothing
+//! to run. Embassy runs in an `InterruptExecutor` on the software interrupt
+//! `FROM_CPU_INTR1`: the console's transmit task, the HAL timer task and
+//! one edge task per claimed pin. Interrupt-level code only moves bytes and
+//! pushes events into fixed-size rings; it never allocates and never runs
+//! Raku.
+//!
+//! Built, linked and sized; no ESP chip has run it (ADR 0018 D14, M9b).
 #![no_std]
 #![no_main]
 
-use core::mem::MaybeUninit;
+extern crate alloc;
 
+// `BOARD`, `PROFILE`, `CHIP` and the `board_name!` macro, from build.rs.
+include!(concat!(env!("OUT_DIR"), "/board.rs"));
+
+mod board;
+mod clock;
+mod console;
+mod esphal;
+mod events;
+mod flash;
+mod guard;
+mod heap;
+mod led;
+mod pins;
+mod prelude;
+mod safeboot;
+mod timers;
+mod vm;
+
+use board_runtime::{Parts, Runtime};
 use esp_hal::clock::CpuClock;
-use esp_hal::delay::Delay;
+use esp_hal::interrupt::Priority;
 use esp_hal::timer::timg::TimerGroup;
+use esp_rtos::embassy::InterruptExecutor;
+use static_cell::StaticCell;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
-mod board {
-    include!(concat!(env!("OUT_DIR"), "/board.rs"));
-}
-
-/// The firmware's version.
-const VERSION: &str = env!("CARGO_PKG_VERSION");
-
-/// Until step 5's panic path (crash record, UART0, reset): stop.
-#[panic_handler]
-fn panic(_: &core::panic::PanicInfo) -> ! {
-    loop {
-        core::hint::spin_loop();
-    }
-}
-
-#[global_allocator]
-static HEAP: embedded_alloc::LlffHeap = embedded_alloc::LlffHeap::empty();
-
-/// The Rust heap: the region the 2nd-stage bootloader used, free once the
-/// app runs (`.dram2_uninit`).
-#[esp_hal::ram(reclaimed)]
-static mut RUST_HEAP: [MaybeUninit<u8>; board::RUST_HEAP_BYTES] =
-    [MaybeUninit::uninit(); board::RUST_HEAP_BYTES];
-
-/// The banner's text.
-fn banner(out: &mut impl FnMut(&[u8])) {
-    for part in [
-        "\r\nmicroraku ",
-        VERSION,
-        " on ",
-        board::BOARD,
-        " (",
-        board::CHIP,
-        ", ",
-        board::PROFILE,
-        "): the ESP skeleton of ADR 0018 step 3; no runtime yet\r\n",
-    ] {
-        out(part.as_bytes());
-    }
-}
+/// Runs Embassy (the console's transmit task, timers, pin edges) above the
+/// main task.
+static EXECUTOR: StaticCell<InterruptExecutor<1>> = StaticCell::new();
 
 #[esp_hal::main]
 fn main() -> ! {
+    // The Rust heap first: nothing may allocate before it exists.
+    heap::init();
     let p = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
-    // SAFETY: called once, before any allocation; the region is ours.
-    unsafe {
-        HEAP.init(
-            core::ptr::addr_of_mut!(RUST_HEAP) as usize,
-            board::RUST_HEAP_BYTES,
-        )
-    };
+    // The watchdog esp_hal::init turned off, re-armed at once (D10).
+    safeboot::start_watchdog(p.RTC_TIMER);
+    let decision = safeboot::boot();
+
+    // The carve (D7) and its backstop (D9).
+    let carve = heap::carve();
+    let trigger = guard::arm(&carve, p.ASSIST_DEBUG);
+
     let timg0 = TimerGroup::new(p.TIMG0);
     esp_rtos::start(timg0.timer0, p.FROM_CPU_INTR0);
+    let spawner = EXECUTOR
+        .init(InterruptExecutor::new(p.FROM_CPU_INTR1))
+        .start(Priority::Priority1);
 
     #[cfg(console_usj)]
-    let mut write = {
-        let mut usj = esp_hal::usb::usb_serial_jtag::UsbSerialJtag::new(p.USB_DEVICE);
-        // At most 50 ms per stalled byte when no host reads (ADR 0018 D5's
-        // drop policy comes with step 5); the USJ's blocking write would
-        // wait forever.
-        move |bytes: &[u8]| {
-            for &b in bytes {
-                let start = esp_hal::time::Instant::now();
-                while usj.write_byte_nb(b).is_err() {
-                    if start.elapsed().as_millis() > 50 {
-                        return;
-                    }
-                }
-            }
-            let _ = usj.flush_tx_nb();
-        }
-    };
+    let transport = console::start(p.USB_DEVICE, spawner);
     #[cfg(console_uart0)]
-    let mut write = {
-        let mut uart = esp_hal::uart::Uart::new(p.UART0, esp_hal::uart::Config::default())
-            .expect("UART0's default configuration")
-            .with_tx(p.GPIO21)
-            .with_rx(p.GPIO20);
-        move |mut bytes: &[u8]| {
-            while !bytes.is_empty() {
-                match uart.write(bytes) {
-                    Ok(n) => bytes = &bytes[n..],
-                    Err(_) => return,
-                }
-            }
-        }
-    };
+    let transport = console::start(p.UART0, p.GPIO21, p.GPIO20);
+    spawner.spawn(unwrap(timers::timer_task()));
 
-    let delay = Delay::new();
-    loop {
-        banner(&mut write);
-        delay.delay_millis(5_000);
+    if let Err(why) = trigger {
+        safeboot::refuse(transport, why);
+    }
+    let plan = board::PLAN;
+    let mut flash = flash::EspFlash::new(p.FLASH, plan);
+    if let Err(why) = flash.map_program_partition() {
+        safeboot::refuse(transport, why);
+    }
+    if !flash.partition_table_is_ours() {
+        safeboot::refuse(
+            transport,
+            "the partition table is not MicroRaku's: flash the release image",
+        );
+    }
+
+    // PWM is MMIO on LEDC (D11): its clock is the firmware's.
+    esp_hal::ledc::Ledc::new(p.LEDC)
+        .set_global_slow_clock(esp_hal::ledc::LSGlobalClkSource::APBClk);
+    led::init(p.RMT);
+
+    // The safe-boot gesture: a BOOT press in the second after boot (D10).
+    #[cfg(boot_button)]
+    let decision = safeboot::gesture(decision, p.GPIO9);
+
+    let Some(gc_region) = heap::gc_region(&carve) else {
+        // `main` runs once; the region is taken only here.
+        panic!("GC region taken twice");
+    };
+    let mut rt = Runtime::new(Parts {
+        platform: board::EspBoard::new(safeboot::board_info(&decision), carve),
+        hal: esphal::EspHal::new(pins::RegIo::new(spawner)),
+        transport,
+        flash,
+        gc_region,
+        plan,
+        config: board::config(decision.autorun),
+    });
+    rt.run()
+}
+
+/// A task that could not be spawned: its pool is sized for exactly the
+/// spawns above, so this is a firmware bug.
+fn unwrap<T, E>(r: Result<T, E>) -> T {
+    match r {
+        Ok(t) => t,
+        Err(_) => panic!("task pool exhausted"),
     }
 }

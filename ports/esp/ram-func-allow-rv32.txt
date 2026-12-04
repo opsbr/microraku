@@ -1,0 +1,83 @@
+# Flash functions that RAM code (`.rwtext`) of the RISC-V ESP firmware may
+# call, beyond ports/qemu/ram-func-allow.txt (ADR 0018 D12).
+#
+# tools/check-esp-elf disassembles every function in `.rwtext`
+# (tools/lib/runner.bash, riscv_ram_targets) and fails on a call into flash
+# that neither list names. The interpreter loop (`vm::run_slice`, the
+# port's `#[esp_hal::ram]` function) calls the same slow paths as on every
+# lane, which ports/qemu's list holds; this list holds what the ESP
+# firmware adds. Each call is a flash (XIP cache) access; a new entry is a
+# decision. A leading `?` marks a name that not every build calls (one
+# chip only, or never called directly today). One demangled Rust path per
+# line, without the `::h<hash>` suffix.
+
+# ---- compiler-builtins' float and 64-bit helpers (ADR 0018 D8) ------------
+# The float helpers come from compiler-builtins, in flash (not the mask
+# ROM's): a Num-heavy program pays an XIP-cache miss only when they have
+# been evicted. Placing them in `.rwtext` (esp-hal's rwtext hook) costs
+# about 6 KB of IRAM, which on the C3 is also DRAM; tier 2's Num benchmarks
+# decide (later work). Today the loop reaches them only through `arith`
+# (in ports/qemu's list), so none is called from RAM directly.
+?__adddf3
+?__subdf3
+?__muldf3
+?__divdf3
+?__eqdf2
+?__nedf2
+?__ltdf2
+?__ledf2
+?__gtdf2
+?__gedf2
+?__unorddf2
+?__floatsidf
+?__floatdidf
+?__floatunsidf
+?__floatundidf
+?__fixdfsi
+?__fixdfdi
+?__fixunsdfsi
+?__fixunsdfdi
+?__truncdfsf2
+?__extendsfdf2
+?__divdi3
+?__moddi3
+?__udivdi3
+?__umoddi3
+
+# ---- esp-hal's and esp-rtos's own RAM code --------------------------------
+# esp-hal places its trap and interrupt dispatch, and esp-rtos its
+# scheduler and timer tick, in `.rwtext`; they call these in flash. None is
+# on the interpreter's path (interrupts, context switches, the 100 Hz tick).
+esp_hal::interrupt::riscv::rt::handle_interrupts::{{closure}}
+esp_hal::interrupt::riscv::change_current_runlevel
+esp_hal::interrupt::InterruptStatus::is_pending
+<esp_hal::timer::AnyTimer as esp_hal::timer::Timer>::clear_interrupt
+esp_hal::time::Instant::now
+esp_hal::rtc_cntl::reset_reason
+esp_hal::gpio::AnyPin::steal
+<esp_hal::gpio::AnyPin as esp_hal::gpio::InputPin>::waker
+esp_hal::gpio::low_level::set_int_enable
+esp_hal::gpio::wakeup::lp_number
+esp_sync::LockGuard<L>::new_reentrant
+esp_rtos::scheduler::GlobalState::scheduler
+esp_rtos::scheduler::GlobalState::embassy_timer_queue
+esp_rtos::scheduler::SchedulerState::delete_marked_tasks
+esp_rtos::task::Task::ensure_no_stack_overflow
+esp_rtos::task::TaskQueue<E>::push
+esp_rtos::task::trigger_scheduler
+esp_rtos::timer::TimeDriver::arm_next_wakeup
+# The C6 only: its LP IO and wake-up sources.
+?esp_hal::gpio::lp_io::low_level::set_config
+?esp_hal::gpio::lp_io::low_level::pad_hold
+?esp_hal::gpio::lp_io::low_level::apply_wakeup
+?esp_hal::rtc_cntl::sleep::wakeup::<impl esp_hal::rtc_cntl::WakeupSource>::disable
+?esp_hal::rtc_cntl::sleep::wakeup::set_mask_bit
+?esp_hal::gpio::low_level::PadMask::set
+?esp_sync::LockGuard<L>::new_non_reentrant
+# The C3 only.
+?esp_hal::efuse::chip_revision
+
+# ---- Panics in that code ----------------------------------------------------
+esp_hal::fmt::__unwrap_failed
+esp_rtos::fmt::__unwrap_failed
+core::result::unwrap_failed

@@ -20,9 +20,13 @@
 //! - [`partitions`]: the ESP-IDF partition table of the flash plan (CSV
 //!   and binary, with a parser for both).
 //! - [`config`]: the esp-config keys `ports/esp/.cargo/config.toml` sets.
-//!
-//! The MMIO allow-lists (ADR 0018 D11) come with the firmware that uses
-//! them (step 5).
+//! - [`pins`]: the HAL pin semantics over a [`pins::PinIo`], the boards'
+//!   refused pins and the `LED` capability (a WS2812 or an active-low
+//!   GPIO), and how an edge interrupt becomes events.
+//! - [`mmio`]: the allow-lists `Mmio::mmio_read32`/`mmio_write32` check,
+//!   one table per chip (`FUNCy_IN_SEL_CFG` by input signal).
+//! - [`guard`]: the stack backstop's debug trigger and SP monitor values.
+//! - [`crash`]: the crash record's check word.
 //!
 //! No allocation, no `unsafe`.
 #![no_std]
@@ -34,6 +38,10 @@ extern crate std;
 pub mod boards;
 pub mod chip;
 pub mod config;
+pub mod crash;
+pub mod guard;
 mod md5;
+pub mod mmio;
 pub mod mmu;
 pub mod partitions;
+pub mod pins;

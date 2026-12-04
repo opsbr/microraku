@@ -234,8 +234,11 @@ pub const GUARD: u32 = 8 * 1024;
 
 /// Static RAM the checks leave room for: ADR 0018 D7's ESTIMATE (31,240
 /// B: the Pico 2's statics, the RAM loop +23%, console rings, esp-hal's
-/// baseline) rounded up with room to spare, until step 5 links the
-/// firmware.
+/// baseline) rounded up with room to spare. Step 5's firmware measured
+/// 34,864 B on the C6 and 34,168 B on the C3-RUST (`_stack_end_cpu0` less
+/// the RAM base; budgets.toml `[ram]` `<board>_static_bytes` ratchets
+/// them); tier 1's tether board carves with this allowance, so a program
+/// that fits there fits the firmware.
 pub const STATIC_ALLOWANCE: u32 = 40 * 1024;
 
 /// The smallest GC heap a board may carve with [`STATIC_ALLOWANCE`] of
@@ -633,6 +636,26 @@ impl BoardDef {
             i += 1;
         }
         None
+    }
+
+    /// The pins `repr('MMIO')` may not change (a bit per GPIO,
+    /// `crate::mmio`): the reserved pins and a WS2812 `LED`'s data pin.
+    pub const fn mmio_reserved(&self) -> u64 {
+        let mut mask = 0u64;
+        let mut i = 0;
+        while i < self.reserved.len() {
+            let r = self.reserved[i];
+            let mut n = r.first;
+            while n <= r.last {
+                mask |= 1 << n;
+                n += 1;
+            }
+            i += 1;
+        }
+        if let Some(Led::Ws2812 { gpio }) = self.run.led {
+            mask |= 1 << gpio;
+        }
+        mask
     }
 
     /// The compile-time checks of a definition (call in a `const`).

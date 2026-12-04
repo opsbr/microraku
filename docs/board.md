@@ -968,11 +968,13 @@ GPIO 2/3 (the t/hw programs then fail: they need those pins floating).
 
 ADR 0018 adds an ESP port (`ports/esp`) for the ESP32-C6, the ESP32-S3
 and the ESP32-C3. **No ESP board has been tested**: the firmware is
-built, linked and sized only, and as of M9 step 3 it is a skeleton that
-sets the clock, starts esp-rtos and prints a banner (the board runtime
-comes in step 5, the S3 firmware in step 6). The boards are definitions
-in `ports/esp/logic/src/boards.rs`, printed by `cargo run -p xtask --
-board NAME` (`--port esp` lists them):
+built, linked and sized only. Since M9 step 5 the C6 and C3 firmware is
+the full board runtime (the console, the tether protocol, the standalone
+REPL, installs and autorun, pins, timers, the LED, MMIO, safe boot); the
+S3's comes in step 6, and the first run anywhere is Espressif QEMU's
+`esp32c3` machine (step 7). The boards are definitions in
+`ports/esp/logic/src/boards.rs`, printed by `cargo run -p xtask -- board
+NAME` (`--port esp` lists them):
 
 | Board | Chip | Console | `LED` | `TEST0`, `TEST1` | BOOT | Flash, PSRAM |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -983,17 +985,30 @@ board NAME` (`--port esp` lists them):
 | `esp32c3-rust`: ESP32-C3-DevKit-RUST-1 | ESP32-C3 (RV32IMC, 160 MHz) | USB-Serial-JTAG | GPIO7 | GPIO3, GPIO4 | GPIO9 | 4 MB |
 | `esp32c3-qemu`: Espressif QEMU's `esp32c3` machine | ESP32-C3 | UART0 (GPIO21 TX, GPIO20 RX) | none | GPIO3, GPIO4 | none | 4 MB image |
 
-Pins are named `GPIO<n>` (numbers work too). Each board refuses its USB
-pins, its module's flash pins (and on the S3 the Octal PSRAM's,
-GPIO33-37, and GPIO45 as an output), and warns once about a strapping pin
-used as an output (C6: 4, 5, 8, 9, 15; C3: 2, 8, 9; S3: 0, 3, 46). The
-`TEST0`/`TEST1` pins of the C6 DevKitC and the XIAO come from
-CircuitPython's board files, not schematics: UNVERIFIED until a board is
-on the bench. Every board uses one 4 MiB flash plan, the Pico 2's
+Pins are named `GPIO<n>` (numbers work too). Each board refuses (as
+"invalid pin number") its USB pins, its module's flash pins (on the S3
+also the Octal PSRAM's, GPIO33-37, and GPIO45 as an output), a QEMU
+board's UART0 pins, and the data pin of a WS2812 `LED`. Strapping pins
+(C6: 4, 5, 8, 9, 15; C3: 2, 8, 9; S3: 0, 3, 46) work; ADR 0018's one-time
+warning about them as outputs needs a warning channel the HAL does not
+have yet. The `TEST0`/`TEST1` pins of the C6 DevKitC and the XIAO come
+from CircuitPython's board files, not schematics: UNVERIFIED until a board
+is on the bench. Every board uses one 4 MiB flash plan, the Pico 2's
 (`layout::ESP_4MB`, ADR 0018 D6), as ESP-IDF partitions:
 `ports/esp/partitions.csv` (generated from the plan; espflash reads it).
+The firmware refuses to start, repeating one sentence on its console,
+when the table on flash is another one ("the partition table is not
+MicroRaku's: flash the release image").
 
-Building one (the C6 and C3 with the repo's stable Rust):
+Building one (the C6 and C3 with the repo's stable Rust), as `just
+budgets` does: `tools/build-esp BOARD [full|tethered]` builds the host
+tool (for the prelude), the firmware as
+`microraku-<board>[-tethered].elf`, runs the post-link checks
+(`tools/check-esp-elf`: the float helpers come from compiler-builtins,
+not the mask ROM; RAM code's calls into flash are allow-listed) and
+writes the app image espflash flashes (`espflash save-image`) as
+`microraku-<board>[-tethered].bin`, failing when it does not fit the
+960 KiB app partition. Or by hand:
 
 ```sh
 cd ports/esp
@@ -1002,12 +1017,58 @@ cargo c3          # the ESP32-C3-DevKit-RUST-1
 cargo c3-qemu     # Espressif QEMU's esp32c3 machine
 ```
 
+The prelude is part of the app image (an ESP app image holds only the
+app partition, so one `espflash flash` writes firmware and prelude
+together); the `mr_prelude` partition stays reserved. App images
+(measured 2026-12-04, M9 step 5): C6 942,528 B, C3-RUST 938,224 B (its
+tethered profile 609,088 B), `esp32c3-qemu` 938,176 B, of 983,040.
+
+What the ESP firmware does with the chip (ADR 0018 D5-D11; all
+UNVERIFIED on silicon):
+
+* **Console**: the USB-Serial-JTAG (`303a:1001`, serial number = MAC). Its
+  TX ring drops output (and counts it: `INFO`'s `console-dropped`) when
+  no host reads for 50 ms, and says `[N bytes of output dropped: no host
+  was reading]` once one reads again; the VM never waits on USB. The C6
+  reads the host's DTR (output is discarded while it is low, as on the
+  Picos); the C3 counts USB frames instead (bus activity, not an open
+  port). `esp32c3-qemu` uses UART0 at 115200 baud.
+* **RAM**: the stack at the top of main RAM where esp-hal starts it
+  (56 KiB plus the guard's rounding), an 8 KiB guard below it, and the GC
+  heap carved at boot from the end of the statics (measured: 350,160 B on
+  the C6, 219,776 B on the C3-RUST); the Rust heap is 64 KiB of the region
+  the bootloader used.
+* **Stack overflow**: the standalone REPL's stack check (ADR 0012) first;
+  behind it debug trigger 2 over the guard (a store there traps before it
+  happens) and the SP monitor. Either records "stack overflow" and resets;
+  safe boot reports it. A chip without a third debug trigger refuses to
+  start.
+* **Watchdog and safe boot**: the RTC watchdog (8 s, system reset), fed by
+  the firmware; the crash record lives in RTC FAST memory with a check
+  word. Three crash resets in a row skip autorun once, as on the Picos.
+  **Pressing BOOT during the first second after a reset** also skips
+  autorun once (holding BOOT *at* reset enters the ROM's download mode
+  instead: the button is a strapping pin).
+* **`LED`**: a WS2812 (the DevKits) is a virtual pin: `.high`, `.low`,
+  `.toggle` and reads of the last level; it is lit a dim white. The
+  C3-RUST's LED is GPIO7.
+* **MMIO** (`repr('MMIO')`, `esp_logic::mmio`): on the C6 and C3, the GPIO
+  matrix (`OUT`, `ENABLE` and their set/clear aliases, `IN`,
+  `FUNCn_OUT_SEL_CFG`), the IO MUX pad registers, LEDC's timers and
+  channels (the firmware turns LEDC's clock on), and SYSTIMER unit 0's
+  update trigger and value. Reserved pins stay protected in every one of
+  them; `FUNCy_IN_SEL_CFG` (indexed by input signal) is read-only in M9.
+  Anything else is `MMIO address not mapped`.
+* **`:bootsel`** says how to reach download mode ("this board enters
+  download mode through espflash's reset (or hold BOOT and press RESET);
+  nothing to do"): the firmware cannot reboot into it.
+
 The S3 needs Espressif's esp toolchain 1.97.0.0 (`nix develop .#esp`,
 ADR 0018 D1); until the user's first run of it (ADR 0018 step 1) no S3
 firmware exists. Flashing (`cargo run` with these features: espflash over
-the board's USB-Serial-JTAG), the udev rule for `303a:1001`, recovery
-(`--hard-reset`, BOOT+RESET) and `tools/run-hw` for ESP boards come with
-steps 5 and 8. Octal-flash S3 boards (DevKitC-1-N32R8V, N32R16V,
+the board's USB-Serial-JTAG; unrun), the udev rule for `303a:1001`,
+recovery (`--hard-reset`, BOOT+RESET) and `tools/run-hw` for ESP boards
+come with step 8. Octal-flash S3 boards (DevKitC-1-N32R8V, N32R16V,
 WROOM-2) are not supported: esp-storage has no Octal-flash code.
 
 ## Without a board

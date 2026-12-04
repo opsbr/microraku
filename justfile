@@ -33,7 +33,10 @@ default:
 # drops the exported mold link flags there too). Then the ESP firmware
 # (ADR 0018, ports/esp) for every RISC-V board on the stable compiler,
 # linked (a build, not a check: esp-hal's linker scripts are part of what
-# breaks), the C3 also in the tethered profile; and the Xtensa line
+# breaks), the C3 also in the tethered profile, each followed by its
+# post-link checks (tools/check-esp-elf: the float helpers come from
+# compiler-builtins, not the mask ROM, ADR 0018 D8; RAM code's flash calls
+# are allow-listed, D12); and the Xtensa line
 # (tools/check-xtensa): the shared crates for the ESP32-S3 with Espressif's
 # esp toolchain from ports/esp, or one skip line when that compiler is
 # absent or another version (nix develop .#esp has it;
@@ -53,9 +56,13 @@ check:
     cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv6m-none-eabi --no-default-features --features board-pico --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
     cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv6m-none-eabi --features board-pico,test-commands --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
     cd ports/esp && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo build --release --target riscv32imac-unknown-none-elf --features board-esp32c6-devkitc --quiet
+    tools/check-esp-elf -q ports/esp/target/riscv32imac-unknown-none-elf/release/microraku-esp esp32c6-devkitc
     cd ports/esp && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo build --release --target riscv32imc-unknown-none-elf --features board-esp32c3-rust --quiet
+    tools/check-esp-elf -q ports/esp/target/riscv32imc-unknown-none-elf/release/microraku-esp esp32c3-rust
     cd ports/esp && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo build --release --target riscv32imc-unknown-none-elf --no-default-features --features board-esp32c3-rust --quiet
+    tools/check-esp-elf -q ports/esp/target/riscv32imc-unknown-none-elf/release/microraku-esp esp32c3-rust
     cd ports/esp && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo build --release --target riscv32imc-unknown-none-elf --features board-esp32c3-qemu --quiet
+    tools/check-esp-elf -q ports/esp/target/riscv32imc-unknown-none-elf/release/microraku-esp esp32c3-qemu
     tools/check-xtensa
 
 # Tier 0: unit tests + spec tests + fudged roast subset + differential tests,
@@ -190,6 +197,14 @@ test-hw:
 # board's), e.g. `just firmware pico tethered`.
 firmware board profile="":
     tools/build-rp2 {{board}} {{profile}}
+
+# An ESP firmware without a board (ADR 0018): ELF, the post-link checks
+# (float helpers, RAM placement), the app image espflash flashes and its
+# fit in the app partition, for a RISC-V board definition (esp32c6-devkitc,
+# esp32c3-rust, esp32c3-qemu) and size profile, e.g.
+# `just firmware-esp esp32c3-rust tethered`.
+firmware-esp board profile="":
+    tools/build-esp {{board}} {{profile}}
 
 # Measure ratchet metrics and diff against budgets.toml.
 budgets:

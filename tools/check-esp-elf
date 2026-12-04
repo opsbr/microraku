@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# tools/check-esp-elf [-q] ELF BOARD: the post-link checks of an ESP firmware
+# (ADR 0018 D8, D12), for `just check` and tools/build-esp:
+#
+# 1. **The float helpers come from compiler-builtins** (D8): no `__*df*`,
+#    `__*sf*` or `__*di3` symbol may be absolute (nm type a/A, what
+#    esp-rom-sys's ROM scripts' assignments produce) or lie in the chip's
+#    mask-ROM window (`xtask board --port esp BOARD rom_window`), and
+#    `__adddf3` must be defined in flash (so the check is not vacuous). It
+#    fails loudly if cargo ever stops passing the port's `-L` (and so its
+#    `rom-functions.x`) before esp-rom-sys's.
+# 2. **RAM placement** (D12): the functions in `.rwtext` (the interpreter
+#    loop `vm::run_slice`, and esp-hal's and esp-rtos's RAM functions)
+#    disassembled with llvm-objdump (tools/lib/runner.bash,
+#    riscv_ram_targets); every call into flash must be allow-listed in
+#    ports/qemu/ram-func-allow.txt (the loop's slow paths, shared with
+#    every lane) or ports/esp/ram-func-allow-rv32.txt (the ESP firmware's
+#    own, the float helpers among them). Names no longer called are
+#    reported, not failed (each chip calls a few of esp-hal's alone).
+#
+# Prints TAP comments (the size report of tools/lib/runner.bash; with -q,
+# as `just check` runs it, only problems) and fails with one line per
+# problem.
+set -euo pipefail
+
+runner_name="check-esp-elf"
+runner_tier=hw
+# shellcheck source=lib/runner.bash source-path=SCRIPTDIR
+source "$(dirname "${BASH_SOURCE[0]}")/lib/runner.bash"
+
+quiet=false
+if [[ ${1:-} == -q ]]; then
+    quiet=true
+    shift
+fi
+[[ $# -eq 2 ]] || die "usage: tools/check-esp-elf [-q] ELF BOARD"
+elf="$1"
+board="$2"
+[[ -f $elf ]] || die "no ELF at $elf"
+read -r rom_lo rom_hi < <(cd "$root" && cargo run --quiet -p xtask -- board --port esp "$board" rom_window) ||
+    die "xtask board $board rom_window failed"
+
+nm_cmd=""
+for t in nm llvm-nm; do
+    if command -v "$t" >/dev/null; then nm_cmd="$t"; break; fi
+done
+[[ -n $nm_cmd ]] || nm_cmd="$(sysroot_llvm_tool nm)" || die "no nm, llvm-nm or Rust llvm-tools nm"
+
+# 1. The float and 64-bit helpers.
+bad="$("$nm_cmd" "$elf" | awk -v lo="$rom_lo" -v hi="$rom_hi" '
+    function hex(s,   i, n) {
+        sub(/^0[xX]/, "", s)
+        n = 0
+        for (i = 1; i <= length(s); i++)
+            n = n * 16 + index("0123456789abcdef", tolower(substr(s, i, 1))) - 1
+        return n
+    }
+    BEGIN { lo = hex(lo); hi = hex(hi) }
+    NF == 3 && $3 ~ /^__[a-z0-9]*(df|sf)[a-z0-9]*$|^__[a-z0-9]*di3$/ {
+        a = hex($1)
+        if ($2 ~ /^[aA]$/ || (a >= lo && a < hi)) print $3 " = " $1 " (" $2 ")"
+        if ($3 == "__adddf3") seen = 1
+    }
+    END { if (!seen) print "__adddf3 is not defined" }')"
+if [[ -n $bad ]]; then
+    printf '# not from compiler-builtins: %s\n' "${bad//$'\n'/, }"
+    die "the float helpers resolve to the mask ROM: ports/esp/build.rs's rom-functions.x was not used (ADR 0018 D8)"
+fi
+$quiet || echo "# float-helpers: compiler-builtins"
+
+# 2. RAM placement.
+report="$(mktemp "${TMPDIR:-/tmp}/check-esp-elf.XXXXXX")"
+allow="$(mktemp "${TMPDIR:-/tmp}/check-esp-allow.XXXXXX")"
+trap 'rm -f "$report" "$allow"' EXIT
+if $quiet; then
+    report_firmware "$elf" >"$report"
+else
+    report_firmware "$elf" | tee "$report"
+fi
+cat "$root/ports/qemu/ram-func-allow.txt" "$root/ports/esp/ram-func-allow-rv32.txt" >"$allow"
+mapfile -t unexpected < <(unexpected_ram_calls "$report" "$allow")
+mapfile -t stale < <(stale_ram_calls "$report" "$root/ports/esp/ram-func-allow-rv32.txt")
+if [[ ${#stale[@]} -gt 0 ]] && ! $quiet; then
+    printf '# not called by this build (ports/esp/ram-func-allow-rv32.txt): %s\n' "${stale[@]}"
+fi
+if [[ ${#unexpected[@]} -gt 0 ]]; then
+    printf '# not in ports/qemu/ram-func-allow.txt or ports/esp/ram-func-allow-rv32.txt: %s\n' "${unexpected[@]}"
+    die "${#unexpected[@]} flash call(s) from RAM code are not allowed"
+fi

@@ -293,6 +293,8 @@ elf_report() {
             # Num Value Size Type Bind Vis Ndx Name
             if ($8 == "__sdata") sdata = hex($2)
             else if ($8 == "__edata") edata = hex($2)
+            else if ($8 == "_rwtext_start") rwstart = hex($2) + 1
+            else if ($8 == "_rwtext_end") rwend = hex($2) + 1
             else if ($8 == "_stack_start") stack_start = hex($2) + 1
             else if ($8 == "_stack_end") stack_end = hex($2) + 1
             else if ($8 == "__microraku_thread_stack_bottom") thread_bottom = hex($2) + 1
@@ -304,6 +306,9 @@ elf_report() {
         }
         END {
             if (!loads) exit 1
+            # esp-hal (ADR 0018): RAM code is `.rwtext` (its __sdata and
+            # __edata are absolute zeros).
+            if (rwstart && rwend) { sdata = rwstart - 1; edata = rwend - 1 }
             for (i = 1; i <= nf; i++) {
                 a = faddr[i] - faddr[i] % 2   # clear the Thumb bit
                 if (a < sdata || a >= edata) continue
@@ -585,7 +590,9 @@ elf_is_riscv() {
 
 # riscv_ram_targets ELF: the functions outside RAM that the RAM-placed
 # functions of a RISC-V ELF call or jump to (mangled, once each): the
-# functions between `__sdata` and `__edata` disassembled with llvm-objdump
+# functions between `__sdata` and `__edata` (esp-hal's `_rwtext_start` and
+# `_rwtext_end` when the ELF has them: the ESP firmware's `.rwtext`, ADR
+# 0018 D12) disassembled with llvm-objdump
 # (on PATH, or the Rust toolchain's llvm-tools), every `jal`/`jalr`/`j`/
 # `jr` whose target llvm-objdump names (`<symbol>` or `<symbol+0x…>`; an
 # `auipc`/`jalr` pair is resolved to its target), kept when that symbol's
@@ -607,9 +614,16 @@ riscv_ram_targets() {
         # readelf prints symbol sizes in decimal, or in hex when they are large.
         function num(s) { return s ~ /^0[xX]/ ? hex(s) : s + 0 }
         /^[[:space:]]*[0-9]+:/ {
-            if ($8 == "__sdata") print "sdata", hex($2)
-            else if ($8 == "__edata") print "edata", hex($2)
+            if ($8 == "__sdata") sdata = hex($2)
+            else if ($8 == "__edata") edata = hex($2)
+            else if ($8 == "_rwtext_start") rwstart = hex($2) + 1
+            else if ($8 == "_rwtext_end") rwend = hex($2) + 1
             else if ($4 == "FUNC") print "func", hex($2), $8, num($3)
+        }
+        END {
+            if (rwstart && rwend) { sdata = rwstart - 1; edata = rwend - 1 }
+            print "sdata", sdata + 0
+            print "edata", edata + 0
         }' >"$syms"
     # Each RAM function by its address range: a symbol inside one (the
     # linker's `__global_pointer$` lies 2 KiB into `.data`) must not end

@@ -197,6 +197,26 @@ fn esp_pairs(b: &esp::BoardDef) -> Vec<(&'static str, String)> {
             "boot_button",
             b.boot_button.map_or("none".to_string(), |g| g.to_string()),
         ),
+        // The mask ROM's instruction window, `0x<first> 0x<end>`: the
+        // post-link check (tools/check-esp-elf, ADR 0018 D8) fails a float
+        // or 64-bit helper that resolves there.
+        (
+            "rom_window",
+            format!(
+                "{:#010x} {:#010x}",
+                b.chip.rom_window().base,
+                b.chip.rom_window().end()
+            ),
+        ),
+        // Main RAM as esp-hal gives it to the app, `0x<first> 0x<end>`.
+        (
+            "main_ram",
+            format!(
+                "{:#010x} {:#010x}",
+                b.chip.main_ram().base,
+                b.chip.main_ram().end()
+            ),
+        ),
     ];
     run_pairs(&b.run, &mut v);
     v
@@ -346,6 +366,9 @@ mod tests {
         assert_eq!(get("esp32c3-rust", "led"), "gpio 7\n");
         assert_eq!(get("esp32c3-rust", "test_pins"), "3 4\n");
         assert_eq!(get("esp32c3-rust", "boot_button"), "9\n");
+        assert_eq!(get("esp32c6-devkitc", "rom_window"), "0x40000000 0x4004ac00\n");
+        assert_eq!(get("esp32c3-rust", "rom_window"), "0x40000000 0x40060000\n");
+        assert_eq!(get("esp32c3-rust", "main_ram"), "0x3fc80000 0x3fcce400\n");
         assert_eq!(get("esp32c3-qemu", "console"), "uart0\n");
         assert_eq!(get("esp32c3-qemu", "led"), "none\n");
         assert_eq!(get("esp32c3-qemu", "boot_button"), "none\n");

@@ -87,10 +87,22 @@ trips, ESP-IDF's own test bytes; the checked-in `ports/esp/partitions.csv`
 is the generated one, and `espflash partition-table --to-binary` turned it
 into the same bytes, measured once in step 3), and the esp-config keys
 `ports/esp/.cargo/config.toml` must set (D9: esp-rtos's and esp-hal's
-stack watchpoints off, forced) with no rustflags there. `just check`
-builds (links) the ESP firmware for the C6 (`riscv32imac`), the C3
-(`riscv32imc`, both size profiles) and `esp32c3-qemu` with the stable
-compiler, then runs `tools/check-xtensa`: with Espressif's esp toolchain
+stack watchpoints off, forced) with no rustflags there; since step 5 also
+the HAL pin semantics on every board (`esp_logic::pins`: the refused pins,
+the WS2812 and active-low `LED`, edges from a one-bit latch), the MMIO
+allow-lists of the C6 and C3 (`esp_logic::mmio`, with `FUNCy_IN_SEL_CFG`
+by input signal), the stack backstop's trigger values and NAPOT ranges
+(`esp_logic::guard`), the crash record's check word (`esp_logic::crash`)
+and the boot-time partition-table check. `just check` builds (links) the
+ESP firmware for the C6 (`riscv32imac`), the C3 (`riscv32imc`, both size
+profiles) and `esp32c3-qemu` with the stable compiler, each followed by
+`tools/check-esp-elf -q` (ADR 0018 D8, D12): no float or 64-bit helper
+(`__*df*`, `__*sf*`, `__*di3`) may be absolute or in the chip's mask-ROM
+window, and `__adddf3` must be defined (the port's `rom-functions.x`
+shadows esp-rom-sys's only because cargo passes the port's `-L` first);
+every call from `.rwtext` into flash must be in
+`ports/qemu/ram-func-allow.txt` or `ports/esp/ram-func-allow-rv32.txt`.
+Then `tools/check-xtensa`: with Espressif's esp toolchain
 1.97.0.0 (`nix develop .#esp`, or espup's `esp` toolchain at that
 version) it checks the 8 core crates, `port-common` and `board-runtime`
 (both profiles) for `xtensa-esp32s3-none-elf` with `-Zbuild-std` in the
@@ -100,6 +112,15 @@ without it, or with another version, it prints `skipped: xtensa-esp32s3
 --toolchain-version 1.97.0.0)` and passes, unless
 `MICRORAKU_REQUIRE_ESP=1`. The default shell never fetches that toolchain
 (180 MB from GitHub), so the gate does not depend on it.
+
+`just firmware-esp BOARD [full|tethered]` (`tools/build-esp`, ADR 0018
+step 5) does the same for a RISC-V ESP board: the ELF as
+`microraku-<board>[-tethered].elf` with its prelude, `tools/check-esp-elf`
+(the float helpers, RAM placement), and the app image from `espflash
+save-image` as `.bin`, which must fit the 960 KiB app partition; `xtask
+budgets` builds the C6's, the C3-RUST's (both profiles) and
+`esp32c3-qemu`'s itself. Nothing runs ESP firmware in a tier yet: the
+`esp32c3` lane on Espressif's QEMU is step 7, the boards step 10.
 
 `just firmware BOARD [full|tethered]` (`tools/build-rp2`) builds one rp2
 firmware without a board: the ELF as `microraku-<board>[-tethered].elf`
@@ -535,6 +556,7 @@ timing. Groups for `--skip`: `cycle roast heap flash qemu`.
 | `hw.<board>.*`, `gc.<board>.*` | tier 2: the `# metric TABLE.<board>.KEY VALUE` lines of a saved `tools/run-hw` log, passed as `--hw-log FILE` (`crates/xtask/src/hwlog.rs`); one table per board definition (`[hw.pico2]`, `[hw.pico]`; ADR 0014 D8); never ratcheted, board timings are noisy. A key of a board the log has no lines for reports `not measured: no pico board in LOG`: the Pico's tables are declared with 0 (not set) until a Pico 1 is on the runner |
 | `flash.microraku_<board>[_tethered]_bytes` | the rp2 firmware ELFs, which the flash group first builds without a board (`tools/build-rp2`: the Pico 2's, and the Pico's in both size profiles) |
 | `ram.<board>[_tethered]_static_bytes`, `ram.<board>[_tethered]_thread_stack_min`, `ram.<board>[_tethered]_ram_code_bytes` | the newest `microraku-<board>[-tethered].elf` (written by `tools/build-rp2` and `tools/run-hw`) under `ports/*/target` or `$CARGO_TARGET_DIR`: `.data` + `.bss`, the thread stack from its linker symbols (`__microraku_thread_stack_bottom`/`_top`, else `_stack_end`/`_stack_start`), and the RAM-placed interpreter loop (the functions between `__sdata` and `__edata`: `vm::run_slice`, what is inlined into it, its long-branch thunks; `elf_report`'s `ram-code-bytes`; ADR 0016 D10's ratchet, the Pico 2's v8m and the Pico's v6m code); a `--hw-log`'s lines for them win |
+| `flash.microraku_<esp-board>[_tethered]_bytes`, `ram.<esp-board>[_tethered]_static_bytes`, `_thread_stack_min`, `_gc_heap_min`, `_ram_code_bytes` | the ESP firmwares (ADR 0018 D13; board names with `_` for `-`, e.g. `esp32c6_devkitc`), which the flash group first builds without a board (`tools/build-esp`: the C6, the C3-RUST in both size profiles and `esp32c3-qemu`; it fails when an app image does not fit its partition): the ELF's flash sections; the statics are main RAM up to esp-hal's `_stack_end_cpu0` (on the C3 including `.rwdata_dummy`, the shadow of the RAM code), the thread stack and the GC heap are the boot-time carve's (`esp_logic::boards::carve` from that symbol), the RAM code is `.rwtext` (`_rwtext_start` .. `_rwtext_end`: `vm::run_slice` and esp-hal's and esp-rtos's RAM functions). The S3 boards join in step 6 |
 | `ram.<board>_gc_free_after_boot_min`, `ram.<board>_rust_heap_idle_bytes` | a `--hw-log`: `--info`'s `heap-free-boot` and `rust-heap-idle` right after the flash (`tools/run-hw` test 2). `[ram]` figures are deterministic, so their budgets are the measured values and `--ratchet` writes them |
 
 Tier 2 (`just test-hw`, `tools/run-hw`) runs once per board definition

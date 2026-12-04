@@ -1,0 +1,292 @@
+//! [`EspFlash`]: the `port_common::flash::Flash` the program store writes
+//! through, over esp-storage (ADR 0018 D6).
+//!
+//! - **The MMU map** ([`EspFlash::map_program_partition`], once at boot):
+//!   the program partition (slot A to the end of the prelude region,
+//!   `esp_logic::mmu::program_map`: entries 16-34 with the 4 MiB plan) is
+//!   mapped into the chip's data window with **vaddr = window + flash
+//!   offset**, so `Region::xip_addr(window)` works unchanged. The C6 writes
+//!   its MMU through SPI0's `MMU_ITEM_INDEX`/`MMU_ITEM_CONTENT`, the C3
+//!   through the `MMU_TABLE` block (esp-storage 0.10's own routine, which
+//!   is crate-private). An entry already in use, or an MMU page size other
+//!   than 64 KiB, refuses to start.
+//! - **Erase and program** run esp-storage's ROM `esp_rom_spiflash_*` calls
+//!   from RAM inside a critical section (its default `critical-section`
+//!   feature). esp-storage does not touch the cache, so after every write
+//!   to a mapped range the firmware invalidates exactly that range
+//!   (`Cache_Invalidate_Addr`, the mask ROM's; never a whole-cache
+//!   invalidate, which on the S3 would throw away PSRAM heap lines).
+//! - **A stale cache is made loud** ([`Flash::mapped_shows`]): before the
+//!   store commits an install it computes the slot's CRC-32 through the
+//!   mapped view; a mismatch refuses the program ("the flash cache still
+//!   shows the old program: reset the board") instead of running the old
+//!   one. QEMU's cache cannot go stale, so only tier 2's re-install test
+//!   exercises this (UNVERIFIED).
+//! - **Writes are confined to the program slots and header copies** of
+//!   the flash plan. Write buffers are on the stack, in internal RAM.
+//! - **The prelude** is the app's own copy (`crate::prelude`): `mapped` of
+//!   the plan's prelude region returns it. The `mr_prelude` partition stays
+//!   reserved.
+//! - **The partition table** ([`EspFlash::partition_table_is_ours`]): the
+//!   table at `0x8000` must be the plan's (`esp_logic::partitions::matches`).
+
+use esp_hal::peripherals::FLASH;
+use esp_logic::mmu::{self, ProgramMap};
+use esp_logic::partitions;
+use esp_storage::FlashStorage;
+use port_common::flash::{Flash, FlashError};
+use port_common::layout::FlashPlan;
+
+use crate::CHIP;
+
+/// The chip's data window (`vaddr = WINDOW + flash offset`).
+const WINDOW: u32 = CHIP.flash_window();
+
+/// The flash MMU's page.
+const PAGE: u32 = esp_logic::chip::MMU_PAGE;
+
+unsafe extern "C" {
+    /// The mask ROM's cache invalidation of a virtual address range
+    /// (`esp32c6.rom.ld`, `esp32c3.rom.ld`; kept by `ld/rom-functions-*.x`).
+    fn Cache_Invalidate_Addr(addr: u32, size: u32);
+}
+
+/// Invalidates the cache lines of `len` bytes at flash `offset`.
+fn invalidate(offset: u32, len: u32) {
+    // SAFETY: a ROM routine that drops cache lines of a virtual range; the
+    // range lies in the mapped program partition (the callers check).
+    unsafe { Cache_Invalidate_Addr(WINDOW + offset, len) }
+}
+
+/// The board's flash.
+pub struct EspFlash {
+    storage: FlashStorage<'static>,
+    plan: FlashPlan,
+    map: ProgramMap,
+}
+
+impl EspFlash {
+    /// The flash, writable only inside `plan`'s slots and header copies.
+    pub fn new(flash: FLASH<'static>, plan: FlashPlan) -> EspFlash {
+        EspFlash {
+            storage: FlashStorage::new(flash),
+            plan,
+            map: mmu::program_map(CHIP, &plan),
+        }
+    }
+
+    /// Maps the program partition (see the module docs); `Err` is the
+    /// refusal's sentence.
+    pub fn map_program_partition(&mut self) -> Result<(), &'static str> {
+        let m = self.map;
+        if chip_mmu::page_size() != PAGE {
+            return Err("the flash MMU does not use 64 KiB pages: flash the release image");
+        }
+        for i in 0..m.count {
+            let entry = m.first + i;
+            let page = m.flash_offset / PAGE + i;
+            match chip_mmu::entry(entry) {
+                None => {}
+                Some(p) if p == page => {}
+                Some(_) => return Err("the flash cache map is taken: flash the release image"),
+            }
+        }
+        for i in 0..m.count {
+            chip_mmu::set_entry(m.first + i, m.flash_offset / PAGE + i);
+        }
+        invalidate(m.flash_offset, m.count * PAGE);
+        Ok(())
+    }
+
+    /// Whether the partition table on flash is the plan's.
+    pub fn partition_table_is_ours(&mut self) -> bool {
+        let mut table = alloc::vec![0u8; partitions::TABLE_LEN];
+        self.storage
+            .read(partitions::TABLE_OFFSET, &mut table)
+            .is_ok()
+            && partitions::matches(&table, &self.plan)
+    }
+
+    /// Writes must stay inside the program slots and header copies.
+    fn writable(&self, offset: u32, len: u32) -> Result<(), FlashError> {
+        let p = &self.plan;
+        let ok = [p.slots[0], p.slots[1], p.headers[0], p.headers[1]]
+            .iter()
+            .any(|r| r.contains(offset, len));
+        if ok {
+            Ok(())
+        } else {
+            Err(FlashError::OutOfRange)
+        }
+    }
+
+    /// Whether `len` bytes at `offset` lie in the mapped program partition.
+    fn in_map(&self, offset: u32, len: u32) -> bool {
+        let start = self.map.flash_offset;
+        let end = start + self.map.count * PAGE;
+        offset >= start && offset.checked_add(len).is_some_and(|e| e <= end)
+    }
+}
+
+/// A program buffer: one flash page plus the word alignment's slack, word
+/// aligned (esp-storage then writes straight from it, without its 4 KiB
+/// stack buffer).
+#[repr(C, align(4))]
+struct PageBuf([u8; 264]);
+
+impl Flash for EspFlash {
+    fn sector_size(&self) -> u32 {
+        self.plan.sector
+    }
+
+    fn page_size(&self) -> u32 {
+        self.plan.page
+    }
+
+    fn read(&mut self, offset: u32, buf: &mut [u8]) -> Result<(), FlashError> {
+        let len = u32::try_from(buf.len()).map_err(|_| FlashError::OutOfRange)?;
+        if offset
+            .checked_add(len)
+            .is_none_or(|e| e > self.plan.flash_size)
+        {
+            return Err(FlashError::OutOfRange);
+        }
+        self.storage
+            .read(offset, buf)
+            .map_err(|_| FlashError::Device)
+    }
+
+    fn erase(&mut self, offset: u32, len: u32) -> Result<(), FlashError> {
+        if !offset.is_multiple_of(self.plan.sector) || !len.is_multiple_of(self.plan.sector) {
+            return Err(FlashError::Misaligned);
+        }
+        self.writable(offset, len)?;
+        let end = offset.checked_add(len).ok_or(FlashError::OutOfRange)?;
+        let r = self
+            .storage
+            .erase(offset, end)
+            .map_err(|_| FlashError::Device);
+        if self.in_map(offset, len) {
+            invalidate(offset, len);
+        }
+        r
+    }
+
+    fn program(&mut self, offset: u32, data: &[u8]) -> Result<(), FlashError> {
+        let len = u32::try_from(data.len()).map_err(|_| FlashError::OutOfRange)?;
+        if len == 0 {
+            return Ok(());
+        }
+        let page = self.plan.page;
+        if offset / page != (offset + len - 1) / page || page as usize + 8 > 264 {
+            return Err(FlashError::Misaligned);
+        }
+        self.writable(offset, len)?;
+        // Word-aligned start and length, padded with 0xFF, which leaves
+        // those NOR bytes unchanged.
+        let start = offset & !3;
+        let end = (offset + len + 3) & !3;
+        let mut buf = PageBuf([0xFF; 264]);
+        let at = (offset - start) as usize;
+        buf.0[at..at + data.len()].copy_from_slice(data);
+        let r = self
+            .storage
+            .write_nor(start, &buf.0[..(end - start) as usize])
+            .map_err(|_| FlashError::Device);
+        if self.in_map(start, end - start) {
+            invalidate(start, end - start);
+        }
+        r
+    }
+
+    fn mapped(&self, offset: u32, len: u32) -> Option<&'static [u8]> {
+        let prelude = crate::prelude::blob();
+        if offset == self.plan.prelude.offset && !prelude.is_empty() {
+            return (len as usize >= prelude.len() && len <= self.plan.prelude.size)
+                .then_some(prelude);
+        }
+        if !self.in_map(offset, len) {
+            return None;
+        }
+        // SAFETY: the program partition is mapped read-only at
+        // WINDOW + offset for the program's life, and the range is inside
+        // it. Its contents change only through `erase`/`program`, and the
+        // board runtime drops every slice of a range (and the VM holding
+        // it) before writing it (the `Flash::mapped` contract).
+        Some(unsafe { core::slice::from_raw_parts((WINDOW + offset) as *const u8, len as usize) })
+    }
+
+    fn mapped_shows(&self, offset: u32, len: u32, crc: u32) -> bool {
+        self.mapped(offset, len)
+            .is_some_and(|b| port_common::crc32::crc32(b) == crc)
+    }
+}
+
+/// The C6's flash MMU: SPI0's `MMU_ITEM_INDEX` selects an entry,
+/// `MMU_ITEM_CONTENT` holds its page (`PADDR`) and `VALID`; the page size
+/// is `MMU_POWER_CTRL.SPI_MMU_PAGE_SIZE` (0: 64 KiB).
+#[cfg(feature = "esp32c6")]
+mod chip_mmu {
+    use esp_hal::peripherals::SPI0;
+
+    /// The MMU page size, bytes.
+    pub fn page_size() -> u32 {
+        0x1_0000
+            >> SPI0::regs()
+                .mmu_power_ctrl()
+                .read()
+                .spi_mmu_page_size()
+                .bits()
+    }
+
+    /// The flash page an entry maps, if it is valid.
+    pub fn entry(i: u32) -> Option<u32> {
+        let spi0 = SPI0::regs();
+        // SAFETY: selects an entry below the chip's count.
+        spi0.mmu_item_index()
+            .write(|w| unsafe { w.mmu_item_index().bits(i) });
+        let e = spi0.mmu_item_content().read();
+        e.valid().bit_is_set().then(|| u32::from(e.paddr().bits()))
+    }
+
+    /// Maps entry `i` to flash page `page` (not encrypted: the boards do
+    /// not use flash encryption).
+    pub fn set_entry(i: u32, page: u32) {
+        let spi0 = SPI0::regs();
+        // SAFETY: as in `entry`; the content is a page number and the valid
+        // bit.
+        spi0.mmu_item_index()
+            .write(|w| unsafe { w.mmu_item_index().bits(i) });
+        spi0.mmu_item_content().write(|w| {
+            unsafe { w.paddr().bits(page as u16) };
+            w.valid().set_bit()
+        });
+    }
+}
+
+/// The C3's flash MMU: the `MMU_TABLE` block, one word per entry (`PADDR`,
+/// `INVALID`); the page size is fixed at 64 KiB.
+#[cfg(feature = "esp32c3")]
+mod chip_mmu {
+    use esp_hal::peripherals::MMU_TABLE;
+
+    /// The MMU page size, bytes.
+    pub fn page_size() -> u32 {
+        0x1_0000
+    }
+
+    /// The flash page an entry maps, if it is valid.
+    pub fn entry(i: u32) -> Option<u32> {
+        let e = MMU_TABLE::regs().entry(i as usize).read();
+        (!e.invalid().bit_is_set()).then(|| u32::from(e.paddr().bits()))
+    }
+
+    /// Maps entry `i` to flash page `page`.
+    pub fn set_entry(i: u32, page: u32) {
+        MMU_TABLE::regs().entry(i as usize).write(|w| {
+            // SAFETY: a page number of the 4 MiB plan (< 256).
+            unsafe { w.paddr().bits(page as u8) };
+            w.invalid().clear_bit()
+        });
+    }
+}

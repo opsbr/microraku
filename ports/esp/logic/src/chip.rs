@@ -76,6 +76,9 @@ impl Span {
     }
 }
 
+/// UART0's TX FIFO, bytes.
+pub const UART_FIFO_LEN: u32 = 128;
+
 /// The flash MMU's page: 64 KiB on all three chips.
 pub const MMU_PAGE: u32 = 64 * 1024;
 
@@ -297,6 +300,38 @@ impl Chip {
         match self {
             Chip::Esp32c6 | Chip::Esp32c3 => 160_000_000,
             Chip::Esp32s3 => 240_000_000,
+        }
+    }
+
+    /// The MMIO allow-list of the chip (ADR 0018 D11): `None` for the S3,
+    /// whose table comes with its firmware (step 6).
+    pub const fn mmio(self) -> Option<&'static crate::mmio::MmioMap> {
+        match self {
+            Chip::Esp32c6 => Some(&crate::mmio::ESP32C6),
+            Chip::Esp32c3 => Some(&crate::mmio::ESP32C3),
+            Chip::Esp32s3 => None,
+        }
+    }
+
+    /// UART0's registers: the panic path writes its message into the TX
+    /// FIFO (`UART_FIFO_REG`, offset 0) while `UART_STATUS_REG` (offset
+    /// `0x1C`) counts fewer than [`UART_FIFO_LEN`] bytes in it
+    /// (`TXFIFO_CNT`, bits 16-25). The ROM and the bootloader leave UART0
+    /// set up at 115200 baud (register crates `esp32c6` 0.24.0, `esp32c3`
+    /// 0.33.0, `esp32s3` 0.36.0).
+    pub const fn uart0(self) -> u32 {
+        0x6000_0000
+    }
+
+    /// The USB-Serial-JTAG's registers: `EP1` (offset 0: a byte into the
+    /// TX FIFO) and `EP1_CONF` (offset 4: bit 0 `WR_DONE`, bit 1
+    /// `SERIAL_IN_EP_DATA_FREE`), where the panic path writes at most one
+    /// FIFO's worth without waiting (ADR 0018 D4).
+    pub const fn usb_serial_jtag(self) -> u32 {
+        match self {
+            Chip::Esp32c6 => 0x6000_F000,
+            Chip::Esp32c3 => 0x6004_3000,
+            Chip::Esp32s3 => 0x6003_8000,
         }
     }
 

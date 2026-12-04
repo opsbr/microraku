@@ -177,6 +177,23 @@ pub fn parse<'a>(table: &'a [u8], out: &mut [Entry<'a>]) -> Result<usize, TableE
     Err(TableError::BadChecksum)
 }
 
+/// Whether the binary `table` on flash (at [`TABLE_OFFSET`]) is `plan`'s:
+/// its MD5 entry checks and its partitions are exactly [`entries`] (ADR
+/// 0018 D6: the firmware refuses to start otherwise, "the partition table
+/// is not MicroRaku's: flash the release image"). Flags are not compared
+/// (espflash writes none for this table).
+pub fn matches(table: &[u8], plan: &FlashPlan) -> bool {
+    let want = entries(plan);
+    let mut got = [Entry {
+        label: "",
+        ty: 0,
+        subtype: 0,
+        offset: 0,
+        size: 0,
+    }; COUNT + 1];
+    matches!(parse(table, &mut got), Ok(n) if n == COUNT && got[..COUNT] == want)
+}
+
 fn type_name(ty: u8) -> Option<&'static str> {
     match ty {
         TYPE_APP => Some("app"),
@@ -440,5 +457,22 @@ mod tests {
                 0x95, 0x24
             ]
         );
+    }
+
+    /// The firmware's boot check: the generated table matches, a table
+    /// with one entry changed, a bad checksum or another plan does not.
+    #[test]
+    fn the_boot_check() {
+        let plan = port_common::layout::ESP_4MB;
+        let good = binary(&entries(&plan));
+        assert!(matches(&good, &plan));
+        let mut moved = entries(&plan);
+        moved[1].size -= 4096;
+        assert!(!matches(&binary(&moved), &plan));
+        let mut corrupt = good;
+        corrupt[40] ^= 1;
+        assert!(!matches(&corrupt, &plan));
+        assert!(!matches(&[0xFF; TABLE_LEN], &plan));
+        assert!(!matches(&good[..64], &plan));
     }
 }

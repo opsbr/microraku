@@ -51,6 +51,7 @@ version = "0.1.0"
 name = "esp-logic"
 version = "0.1.0"
 dependencies = [
+ "hal",
  "port-common",
 ]
 

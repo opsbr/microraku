@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# tools/build-esp BOARD [full|tethered]: builds the ESP firmware for one
+# board definition (ports/esp/logic, `cargo run -p xtask -- board --port
+# esp`) and size profile (default: the board's), without a board attached
+# (ADR 0018 step 5):
+#
+#   tools/build-esp esp32c6-devkitc            # ESP32-C6-DevKitC-1
+#   tools/build-esp esp32c3-rust tethered      # without the compiler
+#   tools/build-esp esp32c3-qemu               # Espressif QEMU's esp32c3
+#
+# It builds the host `microraku` (the firmware's build.rs compiles the
+# prelude with it), then ports/esp for the board's target and feature,
+# copies cargo's `microraku-esp` to `microraku-<board>[-tethered].elf` next
+# to it (the name `xtask budgets` measures as
+# flash.microraku_<board>[_tethered]_bytes and the board's [ram] keys),
+# runs the post-link checks (tools/check-esp-elf: the float helpers from
+# compiler-builtins, RAM placement), and writes the app image espflash
+# flashes (`espflash save-image`, without --merge: the bytes that go into
+# the app partition, its flash-mapped segments padded to 64 KiB) as
+# `microraku-<board>[-tethered].bin`. The image must fit the board's app
+# partition (ADR 0018 D6: 960 KiB), else the build fails. The last lines
+# name the image and its size (`# app-image-bytes`).
+#
+# S3 boards (step 6) need Espressif's esp toolchain; this script builds the
+# RISC-V boards (the repo's stable Rust).
+#
+# Environment: MICRORAKU_HW_PROFILE / MICRORAKU_PROFILE (cargo profile,
+# default release), MICRORAKU_BIN (host microraku to use instead of
+# building port-host), CARGO_TARGET_DIR.
+set -euo pipefail
+
+runner_name="build-esp"
+runner_tier=hw
+# shellcheck source=lib/runner.bash source-path=SCRIPTDIR
+source "$(dirname "${BASH_SOURCE[0]}")/lib/runner.bash"
+
+[[ $# -ge 1 && $# -le 2 ]] || die "usage: tools/build-esp BOARD [full|tethered]"
+board="$1"
+require cargo
+require espflash
+board_info="$(cd "$root" && cargo run --quiet -p xtask -- board --port esp "$board")" ||
+    die "xtask board --port esp $board failed"
+board_value() {
+    sed -n "s/^$1 //p" <<<"$board_info"
+}
+[[ $(board_value toolchain) == stable ]] ||
+    die "board $board needs Espressif's esp toolchain (ADR 0018 D1): its firmware is step 6's"
+size_profile="${2:-$(board_value default_profile)}"
+case $size_profile in
+    full) features=(--features "$(board_value feature)"); copy="$(board_value elf)" ;;
+    tethered) features=(--no-default-features --features "$(board_value feature)"); copy="$(board_value elf_tethered)" ;;
+    *) die "size profile must be full or tethered, got '$size_profile'" ;;
+esac
+profile="$(tier_env PROFILE || setting profile release)"
+port_dir="$root/ports/esp"
+
+if [[ -n ${MICRORAKU_BIN:-} ]]; then
+    mr="$MICRORAKU_BIN"
+else
+    (cd "$root" && cargo build --quiet --profile test-fast -p port-host >&2) ||
+        die "cargo build -p port-host failed"
+    mr="$(port_target_dir "$root")/test-fast/microraku"
+fi
+[[ -x $mr ]] || die "no host microraku at $mr"
+mr="$(realpath "$mr")"
+
+MICRORAKU_BIN="$mr" build_port "$port_dir" microraku-esp "$(board_value target)" "$profile" \
+    "${features[@]}"
+cp "$elf" "$(dirname "$elf")/$copy"
+elf="$(dirname "$elf")/$copy"
+bin="${elf%.elf}.bin"
+
+"$root/tools/check-esp-elf" "$elf" "$board"
+
+# The app image espflash writes into the app partition (`--partition-table`:
+# the checked-in table of the plan; espflash refuses an image larger than
+# the factory partition, and so does this check).
+ESPFLASH_SKIP_UPDATE_CHECK=true espflash save-image --chip "$(board_value espflash_chip)" \
+    --partition-table "$port_dir/partitions.csv" --flash-mode "$(board_value flash_mode)" \
+    "$elf" "$bin" >&2 || die "espflash save-image failed for $elf"
+image_bytes="$(wc -c <"$bin")"
+app_bytes="$(board_value app_bytes)"
+echo "# app-image-bytes: $image_bytes"
+echo "# app-partition-bytes: $app_bytes"
+((image_bytes <= app_bytes)) ||
+    die "the app image is $image_bytes bytes; the app partition holds $app_bytes (ADR 0018 D6)"
+echo "# app-image: ${bin#"$root"/}"

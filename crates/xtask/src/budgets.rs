@@ -438,6 +438,44 @@ pub fn build_rp2_firmwares(root: &Path) -> Vec<Measurement> {
     out
 }
 
+/// The ESP firmwares the flash and `[ram]` budgets measure (ADR 0018 D13),
+/// built without a board (`tools/build-esp BOARD [PROFILE]`, which also
+/// checks that each app image fits its partition): the RISC-V boards'
+/// default profiles and the C3-RUST's tethered one. The S3 boards need
+/// Espressif's esp toolchain and join with their firmware (step 6). Returns
+/// a missing measurement for each build that failed.
+pub fn build_esp_firmwares(root: &Path) -> Vec<Measurement> {
+    let tool = root.join("tools/build-esp");
+    if !util::is_executable(&tool) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (board, profile, key) in [
+        ("esp32c6-devkitc", None, "flash.microraku_esp32c6_devkitc_bytes"),
+        ("esp32c3-rust", None, "flash.microraku_esp32c3_rust_bytes"),
+        (
+            "esp32c3-rust",
+            Some("tethered"),
+            "flash.microraku_esp32c3_rust_tethered_bytes",
+        ),
+        ("esp32c3-qemu", None, "flash.microraku_esp32c3_qemu_bytes"),
+    ] {
+        let mut cmd = Command::new(&tool);
+        cmd.current_dir(root).arg(board);
+        if let Some(p) = profile {
+            cmd.arg(p);
+        }
+        let r = runner::run_merged(cmd, Duration::from_secs(900));
+        if !r.success() {
+            out.push(Measurement::missing(
+                key,
+                format!("tools/build-esp {board} {}: {}", profile.unwrap_or(""), r.describe_exit()),
+            ));
+        }
+    }
+    out
+}
+
 /// Measures flash usage from firmware ELFs: the newest per budget key among
 /// `ports/*/target/<triple>/{size,release}/` and, when `CARGO_TARGET_DIR`
 /// is set (as AGENTS.md asks agents to do), `$CARGO_TARGET_DIR/<triple>/
@@ -588,20 +626,43 @@ pub fn ram_values(name: &str, bytes: &[u8]) -> Vec<(String, u64)> {
         Some(b) => (b, true),
         None => (stem, false),
     };
-    if rp2_logic::boards::by_name(def).is_none() {
+    let esp = esp_logic::boards::by_name(def);
+    if rp2_logic::boards::by_name(def).is_none() && esp.is_none() {
         return Vec::new();
     }
     let board = if tethered {
         format!("{def}_tethered")
     } else {
         def.to_string()
-    };
+    }
+    .replace('-', "_");
     let Ok(r) = crate::elf::ram_figures(bytes) else {
         return Vec::new();
     };
-    let mut out = vec![(format!("ram.{board}_static_bytes"), r.static_bytes)];
-    if let Some(stack) = r.thread_stack_bytes {
-        out.push((format!("ram.{board}_thread_stack_min"), stack));
+    let mut out = Vec::new();
+    match (esp, r.stack_end_cpu0) {
+        // An ESP board (ADR 0018 D7, D13): the statics are main RAM up to
+        // `_stack_end_cpu0` (`.data`, `.bss`, `.noinit`, and on the C3
+        // `.rwdata_dummy`, the shadow of the RAM code), and the thread
+        // stack and the GC heap are the boot-time carve's.
+        (Some(b), Some(end)) => {
+            let ram = b.chip.main_ram();
+            out.push((
+                format!("ram.{board}_static_bytes"),
+                u64::from(end.saturating_sub(ram.base)),
+            ));
+            if let Some(c) = esp_logic::boards::carve(b.chip, b.link.ram, end) {
+                out.push((format!("ram.{board}_thread_stack_min"), u64::from(c.stack.size)));
+                out.push((format!("ram.{board}_gc_heap_min"), u64::from(c.heap.size)));
+            }
+        }
+        (Some(_), None) => return Vec::new(),
+        _ => {
+            out.push((format!("ram.{board}_static_bytes"), r.static_bytes));
+            if let Some(stack) = r.thread_stack_bytes {
+                out.push((format!("ram.{board}_thread_stack_min"), stack));
+            }
+        }
     }
     if r.ram_code_bytes > 0 {
         out.push((format!("ram.{board}_ram_code_bytes"), r.ram_code_bytes));

@@ -139,6 +139,15 @@ impl<const N: usize> TxDrain<N> {
         self.dropping = true;
     }
 
+    /// Empties the ring without counting it as dropped: a transport that
+    /// senses the host (the C6's DTR) discards output while no host has
+    /// the port open, as the Picos' CDC does, and none of it is owed.
+    pub fn clear(&mut self) {
+        self.head = 0;
+        self.len = 0;
+        self.stalled_since = None;
+    }
+
     /// Bytes waiting in the ring.
     pub fn pending(&self) -> usize {
         self.len
