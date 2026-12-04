@@ -13,6 +13,9 @@ gone), and the tethered REPL evaluates constants on the computer.
 Amended by ADR 0017 D1 (M8 step 2, 2026-12-04): the runtime also compiles
 whole programs from source (`Runtime::run_source`, `install_source`), with
 this ADR's compile path, for the browser playground's editor.
+Amended by ADR 0018 D3 and D7 (M9 steps 2-5, 2026-12-04): on the ESP
+boards the stack floor and its guard come from a layout carved at boot
+(`esp_logic::boards::carve`), not a linker symbol of our own.
 
 ## Context
 

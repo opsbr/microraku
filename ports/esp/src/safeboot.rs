@@ -17,9 +17,9 @@
 //!   handler [`Cause::Fault`], or [`Cause::Overflow`] when the stack guard's
 //!   trigger fired or the fault lies in the guard (`crate::guard`); the SP
 //!   monitor records an overflow too. Each then writes its one line to
-//!   UART0 and at most one FIFO's worth to the USB-Serial-JTAG without
-//!   waiting (no `core::fmt`; the record is what the next boot reports),
-//!   and resets the chip.
+//!   UART0 and at most one short packet (63 bytes) to the USB-Serial-JTAG
+//!   (no `core::fmt`; the record is what the next boot reports), waits at
+//!   most 15 ms for both to leave the chip, and resets it.
 //! - **Boot**: [`boot`] maps the chip's reset reason onto
 //!   `port_common::safeboot::ResetKind` (`esp_logic::chip::Chip::reset_kind`,
 //!   D10's table) and decides: after three crash resets in a row the
@@ -88,7 +88,8 @@ pub fn start_watchdog(rtc_timer: RTC_TIMER<'static>) {
     critical_section::with(|cs| *RWDT.borrow_ref_mut(cs) = Some(rwdt));
 }
 
-/// Reloads the watchdog; once the board has been up for
+/// Reloads the watchdog and keeps the stack guard's trigger enabled
+/// (`crate::guard::reassert`); once the board has been up for
 /// `port_common::safeboot::STABLE_US`, also clears the crash count. The
 /// main task only.
 pub fn feed() {
@@ -97,6 +98,7 @@ pub fn feed() {
             w.feed();
         }
     });
+    crate::guard::reassert();
     static STABLE: AtomicBool = AtomicBool::new(false);
     if !STABLE.load(Ordering::Relaxed) && clock::raw_us() >= STABLE_US {
         STABLE.store(true, Ordering::Relaxed);
@@ -189,13 +191,22 @@ pub fn crash(cause: Cause, what: &str) -> ! {
 }
 
 /// Writes `parts` to UART0 (waiting at most about 2 ms per byte for FIFO
-/// room) and at most one 64-byte FIFO's worth to the USB-Serial-JTAG
-/// (without waiting), through the registers: the drivers may be the ones
-/// that failed.
+/// room) and at most one short packet (63 bytes, `esp_logic::usj`) to the
+/// USB-Serial-JTAG, through the registers: the drivers may be the ones
+/// that failed. Then waits, at most `esp_logic::usj::CRASH_DRAIN_US`, until
+/// UART0 has shifted out its last bit and the USJ's packet has left, since
+/// the reset that follows clears UART0 (and may drop the packet).
 fn say(parts: &[&[u8]]) {
+    use esp_logic::usj::{
+        in_ep1_idle, uart_tx_idle, CRASH_DRAIN_US, IN_EP1_ST, PACKET_MAX, UART_INT_CLR,
+        UART_INT_RAW, UART_STATUS, UART_TX_DONE,
+    };
     let uart = CHIP.uart0() as *mut u32;
     let usj = CHIP.usb_serial_jtag() as *mut u32;
-    let mut usj_room = 64usize;
+    let mut usj_room = PACKET_MAX;
+    // SAFETY: UART_INT_CLR_REG of UART0: clears the raw TX_DONE, which the
+    // wait below reads (no handler uses it).
+    unsafe { uart.add(UART_INT_CLR / 4).write_volatile(UART_TX_DONE) };
     for &part in parts {
         for &b in part {
             let mut spins = 100_000u32;
@@ -203,7 +214,10 @@ fn say(parts: &[&[u8]]) {
             // (offset 0) of UART0, which the ROM set up; writing the FIFO
             // queues one byte.
             unsafe {
-                while (uart.add(7).read_volatile() >> 16) & 0x3FF >= UART_FIFO_LEN && spins > 0 {
+                while esp_logic::usj::uart_tx_count(uart.add(UART_STATUS / 4).read_volatile())
+                    >= UART_FIFO_LEN
+                    && spins > 0
+                {
                     spins -= 1;
                 }
                 uart.write_volatile(u32::from(b));
@@ -220,6 +234,24 @@ fn say(parts: &[&[u8]]) {
     }
     // SAFETY: EP1_CONF bit 0 (WR_DONE) sends what the FIFO holds.
     unsafe { usj.add(1).write_volatile(1) };
+    // The bound is in time, with a spin count behind it in case the
+    // timer is what failed.
+    let end = clock::raw_us().saturating_add(CRASH_DRAIN_US);
+    let mut spins = 2_000_000u32;
+    while spins > 0 && clock::raw_us() < end {
+        // SAFETY: reads of UART_STATUS_REG, UART_INT_RAW_REG and
+        // USB_SERIAL_JTAG_IN_EP1_ST_REG.
+        let done = unsafe {
+            uart_tx_idle(
+                uart.add(UART_STATUS / 4).read_volatile(),
+                uart.add(UART_INT_RAW / 4).read_volatile(),
+            ) && in_ep1_idle(usj.add(IN_EP1_ST / 4).read_volatile())
+        };
+        if done {
+            break;
+        }
+        spins -= 1;
+    }
 }
 
 /// The firmware cannot run (`why`): starts no VM, says why on the console

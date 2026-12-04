@@ -213,6 +213,13 @@ pub struct BoardDef {
     pub reserved: &'static [Reserved],
     /// The BOOT button (the safe-boot gesture), if the board has one.
     pub boot_button: Option<u8>,
+    /// Whether the firmware arms the hardware stack backstop (ADR 0018
+    /// D9): debug trigger 2 over the guard and the ASSIST_DEBUG SP monitor.
+    /// On the boards, yes; on `esp32c3-qemu` no: Espressif QEMU's harts
+    /// have two triggers and no ASSIST_DEBUG, and a firmware that armed
+    /// them would refuse to start there. The software floor runs on every
+    /// board.
+    pub debug_backstop: bool,
     /// Run-time part (the internal-RAM build).
     pub run: RunTime,
 }
@@ -383,6 +390,7 @@ pub const ESP32C6_DEVKITC: BoardDef = BoardDef {
         res(28, 30, Why::Flash),
     ],
     boot_button: Some(9),
+    debug_backstop: true,
     run: run(
         REPL_RV32,
         Some(Led::Ws2812 { gpio: 8 }),
@@ -410,6 +418,7 @@ pub const ESP32S3_DEVKITC: BoardDef = BoardDef {
     console: Console::UsbSerialJtag { senses_dtr: false },
     reserved: S3_OCTAL,
     boot_button: Some(0),
+    debug_backstop: true,
     run: run(
         REPL_S3,
         Some(Led::Ws2812 { gpio: 38 }),
@@ -461,6 +470,7 @@ pub const ESP32S3_XIAO: BoardDef = BoardDef {
     console: Console::UsbSerialJtag { senses_dtr: false },
     reserved: S3_OCTAL,
     boot_button: Some(0),
+    debug_backstop: true,
     run: run(
         REPL_S3,
         Some(Led::Gpio {
@@ -490,6 +500,7 @@ pub const ESP32C3_RUST: BoardDef = BoardDef {
     console: Console::UsbSerialJtag { senses_dtr: false },
     reserved: &[res(12, 17, Why::Flash), res(18, 19, Why::Usb)],
     boot_button: Some(9),
+    debug_backstop: true,
     run: run(
         REPL_RV32,
         Some(Led::Gpio {
@@ -524,6 +535,7 @@ pub const ESP32C3_QEMU: BoardDef = BoardDef {
         res(20, 21, Why::Console),
     ],
     boot_button: None,
+    debug_backstop: false,
     run: RunTime {
         bootsel: NO_BOOTLOADER,
         ..run(REPL_RV32, None, pins(21, [3, 4]), 160_000_000)
@@ -954,6 +966,9 @@ mod tests {
         assert_eq!(q.console, Console::Uart0 { tx: 21, rx: 20 });
         assert_eq!(q.run.led, None);
         assert_eq!(q.boot_button, None);
+        // Espressif QEMU has two triggers and no ASSIST_DEBUG.
+        assert!(!q.debug_backstop);
+        assert!(BOARDS.iter().filter(|b| b.name != q.name).all(|b| b.debug_backstop));
         assert_eq!(q.run.bootsel, NO_BOOTLOADER);
         for b in &BOARDS {
             assert_eq!(b.run.clock_hz, b.chip.max_clock_hz());

@@ -1,5 +1,8 @@
 //! The esp-config keys `ports/esp/.cargo/config.toml` must set (ADR 0018
-//! D9), and the tier-0 test that reads that file.
+//! D9, and the RAM loop's jump tables), and the tier-0 test that reads
+//! that file. The firmware's build.rs also fails when the environment it
+//! runs in lacks one (a build started outside `ports/esp`, where cargo
+//! does not read that config).
 //!
 //! esp-rtos's and esp-hal's own stack checks arm a 4-byte watchpoint on
 //! `_stack_end_cpu0 + 60` (trigger 0 on RISC-V, DBREAK0 on Xtensa), which
@@ -11,7 +14,7 @@
 //! of esp-hal 1.2.3's and esp-rtos 0.4.0's `esp_config.yml`.
 
 /// Each key and the value it must have.
-pub const ESP_CONFIG: [(&str, &str); 4] = [
+pub const ESP_CONFIG: [(&str, &str); 5] = [
     // The watchpoint inside the GC heap.
     ("ESP_RTOS_CONFIG_HW_TASK_OVERFLOW_DETECTION", "false"),
     // The same slot, armed at init.
@@ -21,6 +24,11 @@ pub const ESP_CONFIG: [(&str, &str); 4] = [
     // Harmless (its range covers the whole carve); stated so a default
     // change shows here.
     ("ESP_RTOS_CONFIG_STACK_POINTER_RANGE_CHECK", "true"),
+    // Not a stack check: esp-hal includes `rwdata_hook.x` (which the
+    // firmware's build.rs writes into its OUT_DIR) in `.data`, so the
+    // interpreter loop's jump tables go to RAM with it (ADR 0018 D3,
+    // docs/design.md "Interpreter placement").
+    ("ESP_HAL_CONFIG_USE_RWDATA_LD_HOOK", "true"),
 ];
 
 #[cfg(test)]

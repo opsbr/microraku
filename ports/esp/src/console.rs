@@ -13,7 +13,9 @@
 //!   full), so nothing is lost.
 //! - **Transmit**: [`Transport::write`] queues into [`TX`], a
 //!   `board_runtime::txdrain::TxDrain` of 1 KiB (the drop policy), and
-//!   [`tx_task`] drains it into the FIFO. If the FIFO accepts nothing for
+//!   [`tx_task`] drains it into the FIFO, at most 63 bytes per packet
+//!   (`esp_logic::usj`: a 64-byte packet would not end the host's read).
+//!   If the FIFO accepts nothing for
 //!   50 ms while output waits (no host reads: the USJ cannot tell an open
 //!   port on the C3 and S3), the console drops output and counts it
 //!   (`INFO`'s `console-dropped`), and says so once a host reads again.
@@ -24,6 +26,9 @@
 //!   USJ has no line state: [`Transport::connected`] is "USB frames (SOF)
 //!   seen in the last 100 ms", bus activity rather than an open port, and
 //!   `senses_disconnect` is false (the drop policy covers a closed port).
+//!   The frame number has 11 bits and wraps every 2.048 s, so the same
+//!   number a whole wrap later keeps the last answer for one call
+//!   (`esp_logic::usj::sof_connected`).
 //!
 //! **UART0** (`esp32c3-qemu`, `cfg(console_uart0)`): GPIO21 TX, GPIO20 RX
 //! at 115200 baud, as Espressif QEMU's `esp32c3` machine wires its first
@@ -91,19 +96,20 @@ mod usj {
         }
     }
 
-    /// Writes bytes into the TX FIFO while it has room; returns how many.
-    /// Sends what it wrote (`WR_DONE`).
+    /// Writes bytes into the TX FIFO while it has room, at most
+    /// `esp_logic::usj::PACKET_MAX` (63), and sends them (`WR_DONE`) as one
+    /// short packet, so the host's read completes without a zero-length
+    /// packet; returns how many.
     fn fifo_write(bytes: &[u8]) -> usize {
         let r = regs!();
-        let mut n = 0;
-        for &b in bytes {
-            if r.ep1_conf().read().serial_in_ep_data_free().bit_is_clear() {
-                break;
-            }
+        let n = esp_logic::usj::fill_packet(
+            bytes,
+            || r.ep1_conf().read().serial_in_ep_data_free().bit_is_set(),
             // SAFETY: a byte into the FIFO.
-            r.ep1().write(|w| unsafe { w.rdwr_byte().bits(b) });
-            n += 1;
-        }
+            |b| {
+                r.ep1().write(|w| unsafe { w.rdwr_byte().bits(b) });
+            },
+        );
         if n > 0 {
             r.ep1_conf().modify(|_, w| w.wr_done().set_bit());
         }
@@ -196,14 +202,14 @@ mod usj {
             #[cfg(not(console_dtr))]
             {
                 let frame = regs!().fram_num().read().sof_frame_index().bits() as u32;
-                let now = clock::raw_us();
-                let (last, at) = self.sof.get();
-                if frame != last {
-                    self.sof.set((frame, now));
-                    true
-                } else {
-                    now.saturating_sub(at) < 100_000
-                }
+                let (c, seen) = esp_logic::usj::sof_connected(
+                    frame,
+                    clock::raw_us(),
+                    self.sof.get(),
+                    self.reported.get(),
+                );
+                self.sof.set(seen);
+                c
             }
         }
     }

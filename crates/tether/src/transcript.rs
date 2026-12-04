@@ -30,7 +30,7 @@
 //! `none`) makes a board transcript depend on the board's installed
 //! program (`:run`); a board with another one skips it. `# requires:`
 //! names what the device must have (ADR 0014 D8; [`Device`]): `chip
-//! rp2350`, `gc-free N` (GC heap bytes free after boot), `max-depth N`
+//! rp2350` (or one of several: `chip rp2350|rp2040`), `gc-free N` (GC heap bytes free after boot), `max-depth N`
 //! (the board compiler's nesting limit, matched exactly: the transcript
 //! prints it); several may share a line, comma-separated. A device that
 //! lacks one skips the transcript with the reason.
@@ -80,7 +80,7 @@ impl Device {
             match k.as_str() {
                 "chip" => {
                     if let Some(c) = &self.chip {
-                        if c != v {
+                        if !v.split('|').any(|alt| alt == c) {
                             return Some(format!("needs chip {v}, this board is {c}"));
                         }
                     }
@@ -509,6 +509,18 @@ mod tests {
         assert_eq!(t.unmet(&Device::default()), None);
         let bad = Transcript::parse("b.txt", "# requires: colour red\n> 1\n1\n");
         assert!(bad.unmet(&Device::default()).unwrap().starts_with("unknown requirement"));
+        // One of several chips (the Picos, whose LED is GPIO 25).
+        let either = Transcript::parse("e.txt", "# requires: chip rp2350|rp2040\n> 1\n1\n");
+        assert_eq!(either.unmet(&pico), None);
+        assert_eq!(either.unmet(&pico2), None);
+        let c6 = Device {
+            chip: Some("esp32c6".into()),
+            ..Device::default()
+        };
+        assert_eq!(
+            either.unmet(&c6).as_deref(),
+            Some("needs chip rp2350|rp2040, this board is esp32c6")
+        );
     }
 
     #[test]

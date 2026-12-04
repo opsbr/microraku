@@ -360,7 +360,14 @@ was not included in the exported draft; this list is the working version.)
       zero-timer tick covers a browser that does not).
 - **M9-M10:** designed on 2026-12-03 (ADR 0018 for M9, 0019 for M10;
   each accepted after review). M10 not started.
-- **M9:** in progress. Steps 0, 2-5, 8 and 9 of ADR 0018's plan and the
+  - Planned: a size pass (`core::fmt` in compiler messages, generic
+    sorts/`BTreeMap`s) before M10's USB drive, because the Pico's
+    768 KiB slot has ~27 KB spare and the wasm would gain too (ADR
+    0017's later work).
+- **M9:** in progress. Steps 0, 2-5, 8 and 9 of ADR 0018's plan, the fixes of
+  their three reviews (USB packets of at most 63 bytes, the loop's jump
+  tables in RAM, `esp32c3-qemu` without the hardware backstop, `--board
+  auto`'s tty lock, a failed firmware build failing the gate) and the
   flake half of step 1 are done (2026-12-04; each step's measurements
   and deviations are in the ADR's "M9 status notes"). **No ESP chip has
   run anything, and nothing of Espressif's (the esp toolchain, Espressif's
@@ -370,10 +377,13 @@ was not included in the exported draft; this list is the working version.)
   1. **Holds.** The repo is on Rust 1.95.0; every re-based budget has a
      dated reason (step 0, 112 keys).
   2. **RISC-V half holds**: `just check` builds and links `ports/esp`
-     for the C6-DevKitC, the C3-RUST (both size profiles) and
-     `esp32c3-qemu` on stable 1.95.0, each followed by D8's post-link
-     float check (`tools/check-esp-elf`). **The Xtensa half waits for
-     the user's step-1 run**: in the default shell `just check` prints
+     with its prelude (`tools/build-esp -q`, which also checks each app
+     image's fit) for the C6-DevKitC, the C3-RUST (both size profiles)
+     and `esp32c3-qemu` on stable 1.95.0, each followed by D8's
+     post-link float check and the RAM-placement checks
+     (`tools/check-esp-elf`: the loop's calls, no jump table in flash, no
+     atomics on the C3). **The Xtensa half waits for the user's step-1
+     run**: in the default shell `just check` prints
      D1's skip line; the S3 boards have no firmware yet (step 6).
   3. **Holds.** In `just gate`: the `esp-logic` tests (the three chips'
      tables, board definitions, carve, MMU map, partition table, the
@@ -390,7 +400,7 @@ was not included in the exported draft; this list is the working version.)
      lane.
   5. **Holds for the RISC-V boards**: the C6, C3-RUST (and its tethered
      profile) and `esp32c3-qemu` app images fit the 960 KiB app partition
-     (the C6's with 40,512 B to spare), and their `[flash]`, ELF `[ram]`
+     (the C6's with 40,240 B to spare), and their `[flash]`, ELF `[ram]`
      keys (statics, thread stack, GC heap, RAM code) and the RV32 `[qemu]`
      icounts and stack peaks are in `budgets.toml`. **Waiting**: the S3
      boards (`esp32s3-devkitc`, `-v10`, `-xiao`, `esp32s3-qemu`: step 6,
@@ -406,7 +416,3 @@ was not included in the exported draft; this list is the working version.)
   S3 and the C3**: no ESP board is attached (only a Pico 2), so none of
   criteria 7-11 has been tried. M10 must not publish an ESP firmware
   while a chip's M9b is open.
-  - Planned: a size pass (`core::fmt` in compiler messages, generic
-    sorts/`BTreeMap`s) before M10's USB drive, because the Pico's
-    768 KiB slot has ~27 KB spare and the wasm would gain too (ADR
-    0017's later work).

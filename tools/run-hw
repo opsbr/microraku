@@ -772,6 +772,12 @@ if [[ -n $auto_board && $hw_board == pico2 ]]; then
     flock -w "$lock_wait" 8 || die "timed out after ${lock_wait}s waiting for board lock $lock_dir/microraku-board-default.lock"
 fi
 read -r name probe usb_serial tty_path <<<"$board"
+# Every `--hard-reset` of an ESP board checks that the tty is still this
+# board (its MAC): another ESP board may have taken the name while this one
+# was off USB (ADR 0018 D5).
+if [[ $board_port == esp && $usb_serial != - ]]; then
+    export MICRORAKU_HARD_RESET_SERIAL="$usb_serial"
+fi
 echo "# board: $name"
 echo "# lock: $lock"
 echo "# runner: $runner"
@@ -940,6 +946,8 @@ wait_board() {
         # which works on a hung firmware); at three quarters, the USB
         # device's reset for a wedged USJ (`xtask usb-reset`; ADR 0018 D12).
         if [[ $board_port == esp && $runner != none && -z ${MICRORAKU_HW_PORT:-} ]]; then
+            # The tty again (by MAC): the `--info` above may have waited 10 s.
+            ((step == 0)) && find_port
             if ((step == 0 && SECONDS >= deadline - timeout_s / 2)) && [[ -n $port ]]; then
                 step=1
                 echo "# run-hw: $name does not answer: microraku --board $port --hard-reset"
@@ -1254,7 +1262,10 @@ reset_board() {
     reset_problem=""
     timeout -k 2 10 "$mr" --board "$port" --reset >/dev/null 2>"$work/reset.err" </dev/null || status=$?
     [[ $status -eq 0 ]] && return 0
-    if [[ $board_port == esp && -c $port ]] &&
+    # The board's tty now (by its MAC): `--reset` may have taken 10 s, in
+    # which the board can have left USB and another taken its name.
+    track_port
+    if [[ $board_port == esp && -n $port && -c $port ]] &&
         timeout -k 2 10 "$mr" --board "$port" --hard-reset >/dev/null 2>>"$work/reset.err" </dev/null; then
         return 0
     fi

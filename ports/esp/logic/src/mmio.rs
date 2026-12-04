@@ -42,7 +42,8 @@
 //! PCR), eFuse, LEDC's interrupt and global clock registers (the firmware
 //! turns LEDC's clock on at boot), the GPIO pin interrupt configuration
 //! (`PINn`: the firmware's edge interrupts own it) and the SYSTIMER's
-//! alarms (esp-rtos's tick).
+//! alarms and configuration (unit 0 is esp-hal's time base, `Instant::now`;
+//! a program may only latch and read it; esp-rtos ticks on TIMG0).
 
 use hal::HalError;
 

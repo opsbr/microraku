@@ -1,5 +1,8 @@
 # The Board module's Pin on the (simulated) board, its gist from Raku.
 # targets: host board tethered
+# requires: chip rp2350|rp2040
+# (GPIO 25 is the Picos' LED pin; no ESP board has a GPIO 25 a program may
+# use: the C6 gives it to flash, the C3 and S3 have none.)
 > use Board
 > my $led = Pin.new(25, :out)
 Pin(25, :out)

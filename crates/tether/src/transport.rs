@@ -9,7 +9,7 @@
 //! | `/dev/ttyACM0` (any path) | serial device, put in raw mode with `stty` |
 //! | `tcp:HOST:PORT` | TCP client |
 //! | `unix:PATH` | Unix-socket client |
-//! | `auto` | the one board: a `/dev/serial/by-id/*` entry naming `microraku` or `Pico`, or (Linux) an ESP board's USB-Serial-JTAG (`303a:1001`) that answers `HELLO` |
+//! | `auto` | the one board: a `/dev/serial/by-id/*` entry naming `microraku` or `Pico`, or, when there is none (Linux), an ESP board's USB-Serial-JTAG (`303a:1001`) that answers `HELLO` |
 //!
 //! std has no termios, and new dependencies need an ADR, so a serial
 //! device is configured by running `stty` (coreutils, found on `PATH`) on
@@ -26,6 +26,11 @@
 //! board's USB-Serial-JTAG, so they are left alone there; on macOS both
 //! are set to (1,1) after the open. [`hard_reset`] is the one place that
 //! sets other states (`--hard-reset`).
+//!
+//! A serial device is locked (`flock`, exclusive, not waiting) while it is
+//! open: a second `microraku` (or picocom, which locks too) is refused
+//! with one sentence instead of sharing the board; espflash's exclusive
+//! open (`TIOCEXCL`) shows as the same sentence.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
@@ -76,8 +81,16 @@ pub fn open(spec: &str) -> Result<Box<dyn HostTransport>, String> {
         }));
     }
     let path = if spec == "auto" {
-        let mut probe = |p: &Path| {
-            Serial::open(p).is_ok_and(|s| crate::client::answers_hello(s, PROBE_TIMEOUT))
+        let mut probe = |p: &Path| match Serial::open_checked(p) {
+            Ok(s) => {
+                if crate::client::answers_hello(s, PROBE_TIMEOUT) {
+                    Probe::Answered
+                } else {
+                    Probe::Silent
+                }
+            }
+            Err(OpenError::Busy(_)) => Probe::Busy,
+            Err(OpenError::Other(e)) => Probe::CannotOpen(e),
         };
         find_auto(&AutoDirs::system(), &mut probe)?
     } else {
@@ -88,6 +101,19 @@ pub fn open(spec: &str) -> Result<Box<dyn HostTransport>, String> {
 
 /// How long `--board auto` waits for an ESP board's `HELLO` reply.
 pub const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// What `--board auto`'s probe of one ESP tty found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Probe {
+    /// It answered `HELLO` as microraku.
+    Answered,
+    /// It was opened but did not answer (other firmware, or a hung board).
+    Silent,
+    /// Another program holds it ([`Serial::open`]'s lock): not touched.
+    Busy,
+    /// It could not be opened (the reason, e.g. permission denied).
+    CannotOpen(String),
+}
 
 /// Where `--board auto` looks (tests use fake directories).
 pub struct AutoDirs<'a> {
@@ -112,16 +138,21 @@ impl AutoDirs<'static> {
 
 /// `--board auto` (ADR 0018 D5): the one board attached. Picos (and any
 /// board whose USB strings name microraku) by their `/dev/serial/by-id`
-/// name, which contains `microraku` or `Pico` (case-insensitive); then,
-/// on Linux only, every ESP board's USB-Serial-JTAG (USB `303a:1001`,
-/// whose strings are fixed in hardware), kept when `probe` (a `HELLO`
-/// with [`PROBE_TIMEOUT`]) says it runs microraku. Linux opens a tty with
-/// DTR and RTS raised together, so probing a board that runs other
-/// firmware costs it one unanswered line and no reset; on macOS the open
-/// may pass through the reset or download state, so ESP boards are not
-/// probed there and need `--board PORT`. Two boards are an error that
-/// lists them.
-pub fn find_auto(dirs: &AutoDirs, probe: &mut dyn FnMut(&Path) -> bool) -> Result<PathBuf, String> {
+/// name, which contains `microraku` or `Pico` (case-insensitive); only when
+/// there is none, and on Linux only, every ESP board's USB-Serial-JTAG (USB
+/// `303a:1001`, whose strings are fixed in hardware), kept when `probe` (a
+/// `HELLO` with [`PROBE_TIMEOUT`]) says it runs microraku. So a user who
+/// wants a Pico never touches an ESP board's tty. The probe skips a tty
+/// another program holds ([`Serial::open`]'s lock), since its `HELLO`
+/// would abandon that program's transfer on a microraku board. Probing an
+/// ESP board that runs other firmware is not free: Linux's open raises DTR
+/// and RTS together (no reset), but the `HELLO` frame's bytes reach that
+/// firmware (its `0x01` bytes are Ctrl-A, which switches a MicroPython
+/// REPL into raw mode). On macOS the open may pass through the reset or
+/// download state, so ESP boards are not probed there and need `--board
+/// PORT`. Two boards are an error that lists them; the errors name every
+/// tty probed and what it did.
+pub fn find_auto(dirs: &AutoDirs, probe: &mut dyn FnMut(&Path) -> Probe) -> Result<PathBuf, String> {
     let named: Option<Vec<PathBuf>> = std::fs::read_dir(dirs.by_id).ok().map(|entries| {
         entries
             .flatten()
@@ -135,7 +166,9 @@ pub fn find_auto(dirs: &AutoDirs, probe: &mut dyn FnMut(&Path) -> bool) -> Resul
             })
             .collect()
     });
-    let esp = if cfg!(target_os = "linux") {
+    let mut found = named.clone().unwrap_or_default();
+    found.sort();
+    let esp = if cfg!(target_os = "linux") && found.is_empty() {
         crate::usb::esp_ttys(dirs.sys_class_tty, dirs.dev)
     } else {
         Vec::new()
@@ -147,25 +180,24 @@ pub fn find_auto(dirs: &AutoDirs, probe: &mut dyn FnMut(&Path) -> bool) -> Resul
             ESP_ELSEWHERE
         ));
     }
-    let mut found = named.unwrap_or_default();
-    found.sort();
-    let mut silent = 0;
+    let mut notes = Vec::new();
     for (tty, _mac) in &esp {
-        if probe(tty) {
-            found.push(tty.clone());
-        } else {
-            silent += 1;
+        let name = tty.display();
+        match probe(tty) {
+            Probe::Answered => found.push(tty.clone()),
+            Probe::Silent => notes.push(format!("{name} (an ESP board) did not answer as microraku")),
+            Probe::Busy => notes.push(format!(
+                "{name} (an ESP board) is in use by another program, so it was not asked"
+            )),
+            Probe::CannotOpen(why) => notes.push(format!("{name} (an ESP board): {why}")),
         }
     }
     match found.len() {
         0 => {
-            let esp_note = if silent > 0 {
-                format!(
-                    ", and {silent} ESP board{} (USB 303a:1001) did not answer as microraku",
-                    if silent == 1 { "" } else { "s" }
-                )
-            } else {
+            let esp_note = if notes.is_empty() {
                 String::new()
+            } else {
+                format!("; {}", notes.join("; "))
             };
             Err(format!(
                 "--board auto: no microraku or Pico device in {}{esp_note}; give the port explicitly{}",
@@ -195,18 +227,30 @@ const ESP_ELSEWHERE: &str = " (an ESP board is found only on Linux: give --board
 /// (1,1), one `TIOCMSET` each ([`crate::lines::hard_reset`]). A hung
 /// board cannot answer `HELLO`, so on Linux the port's USB ID decides:
 /// anything but `303a:1001` is refused, as is a port that is not a tty
-/// (`auto`, `tcp:`, `unix:`); on macOS the port given is trusted. Returns
-/// what to print.
+/// (`auto`, `tcp:`, `unix:`); on macOS the port given is trusted. With
+/// `MICRORAKU_HARD_RESET_SERIAL` set (a MAC; `tools/run-hw` sets it), on
+/// Linux the board's USB serial number must be that MAC too, so a board
+/// that took the tty's name after the expected one left USB is never
+/// reset. A tty another program holds ([`Serial::open`]'s lock) is
+/// refused. Returns what to print.
 pub fn hard_reset(spec: &str) -> Result<String, String> {
+    let want = std::env::var("MICRORAKU_HARD_RESET_SERIAL").ok();
     hard_reset_in(
         spec,
         Path::new(crate::usb::SYS_CLASS_TTY),
+        want.as_deref().filter(|s| !s.is_empty()),
         crate::lines::HARD_RESET_HOLD,
     )
 }
 
-/// [`hard_reset`] with the sysfs directory and the reset's hold time.
-pub fn hard_reset_in(spec: &str, sys_class_tty: &Path, hold: Duration) -> Result<String, String> {
+/// [`hard_reset`] with the sysfs directory, the expected USB serial (MAC)
+/// and the reset's hold time.
+pub fn hard_reset_in(
+    spec: &str,
+    sys_class_tty: &Path,
+    serial: Option<&str>,
+    hold: Duration,
+) -> Result<String, String> {
     if spec == "auto" {
         return Err(String::from(
             "--hard-reset needs the board's port, not auto: a hung board cannot answer HELLO (on Linux, /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_<MAC>-if00)",
@@ -236,10 +280,20 @@ pub fn hard_reset_in(spec: &str, sys_class_tty: &Path, hold: Duration) -> Result
                     id.vid, id.pid
                 ))
             }
-            Some(_) => {}
+            Some(id) => {
+                if let Some(want) = serial {
+                    if !id.serial.eq_ignore_ascii_case(want) {
+                        return Err(format!(
+                            "{spec} is the ESP board {}, not {want} (MICRORAKU_HARD_RESET_SERIAL): not reset",
+                            id.serial
+                        ));
+                    }
+                }
+            }
         }
     }
     let file = open_rw(path, spec)?;
+    lock(&file, spec)?;
     crate::lines::hard_reset(&mut crate::lines::Tty(&file), hold).map_err(|e| {
         format!("cannot reset {spec} through its modem lines (is it a serial device?): {e}")
     })?;
@@ -250,7 +304,7 @@ pub fn hard_reset_in(spec: &str, sys_class_tty: &Path, hold: Duration) -> Result
 
 /// Opens `path` for reading and writing without making it the controlling
 /// terminal; `name` for messages.
-fn open_rw(path: &Path, name: &str) -> Result<File, String> {
+fn open_rw(path: &Path, name: &str) -> Result<File, OpenError> {
     use std::os::unix::fs::OpenOptionsExt;
     OpenOptions::new()
         .read(true)
@@ -259,14 +313,73 @@ fn open_rw(path: &Path, name: &str) -> Result<File, String> {
         .open(path)
         .map_err(|e| {
             if e.kind() == ErrorKind::PermissionDenied {
-                format!(
+                OpenError::Other(format!(
                     "cannot open {name}: permission denied (add the udev rule in \
                      docs/board.md, or join the dialout group)"
-                )
+                ))
+            } else if e.raw_os_error() == Some(EBUSY) {
+                // Another program opened it with TIOCEXCL (espflash does).
+                OpenError::Busy(busy(name))
             } else {
-                format!("cannot open {name}: {e}")
+                OpenError::Other(format!("cannot open {name}: {e}"))
             }
         })
+}
+
+/// `EBUSY` (Linux and macOS).
+const EBUSY: i32 = 16;
+
+/// The sentence for a tty another program holds.
+fn busy(name: &str) -> String {
+    format!(
+        "{name} is in use by another program (another microraku, espflash or a terminal): close it first"
+    )
+}
+
+unsafe extern "C" {
+    /// `flock(2)` (libc, which std links; hand-declared as `crate::lines`
+    /// declares `ioctl`: no `libc` crate).
+    fn flock(fd: std::ffi::c_int, operation: std::ffi::c_int) -> std::ffi::c_int;
+}
+
+/// `LOCK_EX | LOCK_NB` (Linux and macOS).
+const LOCK_EX_NB: std::ffi::c_int = 2 | 4;
+
+/// Takes an exclusive advisory lock on the open tty, or fails with
+/// [`OpenError::Busy`] when another process holds one: two microraku
+/// processes never talk to one board at once (a `HELLO` or `BYE` from a
+/// second one would abandon the first one's transfer), nor does one share
+/// a tty with a terminal program that locks it (picocom). The lock goes
+/// with the descriptor.
+fn lock(file: &File, name: &str) -> Result<(), OpenError> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: flock on a descriptor this function borrows; no memory is
+    // passed.
+    if unsafe { flock(file.as_raw_fd(), LOCK_EX_NB) } == 0 {
+        return Ok(());
+    }
+    let e = io::Error::last_os_error();
+    if e.kind() == ErrorKind::WouldBlock {
+        Err(OpenError::Busy(busy(name)))
+    } else {
+        Err(OpenError::Other(format!("cannot lock {name}: {e}")))
+    }
+}
+
+/// Why opening a serial device failed.
+pub enum OpenError {
+    /// Another program holds the tty (the sentence).
+    Busy(String),
+    /// Anything else (the sentence).
+    Other(String),
+}
+
+impl From<OpenError> for String {
+    fn from(e: OpenError) -> String {
+        match e {
+            OpenError::Busy(s) | OpenError::Other(s) => s,
+        }
+    }
 }
 
 /// A serial device in raw mode.
@@ -285,20 +398,28 @@ const O_NOCTTY: i32 = 0x20000;
 const O_NOCTTY: i32 = 0;
 
 impl Serial {
-    /// Opens `path` and puts the open device in raw mode with `stty`.
+    /// Opens `path`, locks it (refusing a tty another program holds) and
+    /// puts the open device in raw mode with `stty`.
     pub fn open(path: &Path) -> Result<Serial, String> {
+        Ok(Serial::open_checked(path)?)
+    }
+
+    /// [`Serial::open`], telling a busy tty from other failures.
+    pub fn open_checked(path: &Path) -> Result<Serial, OpenError> {
         let name = path.display().to_string();
         if !path.exists() {
-            return Err(format!(
+            return Err(OpenError::Other(format!(
                 "{name} does not exist; is the board plugged in? (see docs/board.md)"
-            ));
+            )));
         }
-        // Open first, then configure this open file: the settings then
-        // last as long as the descriptor (macOS resets a tty when its last
-        // descriptor closes), DTR rises once, and a permission problem is
-        // reported as one.
+        // Open first, then lock and configure this open file: the settings
+        // then last as long as the descriptor (macOS resets a tty when its
+        // last descriptor closes), DTR rises once, a permission problem is
+        // reported as one, and a busy tty is left as it was (stty runs only
+        // after the lock).
         let file = open_rw(path, &name)?;
-        stty_raw(&file, &name)?;
+        lock(&file, &name)?;
+        stty_raw(&file, &name).map_err(OpenError::Other)?;
         // macOS: both modem lines up, together (ADR 0018 D5); Linux's
         // open has already raised both in one request.
         #[cfg(target_os = "macos")]
@@ -441,7 +562,7 @@ mod tests {
     use crate::usb::fake::FakeSys;
 
     /// `find_auto` on a fake system: `by-id` and the fake sysfs.
-    fn auto(s: &FakeSys, probe: &mut dyn FnMut(&Path) -> bool) -> Result<PathBuf, String> {
+    fn auto(s: &FakeSys, probe: &mut dyn FnMut(&Path) -> Probe) -> Result<PathBuf, String> {
         let by_id = s.root.join("by-id");
         let class = s.class_tty();
         let dev = s.dev();
@@ -459,7 +580,7 @@ mod tests {
     fn auto_picks_exactly_one_board() {
         let s = FakeSys::new("auto");
         let dir = s.root.join("by-id");
-        let mut never = |_: &Path| -> bool { panic!("no ESP board to probe") };
+        let mut never = |_: &Path| -> Probe { panic!("no ESP board to probe") };
         assert!(auto(&s, &mut never).unwrap_err().contains("does not exist"));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("usb-FTDI_FT232R-if00"), "").unwrap();
@@ -478,8 +599,10 @@ mod tests {
         assert!(auto(&s, &mut never).unwrap_err().contains("several boards"));
     }
 
-    /// ADR 0018 D5: on Linux every `303a:1001` tty is asked `HELLO`, and
-    /// only one that answers counts; other USB ttys are never probed.
+    /// ADR 0018 D5: on Linux, when no Pico is found by name, every
+    /// `303a:1001` tty is asked `HELLO`, and only one that answers counts;
+    /// other USB ttys are never probed, a busy one is skipped, and the
+    /// errors name each tty probed.
     #[cfg(target_os = "linux")]
     #[test]
     fn auto_probes_esp_boards_on_linux() {
@@ -491,32 +614,67 @@ mod tests {
         let mut probed = Vec::new();
         let mut only_c6 = |p: &Path| {
             probed.push(p.to_path_buf());
-            p == c6
+            if p == c6 {
+                Probe::Answered
+            } else {
+                Probe::Silent
+            }
         };
         assert_eq!(auto(&s, &mut only_c6).unwrap(), c6);
         assert_eq!(probed, [c6.clone(), other.clone()]);
-        // None answers (both run other firmware): an error that says so.
-        let e = auto(&s, &mut |_| false).unwrap_err();
+        // None answers (both run other firmware): an error naming both.
+        let e = auto(&s, &mut |_| Probe::Silent).unwrap_err();
         assert!(
-            e.contains("2 ESP boards (USB 303a:1001) did not answer"),
+            e.contains(&format!("{} (an ESP board) did not answer as microraku", c6.display()))
+                && e.contains(&format!("{} (an ESP board) did not answer", other.display())),
+            "{e}"
+        );
+        // A busy tty is not asked, and says so; an unopenable one says why.
+        let e = auto(&s, &mut |p: &Path| {
+            if p == c6 {
+                Probe::Busy
+            } else {
+                Probe::CannotOpen(format!("cannot open {}: permission denied", p.display()))
+            }
+        })
+        .unwrap_err();
+        assert!(
+            e.contains("is in use by another program, so it was not asked")
+                && e.contains("permission denied"),
             "{e}"
         );
         // Two answer: listed, as two Picos are.
-        let e = auto(&s, &mut |_| true).unwrap_err();
+        let e = auto(&s, &mut |_| Probe::Answered).unwrap_err();
         assert!(
             e.contains("several boards") && e.contains("ttyACM0") && e.contains("ttyACM1"),
             "{e}"
         );
-        // A Pico by name and an ESP board that answers: two boards.
+        // A Pico by name: the ESP ttys are not touched at all.
         let dir = s.root.join("by-id");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("usb-microraku_microraku-pico2_E66-if00"), "").unwrap();
-        let e = auto(&s, &mut |p: &Path| p == c6).unwrap_err();
-        assert!(e.contains("several boards"), "{e}");
-        // The Pico alone when no ESP board answers.
-        assert!(auto(&s, &mut |_| false)
+        let mut never = |_: &Path| -> Probe { panic!("an ESP tty was probed with a Pico found") };
+        assert!(auto(&s, &mut never)
             .unwrap()
             .ends_with("usb-microraku_microraku-pico2_E66-if00"));
+    }
+
+    /// Two opens of one tty: the second is refused while the first holds
+    /// it (the advisory lock), and works once the first is closed.
+    #[test]
+    fn a_held_tty_is_busy() {
+        let f = std::env::temp_dir().join(format!("tether-lock-{}", std::process::id()));
+        std::fs::write(&f, "").unwrap();
+        let first = open_rw(&f, "first").ok().unwrap();
+        lock(&first, "first").ok().unwrap();
+        let second = open_rw(&f, "second").ok().unwrap();
+        match lock(&second, "second") {
+            Err(OpenError::Busy(s)) => assert!(s.contains("is in use by another program"), "{s}"),
+            _ => panic!("the second lock was granted"),
+        }
+        drop(first);
+        assert!(lock(&second, "second").is_ok());
+        let _ = std::fs::remove_file(&f);
     }
 
     /// `--hard-reset`'s refusals (ADR 0018 D5), and the real `ioctl` on a
@@ -526,28 +684,37 @@ mod tests {
         let s = FakeSys::new("hard");
         let class = s.class_tty();
         let z = Duration::ZERO;
-        let e = hard_reset_in("auto", &class, z).unwrap_err();
+        let e = hard_reset_in("auto", &class, None, z).unwrap_err();
         assert!(e.contains("needs the board's port, not auto"), "{e}");
-        let e = hard_reset_in("tcp:127.0.0.1:1", &class, z).unwrap_err();
+        let e = hard_reset_in("tcp:127.0.0.1:1", &class, None, z).unwrap_err();
         assert!(e.contains("has no modem lines"), "{e}");
-        let e = hard_reset_in("unix:/tmp/x", &class, z).unwrap_err();
+        let e = hard_reset_in("unix:/tmp/x", &class, None, z).unwrap_err();
         assert!(e.contains("has no modem lines"), "{e}");
-        let e = hard_reset_in("/dev/does-not-exist-microraku", &class, z).unwrap_err();
+        let e = hard_reset_in("/dev/does-not-exist-microraku", &class, None, z).unwrap_err();
         assert!(e.contains("does not exist"), "{e}");
         let pico = s.usb_tty("ttyACM0", 0x1209, 0x0001, "E66");
         let esp = s.usb_tty("ttyACM1", 0x303a, 0x1001, "F4:12:FA:00:00:01");
         let uart = s.plain_tty("ttyS0");
         if cfg!(target_os = "linux") {
-            let e = hard_reset_in(pico.to_str().unwrap(), &class, z).unwrap_err();
+            let e = hard_reset_in(pico.to_str().unwrap(), &class, None, z).unwrap_err();
             assert!(
                 e.contains("is USB 1209:0001, not an ESP board's USB-Serial-JTAG"),
                 "{e}"
             );
-            let e = hard_reset_in(uart.to_str().unwrap(), &class, z).unwrap_err();
+            let e = hard_reset_in(uart.to_str().unwrap(), &class, None, z).unwrap_err();
             assert!(e.contains("is not a USB serial device"), "{e}");
+            // Another ESP board took the expected one's tty name.
+            let e = hard_reset_in(esp.to_str().unwrap(), &class, Some("F4:12:FA:00:00:99"), z)
+                .unwrap_err();
+            assert!(
+                e.contains("is the ESP board F4:12:FA:00:00:01, not F4:12:FA:00:00:99"),
+                "{e}"
+            );
         }
-        // Passes the ID check, then the real TIOCMGET fails: not a tty.
-        let e = hard_reset_in(esp.to_str().unwrap(), &class, z).unwrap_err();
+        // Passes the ID check (the MAC in any case), then the real
+        // TIOCMGET fails: not a tty.
+        let e = hard_reset_in(esp.to_str().unwrap(), &class, Some("f4:12:fa:00:00:01"), z)
+            .unwrap_err();
         assert!(
             e.contains("cannot reset") && e.contains("is it a serial device?"),
             "{e}"

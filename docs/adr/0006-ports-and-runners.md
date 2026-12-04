@@ -15,7 +15,11 @@ wire-free edges through `Pin.pull`, the edge task's lost-edge check,
 XIP at 75 MHz, the WFI counter, board-only programs `t/hw` with
 `budgets.toml [hw]` and `[gc]`); amended 2026-12-03 (repr('MMIO') on the
 Pico 2: PWM slices in the allow-list, the `IRQOVER` rule, `Pin` reading
-the chip's latch and re-selecting SIO, `t/hw/mmio*.raku`)
+the chip's latch and re-selecting SIO, `t/hw/mmio*.raku`); amended by ADR 0018 (2026-12-04, M9 steps 0-8: Rust 1.95.0 and v0-mangled
+symbols in the RAM-placement check; two port workspaces, `ports/esp` and
+`ports/qemu-esp` with its rv32imac and rv32imc tier-1 lanes; an espflash
+runner and ESP boards by MAC in `tools/run-hw`; a RAM-placement check per
+architecture, `tools/check-esp-elf`)
 
 ## Context
 

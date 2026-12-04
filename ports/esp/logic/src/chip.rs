@@ -316,7 +316,9 @@ impl Chip {
     /// UART0's registers: the panic path writes its message into the TX
     /// FIFO (`UART_FIFO_REG`, offset 0) while `UART_STATUS_REG` (offset
     /// `0x1C`) counts fewer than [`UART_FIFO_LEN`] bytes in it
-    /// (`TXFIFO_CNT`, bits 16-25). The ROM and the bootloader leave UART0
+    /// (`TXFIFO_CNT` from bit 16: 10 bits on the C3, 8 on the C6, whose bits
+    /// 24-25 are reserved and read 0; `esp_logic::usj::uart_tx_count`).
+    /// The ROM and the bootloader leave UART0
     /// set up at 115200 baud (register crates `esp32c6` 0.24.0, `esp32c3`
     /// 0.33.0, `esp32s3` 0.36.0).
     pub const fn uart0(self) -> u32 {

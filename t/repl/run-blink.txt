@@ -4,6 +4,9 @@
 # there, and its pin still works (on a Pico 2 a stopped job used to leave
 # every pin unconfigured).
 # targets: board
+# requires: chip rp2350|rp2040
+# (blink.raku's `LED` is GPIO 25 on the Picos only; an ESP board's LED is
+# another GPIO or a WS2812, and it has no GPIO 25 to open.)
 # installed: blink.raku
 > :run
 ^C

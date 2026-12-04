@@ -11,7 +11,12 @@ say which side is older), ADR 0012 (the stack floor comes from a linker
 symbol; the stack margin, `EVAL_STACK`, `max_depth` and the REPL heap
 reserve become per-board values; the VM's own recursion polls the same
 floor) and ADR 0013 (two more image metadata globals, `?abi` and
-`?mmio`). The bytecode format stays 1.2.
+`?mmio`). The bytecode format stays 1.2. Amended by ADR 0018 D3 and D11 (M9 steps 2-5,
+2026-12-04): the run-time half of `BoardDef` and the safe-boot policy
+(`ResetKind`) move to `port-common`; the LED capability gains a WS2812
+and an active-low kind; boards gain the test pins `TEST0`/`TEST1`;
+`examples/blink.raku` uses `'LED'`; pin names get a board-defined
+prefix; `HELLO`'s chip gains `esp32c6` and `esp32c3`.
 
 ## Context
 

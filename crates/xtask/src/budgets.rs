@@ -62,6 +62,10 @@ pub struct Measurement {
     pub value: Option<f64>,
     /// Why it was not measured, or extra context.
     pub note: String,
+    /// The build that produces it failed for a reason other than a missing
+    /// tool: a regression, not "not measured" (an app image that no longer
+    /// fits its partition fails `tools/build-esp`).
+    pub failed: bool,
 }
 
 impl Measurement {
@@ -71,6 +75,7 @@ impl Measurement {
             key: key.to_string(),
             value: Some(v),
             note: note.into(),
+            failed: false,
         }
     }
 
@@ -80,6 +85,17 @@ impl Measurement {
             key: key.to_string(),
             value: None,
             note: why.into(),
+            failed: false,
+        }
+    }
+
+    /// A metric whose build failed: counted as regressed.
+    pub fn failed(key: &str, why: impl Into<String>) -> Measurement {
+        Measurement {
+            key: key.to_string(),
+            value: None,
+            note: why.into(),
+            failed: true,
         }
     }
 }
@@ -170,6 +186,7 @@ fn row(key: &str, budget: Option<f64>, m: Option<&Measurement>) -> Row {
     let measured = m.and_then(|m| m.value);
     let mut note = m.map_or_else(|| "no measurement".to_string(), |m| m.note.clone());
     let status = match (budget, measured) {
+        _ if m.is_some_and(|m| m.failed) => Status::Regressed,
         (_, None) => Status::NotMeasured,
         (None, Some(_)) => Status::NoBudget,
         (Some(b), Some(v)) => {
@@ -405,6 +422,42 @@ fn lane_flash_key(base: &str, lane: &str) -> String {
     format!("flash.{base}{}_max", lane.replace('-', "_"))
 }
 
+/// A firmware build that failed: "not measured" when a tool it needs is
+/// missing (`tools/lib/runner.bash`'s `require`: "not found on PATH"),
+/// otherwise a regression ([`Measurement::failed`]): a build that breaks,
+/// or an ESP app image that outgrew its partition, must fail `just
+/// budgets` rather than pass as "not measured".
+pub fn build_failure(key: &str, what: &str, r: &runner::Output) -> Measurement {
+    let why = format!("{what}: {}", r.describe_exit());
+    if r.stdout.contains("not found on PATH") {
+        Measurement::missing(key, format!("{why} (a tool is missing)"))
+    } else {
+        let last = r
+            .stdout
+            .lines()
+            .rev()
+            .find(|l| l.starts_with("Bail out!"))
+            .unwrap_or("");
+        Measurement::failed(key, format!("{why} {last}").trim_end().to_string())
+    }
+}
+
+/// The `[ram]` keys a firmware copy's ELF gives ([`ram_values`]) for its
+/// `[flash]` key (`flash.microraku_<board>[_tethered]_bytes`): dropped
+/// when that build failed, since the ELF left behind is an older build's.
+pub fn ram_keys_of_flash_key(flash_key: &str) -> Vec<String> {
+    let Some(b) = flash_key
+        .strip_prefix("flash.microraku_")
+        .and_then(|k| k.strip_suffix("_bytes"))
+    else {
+        return Vec::new();
+    };
+    ["static_bytes", "thread_stack_min", "gc_heap_min", "ram_code_bytes"]
+        .iter()
+        .map(|s| format!("ram.{b}_{s}"))
+        .collect()
+}
+
 /// The rp2 firmwares the flash and `[ram]` budgets measure, built without
 /// a board (`tools/build-rp2 BOARD [PROFILE]`): `microraku-<board>.elf` for
 /// every board definition's default profile and the Pico's tethered one
@@ -429,9 +482,10 @@ pub fn build_rp2_firmwares(root: &Path) -> Vec<Measurement> {
         }
         let r = runner::run_merged(cmd, Duration::from_secs(900));
         if !r.success() {
-            out.push(Measurement::missing(
+            out.push(build_failure(
                 key,
-                format!("tools/build-rp2 {board} {}: {}", profile.unwrap_or(""), r.describe_exit()),
+                &format!("tools/build-rp2 {board} {}", profile.unwrap_or("")),
+                &r,
             ));
         }
     }
@@ -467,9 +521,10 @@ pub fn build_esp_firmwares(root: &Path) -> Vec<Measurement> {
         }
         let r = runner::run_merged(cmd, Duration::from_secs(900));
         if !r.success() {
-            out.push(Measurement::missing(
+            out.push(build_failure(
                 key,
-                format!("tools/build-esp {board} {}: {}", profile.unwrap_or(""), r.describe_exit()),
+                &format!("tools/build-esp {board} {}", profile.unwrap_or("")),
+                &r,
             ));
         }
     }
@@ -1005,6 +1060,50 @@ mod tests {
     use super::*;
 
     const BUDGETS: &str = "[roast]\npassing_min = 10\n\n[flash]\nvm_bytes_max = 1000\nvm_compiler_bytes_max = 3000\n\n[heap]\npeak_bytes_max = 0\n\n[qemu]\nfib = 500\n\n[cycle]\nincremental_test_seconds_max = 10\n";
+
+    /// A firmware build that fails (an ESP app image too big for its
+    /// partition, say) regresses its key and fails `just budgets`; one
+    /// that lacks a tool is "not measured".
+    #[test]
+    fn a_failed_firmware_build_regresses() {
+        let doc =
+            toml::parse("[flash]\nmicroraku_esp32c6_devkitc_bytes = 940000\n").unwrap();
+        let too_big = runner::Output {
+            status: Some(2),
+            stdout: String::from(
+                "# app-image-bytes: 990000\nBail out! build-esp: the app image is 990000 bytes; the app partition holds 983040 (ADR 0018 D6)\n",
+            ),
+            ..runner::Output::default()
+        };
+        let f = build_failure(
+            "flash.microraku_esp32c6_devkitc_bytes",
+            "tools/build-esp esp32c6-devkitc",
+            &too_big,
+        );
+        let rows = compare(&doc, &[f]);
+        assert_eq!(rows[0].status, Status::Regressed);
+        assert!(rows[0].note.contains("the app partition holds"), "{}", rows[0].note);
+        assert_eq!(exit_code(&rows), 1);
+        let no_tool = runner::Output {
+            status: Some(2),
+            stdout: String::from("Bail out! build-esp: espflash not found on PATH\n"),
+            ..runner::Output::default()
+        };
+        let f = build_failure("flash.microraku_esp32c6_devkitc_bytes", "x", &no_tool);
+        let rows = compare(&doc, &[f]);
+        assert_eq!(rows[0].status, Status::NotMeasured);
+        assert_eq!(exit_code(&rows), 0);
+        assert_eq!(
+            ram_keys_of_flash_key("flash.microraku_esp32c3_rust_tethered_bytes"),
+            [
+                "ram.esp32c3_rust_tethered_static_bytes",
+                "ram.esp32c3_rust_tethered_thread_stack_min",
+                "ram.esp32c3_rust_tethered_gc_heap_min",
+                "ram.esp32c3_rust_tethered_ram_code_bytes"
+            ]
+        );
+        assert!(ram_keys_of_flash_key("flash.vm_bytes_max").is_empty());
+    }
 
     #[test]
     fn directions() {

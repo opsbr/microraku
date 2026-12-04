@@ -162,10 +162,12 @@ pub fn sys_reset() -> ! {
     }
 }
 
-/// Enables interrupts (`mstatus.MIE`), after the sources are set up.
+/// Enables interrupts (`mstatus.MIE`), after the sources are set up. A
+/// compiler barrier (no `nomem`), as the critical section's release is:
+/// memory written before it is written before a handler can run.
 pub fn enable_interrupts() {
     // SAFETY: the handlers only touch state behind `critical_section`.
-    unsafe { asm!("csrsi mstatus, 8", options(nomem, nostack)) };
+    unsafe { asm!("csrsi mstatus, 8", options(nostack)) };
 }
 
 /// Enables machine interrupt `code` in `mie` (7: the timer, 11: external).

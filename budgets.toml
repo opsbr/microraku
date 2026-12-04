@@ -692,10 +692,26 @@ microraku_pico2_tethered_bytes = 446596
 # Each app image (`espflash save-image`) must also fit its 983,040 B app
 # partition, which tools/build-esp checks: C6 942,528 B, C3-RUST 938,224
 # (tethered 609,088), esp32c3-qemu 938,176. Exact.
-microraku_esp32c6_devkitc_bytes = 939692
-microraku_esp32c3_rust_bytes = 935612
-microraku_esp32c3_rust_tethered_bytes = 582544
-microraku_esp32c3_qemu_bytes = 935578
+# Raised on 2026-12-04 by the M9a review fixes (ADR 0018 status notes): the
+# interpreter loop's jump tables move from .rodata to RAM (their flash copy
+# is .data's load image), the MMU map and cache invalidation become RAM
+# functions in a critical section, 63-byte USJ packets, the crash path's
+# bounded wait, trigger 2's read-back, the WS2812 reset gap: 939,692 ->
+# 940,108 (+416); app image 942,528 -> 942,800 B.
+microraku_esp32c6_devkitc_bytes = 940108
+# Raised on 2026-12-04 by the M9a review fixes, as
+# microraku_esp32c6_devkitc_bytes (plus esp-hal's GPIO interrupt entry's
+# jump table in RAM): 935,612 -> 936,216 (+604); app image 938,224 ->
+# 938,496 B.
+microraku_esp32c3_rust_bytes = 936216
+# Raised on 2026-12-04 by the M9a review fixes, as
+# microraku_esp32c3_rust_bytes: 582,544 -> 583,178 (+634); app image 609,088
+# -> 609,408 B.
+microraku_esp32c3_rust_tethered_bytes = 583178
+# Raised on 2026-12-04 by the M9a review fixes, as
+# microraku_esp32c3_rust_bytes (no hardware backstop code on this board):
+# 935,578 -> 936,068 (+490); app image 938,176 -> 938,416 B.
+microraku_esp32c3_qemu_bytes = 936068
 
 [heap]
 peak_bytes_max = 0         # 0 = not measured yet
@@ -1410,22 +1426,49 @@ pico_rust_heap_idle_bytes = 0
 # 14,960 B and esp-hal's and esp-rtos's RAM code). Exact. The after-boot
 # keys (`_gc_free_after_boot_min`, `_rust_heap_idle_bytes`) come from
 # Espressif QEMU's esp32c3 lane (step 7) and from the boards (step 10).
-esp32c6_devkitc_static_bytes = 34864
+# Raised on 2026-12-04 by the M9a review fixes: vm::run_slice's six jump
+# tables (640 B, `rwdata_hook.x`) and constant pools now in .data: 34,864 ->
+# 35,560 (+696).
+esp32c6_devkitc_static_bytes = 35560
 esp32c6_devkitc_thread_stack_min = 58896
-esp32c6_devkitc_gc_heap_min = 350160
-esp32c6_devkitc_ram_code_bytes = 18334
-esp32c3_rust_static_bytes = 34168
+# Lowered on 2026-12-04 by the M9a review fixes: the carve starts after the
+# statics (esp32c6_devkitc_static_bytes): 350,160 -> 349,456 (-704).
+esp32c6_devkitc_gc_heap_min = 349456
+# Raised on 2026-12-04 by the M9a review fixes: the MMU map and cache
+# invalidation run from RAM (`map_in_ram`, `invalidate_in_ram`): 18,334 ->
+# 18,390 (+56).
+esp32c6_devkitc_ram_code_bytes = 18390
+# Raised on 2026-12-04 by the M9a review fixes: the loop's jump tables and
+# esp-hal's GPIO interrupt entry's in .data, and .rwdata_dummy's shadow of
+# the larger RAM code: 34,168 -> 34,936 (+768).
+esp32c3_rust_static_bytes = 34936
 esp32c3_rust_thread_stack_min = 58368
-esp32c3_rust_gc_heap_min = 219776
-esp32c3_rust_ram_code_bytes = 18880
-esp32c3_rust_tethered_static_bytes = 32264
+# Lowered on 2026-12-04 by the M9a review fixes, as
+# esp32c3_rust_static_bytes: 219,776 -> 219,008 (-768).
+esp32c3_rust_gc_heap_min = 219008
+# Raised on 2026-12-04 by the M9a review fixes, as
+# esp32c6_devkitc_ram_code_bytes: 18,880 -> 18,994 (+114).
+esp32c3_rust_ram_code_bytes = 18994
+# Raised on 2026-12-04 by the M9a review fixes, as
+# esp32c3_rust_static_bytes: 32,264 -> 33,040 (+776).
+esp32c3_rust_tethered_static_bytes = 33040
 esp32c3_rust_tethered_thread_stack_min = 58368
-esp32c3_rust_tethered_gc_heap_min = 221680
-esp32c3_rust_tethered_ram_code_bytes = 18880
-esp32c3_qemu_static_bytes = 33280
+# Lowered on 2026-12-04 by the M9a review fixes, as
+# esp32c3_rust_gc_heap_min: 221,680 -> 220,912 (-768).
+esp32c3_rust_tethered_gc_heap_min = 220912
+# Raised on 2026-12-04 by the M9a review fixes, as
+# esp32c3_rust_ram_code_bytes: 18,880 -> 18,994 (+114).
+esp32c3_rust_tethered_ram_code_bytes = 18994
+# Raised on 2026-12-04 by the M9a review fixes, as
+# esp32c3_rust_static_bytes: 33,280 -> 34,056 (+776).
+esp32c3_qemu_static_bytes = 34056
 esp32c3_qemu_thread_stack_min = 58368
-esp32c3_qemu_gc_heap_min = 220672
-esp32c3_qemu_ram_code_bytes = 19012
+# Lowered on 2026-12-04 by the M9a review fixes, as
+# esp32c3_rust_gc_heap_min: 220,672 -> 219,888 (-784).
+esp32c3_qemu_gc_heap_min = 219888
+# Raised on 2026-12-04 by the M9a review fixes, as
+# esp32c3_rust_ram_code_bytes: 19,012 -> 19,126 (+114).
+esp32c3_qemu_ram_code_bytes = 19126
 
 [qemu]
 # Exact guest instruction counts on the Cortex-M33 (`# icount` lines of

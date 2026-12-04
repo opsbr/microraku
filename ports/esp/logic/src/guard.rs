@@ -9,24 +9,58 @@
 //!   it happens. The trap clears `tcontrol.mte`, so the handler's own
 //!   frames in the guard do not trigger again. The firmware writes
 //!   `tselect`, `tdata1`, `tdata2` and `tcontrol` with stable `asm!`, as
-//!   esp-hal 1.2.3's `debugger::set_watchpoint` (crate-private) does.
+//!   esp-hal 1.2.3's `debugger::set_watchpoint` (crate-private) does, and
+//!   reads `tdata1` and `tdata2` back ([`trigger_took`]).
+//! * **Not inside interrupt handlers.** Every trap saves `tcontrol.mte`
+//!   in `mpte` and clears it, and `mret` restores it, so the trigger never
+//!   fires in a handler (the Embassy executor, the USJ, GPIO and esp-rtos
+//!   run on the main stack, on top of the main task's depth): there only
+//!   the SP monitor (asynchronous) and the software floor's margin cover
+//!   the stack. `mpte` is one level deep, and esp-hal nests interrupts
+//!   saving only `mstatus` and `mepc`, so a nested trap that returns would
+//!   leave `mte` cleared for good; the firmware sets it again every time it
+//!   feeds the watchdog ([`TCONTROL_MTE`]), which bounds such a gap to one
+//!   slice. Today every handler is priority 1 and the only higher one, the
+//!   SP monitor, never returns.
 //! * **The SP monitor**: an interrupt when SP leaves
 //!   [`sp_bounds`]: the stack's bottom (the guard's top) to its top.
 //!
-//! Upstream QEMU forces `mcontrol.match` to 0 and Espressif's QEMU has no
-//! ASSIST_DEBUG: both are tier 2's (UNVERIFIED), as is the trigger count
-//! (`tselect` reads back what was written only for a trigger that exists;
-//! the firmware refuses to start without trigger 2).
+//! Upstream QEMU forces `mcontrol.match` to 0, and Espressif's QEMU
+//! `esp32c3` machine has two triggers (`RV_MAX_TRIGGERS`, so `tselect = 2`
+//! reads back 0) and no ASSIST_DEBUG: the `esp32c3-qemu` board arms
+//! neither (`BoardDef::debug_backstop`), and on the real boards both are
+//! tier 2's (UNVERIFIED), as is the trigger count (`tselect` reads back
+//! what was written only for a trigger that exists; the firmware refuses
+//! to start without trigger 2).
 
 use crate::chip::Span;
 
 /// The trigger the guard uses.
 pub const TRIGGER: u32 = 2;
 
-/// `tdata1` (`mcontrol`): `m` (bit 6), `store` (bit 1), `match` = 1, NAPOT
-/// (bits 7-10), `action` = 0 (breakpoint exception); the `type` bits are
-/// WARL and left as the hart sets them, as esp-hal writes them.
-pub const TDATA1_STORE_NAPOT: u32 = (1 << 6) | (1 << 1) | (1 << 7);
+/// `tdata1` (`mcontrol`): `type` = 2 (bits 28-31), `dmode` = 0 (bit 27:
+/// machine mode may write it), `m` (bit 6), `store` (bit 1), `match` = 1,
+/// NAPOT (bits 7-10), `action` = 0 (breakpoint exception). The `type` is
+/// written as 2, not 0 as esp-hal writes it: the field is WARL, and ESP-IDF
+/// keeps the hart's 2 (`RV_SET_CSR`); a hart that does not hold it shows
+/// in the read-back ([`trigger_took`]).
+pub const TDATA1_STORE_NAPOT: u32 = (2 << 28) | (1 << 6) | (1 << 1) | (1 << 7);
+
+/// The `tdata1` bits the read-back compares: `type`, `dmode`, `action`,
+/// `chain`, `match`, `m`, `s`, `u`, `execute`, `store`, `load`. Not
+/// `maskmax` (bits 21-26, read-only), `hit`, `select`, `timing` or
+/// `sizelo`.
+pub const TDATA1_CHECKED: u32 = 0xF800_FFDF;
+
+/// Whether trigger [`TRIGGER`] holds what the firmware wrote: `tdata1`
+/// in the [`TDATA1_CHECKED`] bits and `tdata2` exactly. A trigger left in
+/// debug mode (`dmode` = 1, after OpenOCD) ignores machine-mode writes,
+/// and a hart whose trigger cannot match a NAPOT store range keeps other
+/// values: either reads back differently, and the firmware then refuses to
+/// start rather than run without the backstop it reports.
+pub const fn trigger_took(tdata1: u32, tdata2: u32, want_tdata2: u32) -> bool {
+    tdata1 & TDATA1_CHECKED == TDATA1_STORE_NAPOT & TDATA1_CHECKED && tdata2 == want_tdata2
+}
 
 /// `tdata1.hit` (bit 20): the trigger fired.
 pub const TDATA1_HIT: u32 = 1 << 20;
@@ -118,7 +152,23 @@ mod tests {
 
     #[test]
     fn tdata1_bits() {
-        assert_eq!(TDATA1_STORE_NAPOT, 0xC2);
+        // esp-hal's 0xC2, with type 2.
+        assert_eq!(TDATA1_STORE_NAPOT, (2 << 28) | 0xC2);
         assert_eq!(TDATA1_STORE_NAPOT & TDATA1_HIT, 0);
+        assert_eq!(TDATA1_STORE_NAPOT & !TDATA1_CHECKED, 0);
+    }
+
+    #[test]
+    fn the_read_back() {
+        let t2 = 0x4084_6FFF;
+        assert!(trigger_took(TDATA1_STORE_NAPOT, t2, t2));
+        // maskmax and hit are not compared.
+        assert!(trigger_took(TDATA1_STORE_NAPOT | (31 << 21) | TDATA1_HIT, t2, t2));
+        // dmode set (a debugger owns it), type 0, nothing written, or
+        // another address: refused.
+        assert!(!trigger_took(TDATA1_STORE_NAPOT | (1 << 27), t2, t2));
+        assert!(!trigger_took(0xC2, t2, t2));
+        assert!(!trigger_took(2 << 28, t2, t2));
+        assert!(!trigger_took(TDATA1_STORE_NAPOT, 0, t2));
     }
 }

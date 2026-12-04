@@ -4,7 +4,11 @@ Status: accepted (2026-12-02); amended by ADR 0012 (2026-12-03): the plain
 console becomes a standalone REPL (the compiler runs on the board);
 framing, commands and versioning are unchanged; amended by ADR 0016 D8
 (M7, 2026-12-04): tethered compiles evaluate `constant` and a used
-`BEGIN` on the computer
+`BEGIN` on the computer; amended by ADR 0018 D5 (M9 step 8, 2026-12-04): the host side gains
+`--hard-reset` (an ESP board's modem-line reset), modem lines set only
+together by a hand-declared `ioctl`, `--board auto` probing ESP boards
+with `HELLO` on Linux, and an exclusive lock on the tty; `HELLO`'s chip
+gains `esp32c6` and `esp32c3`
 
 (Planned as ADR 0009; that number went to the supplies ADR.)
 

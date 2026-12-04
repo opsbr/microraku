@@ -49,3 +49,8 @@ ESP_RTOS_CONFIG_HW_TASK_OVERFLOW_DETECTION = { value = "false", force = true }
 ESP_HAL_CONFIG_STACK_GUARD_MONITORING = { value = "false", force = true }
 ESP_RTOS_CONFIG_SW_TASK_OVERFLOW_DETECTION = { value = "false", force = true }
 ESP_RTOS_CONFIG_STACK_POINTER_RANGE_CHECK = { value = "true", force = true }
+# Not a stack check: esp-hal's `.data` includes `rwdata_hook.x`, which
+# build.rs writes into OUT_DIR, so the interpreter loop's jump tables
+# (`.rodata.<run_slice>`) sit in RAM beside the loop, not behind the flash
+# cache (tools/check-esp-elf fails on a jump table in flash).
+ESP_HAL_CONFIG_USE_RWDATA_LD_HOOK = { value = "true", force = true }

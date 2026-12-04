@@ -67,12 +67,15 @@ pub const fn program_map(chip: Chip, plan: &FlashPlan) -> ProgramMap {
     }
 }
 
-/// The highest MMU entry the app can use: its partition's last page, as
-/// the bootloader maps its segments from entry 0 (each segment at
-/// `paddr % 64 KiB == vaddr % 64 KiB`, the 0x20 offset of esp-hal's
-/// scripts).
+/// The highest MMU entry the app can use. The bootloader maps its
+/// segments from entry 0 (each segment at `paddr % 64 KiB == vaddr % 64
+/// KiB`, the 0x20 offset of esp-hal's scripts), and esp-hal rounds
+/// `.rodata`'s end up to a 64 KiB page before `.text` (the C3's
+/// `.rotext_dummy`, the C6's `.text_gap`): the two segments can take one
+/// page more than the partition holds, so entries 0 to
+/// `ceil(size / 64 KiB)`.
 pub const fn app_last_entry(plan: &FlashPlan) -> u32 {
-    app(plan).size.div_ceil(MMU_PAGE) - 1
+    app(plan).size.div_ceil(MMU_PAGE)
 }
 
 /// The last MMU entry PSRAM of `bytes` takes when it is mapped right after
@@ -145,7 +148,9 @@ mod tests {
                 }
         );
         assert_eq!(app(&plan).size, 960 * 1024);
-        assert_eq!(app_last_entry(&plan), 14);
+        // 15 pages of rodata and text, plus the page the rounding between
+        // them can add.
+        assert_eq!(app_last_entry(&plan), 15);
     }
 
     /// PSRAM after entry 34: 8 MB takes entries 35-162 (`0x3C23_0000`).
@@ -164,10 +169,10 @@ mod tests {
     #[test]
     fn other_plans() {
         // ADR 0018 D6's S3 fallback: a 2 MiB firmware region; the app ends
-        // at entry 30, the map starts at 32.
+        // at entry 31 at most, the map starts at 32.
         let big = layout::FlashPlan::new(8 << 20, 2 << 20, 512 << 10, 128 << 10, 4096, 65536, 256);
         check(Chip::Esp32s3, &big);
-        assert_eq!(app_last_entry(&big), 30);
+        assert_eq!(app_last_entry(&big), 31);
         assert_eq!(program_map(Chip::Esp32s3, &big).first, 32);
         // The C3's 128 entries cannot hold a program partition past 8 MiB.
         let far = layout::FlashPlan::new(16 << 20, 1 << 20, 4 << 20, 128 << 10, 4096, 65536, 256);

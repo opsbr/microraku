@@ -53,6 +53,7 @@ use esp_logic::partitions;
 use port_common::prelude::PreludeBlob;
 
 fn main() {
+    check_esp_config();
     let board = select_board();
     let profile = if feature("standalone-repl") {
         Profile::Full
@@ -94,6 +95,10 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(console_dtr)");
     println!("cargo::rustc-check-cfg=cfg(console_uart0)");
     println!("cargo::rustc-check-cfg=cfg(boot_button)");
+    println!("cargo::rustc-check-cfg=cfg(debug_backstop)");
+    if board.debug_backstop {
+        println!("cargo:rustc-cfg=debug_backstop");
+    }
     match board.console {
         Console::UsbSerialJtag { senses_dtr } => {
             println!("cargo:rustc-cfg=console_usj");
@@ -129,6 +134,21 @@ fn main() {
         ));
     }
     fs::write(out.join("rom-functions.x"), script).expect("write rom-functions.x");
+    // The jump tables of RAM code (LLVM puts a function's into
+    // `.rodata.<its symbol>`) go into RAM with it: esp-hal's `.data`
+    // includes this file (`ESP_HAL_CONFIG_USE_RWDATA_LD_HOOK`,
+    // `.cargo/config.toml`). The interpreter loop's (legacy and v0
+    // mangling both carry `13microraku_esp2vm9run_slice`), and esp-hal's
+    // GPIO interrupt entry (`#[ram]` in esp-hal, which on the C3 dispatches
+    // through a table: the pin edges' path). tools/check-esp-elf fails if
+    // a RAM function still dispatches through a table in flash.
+    fs::write(
+        out.join("rwdata_hook.x"),
+        "/* ports/esp/build.rs: jump tables of RAM code, in RAM. */\n\
+         *(.rodata.*13microraku_esp2vm9run_slice*)\n\
+         *(.rodata.*7esp_hal4gpio6wakeup10entry_hook*)\n",
+    )
+    .expect("write rwdata_hook.x");
     println!("cargo:rustc-link-search={}", out.display());
     println!("cargo:rustc-link-arg-bins=-Tlinkall.x");
 
@@ -148,6 +168,23 @@ fn main() {
         ),
     )
     .expect("write prelude.rs");
+}
+
+/// The esp-config keys of `.cargo/config.toml` (ADR 0018 D9,
+/// `esp_logic::config`) must be in the environment: cargo reads that file
+/// only when it runs in `ports/esp` (or below), not for `--manifest-path
+/// ports/esp/Cargo.toml` from elsewhere, and without the keys esp-rtos
+/// arms a watchpoint inside the GC heap, a boot loop on the board.
+fn check_esp_config() {
+    for (key, want) in esp_logic::config::ESP_CONFIG {
+        println!("cargo:rerun-if-env-changed={key}");
+        if env::var(key).ok().as_deref() != Some(want) {
+            fail(&format!(
+                "{key} is not {want}: build from ports/esp, whose .cargo/config.toml sets it \
+                 (ADR 0018 D9)"
+            ));
+        }
+    }
 }
 
 /// Whether the build has the firmware crate's feature `name` on.

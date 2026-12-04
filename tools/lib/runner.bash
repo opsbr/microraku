@@ -588,21 +588,12 @@ elf_is_riscv() {
     "${readelf_cmd[@]}" --file-header "$1" 2>/dev/null | grep -Eq '^[[:space:]]*Machine:[[:space:]]+RISC-V'
 }
 
-# riscv_ram_targets ELF: the functions outside RAM that the RAM-placed
-# functions of a RISC-V ELF call or jump to (mangled, once each): the
-# functions between `__sdata` and `__edata` (esp-hal's `_rwtext_start` and
-# `_rwtext_end` when the ELF has them: the ESP firmware's `.rwtext`, ADR
-# 0018 D12) disassembled with llvm-objdump
-# (on PATH, or the Rust toolchain's llvm-tools), every `jal`/`jalr`/`j`/
-# `jr` whose target llvm-objdump names (`<symbol>` or `<symbol+0x…>`; an
-# `auipc`/`jalr` pair is resolved to its target), kept when that symbol's
-# address is outside the RAM range (ADR 0018 D12). Indirect calls through
-# a register are not named, so not counted, as on Arm. Fails without
-# llvm-objdump (readelf_cmd set).
-riscv_ram_targets() {
-    local objdump syms lo hi
-    objdump="$(command -v llvm-objdump || sysroot_llvm_tool objdump)" || return 1
-    syms="$(mktemp "${TMPDIR:-/tmp}/ram-syms.XXXXXX")"
+# riscv_ram_syms ELF: writes to stdout the symbol facts the RISC-V RAM
+# checks use (readelf_cmd set): `func ADDR NAME SIZE` per function, then
+# `sdata`/`edata` lines bounding the RAM code: `__sdata`..`__edata`, or
+# esp-hal's `_rwtext_start`..`_rwtext_end` when the ELF has them (the ESP
+# firmware's `.rwtext`, ADR 0018 D12).
+riscv_ram_syms() {
     "${readelf_cmd[@]}" --symbols --wide "$1" 2>/dev/null | awk '
         function hex(s,   i, n) {
             sub(/^0[xX]/, "", s)
@@ -624,16 +615,46 @@ riscv_ram_targets() {
             if (rwstart && rwend) { sdata = rwstart - 1; edata = rwend - 1 }
             print "sdata", sdata + 0
             print "edata", edata + 0
-        }' >"$syms"
-    # Each RAM function by its address range: a symbol inside one (the
-    # linker's `__global_pointer$` lies 2 KiB into `.data`) must not end
-    # its disassembly, as `--disassemble-symbols` would.
-    while read -r lo hi; do
+        }'
+}
+
+# riscv_ram_disasm ELF SYMS [NAME_ERE]: the RAM functions of a RISC-V ELF
+# (those riscv_ram_syms's SYMS file places in RAM; with NAME_ERE, only
+# those whose mangled name matches it) disassembled with llvm-objdump, one
+# function at a time by its address range (a symbol inside one, such as
+# the linker's `__global_pointer$` 2 KiB into `.data`, must not end its
+# disassembly, as `--disassemble-symbols` would), each after a line
+# `== NAME`. Fails without llvm-objdump.
+riscv_ram_disasm() {
+    local objdump lo hi name
+    objdump="$(command -v llvm-objdump || sysroot_llvm_tool objdump)" || return 1
+    while read -r lo hi name; do
+        echo "== $name"
         "$objdump" -d --no-show-raw-insn --start-address="$lo" --stop-address="$hi" "$1" 2>/dev/null
-    done < <(awk '
+    done < <(awk -v re="${3:-.}" '
         $1 == "sdata" { s = $2 } $1 == "edata" { e = $2 }
-        $1 == "func" { a[++n] = $2; z[n] = $4 }
-        END { for (i = 1; i <= n; i++) if (a[i] >= s && a[i] < e) printf "0x%x 0x%x\n", a[i], a[i] + z[i] }' "$syms") |
+        $1 == "func" { a[++n] = $2; m[n] = $3; z[n] = $4 }
+        END {
+            for (i = 1; i <= n; i++)
+                if (a[i] >= s && a[i] < e && m[i] ~ re) printf "0x%x 0x%x %s\n", a[i], a[i] + z[i], m[i]
+        }' "$2")
+}
+
+# riscv_ram_targets ELF [NAME_ERE]: the functions outside RAM that the
+# RAM-placed functions of a RISC-V ELF (with NAME_ERE, only those whose
+# mangled name matches it) call or jump to (mangled, once each): every
+# `jal`/`jalr`/`j`/`jr` in riscv_ram_disasm's output whose target
+# llvm-objdump names (`<symbol>` or `<symbol+0x…>`; an `auipc`/`jalr` pair
+# is resolved to its target), kept when that symbol's address is outside
+# the RAM range (ADR 0018 D12). Indirect calls through a register are not
+# named, so not counted, as on Arm. Fails without llvm-objdump
+# (readelf_cmd set).
+riscv_ram_targets() {
+    local syms
+    command -v llvm-objdump >/dev/null || sysroot_llvm_tool objdump >/dev/null || return 1
+    syms="$(mktemp "${TMPDIR:-/tmp}/ram-syms.XXXXXX")"
+    riscv_ram_syms "$1" >"$syms"
+    riscv_ram_disasm "$1" "$syms" "${2:-}" |
         awk '
             FILENAME == ARGV[1] {
                 if ($1 == "sdata") s = $2
@@ -649,6 +670,46 @@ riscv_ram_targets() {
                     print t
                 }
             }' "$syms" -
+    rm -f "$syms"
+}
+
+# riscv_flash_jump_tables ELF: the RAM functions of a RISC-V ESP firmware
+# that dispatch through a jump table in flash (mangled, once each): an
+# indirect `jr` (not `ret`) whose last 8 instructions load (`lw`) from an
+# address a `lui` built in a flash window (`0x3C00_0000`-`0x3E00_0000`,
+# the data views, or `0x4200_0000`-`0x4400_0000`, the instruction views of
+# the C3, C6 and S3). LLVM puts a function's jump tables in its own
+# `.rodata.<symbol>` section, which stays in flash unless the linker
+# script moves it (ports/esp/build.rs's `rwdata_hook.x` does for the
+# interpreter loop): every dispatch through it is then a read through the
+# flash cache on the hot path (docs/design.md, "Interpreter placement").
+# Fails without llvm-objdump (readelf_cmd set).
+riscv_flash_jump_tables() {
+    local syms
+    command -v llvm-objdump >/dev/null || sysroot_llvm_tool objdump >/dev/null || return 1
+    syms="$(mktemp "${TMPDIR:-/tmp}/ram-syms.XXXXXX")"
+    riscv_ram_syms "$1" >"$syms"
+    riscv_ram_disasm "$1" "$syms" |
+        awk '
+            function hex(s,   i, n) {
+                sub(/^0[xX]/, "", s)
+                n = 0
+                for (i = 1; i <= length(s); i++)
+                    n = n * 16 + index("0123456789abcdef", tolower(substr(s, i, 1))) - 1
+                return n
+            }
+            /^== / { fn = $2; lui_at = -100; lw_at = -100; k = 0; next }
+            $2 == "lui" && $NF ~ /^0x/ {
+                v = hex($NF) * 4096
+                if ((v >= 1006632960 && v < 1040187392) || (v >= 1107296256 && v < 1140850688))
+                    lui_at = k
+            }
+            $2 == "lw" && k - lui_at <= 8 { lw_at = k }
+            $2 == "jr" && $3 != "ra" && k - lui_at <= 8 && lw_at > lui_at && !(fn in seen) {
+                seen[fn] = 1
+                print fn
+            }
+            $2 != "" { k++ }'
     rm -f "$syms"
 }
 
@@ -804,7 +865,7 @@ unmet() {
     local f="$1" chip="$2" gc="$3" depth="$4" key val
     while read -r key val; do
         case $key in
-            chip) [[ -z $chip || $val == "$chip" ]] ||
+            chip) [[ -z $chip || "|$val|" == *"|$chip|"* ]] ||
                 { echo "needs chip $val, this board is $chip"; return 1; } ;;
             gc-free) [[ $val =~ ^[0-9]+$ ]] || { echo "bad requirement 'gc-free $val'"; return 2; }
                 [[ -z $gc || $gc -ge $val ]] ||

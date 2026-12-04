@@ -5,7 +5,10 @@
 //!   the program partition (slot A to the end of the prelude region,
 //!   `esp_logic::mmu::program_map`: entries 16-34 with the 4 MiB plan) is
 //!   mapped into the chip's data window with **vaddr = window + flash
-//!   offset**, so `Region::xip_addr(window)` works unchanged. The C6 writes
+//!   offset**, so `Region::xip_addr(window)` works unchanged. The entries
+//!   are written and their range invalidated from RAM in a critical
+//!   section, as every invalidation is (no flash code may run while a chip
+//!   turns its cache off to invalidate). The C6 writes
 //!   its MMU through SPI0's `MMU_ITEM_INDEX`/`MMU_ITEM_CONTENT`, the C3
 //!   through the `MMU_TABLE` block (esp-storage 0.10's own routine, which
 //!   is crate-private). An entry already in use, or an MMU page size other
@@ -51,11 +54,32 @@ unsafe extern "C" {
     fn Cache_Invalidate_Addr(addr: u32, size: u32);
 }
 
-/// Invalidates the cache lines of `len` bytes at flash `offset`.
+/// Invalidates the cache lines of `len` bytes at flash `offset`, in a
+/// critical section, from RAM: some chips turn the cache off to
+/// invalidate it (esp-storage 0.10 calls the routine the same way), and
+/// no code in flash, an interrupt handler's included, may run meanwhile.
 fn invalidate(offset: u32, len: u32) {
+    critical_section::with(|_| invalidate_in_ram(WINDOW + offset, len));
+}
+
+/// [`invalidate`]'s body, in `.rwtext`.
+#[esp_hal::ram]
+fn invalidate_in_ram(vaddr: u32, len: u32) {
     // SAFETY: a ROM routine that drops cache lines of a virtual range; the
     // range lies in the mapped program partition (the callers check).
-    unsafe { Cache_Invalidate_Addr(WINDOW + offset, len) }
+    unsafe { Cache_Invalidate_Addr(vaddr, len) }
+}
+
+/// Writes MMU entries `first..first + count` to flash pages `page..` and
+/// invalidates their virtual range, from RAM, inside the caller's
+/// critical section (as ESP-IDF maps with caches and interrupts off).
+#[esp_hal::ram]
+fn map_in_ram(first: u32, page: u32, count: u32, vaddr: u32) {
+    for i in 0..count {
+        chip_mmu::set_entry(first + i, page + i);
+    }
+    // SAFETY: as in `invalidate_in_ram`, over the entries just written.
+    unsafe { Cache_Invalidate_Addr(vaddr, count * PAGE) }
 }
 
 /// The board's flash.
@@ -91,10 +115,9 @@ impl EspFlash {
                 Some(_) => return Err("the flash cache map is taken: flash the release image"),
             }
         }
-        for i in 0..m.count {
-            chip_mmu::set_entry(m.first + i, m.flash_offset / PAGE + i);
-        }
-        invalidate(m.flash_offset, m.count * PAGE);
+        critical_section::with(|_| {
+            map_in_ram(m.first, m.flash_offset / PAGE, m.count, WINDOW + m.flash_offset)
+        });
         Ok(())
     }
 
@@ -251,6 +274,7 @@ mod chip_mmu {
 
     /// Maps entry `i` to flash page `page` (not encrypted: the boards do
     /// not use flash encryption).
+    #[inline(always)]
     pub fn set_entry(i: u32, page: u32) {
         let spi0 = SPI0::regs();
         // SAFETY: as in `entry`; the content is a page number and the valid
@@ -282,6 +306,7 @@ mod chip_mmu {
     }
 
     /// Maps entry `i` to flash page `page`.
+    #[inline(always)]
     pub fn set_entry(i: u32, page: u32) {
         MMU_TABLE::regs().entry(i as usize).write(|w| {
             // SAFETY: a page number of the 4 MiB plan (< 256).

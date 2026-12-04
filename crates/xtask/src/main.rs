@@ -540,9 +540,12 @@ fn cmd_budgets(root: &Path, rest: &[String]) -> Result<i32, String> {
         let mut failed = budgets::build_rp2_firmwares(root);
         failed.extend(budgets::build_esp_firmwares(root));
         m.extend(budgets::measure_flash(root));
-        // A failed build's ELF would be a stale one: not measured.
+        // A failed build's ELF would be a stale one: its flash key is the
+        // failure (regressed, or not measured when a tool is missing), and
+        // its `[ram]` keys are left unmeasured.
         for f in failed {
-            m.retain(|old| old.key != f.key);
+            let ram = budgets::ram_keys_of_flash_key(&f.key);
+            m.retain(|old| old.key != f.key && !ram.contains(&old.key));
             m.push(f);
         }
     }

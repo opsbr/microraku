@@ -7,8 +7,10 @@
 //!
 //! The device is found in sysfs (`/sys/bus/usb/devices/*` with `idVendor`
 //! `303a`, `idProduct` `1001` and that `serial`), and its node is
-//! `/dev/bus/usb/BBB/DDD` from its `busnum` and `devnum`. Opening that
-//! node needs the udev rule for `303a:1001` in `docs/board.md`. `ioctl`
+//! `/dev/bus/usb/BBB/DDD` from its `busnum` and `devnum`; the device
+//! descriptor read from that node must still say `303a:1001` before the
+//! reset (the numbers may have moved on during a re-enumeration). Opening
+//! that node needs the udev rule for `303a:1001` in `docs/board.md`. `ioctl`
 //! is declared by hand (std links libc; no new dependency), as in
 //! `crates/tether/src/lines.rs`.
 
@@ -78,20 +80,53 @@ mod sys {
     }
 }
 
-/// `USBDEVFS_RESET` on the device node `node`.
+/// Whether `d` starts with the USB device descriptor of an ESP
+/// USB-Serial-JTAG: `bLength` 18, `bDescriptorType` 1 (device), `idVendor`
+/// `303a` and `idProduct` `1001` (little-endian at offsets 8 and 10). A
+/// usbfs node read from its start gives that descriptor first.
+pub fn is_esp_usj_descriptor(d: &[u8]) -> bool {
+    d.len() >= 18
+        && d[0] == 18
+        && d[1] == 1
+        && u16::from_le_bytes([d[8], d[9]]) == 0x303a
+        && u16::from_le_bytes([d[10], d[11]]) == 0x1001
+}
+
+/// `USBDEVFS_RESET` on the device node `node`, after checking that the
+/// node is still an ESP USB-Serial-JTAG: sysfs named it a moment ago, and
+/// during a re-enumeration (when `tools/run-hw` calls this) its bus and
+/// device numbers may have passed to another device.
 #[cfg(target_os = "linux")]
 pub fn reset_node(node: &Path) -> Result<(), String> {
+    use std::io::Read;
     use std::os::unix::io::AsRawFd;
-    let f = fs::OpenOptions::new().write(true).open(node).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::PermissionDenied {
-            format!(
-                "usb-reset: cannot open {}: permission denied (add the udev rule for 303a:1001 in docs/board.md)",
-                node.display()
-            )
-        } else {
-            format!("usb-reset: cannot open {}: {e}", node.display())
-        }
-    })?;
+    let mut f = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(node)
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                format!(
+                    "usb-reset: cannot open {}: permission denied (add the udev rule for 303a:1001 in docs/board.md)",
+                    node.display()
+                )
+            } else {
+                format!("usb-reset: cannot open {}: {e}", node.display())
+            }
+        })?;
+    let mut desc = [0u8; 18];
+    f.read_exact(&mut desc)
+        .map_err(|e| format!("usb-reset: cannot read {}'s descriptor: {e}", node.display()))?;
+    if !is_esp_usj_descriptor(&desc) {
+        return Err(format!(
+            "usb-reset: {} is no longer an ESP USB-Serial-JTAG (USB {:02x}{:02x}:{:02x}{:02x}): not reset",
+            node.display(),
+            desc[9],
+            desc[8],
+            desc[11],
+            desc[10]
+        ));
+    }
     // SAFETY: `ioctl` is libc's (std links it); USBDEVFS_RESET takes no
     // argument, and the descriptor is open for the call's duration.
     let r = unsafe { sys::ioctl(f.as_raw_fd(), sys::USBDEVFS_RESET, 0) };
@@ -156,15 +191,46 @@ mod tests {
         );
         let e = find_device(&root.join("none"), &nodes, "x").unwrap_err();
         assert!(e.contains("cannot list"), "{e}");
-        // The node missing: the open fails with a sentence; a plain file:
-        // the ioctl fails (not a USB device), never a panic.
+        // The node missing: the open fails with a sentence; an empty file:
+        // no descriptor to read; another device's descriptor: refused; an
+        // ESP descriptor in a plain file: the ioctl fails (not a USB
+        // device), never a panic.
         assert!(reset_node(&n).unwrap_err().contains("cannot open"));
         fs::create_dir_all(n.parent().unwrap()).unwrap();
         fs::write(&n, "").unwrap();
         let e = reset_node(&n).unwrap_err();
         if cfg!(target_os = "linux") {
+            assert!(e.contains("cannot read"), "{e}");
+            fs::write(&n, descriptor(0x2e8a, 0x000f)).unwrap();
+            let e = reset_node(&n).unwrap_err();
+            assert!(
+                e.contains("is no longer an ESP USB-Serial-JTAG (USB 2e8a:000f)"),
+                "{e}"
+            );
+            fs::write(&n, descriptor(0x303a, 0x1001)).unwrap();
+            let e = reset_node(&n).unwrap_err();
             assert!(e.contains("USBDEVFS_RESET on"), "{e}");
         }
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A device descriptor with `vid:pid`.
+    fn descriptor(vid: u16, pid: u16) -> Vec<u8> {
+        let mut d = vec![18, 1, 0x00, 0x02, 0xEF, 0x02, 0x01, 64];
+        d.extend(vid.to_le_bytes());
+        d.extend(pid.to_le_bytes());
+        d.extend([0x01, 0x01, 1, 2, 3, 1]);
+        d
+    }
+
+    #[test]
+    fn the_descriptor_check() {
+        assert!(is_esp_usj_descriptor(&descriptor(0x303a, 0x1001)));
+        assert!(!is_esp_usj_descriptor(&descriptor(0x303a, 0x1002)));
+        assert!(!is_esp_usj_descriptor(&descriptor(0x2e8a, 0x1001)));
+        assert!(!is_esp_usj_descriptor(&descriptor(0x303a, 0x1001)[..17]));
+        let mut bad = descriptor(0x303a, 0x1001);
+        bad[1] = 2;
+        assert!(!is_esp_usj_descriptor(&bad));
     }
 }

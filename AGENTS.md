@@ -81,7 +81,8 @@ Rules (enforced by `just check`):
   in both size profiles, `ports/wasm` for `wasm32-unknown-unknown`, and
   `ports/esp` for every RISC-V board (built and linked, then
   `tools/check-esp-elf`: the float helpers from compiler-builtins, RAM
-  code's flash calls allow-listed). In the esp shell
+  code's flash calls allow-listed, no RAM jump table in flash, no atomics
+  on the C3; then the app image's fit, `tools/build-esp -q`). In the esp shell
   the core crates, `port-common` and `board-runtime` also build for
   `xtensa-esp32s3-none-elf` (from `ports/esp`, with `-Zbuild-std`: nightly
   flags only there, never in the root workspace).

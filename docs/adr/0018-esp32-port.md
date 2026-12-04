@@ -1939,7 +1939,9 @@ open, so the S3 steps 6 and 7 still wait):
   libslirp, the libraries their `NEEDED` entries name); `devShells.esp`
   and the packages only for systems in the hash table
   (`lib.optionalAttrs (hashes ? ${system})`: `nix flake show
-  --all-systems` evaluates on all four systems, `esp` only on
+  --all-systems` evaluates on the flake's three systems, aarch64-darwin,
+  aarch64-linux and x86_64-linux (flake-utils' default list here has no
+  x86_64-darwin; corrected after review: "all four"), `esp` only on
   x86_64-linux). The justfile's resolution is `tools/lib/esp-toolchain.bash`
   (D1's order: `MICRORAKU_ESP_TOOLCHAIN` with `RUSTC`/`RUSTDOC`, else
   rustup's `esp` with `rustup run esp cargo`; then the commit check),
@@ -2431,3 +2433,156 @@ Espressif's executed; the Pico 2 is the only board):
   criterion 5 wait for the user's step-1 run (and then steps 6 and 7).
   Criteria 1 and 3 hold, and 2, 4 and 5 hold for the RISC-V boards and
   lanes.
+
+**Review fixes** (2026-12-04, three reviews of steps 0-9: embedded
+correctness, shared code, process; no ESP chip and nothing of
+Espressif's ran, the Pico 2 is the only board):
+
+* **Fixed, in the firmware** (all UNVERIFIED on silicon):
+  * **USB packets end short.** The USJ sends a full FIFO as a 64-byte
+    packet, which a host's read (cdc-acm's 128-byte request) treats as
+    unfinished until more data or a zero-length packet comes (IDF's
+    `usb_serial_jtag_ll.h`), so a reply ending on 64 bytes would have
+    waited. Every packet now holds at most 63 bytes
+    (`esp_logic::usj::fill_packet`, the console and the crash path), about
+    1.5% of the throughput; no zero-length packet is needed. Tier-0 test
+    with a fake FIFO.
+  * **`esp32c3-qemu` arms no hardware backstop.** Espressif QEMU's harts
+    have two triggers (`RV_MAX_TRIGGERS 2`, `tselect = 2` reads back 0)
+    and no ASSIST_DEBUG, so the firmware D9 describes would have refused
+    to start on step 7's lane. A board field, `debug_backstop` (false only
+    there), leaves out trigger 2 and the SP monitor (`cfg(debug_backstop)`);
+    the software floor stays. D9's "hardware only" now holds in the code.
+  * **The interpreter loop's jump tables are in RAM.** D3 and design.md
+    put the loop in SRAM, but its six jump tables (640 B,
+    `.rodata.<run_slice>`) stayed in flash, so every dispatch read through
+    the flash cache; esp-hal's `place-switch-tables-in-ram` moves only
+    `.Lswitch.table.*`. `ESP_HAL_CONFIG_USE_RWDATA_LD_HOOK = true` (a fifth
+    forced key, in `esp_logic::config`'s test) and the `rwdata_hook.x`
+    build.rs writes move them, and on the C3 also esp-hal's GPIO interrupt
+    entry's (`gpio::wakeup::entry_hook`, the edges' path), which the new
+    check found. `tools/check-esp-elf` now fails on a RAM function whose
+    `jr` takes its target from a `lui` into a flash window (it flagged the
+    build before the fix). Cost: C6 statics +696 B, C3 +768 B (the GC
+    heaps that much smaller). A first try grew `.data` by 2 KB more:
+    `main` grew past an inlining limit, so esp-hal's RMT pin connection
+    kept a panic path formatting an `OutputSignal`, whose `Debug` impl's
+    two 1 KiB switch tables esp-hal places in RAM; `led::init` is
+    `#[inline(never)]` with that reason.
+  * **The build fails outside `ports/esp`** when D9's keys are missing:
+    cargo reads `.cargo/config.toml` from the current directory, so a
+    `--manifest-path` build from the root armed esp-rtos's watchpoint in
+    the GC heap (measured by the reviewer). build.rs checks every
+    `esp_logic::config` key and stops with "build from ports/esp"
+    (measured: such a build now fails with that sentence).
+  * **The crash line leaves before the reset.** `say` waited for nothing,
+    and the software reset clears UART0 (11 ms of FIFO at 115200 baud).
+    It now waits, at most 15 ms (and a spin count), for UART0's FIFO to
+    empty with `TX_DONE` raised and the USJ's IN FIFO to empty.
+  * **Cache invalidation and the MMU map run from RAM in a critical
+    section** (`invalidate_in_ram`, `map_in_ram` in `.rwtext`), as
+    esp-storage and ESP-IDF do: a chip may turn its cache off to
+    invalidate, and an interrupt handler in flash must not run then.
+    C6 RAM code +56 B, C3 +114 B.
+  * **Trigger 2 is set again on every watchdog feed** (`csrs tcontrol,
+    mte` while armed): a trap saves `mte` in the one-level `mpte`, so a
+    nested interrupt that returned would leave it cleared for good
+    (latent: every handler is priority 1 but the SP monitor's, which never
+    returns). D9 did not say that the trigger never fires inside interrupt
+    handlers (Embassy, USJ, GPIO, esp-rtos run on the main stack): only
+    the SP monitor covers them; `esp_logic::guard` and docs/board.md say
+    so now.
+  * **Trigger 2 is written with `type` 2 and read back**: `tdata1` =
+    `(2 << 28) | 0xC2` (esp-hal writes 0 into the WARL `type`; ESP-IDF
+    keeps 2), then `tdata1`/`tdata2` are compared
+    (`esp_logic::guard::trigger_took`, which ignores `maskmax`, `hit`
+    and the timing bits); a trigger a debugger left with `dmode = 1`
+    ignores the write and the board refuses to start with one sentence.
+  * **The WS2812 frame ends with 300 µs low** (its end marker's first
+    half), longer than the WS2812's 50, the SK6812's 80 and the
+    WS2812B-V5's 280 µs latch, so two quick writes no longer run together
+    into one 48-bit frame. A write takes about 330 µs.
+  * `esp_logic::mmu::app_last_entry` is `ceil(app / 64 KiB)`, not one
+    less: esp-hal rounds `.rodata`'s end up to a page before `.text`, so
+    the two segments can take one page more (15, not 14, for 960 KiB;
+    still below entry 16). Two doc comments (`TXFIFO_CNT`'s width on the
+    C6; SYSTIMER is esp-hal's time base, esp-rtos ticks on TIMG0).
+  * The C3's SOF-based "connected": the frame number wraps every
+    2.048 s, so the same number a whole wrap later read false for one
+    call, which the runtime takes as a closed port (it drops the
+    unfinished input line). Such a call now keeps the last answer and the
+    next one decides (`esp_logic::usj::sof_connected`, tier-0 test).
+* **Fixed, on the host:**
+  * **`--board auto` no longer disturbs ESP boards.** Each `microraku`
+    takes an exclusive `flock` on the tty it opens (hand-declared, as
+    `ioctl`), so a second one is refused with one sentence instead of
+    sending `HELLO`/`BYE` into another's install; the probe skips a tty
+    another program holds, says why for each tty it probed, and probes
+    ESP ttys only when no Pico is found by name. **This changes step 8's
+    decision** "a Pico and an answering ESP board are several boards":
+    a Pico found by name is used without touching any ESP tty.
+    `--hard-reset` takes the same lock. espflash's `TIOCEXCL` open shows
+    as the same sentence. Unit tests: the probe outcomes, the lock.
+  * **D5's "costs it one unanswered line" is wrong**: the `HELLO` frame
+    (`00 08 01 01 4d 52 4b 48 01 05 …`) holds `0x01` bytes, Ctrl-A, which
+    switches a MicroPython REPL into raw mode, and COBS cannot remove
+    them. D5's text stays as decided; docs/board.md and `find_auto`'s
+    documentation say what probing costs and to give `--board PORT` when
+    such a board is attached.
+  * **Two transcripts need a Pico's GPIO 25**: `t/repl/board.txt` and
+    `run-blink.txt` now say `# requires: chip rp2350|rp2040` (a chip
+    requirement may name alternatives, in `tether::transcript` and
+    `tools/lib/runner.bash`), so ESP boards skip them; the tier-0 test
+    with the ESP boards' limits says it keeps `hal-fake`'s pins.
+  * **`--hard-reset` checks the MAC** when `MICRORAKU_HARD_RESET_SERIAL`
+    is set, which `tools/run-hw` exports for an ESP pool, and run-hw finds
+    the tty by MAC again right before each hard reset, so a board that
+    took the name of one that left USB is never reset. `xtask usb-reset`
+    reads the device descriptor from the node and resets only a
+    `303a:1001` (the bus and device numbers can move on during a
+    re-enumeration). `--hard-reset` also counts a failed first `TIOCMSET`
+    and macOS's `ENXIO` as "the port is gone" (UNVERIFIED which happens).
+    `lines::FakeUsj` models (0,0) clearing the download flag.
+  * `ports/qemu-esp`'s `enable_interrupts` is a compiler barrier (no
+    `nomem`).
+* **Fixed, process:**
+  * **A build that outgrows its app partition fails the gate and `just
+    budgets`.** `just check` builds the four RISC-V firmwares with their
+    prelude through `tools/build-esp -q` (the post-link checks and the
+    app image's fit; warm `just check` 16 s instead of 7.7 s), and checks
+    the C6's `test-commands` build. In `xtask budgets` a failed rp2 or
+    ESP firmware build is REGRESSED (exit 1) unless a tool is missing
+    ("not found on PATH": not measured), and that board's ELF `[ram]` keys
+    are dropped rather than read from the old ELF (unit test).
+  * `tools/check-esp-elf` checks `vm::run_slice`'s own flash calls
+    against `ports/qemu/ram-func-allow.txt` and
+    `ports/qemu-esp/ram-func-allow.txt` alone (the ESP list's esp-hal and
+    esp-rtos names no longer cover the loop; 76 calls on the C6, all
+    allowed), and, for a `riscv32imc` firmware, that it has no AMO, LR or
+    SC instruction (the C3 ELFs have none).
+  * The amended ADRs (0006, 0010, 0012, 0014) say so in their status
+    lines; `tools/test-run-hw`'s header names `just run-hw-selftest`; the
+    Step 1 note above said "all four systems" where the flake has three;
+    docs/milestones.md's size-pass item moved back under M9-M10.
+* **Recorded, not changed:**
+  * Step 1's flake half was committed inside step 3's commit
+    (`a0138e5`, its message says so), not as a commit of its own.
+  * D13's after-boot `[ram]` names are `…_rust_heap_after_boot_bytes`
+    and `…_gc_free_after_boot_bytes`; budgets.toml's comment plans the
+    Picos' names, `_gc_free_after_boot_min` and `_rust_heap_idle_bytes`,
+    which `xtask budgets --hw-log` already reads for every board. Those
+    names are kept (Step 5 recorded only `_thread_stack_min`).
+  * `qemu.repl-compile` (step 2's unexplained +0.54%) measures
+    24,105,650 now, inside the step-2 runs' 24,105,550-24,106,350; the
+    budget is their worst + 0.1% by the key's convention, so it stays.
+* **Budgets** (16 keys, each with a dated comment): the four ESP
+  `[flash]` keys +416 to +634 B (app images: C6 942,800 B, 40,240 B to
+  spare; C3-RUST 938,496; tethered 609,408; `esp32c3-qemu` 938,416), the
+  ESP `[ram]` statics +696 to +776 B, GC heaps -704 to -784 B, RAM code
+  +56 to +114 B. No Pico, QEMU or wasm key moved.
+* Verified: `just gate`, `just spec-stress`, `just test-qemu` (all lanes,
+  the rv32imac and rv32imc ones included: 480 ok, 0 failed), `just
+  test-wasm`, `just test-hw` on the Pico 2 (118 of 118, the expected
+  skips) and `xtask budgets --hw-log` of that run (0 regressed after the
+  re-base). UNVERIFIED: everything above on ESP silicon and on Espressif's
+  QEMU, which step 1's run by the user unblocks.

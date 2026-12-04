@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tools/build-esp BOARD [full|tethered]: builds the ESP firmware for one
+# tools/build-esp [-q] BOARD [full|tethered]: builds the ESP firmware for one
 # board definition (ports/esp/logic, `cargo run -p xtask -- board --port
 # esp`) and size profile (default: the board's), without a board attached
 # (ADR 0018 step 5):
@@ -19,7 +19,9 @@
 # the app partition, its flash-mapped segments padded to 64 KiB) as
 # `microraku-<board>[-tethered].bin`. The image must fit the board's app
 # partition (ADR 0018 D6: 960 KiB), else the build fails. The last lines
-# name the image and its size (`# app-image-bytes`).
+# name the image and its size (`# app-image-bytes`). With -q (`just check`,
+# which so checks every RISC-V firmware's fit on each gate) it prints only
+# problems.
 #
 # S3 boards (step 6) need Espressif's esp toolchain; this script builds the
 # RISC-V boards (the repo's stable Rust).
@@ -34,7 +36,12 @@ runner_tier=hw
 # shellcheck source=lib/runner.bash source-path=SCRIPTDIR
 source "$(dirname "${BASH_SOURCE[0]}")/lib/runner.bash"
 
-[[ $# -ge 1 && $# -le 2 ]] || die "usage: tools/build-esp BOARD [full|tethered]"
+quiet=false
+if [[ ${1:-} == -q ]]; then
+    quiet=true
+    shift
+fi
+[[ $# -ge 1 && $# -le 2 ]] || die "usage: tools/build-esp [-q] BOARD [full|tethered]"
 board="$1"
 require cargo
 require espflash
@@ -70,18 +77,23 @@ cp "$elf" "$(dirname "$elf")/$copy"
 elf="$(dirname "$elf")/$copy"
 bin="${elf%.elf}.bin"
 
-"$root/tools/check-esp-elf" "$elf" "$board"
+if $quiet; then
+    "$root/tools/check-esp-elf" -q "$elf" "$board"
+else
+    "$root/tools/check-esp-elf" "$elf" "$board"
+fi
 
 # The app image espflash writes into the app partition (`--partition-table`:
 # the checked-in table of the plan; espflash refuses an image larger than
 # the factory partition, and so does this check).
 ESPFLASH_SKIP_UPDATE_CHECK=true espflash save-image --chip "$(board_value espflash_chip)" \
     --partition-table "$port_dir/partitions.csv" --flash-mode "$(board_value flash_mode)" \
-    "$elf" "$bin" >&2 || die "espflash save-image failed for $elf"
+    "$elf" "$bin" >"$bin.log" 2>&1 || { cat "$bin.log" >&2; die "espflash save-image failed for $elf"; }
+$quiet || cat "$bin.log" >&2
 image_bytes="$(wc -c <"$bin")"
 app_bytes="$(board_value app_bytes)"
-echo "# app-image-bytes: $image_bytes"
-echo "# app-partition-bytes: $app_bytes"
+$quiet || echo "# app-image-bytes: $image_bytes"
+$quiet || echo "# app-partition-bytes: $app_bytes"
 ((image_bytes <= app_bytes)) ||
     die "the app image is $image_bytes bytes; the app partition holds $app_bytes (ADR 0018 D6)"
-echo "# app-image: ${bin#"$root"/}"
+$quiet || echo "# app-image: ${bin#"$root"/}"

@@ -1,17 +1,19 @@
 //! The modem lines of a serial device, DTR and RTS (ADR 0018 D5).
 //!
 //! On an ESP board's USB-Serial-JTAG (USJ) console the two lines are wired
-//! to the chip: RTS=1/DTR=0 holds it in reset, and RTS=0/DTR=1 sets its
-//! download flag (C3 TRM Table 30.3-2; the C6's and S3's are the same).
-//! Hence the rules here:
+//! to the chip: RTS=1/DTR=0 holds it in reset, RTS=0/DTR=1 sets its
+//! download flag, RTS=0/DTR=0 clears that flag, and (1,1) does nothing
+//! (C3 TRM Table 30.3-2; the C6's and S3's are the same). Hence the rules
+//! here:
 //!
 //! * the lines are only ever set together, both in one `TIOCMSET` (after a
 //!   `TIOCMGET` that keeps the other bits): setting one alone
-//!   (`TIOCMBIS`/`TIOCMBIC`) from the open state (1,1) passes through one
-//!   of those two states;
+//!   (`TIOCMBIS`/`TIOCMBIC`) from the open state (1,1) passes through the
+//!   reset or the download state;
 //! * Linux's own handling is kept: `cdc-acm` raises both lines in one
 //!   request on open and drops both on close (HUPCL), which are (1,1) and
-//!   (0,0), neither of which does anything (read from Linux v6.12
+//!   (0,0): neither resets the chip, and (0,0) only clears a download
+//!   flag, which matters only before a reset (read from Linux v6.12
 //!   `cdc-acm.c`, not run on a board);
 //! * on macOS the open state is set explicitly after the open; whether the
 //!   OS passes through another state first is UNVERIFIED;
@@ -50,7 +52,8 @@ impl Lines {
         dtr: true,
         rts: true,
     };
-    /// (0,0): what a closed port has; no effect on a USJ.
+    /// (0,0): what a closed port has; a USJ clears its download flag (no
+    /// reset).
     pub const CLOSED: Lines = Lines {
         dtr: false,
         rts: false,
@@ -104,17 +107,30 @@ pub fn set_lines(m: &mut dyn ModemLines, lines: Lines) -> io::Result<()> {
 
 /// Resets an ESP chip through its USJ: RTS=1/DTR=0 for `hold`, then (1,1),
 /// one `TIOCMSET` each, so it never passes through the download state.
-/// The second request failing because the device left USB (the chip's
-/// reset took its USJ with it) still counts as done.
+/// A `TIOCMSET` failing because the device left USB (the chip's reset took
+/// its USJ with it, perhaps before the first request's control transfer
+/// was acknowledged: UNVERIFIED which) still counts as done; a `TIOCMGET`
+/// failing does not (the port was gone before anything was sent).
 pub fn hard_reset(m: &mut dyn ModemLines, hold: Duration) -> io::Result<()> {
-    set_lines(m, Lines::RESET)?;
+    let bits = m.get()?;
+    match m.set(Lines::RESET.apply(bits)) {
+        Ok(()) => {}
+        Err(e) if port_gone(&e) => return Ok(()),
+        Err(e) => return Err(e),
+    }
     std::thread::sleep(hold);
     match set_lines(m, Lines::OPEN) {
         Ok(()) => Ok(()),
-        // ENODEV / EIO: the port is gone.
-        Err(e) if matches!(e.raw_os_error(), Some(5) | Some(19)) => Ok(()),
+        Err(e) if port_gone(&e) => Ok(()),
         Err(e) => Err(e),
     }
+}
+
+/// Whether a request failed because the device left USB: `EIO` and
+/// `ENXIO` (6, macOS's for a vanished device) on both systems, and
+/// Linux's `ENODEV` (19; macOS's 19 is also `ENODEV`).
+pub fn port_gone(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(5) | Some(6) | Some(19))
 }
 
 /// A real tty's modem lines (`ioctl` on its descriptor).
@@ -206,6 +222,8 @@ pub enum UsjEvent {
     ResetHeld,
     /// The lines reached RTS=0/DTR=1: the download flag is set.
     DownloadFlag,
+    /// The lines reached (0,0) with the flag set: the flag is cleared.
+    DownloadFlagCleared,
     /// The chip left reset and boots the app.
     BootApp,
     /// The chip left reset with the download flag set: ROM download mode.
@@ -249,6 +267,9 @@ impl ModemLines for FakeUsj {
         } else if after == Lines::DOWNLOAD {
             self.download_flag = true;
             self.events.push(UsjEvent::DownloadFlag);
+        } else if after == Lines::CLOSED && self.download_flag {
+            self.download_flag = false;
+            self.events.push(UsjEvent::DownloadFlagCleared);
         }
         if before == Lines::RESET {
             let boot = if self.download_flag || after == Lines::DOWNLOAD {
@@ -312,18 +333,45 @@ mod tests {
     }
 
     /// What the rules prevent: setting one line at a time from the open
-    /// state, as `TIOCMBIC` of RTS and then of DTR would, sets the
-    /// download flag on the way to (0,0); the fake shows it.
+    /// state, as `TIOCMBIC` of RTS and then of DTR would, passes through
+    /// the download state on the way to (0,0) (which clears the flag
+    /// again: harmless alone, but a reset in between would boot the ROM's
+    /// downloader); dropping DTR first holds the chip in reset. The fake
+    /// shows both.
     #[test]
-    fn one_line_at_a_time_would_set_the_download_flag() {
+    fn one_line_at_a_time_passes_through_other_states() {
         let mut t = FakeUsj::open(0);
         t.set(Lines::DOWNLOAD.apply(0)).unwrap(); // RTS dropped alone
         t.set(Lines::CLOSED.apply(0)).unwrap(); // then DTR
-        assert_eq!(t.events, [UsjEvent::DownloadFlag]);
+        assert_eq!(
+            t.events,
+            [UsjEvent::DownloadFlag, UsjEvent::DownloadFlagCleared]
+        );
+        // Download state, then a reset before (0,0): the ROM's downloader.
+        let mut t = FakeUsj::open(0);
+        t.set(Lines::DOWNLOAD.apply(0)).unwrap();
+        t.set(Lines::RESET.apply(0)).unwrap();
+        t.set(Lines::OPEN.apply(0)).unwrap();
+        assert_eq!(
+            t.events,
+            [
+                UsjEvent::DownloadFlag,
+                UsjEvent::ResetHeld,
+                UsjEvent::BootDownload
+            ]
+        );
         // And dropping DTR first holds the chip in reset.
         let mut t = FakeUsj::open(0);
         t.set(Lines::RESET.apply(0)).unwrap();
         assert_eq!(t.events, [UsjEvent::ResetHeld]);
+    }
+
+    #[test]
+    fn a_vanished_port_counts_as_reset() {
+        for errno in [5, 6, 19] {
+            assert!(port_gone(&io::Error::from_raw_os_error(errno)), "{errno}");
+        }
+        assert!(!port_gone(&io::Error::from_raw_os_error(13)));
     }
 
     #[test]

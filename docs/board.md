@@ -370,7 +370,7 @@ Welcome to microraku on pico2 (compiled here, run on the board). Ctrl-D to exit,
 
 | `PORT` | Meaning |
 | --- | --- |
-| `auto` | the one board attached: a `/dev/serial/by-id/` entry naming `microraku` or `Pico`, or (Linux only) an ESP board's USB-Serial-JTAG (USB `303a:1001`) that answers `HELLO` within 0.5 s; two boards are an error that lists them |
+| `auto` | the one board attached: a `/dev/serial/by-id/` entry naming `microraku` or `Pico`, or, when there is none (Linux only), an ESP board's USB-Serial-JTAG (USB `303a:1001`) that answers `HELLO` within 0.5 s (a tty another program holds is skipped); two boards are an error that lists them |
 | `/dev/ttyACM0`, `/dev/serial/by-id/...` | that serial device |
 | `tcp:HOST:PORT` | a TCP socket (QEMU's `-serial tcp::PORT,server`) |
 | `unix:PATH` | a Unix socket |
@@ -1042,17 +1042,25 @@ UNVERIFIED on silicon):
   was reading]` once one reads again; the VM never waits on USB. The C6
   reads the host's DTR (output is discarded while it is low, as on the
   Picos); the C3 counts USB frames instead (bus activity, not an open
-  port). `esp32c3-qemu` uses UART0 at 115200 baud.
+  port). Every USB packet the board sends holds at most 63 bytes, so a
+  reply never ends on a full 64-byte packet, which a host would hold
+  back until more output came. `esp32c3-qemu` uses UART0 at 115200 baud.
 * **RAM**: the stack at the top of main RAM where esp-hal starts it
   (56 KiB plus the guard's rounding), an 8 KiB guard below it, and the GC
-  heap carved at boot from the end of the statics (measured: 350,160 B on
-  the C6, 219,776 B on the C3-RUST); the Rust heap is 64 KiB of the region
+  heap carved at boot from the end of the statics (measured: 349,456 B on
+  the C6, 219,008 B on the C3-RUST); the Rust heap is 64 KiB of the region
   the bootloader used.
 * **Stack overflow**: the standalone REPL's stack check (ADR 0012) first;
   behind it debug trigger 2 over the guard (a store there traps before it
-  happens) and the SP monitor. Either records "stack overflow" and resets;
-  safe boot reports it. A chip without a third debug trigger refuses to
-  start.
+  happens; it covers the main task, not interrupt handlers, which only
+  the SP monitor watches) and the SP monitor. Either records "stack
+  overflow", says so on UART0 and the USB console (waiting at most
+  15 ms for the line to leave) and resets;
+  safe boot reports it. A chip without a third debug trigger, or whose
+  trigger does not keep the values written (a debugger left it in debug
+  mode: power-cycle the board), refuses to start. `esp32c3-qemu` arms
+  neither backstop (Espressif's QEMU has two triggers and no
+  ASSIST_DEBUG) and keeps the stack check.
 * **Watchdog and safe boot**: the RTC watchdog (8 s, system reset), fed by
   the firmware; the crash record lives in RTC FAST memory with a check
   word. Three crash resets in a row skip autorun once, as on the Picos.
@@ -1060,7 +1068,9 @@ UNVERIFIED on silicon):
   autorun once (holding BOOT *at* reset enters the ROM's download mode
   instead: the button is a strapping pin).
 * **`LED`**: a WS2812 (the DevKits) is a virtual pin: `.high`, `.low`,
-  `.toggle` and reads of the last level; it is lit a dim white. The
+  `.toggle` and reads of the last level; it is lit a dim white. Each
+  write sends one frame and then holds the line low 300 µs, longer than
+  any WS2812 or SK6812 needs to latch, so a write takes about 330 µs. The
   C3-RUST's LED is GPIO7.
 * **MMIO** (`repr('MMIO')`, `esp_logic::mmio`): on the C6 and C3, the GPIO
   matrix (`OUT`, `ENABLE` and their set/clear aliases, `IN`,
@@ -1085,8 +1095,8 @@ figure is a build's, none a board's):
   BOOT: GPIO9. The console reads the host's DTR (USJ `CHIP_RST.dtr`), so
   output stops while no terminal has the port open, as on a Pico. MMIO:
   the GPIO matrix, IO MUX, LEDC and SYSTIMER unit 0 (above). RAM: GC heap
-  350,160 B, stack 58,896 B, 18,334 B of RAM code. Overflow backstop:
-  trigger 2 over the 8 KiB guard, and the SP monitor. App image 942,528
+  349,456 B, stack 58,896 B, 18,390 B of RAM code. Overflow backstop:
+  trigger 2 over the 8 KiB guard, and the SP monitor. App image 942,800
   B of 983,040.
 * **ESP32-C3** (`esp32c3-rust`, the DevKit-RUST-1; RV32IMC: no atomics;
   stable Rust; 160 MHz). Reserved: GPIO12-17 (flash), 18-19 (USB).
@@ -1095,8 +1105,8 @@ figure is a build's, none a board's):
   sense DTR: the console counts USB frames instead (the bus is up, not
   "a terminal is open"), so output with no reader is dropped after 50 ms
   and counted. MMIO as the C6's (its own addresses). RAM: GC heap
-  219,776 B, stack 58,368 B. The tethered profile (no compiler on the
-  board) is built too: 609,088 B. `esp32c3-qemu` is the same chip on
+  219,008 B, stack 58,368 B. The tethered profile (no compiler on the
+  board) is built too: 609,408 B. `esp32c3-qemu` is the same chip on
   Espressif QEMU's `esp32c3` machine with a UART0 console on GPIO21/20
   (reserved there) and no LED or BOOT; its lane (step 7) waits for the
   user's step-1 run.
@@ -1129,12 +1139,18 @@ only (M9 step 8); no ESP board has been on this project's runner.
   `303a:1001` on the C3, C6 and S3 whatever firmware runs, with the
   chip's MAC as its serial number:
   `/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_<MAC>-if00`.
-  `microraku --board auto` finds a Pico by name first; then, **on Linux
-  only**, it sends `HELLO` to every `303a:1001` tty (0.5 s each) and uses
-  the one that answers as MicroRaku (a board running other firmware
-  just sees one line it does not understand: Linux opens the port without
-  resetting the chip, see below). On macOS give the port
-  (`--board /dev/cu.usbmodem…`).
+  `microraku --board auto` finds a Pico by name first and then touches
+  no ESP tty; only when it finds none, and **on Linux only**, it sends
+  `HELLO` to every `303a:1001` tty (0.5 s each) and uses the one that
+  answers as MicroRaku. A tty another program holds (another
+  `microraku`, espflash, picocom) is skipped and named; every
+  `microraku` takes an exclusive lock on the tty it opens, so two never
+  talk to one board at once. Probing is not free for a board running
+  other firmware: Linux opens the port without resetting the chip (see
+  below), but that firmware receives the `HELLO` frame's bytes, whose
+  `0x01` bytes are Ctrl-A (a MicroPython REPL switches to its raw mode
+  and stays there). Give `--board PORT` when such a board is attached,
+  and on macOS (`--board /dev/cu.usbmodem…`).
 * **Flashing**: `tools/build-esp BOARD` (above), then
 
   ```sh
@@ -1162,7 +1178,9 @@ only (M9 step 8); no ESP board has been on this project's runner.
      hardware, so this works on a hung firmware. Safe boot treats it as a
      host reset, not a crash. It refuses `auto` (a hung board cannot
      answer), `tcp:`/`unix:` ports, and on Linux any tty that is not
-     `303a:1001`.
+     `303a:1001` (with `MICRORAKU_HARD_RESET_SERIAL=MAC`, also one whose
+     serial is another MAC: `tools/run-hw` sets it, so a board that took
+     the tty's name is never reset) or that another program holds.
   3. **`cargo run -p xtask -- usb-reset MAC`**: Linux's `USBDEVFS_RESET`
      on the board's USB device, found by its MAC in sysfs, for a USJ that
      stopped responding at all (esp-hal's own test rack sees such

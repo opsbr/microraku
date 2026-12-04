@@ -17,6 +17,17 @@
 #    every lane) or ports/esp/ram-func-allow-rv32.txt (the ESP firmware's
 #    own, the float helpers among them). Names no longer called are
 #    reported, not failed (each chip calls a few of esp-hal's alone).
+# 3. **The loop's own calls** (D12): `vm::run_slice` alone may call only
+#    what every lane's loop may, ports/qemu/ram-func-allow.txt plus
+#    ports/qemu-esp/ram-func-allow.txt (RISC-V's `memcpy`), not the ESP
+#    list's esp-hal and esp-rtos names, so a new flash call on the hot path
+#    cannot hide behind them.
+# 4. **No jump table in flash** (docs/design.md, "Interpreter placement"):
+#    no RAM function dispatches through a table in a flash window
+#    (riscv_flash_jump_tables). The loop's tables go to RAM through
+#    ports/esp/build.rs's `rwdata_hook.x`.
+# 5. **No atomics on the C3** (`riscv32imc`): no AMO, LR or SC instruction
+#    (the chip traps them; the rv32imc QEMU lane traps them at run time).
 #
 # Prints TAP comments (the size report of tools/lib/runner.bash; with -q,
 # as `just check` runs it, only problems) and fails with one line per
@@ -37,8 +48,11 @@ fi
 elf="$1"
 board="$2"
 [[ -f $elf ]] || die "no ELF at $elf"
-read -r rom_lo rom_hi < <(cd "$root" && cargo run --quiet -p xtask -- board --port esp "$board" rom_window) ||
-    die "xtask board $board rom_window failed"
+board_info="$(cd "$root" && cargo run --quiet -p xtask -- board --port esp "$board")" ||
+    die "xtask board --port esp $board failed"
+read -r rom_lo rom_hi < <(sed -n "s/^rom_window //p" <<<"$board_info")
+target="$(sed -n "s/^target //p" <<<"$board_info")"
+[[ -n $rom_lo && -n $target ]] || die "xtask board --port esp $board: no rom_window or target"
 
 nm_cmd=""
 for t in nm llvm-nm; do
@@ -86,4 +100,38 @@ fi
 if [[ ${#unexpected[@]} -gt 0 ]]; then
     printf '# not in ports/qemu/ram-func-allow.txt or ports/esp/ram-func-allow-rv32.txt: %s\n' "${unexpected[@]}"
     die "${#unexpected[@]} flash call(s) from RAM code are not allowed"
+fi
+
+# 3. The loop's own calls.
+readelf_cmd=()
+find_readelf || die "no readelf, llvm-readelf or Rust llvm-tools readobj"
+cat "$root/ports/qemu/ram-func-allow.txt" "$root/ports/qemu-esp/ram-func-allow.txt" >"$allow"
+loop_calls="$(riscv_ram_targets "$elf" 'vm9run_slice' | demangle_report all |
+    sed 's/^/# ram-func-flash-call: /')" || die "no llvm-objdump: the RISC-V RAM-placement check cannot run"
+[[ -n $loop_calls ]] || die "vm::run_slice calls nothing in flash: is it still in .rwtext?"
+mapfile -t unexpected < <(unexpected_ram_calls <(echo "$loop_calls") "$allow")
+if [[ ${#unexpected[@]} -gt 0 ]]; then
+    printf '# called by vm::run_slice, not in ports/qemu/ram-func-allow.txt or ports/qemu-esp/ram-func-allow.txt: %s\n' "${unexpected[@]}"
+    die "${#unexpected[@]} flash call(s) from the interpreter loop are not allowed"
+fi
+$quiet || echo "# loop-flash-calls: $(grep -c . <<<"$loop_calls")"
+
+# 4. Jump tables.
+mapfile -t tables < <(riscv_flash_jump_tables "$elf" | demangle_report all)
+if [[ ${#tables[@]} -gt 0 ]]; then
+    printf '# dispatches through a jump table in flash: %s\n' "${tables[@]}"
+    die "${#tables[@]} RAM function(s) read a jump table through the flash cache (ports/esp/build.rs, rwdata_hook.x)"
+fi
+$quiet || echo "# flash-jump-tables: 0"
+
+# 5. No atomic instructions on an `imc` target (the C3 has no A
+# extension: an AMO, LR or SC would trap; portable-atomic's single-core
+# mode must have replaced every one). The static backstop of the rv32imc
+# QEMU lane, which traps them at run time.
+if [[ $target == riscv32imc-* ]]; then
+    objdump="$(command -v llvm-objdump || sysroot_llvm_tool objdump)" ||
+        die "no llvm-objdump: the atomics check cannot run"
+    amo="$("$objdump" -d --no-show-raw-insn --mattr=+a "$elf" | grep -cE '[[:space:]](amo[a-z]+|lr|sc)\.w' || true)"
+    [[ $amo -eq 0 ]] || die "$amo atomic instruction(s) (AMO, LR, SC) in a $target firmware: the chip traps them"
+    $quiet || echo "# atomics: none ($target)"
 fi

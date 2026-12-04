@@ -7,7 +7,7 @@
 # then stops before anything is built. Prints TAP; exit status 0 when every
 # check passed, 1 otherwise.
 #
-#   tools/test-run-hw        (`just test-qemu` runs it with test-run-qemu)
+#   tools/test-run-hw        (`just run-hw-selftest`, in `just test-host` and so in the gate)
 #
 # Checks:
 #  1. without tables, a board running microraku is found by its USB

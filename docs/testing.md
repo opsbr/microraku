@@ -94,14 +94,20 @@ allow-lists of the C6 and C3 (`esp_logic::mmio`, with `FUNCy_IN_SEL_CFG`
 by input signal), the stack backstop's trigger values and NAPOT ranges
 (`esp_logic::guard`), the crash record's check word (`esp_logic::crash`)
 and the boot-time partition-table check. `just check` builds (links) the
-ESP firmware for the C6 (`riscv32imac`), the C3 (`riscv32imc`, both size
-profiles) and `esp32c3-qemu` with the stable compiler, each followed by
+ESP firmware with its prelude (`tools/build-esp -q`) for the C6
+(`riscv32imac`), the C3 (`riscv32imc`, both size profiles) and
+`esp32c3-qemu` with the stable compiler, each followed by
 `tools/check-esp-elf -q` (ADR 0018 D8, D12): no float or 64-bit helper
 (`__*df*`, `__*sf*`, `__*di3`) may be absolute or in the chip's mask-ROM
 window, and `__adddf3` must be defined (the port's `rom-functions.x`
 shadows esp-rom-sys's only because cargo passes the port's `-L` first);
 every call from `.rwtext` into flash must be in
-`ports/qemu/ram-func-allow.txt` or `ports/esp/ram-func-allow-rv32.txt`.
+`ports/qemu/ram-func-allow.txt` or `ports/esp/ram-func-allow-rv32.txt`,
+and the interpreter loop's (`vm::run_slice`) alone in ports/qemu's list
+plus `ports/qemu-esp/ram-func-allow.txt`; no RAM function may dispatch
+through a jump table in flash; a C3 firmware has no atomic instruction.
+Then the app image (`espflash save-image`) must fit the 960 KiB app
+partition (D6), and the C6's `test-commands` build is checked.
 Then `tools/check-xtensa`: with Espressif's esp toolchain
 1.97.0.0 (`nix develop .#esp`, or espup's `esp` toolchain at that
 version) it checks the 8 core crates, `port-common` and `board-runtime`
@@ -116,7 +122,7 @@ without it, or with another version, it prints `skipped: xtensa-esp32s3
 `just firmware-esp BOARD [full|tethered]` (`tools/build-esp`, ADR 0018
 step 5) does the same for a RISC-V ESP board: the ELF as
 `microraku-<board>[-tethered].elf` with its prelude, `tools/check-esp-elf`
-(the float helpers, RAM placement), and the app image from `espflash
+(the float helpers, RAM placement, jump tables, atomics), and the app image from `espflash
 save-image` as `.bin`, which must fit the 960 KiB app partition; `xtask
 budgets` builds the C6's, the C3-RUST's (both profiles) and
 `esp32c3-qemu`'s itself. Nothing runs ESP firmware in a tier yet: the

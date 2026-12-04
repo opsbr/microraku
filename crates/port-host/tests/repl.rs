@@ -180,7 +180,12 @@ fn config_of(run: &port_common::board::RunTime) -> Config {
 /// ADR 0018 D12 (tier 0, M9a criterion 3): the board transcripts on a
 /// simulated board with every ESP board's REPL and image limits
 /// (`esp_logic::boards`: 16 KiB RAM images, `max_depth` 32, the 40 KiB
-/// REPL reserve), once per distinct set of limits.
+/// REPL reserve), once per distinct set of limits. Only the limits are the
+/// ESP boards': the simulated board's pins, chip and heap stay
+/// `hal-fake`'s (a Pico 2's), so this does not show which transcripts an
+/// ESP board runs; those that open pins by number are tagged `# requires:
+/// chip rp2350|rp2040` and skipped on ESP boards (`t/repl/board.txt`,
+/// `run-blink.txt`).
 #[test]
 fn board_repl_with_each_esp_boards_limits_prints_the_transcripts() {
     let mut done: Vec<(Vec<u32>, Vec<&str>)> = Vec::new();

@@ -5,9 +5,13 @@
 //!
 //! RMT counts at 80 MHz (12.5 ns): a 0 bit is 0.4 µs high and 0.85 µs low,
 //! a 1 bit 0.8 µs high and 0.45 µs low (WS2812B datasheet), 24 bits in GRB
-//! order, then the end marker; the line idles low, which latches the
-//! colour after 50 µs. 25 codes fit one 48-word RMT memory block, so a
-//! frame needs no refill. A write waits for its frame (about 30 µs).
+//! order, then [`RESET_GAP`]: 300 µs low, longer than any of the parts'
+//! reset (latch) times (WS2812 50 µs, SK6812 80 µs, WS2812B-V5 280 µs), so
+//! two writes in a row never run together into one 48-bit frame (whose
+//! second half a single LED would pass on to a next pixel that is not
+//! there, losing a fast `toggle`). Its zero-length second half is the end
+//! marker. 25 codes fit one 48-word RMT memory block, so a frame needs no
+//! refill. A write waits for its frame and the gap (about 330 µs).
 //!
 //! Boards whose LED is a GPIO (plain or active-low) drive it through
 //! `crate::pins`; on those, and on boards without an LED, [`WsLed`] does
@@ -39,8 +43,19 @@ const T0L: u16 = 68;
 const T1H: u16 = 64;
 const T1L: u16 = 36;
 
+/// The low period after a frame (24,000 ticks: 300 µs) that latches it; a
+/// zero second length makes it the end marker too.
+const RESET_GAP: PulseCode = PulseCode::new(Level::Low, 24_000, Level::Low, 0);
+
 /// Sets up RMT channel 0 on the WS2812's data GPIO and turns the LED off;
 /// does nothing on a board whose LED is not a WS2812.
+///
+/// Not inlined into `main`: on its own, esp-hal's pin connection folds to
+/// the RMT signal; inlined into a larger `main` it kept a general path
+/// whose panic formats an `OutputSignal`, and that `Debug` impl's two
+/// 1 KiB switch tables then sit in RAM (esp-hal's
+/// `place-switch-tables-in-ram`; measured on the C6, 2,048 B).
+#[inline(never)]
 pub fn init(rmt: RMT<'static>) {
     let Some(Led::Ws2812 { gpio }) = BOARD.run.led else {
         return;
@@ -68,7 +83,7 @@ pub struct WsLed;
 impl LedIo for WsLed {
     fn set_led(&mut self, on: bool) {
         let grb = if on { ON_GRB } else { 0 };
-        let mut frame = [PulseCode::end_marker(); 25];
+        let mut frame = [RESET_GAP; 25];
         for (i, code) in frame.iter_mut().take(24).enumerate() {
             let one = grb & (1 << (23 - i)) != 0;
             let (high, low) = if one { (T1H, T1L) } else { (T0H, T0L) };

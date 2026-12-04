@@ -27,6 +27,8 @@
 //!   one table per chip (`FUNCy_IN_SEL_CFG` by input signal).
 //! - [`guard`]: the stack backstop's debug trigger and SP monitor values.
 //! - [`crash`]: the crash record's check word.
+//! - [`usj`]: how the USB-Serial-JTAG's packets are filled (always short)
+//!   and when the crash path's last line has left the chip.
 //!
 //! No allocation, no `unsafe`.
 #![no_std]
@@ -45,3 +47,4 @@ pub mod mmio;
 pub mod mmu;
 pub mod partitions;
 pub mod pins;
+pub mod usj;
