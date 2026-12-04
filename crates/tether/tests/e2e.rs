@@ -727,6 +727,53 @@ fn no_board_times_out_cleanly() {
     }
 }
 
+/// Late replies from an earlier session, one on every sequence number,
+/// ahead of the board's own: whatever number the link starts from, one of
+/// them answers the first HELLO, and the handshake still finds the board
+/// (the 1-in-256 flake of `fuzzed_link_converges`, seed 2, 2026-12-04).
+#[test]
+fn stale_replies_before_hello() {
+    struct Stale {
+        inner: Loop,
+        stale: Vec<u8>,
+    }
+    impl HostTransport for Stale {
+        fn read(&mut self, buf: &mut [u8], timeout: Duration) -> std::io::Result<usize> {
+            if self.stale.is_empty() {
+                return self.inner.read(buf, timeout);
+            }
+            let n = buf.len().min(self.stale.len());
+            buf[..n].copy_from_slice(&self.stale[..n]);
+            self.stale.drain(..n);
+            Ok(n)
+        }
+        fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+            self.inner.write_all(buf)
+        }
+        fn describe(&self) -> String {
+            String::from("stale")
+        }
+    }
+    let f = front();
+    let (sim, h) = spawn(fresh_flash(&f), Config::default());
+    let mut stale = Vec::new();
+    for seq in 0..=255u8 {
+        // An OK reply with an empty payload, as BYE's.
+        stale.push(0);
+        stale.extend_from_slice(&proto::frame_bytes(proto::kind::RESP, seq, &[proto::status::OK]));
+    }
+    let t = Stale {
+        inner: Loop(h.clone()),
+        stale,
+    };
+    let mut b = Board::connect(t, &f, fast()).unwrap_or_else(|e| panic!("connect: {e}"));
+    let (end, out) = exec(&mut b, &f, "say 6 * 7;");
+    assert_eq!(end.exit, 0);
+    assert_eq!(out.out_text(), "42\n");
+    let _ = b.bye();
+    sim.power_off();
+}
+
 /// The link under fire: damaged traffic in both directions still gives
 /// exactly the clean results (or a clean error, never a wrong answer).
 #[test]

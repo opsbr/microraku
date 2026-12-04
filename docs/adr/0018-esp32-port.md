@@ -2586,3 +2586,89 @@ Espressif's ran, the Pico 2 is the only board):
   skips) and `xtask budgets --hw-log` of that run (0 regressed after the
   re-base). UNVERIFIED: everything above on ESP silicon and on Espressif's
   QEMU, which step 1's run by the user unblocks.
+
+**Step 1, the run** (2026-12-04; run by an agent with the user's explicit
+go-ahead in the session, "go ahead and run the xtensa smoke test", D1's
+"or an agent the user allows"):
+
+* Toolchain: the esp 1.97.0.0 tarballs (sha256 as recorded above,
+  re-checked), `rustc -vV`: `1.97.0-nightly (8ea53bcd7 2026-07-08)
+  (1.97.0.0)`, commit-hash `8ea53bcd7257011cbf96f6398551bdc650b04334`,
+  LLVM 21.1.3. Later the same day in `nix develop .#esp`:
+  `$MICRORAKU_ESP_TOOLCHAIN/bin/rustc -vV` prints the same, Espressif's
+  QEMU (`$MICRORAKU_ESP_QEMU`, `esp_develop_9.2.2_20261109`) runs
+  (`qemu-system-xtensa` and `qemu-system-riscv32`; machines esp32, esp32s3,
+  esp32c3, esp32c5, esp32c6, esp32c61, esp32h2, esp32h4, esp32p4), and
+  `MICRORAKU_REQUIRE_ESP=1 just check` passes with no skip line
+  (`tools/check-xtensa`: the 8 core crates, `port-common`, `board-runtime`
+  with and without `standalone-repl`, `-Zbuild-std=core,alloc`, 0
+  warnings). The smoke runs below used the same binaries patched by hand
+  (patchelf: interpreter and rpath glibc, pixman, libgcrypt, glib, SDL2,
+  zlib, libslirp, libgpg-error); the flake's `esp-qemu` runs as built.
+* Release codegen of the same crates at `opt-level = "s"`, LTO, 1 CGU:
+  passes (20 s cold).
+* **#283**: its own shape, `(&raw const G) as usize & 0xff` on an
+  extern static, ICEs (`Cannot select: XtensaISD::PCREL_WRAPPER`) at dev
+  and release; with `core::hint::black_box` it compiles. Our shapes
+  compile without `black_box`: the carve `(addr + 15) & !15` on
+  `_stack_end_cpu0`, `% 16`, and `& 7` on a local static. D1's
+  `black_box` in the carve stays (cheap insurance), not needed today.
+* **#289**: an esp-hal 1.2.3 S3 smoke firmware with `vm_core::run_loop`
+  instantiated in an `#[esp_hal::ram]` `run_slice` (20,826 B of IRAM)
+  links at `"s"` (LTO, 1 CGU) with the toolchain's `rust-lld`. **No
+  fallback needed**: no `-mtext-section-literals`, no `"z"`, no esp
+  1.95.0.0. App 1,071,440 B (`.text` 874,753 B; the smoke firmware has no
+  size work and carries every spec image).
+* Espressif QEMU `esp32s3` on the `espflash save-image --merge` image
+  (4 MB, no eFuse image needed): the ESP-IDF 2nd-stage bootloader starts
+  the app; the host-compiled prelude (4 images, 63,728 B) loads and runs
+  in 18 ms; a program compiled on the chip (43 ms) prints exactly the
+  host's output; 62 `t/spec` files (host-compiled images, a fresh VM
+  each, 128 KiB GC heap, a stub HAL): 52 byte-identical to the host, 10
+  stop on the smoke firmware's limits (6 Out of memory at 128 KiB:
+  big-strings, gather-take, gc-alloc, limits, react-release, recursion;
+  no LED pin, no pin configure, no GC clock, no MMIO). The same firmware
+  for the C3 (rv32imc, stable 1.95.0) on `esp32c3` (`-icount 3`): the
+  same 52 and 10; the S3 and C3 transcripts after boot are identical
+  (1,891 lines).
+* **Step 5's `esp32c3-qemu` firmware on Espressif QEMU `esp32c3`**
+  (`-icount 3`, merged 4 MB image): the bootloader prints the plan's
+  partition table, loads the factory app, and the board's standalone REPL
+  answers (`say 6 * 7;` → `42`, `say (1..10).sum;` → `55`). The first
+  ESP firmware of this repo that ran.
+* **Found and fixed: the partition table's offset.** Without
+  `--partition-table-offset`, espflash 4.7.0 writes the table at
+  `0xf000` (just below the first partition), while its bundled
+  bootloader and `esp_logic::partitions::TABLE_OFFSET` read `0x8000`:
+  the bootloader loops on "partition 0 invalid magic number 0xffff". Every
+  espflash call now passes `--partition-table-offset 0x8000`
+  (`tools/run-hw`'s runner, `tools/build-esp`, the cargo runners in
+  `ports/esp/.cargo/config.toml`, docs/board.md); the espflash command
+  quoted in the Step 8 note above lacks it. Step 7's merged images must
+  pass it too.
+* **Found and fixed, not ESP: a reconnect could fail the handshake.** The
+  gate's `tether` test `fuzzed_link_converges` failed once ("seed 2:
+  connect: the device answered, but not as a microraku board"; 104
+  re-runs, idle and 4x overloaded, passed). A link takes its first
+  sequence number from the clock, so a late reply left by the previous
+  session (a duplicate, or one that crossed a retransmission) matches the
+  new HELLO's number 1 time in 256 and its payload is decoded as a
+  HELLO. Present since M2, and possible on a real tty after an
+  interrupted session. `Board::connect` now drops a reply that is not a
+  HELLO's, drains the input for one timeout and sends HELLO again with
+  the next number (3 tries; a real non-board still fails). New test
+  `stale_replies_before_hello` (a stale reply on all 256 numbers ahead of
+  the board's) fails without the change with the gate's message.
+* **Found and fixed, a test:** `oversized_programs_are_refused_for_ram_but_install`
+  (`crates/tether/tests/source.rs`) failed once in the next gate: it
+  called `install_source` as soon as the boot program printed its last
+  line, before that program ended, and under load got "the board is busy"
+  instead of the compile error. It now waits until the runtime is no
+  longer busy (78 re-runs before the change passed).
+* Verified after these changes: `just gate`. Before them (same tree minus
+  these fixes): `just spec-stress`, `just test-qemu` (480 ok), `just
+  test-wasm`, `just budgets` (0 regressed), `just test-hw` on the Pico 2
+  (118 of 118) and its `--hw-log` budgets (0 regressed). The handshake
+  change is host-side and covered by the tether end-to-end tests on the
+  simulated board; tier 2 was not run again after it.
+* Unblocked: steps 6 and 7 (the S3 firmware, the Espressif QEMU lanes).

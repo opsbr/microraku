@@ -29,16 +29,16 @@ c3 = "build --release --target riscv32imc-unknown-none-elf --features board-esp3
 c3-qemu = "build --release --target riscv32imc-unknown-none-elf --features board-esp32c3-qemu"
 
 [target.riscv32imac-unknown-none-elf]
-runner = "espflash flash --skip-update-check --monitor --chip esp32c6 --partition-table partitions.csv --flash-mode dio"
+runner = "espflash flash --skip-update-check --monitor --chip esp32c6 --partition-table partitions.csv --partition-table-offset 0x8000 --flash-mode dio"
 
 [target.riscv32imc-unknown-none-elf]
-runner = "espflash flash --skip-update-check --monitor --chip esp32c3 --partition-table partitions.csv --flash-mode dio"
+runner = "espflash flash --skip-update-check --monitor --chip esp32c3 --partition-table partitions.csv --partition-table-offset 0x8000 --flash-mode dio"
 
 # The S3 links with the esp toolchain's rust-lld (ADR 0018 D1; esp-hal
 # 1.2.3's CI tests it): no Xtensa GCC in the flake.
 [target.xtensa-esp32s3-none-elf]
 linker = "rust-lld"
-runner = "espflash flash --skip-update-check --monitor --chip esp32s3 --partition-table partitions.csv --flash-mode dio"
+runner = "espflash flash --skip-update-check --monitor --chip esp32s3 --partition-table partitions.csv --partition-table-offset 0x8000 --flash-mode dio"
 
 # esp-config (ADR 0018 D9): esp-rtos's and esp-hal's own stack watchpoint
 # lands inside the carved GC heap, so both are off, forced so that the

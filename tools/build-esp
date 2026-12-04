@@ -87,7 +87,7 @@ fi
 # the checked-in table of the plan; espflash refuses an image larger than
 # the factory partition, and so does this check).
 ESPFLASH_SKIP_UPDATE_CHECK=true espflash save-image --chip "$(board_value espflash_chip)" \
-    --partition-table "$port_dir/partitions.csv" --flash-mode "$(board_value flash_mode)" \
+    --partition-table "$port_dir/partitions.csv" --partition-table-offset 0x8000 --flash-mode "$(board_value flash_mode)" \
     "$elf" "$bin" >"$bin.log" 2>&1 || { cat "$bin.log" >&2; die "espflash save-image failed for $elf"; }
 $quiet || cat "$bin.log" >&2
 image_bytes="$(wc -c <"$bin")"

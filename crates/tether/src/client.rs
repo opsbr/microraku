@@ -13,6 +13,9 @@ use crate::front::{FrontEnd, IMAGE_VERSION};
 use crate::link::{Link, LinkConfig, LinkError};
 use crate::transport::HostTransport;
 
+/// How often `connect` sends HELLO when the reply is not a HELLO's.
+const HELLO_TRIES: u32 = 3;
+
 /// Where a job's output goes.
 pub trait Output {
     /// Standard-output bytes.
@@ -129,29 +132,39 @@ impl<T: HostTransport> Board<T> {
         let mut w = Writer::new();
         w.bytes(&HELLO_MAGIC).u16(PROTOCOL_VERSION);
         let p = w.finish();
-        let r = link.request(cmd::HELLO, &p).map_err(|e| match e {
-            LinkError::NoReply { .. } => Error::Mismatch(format!(
-                "no answer from {}: is it a microraku board? (flash the firmware: docs/board.md; a board busy in a long computation answers between slices)",
-                link_name(&mut link)
-            )),
-            e => Error::Link(e),
-        })?;
-        if r.status != status::OK {
-            return Err(Error::Mismatch(String::from(
-                "the board refused the handshake",
-            )));
-        }
-        let hello = match Hello::decode(&r.payload) {
-            Ok(h) => h,
-            Err(HelloError::NotABoard) => {
-                return Err(Error::Mismatch(String::from(
-                    "the device answered, but not as a microraku board",
-                )))
-            }
-            Err(HelloError::Version(v)) => {
-                // Leave it in plain mode for a terminal.
-                let _ = link.request(cmd::BYE, &[]);
-                return Err(Error::Mismatch(protocol_mismatch(v)));
+        // A late reply from an earlier session (a duplicate, or one that
+        // crossed a retransmission) can carry the sequence number this link
+        // starts from (1 in 256): a reply that is not a HELLO's is dropped
+        // with whatever follows it, and the HELLO goes again with the next
+        // number. A real non-board fails every try.
+        let mut tries = 0;
+        let hello = loop {
+            tries += 1;
+            let r = link.request(cmd::HELLO, &p).map_err(|e| match e {
+                LinkError::NoReply { .. } => Error::Mismatch(format!(
+                    "no answer from {}: is it a microraku board? (flash the firmware: docs/board.md; a board busy in a long computation answers between slices)",
+                    link_name(&mut link)
+                )),
+                e => Error::Link(e),
+            })?;
+            match Hello::decode(&r.payload) {
+                Ok(h) if r.status == status::OK => break h,
+                Err(HelloError::Version(v)) if r.status == status::OK => {
+                    // Leave it in plain mode for a terminal.
+                    let _ = link.request(cmd::BYE, &[]);
+                    return Err(Error::Mismatch(protocol_mismatch(v)));
+                }
+                _ if tries < HELLO_TRIES => link.drain(config.timeout)?,
+                _ if r.status != status::OK => {
+                    return Err(Error::Mismatch(String::from(
+                        "the board refused the handshake",
+                    )))
+                }
+                _ => {
+                    return Err(Error::Mismatch(String::from(
+                        "the device answered, but not as a microraku board",
+                    )))
+                }
             }
         };
         let mut board = Board {

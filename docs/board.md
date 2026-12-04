@@ -1108,11 +1108,12 @@ figure is a build's, none a board's):
   219,008 B, stack 58,368 B. The tethered profile (no compiler on the
   board) is built too: 609,408 B. `esp32c3-qemu` is the same chip on
   Espressif QEMU's `esp32c3` machine with a UART0 console on GPIO21/20
-  (reserved there) and no LED or BOOT; its lane (step 7) waits for the
-  user's step-1 run.
+  (reserved there) and no LED or BOOT; it boots there into its REPL
+  (merged image with `--partition-table-offset 0x8000`), its lane is
+  step 7.
 * **ESP32-S3** (`esp32s3-devkitc`, `esp32s3-devkitc-v10`,
   `esp32s3-xiao`; Xtensa LX7, Espressif's esp toolchain, 240 MHz). Board
-  definitions only: no firmware until the user's step-1 run (step 6).
+  definitions only: no firmware until step 6 (step 1's Xtensa run passed).
   Reserved: GPIO19-20 (USB), 26-32 (flash), 33-37 (Octal PSRAM), GPIO45
   as an output (a strapping pin that sets the flash voltage). Strapping:
   0, 3, 46. `TEST0`/`TEST1`: GPIO4, GPIO5 (the XIAO: GPIO1, GPIO2).
@@ -1155,7 +1156,7 @@ only (M9 step 8); no ESP board has been on this project's runner.
 
   ```sh
   espflash flash --skip-update-check --chip esp32c6 --port /dev/ttyACM0 \
-    --partition-table ports/esp/partitions.csv --flash-size 8mb --flash-mode dio \
+    --partition-table ports/esp/partitions.csv --partition-table-offset 0x8000 --flash-size 8mb --flash-mode dio \
     ports/esp/target/riscv32imac-unknown-none-elf/release/microraku-esp32c6-devkitc.elf
   ```
 

@@ -293,9 +293,15 @@ fn oversized_programs_are_refused_for_ram_but_install() {
     let (board, h) = spawn(flash, small);
     let text = read_until(&h, "line 149\r\n", Duration::from_secs(10));
     assert!(text.contains("line 149\r\n"), "{text:?}");
+    // Its last line comes before its end: under load the board can still
+    // be busy here ("stop the running program first", 2026-12-04).
+    let end = Instant::now() + Duration::from_secs(10);
+    while board.with_runtime(|rt| rt.busy()) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     // A compile error installs nothing.
     let r = board.with_runtime(|rt| rt.install_source("bad.raku", "say ("));
-    assert!(r.is_err_and(|m| m.starts_with("===SORRY!===")));
+    assert!(r.as_ref().is_err_and(|m| m.starts_with("===SORRY!===")), "{r:?}");
     assert_eq!(board.with_runtime(|rt| rt.installed_name().map(String::from)), Some("big.raku".into()));
     board.power_off();
 }

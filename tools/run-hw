@@ -73,7 +73,7 @@
 #      a board at a time;
 #   3. flashes and resets it with the selected runner (probe-rs or picotool;
 #      espflash for ESP boards: `espflash flash --chip C --port TTY
-#      --partition-table ports/esp/partitions.csv --flash-size F
+#      --partition-table ports/esp/partitions.csv --partition-table-offset 0x8000 --flash-size F
 #      --flash-mode dio ELF`, which resets the chip into its ROM's download
 #      mode and back through the USJ; `none` uses the firmware as it is,
 #      e.g. after a UF2 drag-and-drop, and only reboots the board with
@@ -901,7 +901,7 @@ flash_board() {
                 die "no board found: $name (MAC $usb_serial) has no USB-Serial-JTAG tty" \
                     "is its USB-Serial-JTAG port (not a USB-UART bridge) connected to this host?"
             if ! espflash flash --skip-update-check --non-interactive --chip "$chip" --port "$port" \
-                --partition-table "$port_dir/partitions.csv" --flash-size "$flash_size" \
+                --partition-table "$port_dir/partitions.csv" --partition-table-offset 0x8000 --flash-size "$flash_size" \
                 --flash-mode "$flash_mode" "$elf" >"$flash_log" 2>&1; then
                 cat "$flash_log" >&2
                 die "espflash could not flash board $name" \
