@@ -751,8 +751,9 @@ pub struct CodeDesc {
 /// with [`BuildError::OutOfMemory`]. A compiler on a small board polls the
 /// flag and stops early; the program never aborts on a buffer whose size
 /// follows the input.
-#[derive(Default)]
 pub struct ImageBuilder {
+    /// This builder's [`id`](Self::id).
+    id: u32,
     oom: bool,
     data: Vec<u32>,
     consts: Vec<u32>,
@@ -814,10 +815,72 @@ impl BuildError {
     }
 }
 
+/// The id the next [`ImageBuilder`] gets. A load and a store, not a
+/// read-modify-write (the RP2040 has none, AGENTS.md): two builders made at
+/// the same instant on two threads may share an id, which only weakens
+/// the compiler's check that a constant word is used in the builder it
+/// was written into (ADR 0016 D7); one thread's builders never do.
+static NEXT_ID: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
+
+impl Default for ImageBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ImageBuilder {
-    /// An empty builder.
+    /// An empty builder with a new [`id`](Self::id).
     pub fn new() -> Self {
-        Self::default()
+        use core::sync::atomic::Ordering::Relaxed;
+        let id = NEXT_ID.load(Relaxed);
+        NEXT_ID.store(id.wrapping_add(1).max(1), Relaxed);
+        ImageBuilder {
+            id,
+            oom: false,
+            data: Vec::new(),
+            consts: Vec::new(),
+            globals: Vec::new(),
+            strs: Vec::new(),
+            nums: Vec::new(),
+            ints: Vec::new(),
+            main: 0,
+            ncache: 0,
+            flags: 0,
+            source: 0,
+            minor3: false,
+            maps: Vec::new(),
+        }
+    }
+
+    /// This builder's id (never 0): a constant word written into it
+    /// carries the id (`compiler::ConstVal::Word`), and a compiler emits
+    /// such a word only into the builder it came from (ADR 0016 D7).
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// Makes room, fallibly and at once, for `words` more data words,
+    /// `strs` strings, `nums` numbers, `ints` 64-bit Ints and `maps`
+    /// `MAP`s, so that writing a value of that size does not grow a buffer
+    /// (`vm_core::Vm::write_const` measures first, ADR 0016 D7).
+    pub fn reserve(
+        &mut self,
+        words: usize,
+        strs: usize,
+        nums: usize,
+        ints: usize,
+        maps: usize,
+    ) -> Result<(), BuildError> {
+        let ok = Self::room(&mut self.oom, &mut self.data, words)
+            && Self::room(&mut self.oom, &mut self.strs, strs)
+            && Self::room(&mut self.oom, &mut self.nums, nums)
+            && Self::room(&mut self.oom, &mut self.ints, ints)
+            && Self::room(&mut self.oom, &mut self.maps, maps);
+        if ok {
+            Ok(())
+        } else {
+            Err(BuildError::OutOfMemory)
+        }
     }
 
     /// Sets image flags (`FLAG_*`).

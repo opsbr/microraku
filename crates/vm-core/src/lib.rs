@@ -31,6 +31,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod class;
+pub mod constw;
 mod corelib;
 pub mod coro;
 mod ddmath;

@@ -92,3 +92,30 @@ for ^3 {
 }
 sub counter() { constant C = O.new(n => 7); C }
 say counter() === counter();
+
+# Tables (ADR 0016 D1, D5, D7): computed once at compile time (the `init`
+# line prints once, before the program runs), read in place.
+constant @once = do { say "init"; (1, 2) };
+say @once;
+constant @tab = (^16).map(* * 2);
+say @tab, ' ', @tab.WHAT, ' ', @tab[15], ' ', @tab.sum;
+constant @font = (^3).map(-> $c { (^4).map({ $c * 4 + $_ }).List });
+say @font, ' ', @font[1].WHAT, ' ', @font[2][3];
+constant @items = ((1, 2), $(3, 4));
+say @items.flat.elems;
+constant %pins = led => 25, bus => (4, 5);
+say %pins<bus>, ' ', %pins.WHAT;
+constant @arr = [1, 2];
+@arr.push(3);
+say @arr, ' ', @arr.WHAT;
+constant @holes = do { my @x; @x[3] = 7; @x };
+say @holes.raku;
+constant %hh = {a => [1]};
+%hh<a>.push(2);
+say %hh;
+constant @la = (1, [2, 3]);
+@la[1].push(4);
+say @la;
+sub tally { constant @c = [0]; @c[0]++; @c[0] }
+tally();
+say tally();

@@ -397,12 +397,12 @@ impl Compiler<'_> {
             ConstVal::Num(f) => self.load_num(d, *f, span)?,
             ConstVal::Str(s) => self.load_str(d, s, span)?,
             ConstVal::Runtime => self.load_nil(d),
-            ConstVal::List(items) => {
-                let base = self.alloc_n(items.len(), span)?;
-                for (i, it) in items.iter().enumerate() {
-                    self.load_constval(it, Some(base + i as u8), span)?;
-                }
-                self.emit_abc(Op::NewList, d, base, items.len() as u8);
+            ConstVal::Word { .. } => {
+                // The image object (a mutable one never comes here: its
+                // global holds the heap copy, ADR 0016 D5).
+                let w = self.const_word_checked(c, span)?.unwrap_or(0);
+                let k = self.kconst(w, span)?;
+                self.emit_abx(Op::LoadK, d, k);
             }
         }
         Ok(d)

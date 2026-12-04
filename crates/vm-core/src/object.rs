@@ -927,6 +927,23 @@ impl Vm {
         }
     }
 
+    /// The flags word of an image `LIST` (`SEQ`, `ARRAY`) or `MAP`
+    /// (`HASH`) as the image stores them (0 for a `PAIR`): what
+    /// [`Vm::write_const`] copies and `&__const-copy` reads.
+    #[cold]
+    #[inline(never)]
+    pub fn image_raw_flags(&self, v: Value) -> u32 {
+        use bytecode::image::kind as ik;
+        match self.image_obj(v) {
+            Some((view, _, off)) => match view.kind_at(off) {
+                ik::LIST => view.list_flags(off),
+                ik::MAP => view.map_flags(off),
+                _ => 0,
+            },
+            None => 0,
+        }
+    }
+
     /// Number of entries of an image `MAP`.
     #[cold]
     #[inline(never)]

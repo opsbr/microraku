@@ -114,10 +114,10 @@
 # - Constants (ADR 0016): top-level constants are evaluated in a pre-pass,
 #   before any BEGIN (`BEGIN note 1; constant X = do { note 2; 3 }; BEGIN
 #   note 3` notes 2 1 3; Rakudo 1 2 3). A value the image cannot hold
-#   (objects, enum values, type objects, code, Ranges, lazy lists; for now
-#   also Lists, Maps and Pairs) is computed at compile time and once more
-#   at run time, so its initialiser's side effects happen twice (Rakudo:
-#   once). An initialiser that names a later sub or constant (`constant Q =
+#   (objects, enum values, type objects, code, Ranges, lazy lists, an
+#   itemized List such as `constant x = $(1, 2)`) is computed at compile
+#   time and once more at run time, so its initialiser's side effects
+#   happen twice (Rakudo: once). An initialiser that names a later sub or constant (`constant Q =
 #   sq(4); sub sq ...`, `constant A = B + 1; constant B = 2`), a unit
 #   variable or a sub closing over one runs at run time (Rakudo: an
 #   "Undeclared" compile error, or the uninitialised value); a constant

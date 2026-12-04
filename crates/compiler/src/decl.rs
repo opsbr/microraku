@@ -13,7 +13,7 @@ use crate::expr::sigil_char;
 use crate::func::{ClassCtx, Compiler, Func, FuncKind, Loc, Reg};
 use crate::scan::{self, lex_name, BlockDecl};
 use crate::module::export_tags;
-use crate::{CResult, CompileError, CompileOptions, ConstVal, UnitKind};
+use crate::{CResult, CompileError, CompileOptions, ConstVal, EvalError, UnitKind};
 
 /// A parameter, from a signature, placeholders or an implicit topic.
 pub(crate) struct ParamSpec<'a> {
@@ -181,6 +181,21 @@ fn coerced_init(name: &str, init: &Expr) -> Option<Expr> {
         },
         span: init.span,
     })
+}
+
+/// The expression compile-time code evaluates for constant `name`: the
+/// initialiser coerced for its sigil, made eager by `&__const-prep` (ADR
+/// 0016 D6: pending finite lazy lists are reified, so they can be stored).
+fn evaluated_init(name: &str, init: &Expr) -> Expr {
+    let e = coerced_init(name, init).unwrap_or_else(|| init.clone());
+    let span = e.span;
+    Expr {
+        kind: ExprKind::Call {
+            name: "__const-prep".into(),
+            args: alloc::vec![Arg::Pos(e)],
+        },
+        span,
+    }
 }
 
 /// Narrowness score of a multi candidate (higher is tried first).
@@ -984,9 +999,8 @@ impl Compiler<'_> {
 
     /// The compile-time value of the initialiser of constant `name`
     /// (folded, a literal, or run through the evaluator), if it has one.
-    /// An `@` or `%` constant's value is coerced (ADR 0016 D4) and is
-    /// never a scalar: it has no value here until images can hold
-    /// containers.
+    /// An `@` or `%` constant's value is coerced (ADR 0016 D4); a container
+    /// is a [`ConstVal::Word`] of this image (D7).
     #[inline(never)]
     fn constant_value(
         &mut self,
@@ -994,31 +1008,35 @@ impl Compiler<'_> {
         init: &Expr,
         span: Span,
     ) -> CResult<Option<ConstVal>> {
-        let coerced = coerced_init(name, init);
-        let mut val = match &coerced {
-            Some(_) => None,
-            None => self.fold(init).or_else(|| self.const_literal(init)),
+        let mut val = match name.starts_with(['@', '%']) {
+            true => None,
+            false => self.fold(init).or_else(|| self.const_literal(init)),
         };
         if val.is_none() && self.eval.is_some() {
             val = self.evaluate(
                 &[Stmt {
-                    kind: StmtKind::Expr(coerced.unwrap_or_else(|| init.clone())),
+                    kind: StmtKind::Expr(evaluated_init(name, init)),
                     labels: Vec::new(),
                     span,
                 }],
                 span,
             )?;
         }
-        if val == Some(ConstVal::Runtime) || (val.is_some() && name.starts_with(['@', '%'])) {
+        if val == Some(ConstVal::Runtime) {
             val = None;
         }
         Ok(val)
     }
 
     /// Declares a compile-time constant `name` with value `c`; `false` if
-    /// the value has no constant-table form.
+    /// the value has no constant-table form. A mutable container (an Array
+    /// or Hash, ADR 0016 D5) is not declared here (see
+    /// [`mutable_constant`](Self::mutable_constant)).
     fn declare_constval(&mut self, name: &str, c: &ConstVal, span: Span) -> CResult<bool> {
-        let Some(w) = self.const_word(c) else {
+        if c.is_mutable() {
+            return Ok(false);
+        }
+        let Some(w) = self.const_word_checked(c, span)? else {
             return Ok(false);
         };
         let k = self.kconst(w, span)?;
@@ -1028,6 +1046,79 @@ impl Compiler<'_> {
             self.consts.insert(String::from(bare), c.clone());
         }
         Ok(true)
+    }
+
+    /// Emits `dst = &__const-copy(word)`: the heap copy of a mutable
+    /// container constant (its Arrays and Hashes, and the Lists, Maps and
+    /// Pairs on the way to them; ADR 0016 D5).
+    fn emit_const_copy(&mut self, word: u32, dst: Reg, span: Span) -> CResult<()> {
+        let Some(f) = self.resolve("&__const-copy") else {
+            return Err(CompileError::at(
+                span,
+                "Internal: the runtime does not provide '&__const-copy'",
+            ));
+        };
+        let base = self.alloc_n(2, span)?;
+        self.load_loc(f, Some(base), span)?;
+        let k = self.kconst(word, span)?;
+        self.emit_abx(Op::LoadK, base + 1, k);
+        self.at(span);
+        self.emit_abc(Op::Call, base, 1, 0);
+        self.emit_abc(Op::Move, dst, base, 0);
+        self.release(base as u16);
+        Ok(())
+    }
+
+    /// A constant whose value holds an Array or a Hash (ADR 0016 D5): its
+    /// content is in the image, and a global holds the one heap copy the
+    /// program uses. At the top (the declaration pre-pass) the global is
+    /// the constant's own (`our`, exported, a REPL line's) and is set at
+    /// the start of the unit's main code; inside a block or a routine it
+    /// is hidden and set the first time the declaration runs. Returns the
+    /// global.
+    fn mutable_constant(
+        &mut self,
+        name: &str,
+        c: &ConstVal,
+        key: u32,
+        top: Option<(bool, Option<&[String]>)>,
+        span: Span,
+    ) -> CResult<u16> {
+        let word = self.const_word_checked(c, span)?.unwrap_or(0);
+        let t = self.alloc(span)?;
+        let g = match top {
+            Some((our, tags)) => {
+                let globals = self.sym_globals(name, our, false, tags, false, span)?;
+                let (g, names) = match globals {
+                    Some(x) => x,
+                    None => {
+                        let n = hidden_name("const", name, key);
+                        let g = self.define_global(&n, false, span)?;
+                        (g, alloc::vec![n])
+                    }
+                };
+                self.record_info(&names, crate::SymInfo::Const(ConstVal::Runtime));
+                self.emit_const_copy(word, t, span)?;
+                self.set_global(t, g);
+                g
+            }
+            None => {
+                let g = self.define_global(&hidden_name("const", name, key), false, span)?;
+                let guard =
+                    self.define_global(&hidden_name("const-init", name, key), false, span)?;
+                self.emit_abx(Op::GetGlobal, t, guard);
+                let done = self.jump(Op::JmpTrue, t);
+                self.emit_const_copy(word, t, span)?;
+                self.emit_abx(Op::SetGlobal, t, g);
+                self.load_bool(t, true);
+                self.emit_abx(Op::SetGlobal, t, guard);
+                self.patch_here(done)?;
+                g
+            }
+        };
+        self.release(t as u16);
+        self.declare_constant(name, Loc::Global(g));
+        Ok(g)
     }
 
     /// Pre-pass part of a top-level `constant`: computes and declares it
@@ -1045,6 +1136,11 @@ impl Compiler<'_> {
         };
         let our = d.scope == Scope::Our;
         if let Some(c) = self.constant_value(name, x, span)? {
+            if c.is_mutable() {
+                self.mutable_constant(name, &c, key, Some((our, tags)), span)?;
+                self.early_consts.insert(key, Some(c));
+                return Ok(());
+            }
             if self.declare_constval(name, &c, span)? {
                 // A module's `our` or exported constant, or a REPL line's,
                 // also gets its globals (qualified access, importers, later
@@ -1090,6 +1186,13 @@ impl Compiler<'_> {
         let dst = self.target(dest, span)?;
         let key = v.span.start;
         match self.early_consts.get(&key).cloned() {
+            Some(Some(c)) if c.is_mutable() => {
+                // The pre-pass made its global.
+                if let Some(loc) = self.resolve(&name) {
+                    self.load_loc(loc, Some(dst), span)?;
+                    return Ok(dst);
+                }
+            }
             Some(Some(c)) => {
                 // Declared by the pre-pass.
                 self.load_constval(&c, Some(dst), span)?;
@@ -1107,6 +1210,11 @@ impl Compiler<'_> {
         }
         let val = self.constant_value(&name, init, span)?;
         if let Some(c) = &val {
+            if c.is_mutable() {
+                let g = self.mutable_constant(&name, c, key, None, span)?;
+                self.emit_abx(Op::GetGlobal, dst, g);
+                return Ok(dst);
+            }
             if self.declare_constval(&name, c, span)? {
                 self.load_constval(c, Some(dst), span)?;
                 return Ok(dst);
@@ -1150,7 +1258,9 @@ impl Compiler<'_> {
         }
     }
 
-    /// The constant-table word of a scalar constant.
+    /// The constant-table word of a constant (`None` for `Runtime`, and
+    /// for a container written into another image's builder; see
+    /// [`const_word_checked`](Self::const_word_checked)).
     pub(crate) fn const_word(&mut self, c: &ConstVal) -> Option<u32> {
         use bytecode::image::imm;
         Some(match c {
@@ -1160,8 +1270,24 @@ impl Compiler<'_> {
             ConstVal::Int(i) => self.b.add_int(*i),
             ConstVal::Num(f) => self.b.add_num(*f),
             ConstVal::Str(s) => self.b.add_str(s),
-            ConstVal::List(_) | ConstVal::Runtime => return None,
+            ConstVal::Word { word, builder, .. } if *builder == self.b.id() => *word,
+            ConstVal::Word { .. } | ConstVal::Runtime => return None,
         })
+    }
+
+    /// [`const_word`](Self::const_word), with a container of another
+    /// builder a compile error: its word is an offset in another image,
+    /// never something to load here (ADR 0016 D7).
+    pub(crate) fn const_word_checked(&mut self, c: &ConstVal, span: Span) -> CResult<Option<u32>> {
+        if let ConstVal::Word { builder, .. } = c {
+            if *builder != self.b.id() {
+                return Err(CompileError::at(
+                    span,
+                    "Internal: a constant container of another image",
+                ));
+            }
+        }
+        Ok(self.const_word(c))
     }
 
     /// Runs statements through the evaluator; `None` when they cannot be
@@ -1196,11 +1322,17 @@ impl Compiler<'_> {
         let Some(ev) = self.eval.take() else {
             return Ok(None);
         };
-        let r = ev.eval(image);
+        let r = ev.eval(image, &mut self.b, &[]);
         self.eval = Some(ev);
         match r {
-            Ok(v) => Ok(Some(v)),
-            Err(m) => {
+            Ok(v) => {
+                // A container must be of this image (ADR 0016 D7).
+                self.const_word_checked(&v, span)?;
+                Ok(Some(v))
+            }
+            // The evaluator cannot run this image: it runs in place.
+            Err(EvalError::Unavailable(_)) => Ok(None),
+            Err(EvalError::Died(m)) => {
                 let mut msg =
                     String::from("An exception occurred while evaluating a constant or BEGIN: ");
                 msg.push_str(&m);
@@ -1216,6 +1348,24 @@ impl Compiler<'_> {
         if self.eval.is_some() {
             match self.evaluate(&body.stmts, span)? {
                 Some(ConstVal::Runtime) | None => {}
+                Some(v) if v.is_mutable() => {
+                    // One heap copy per run, as one object in Rakudo.
+                    let key = span.start;
+                    let word = self.const_word_checked(&v, span)?.unwrap_or(0);
+                    let g = self.define_global(&hidden_name("begin", "", key), false, span)?;
+                    let guard = self.define_global(&hidden_name("begin-init", "", key), false, span)?;
+                    let t = self.alloc(span)?;
+                    self.emit_abx(Op::GetGlobal, t, guard);
+                    let done = self.jump(Op::JmpTrue, t);
+                    self.emit_const_copy(word, d, span)?;
+                    self.emit_abx(Op::SetGlobal, d, g);
+                    self.load_bool(t, true);
+                    self.emit_abx(Op::SetGlobal, t, guard);
+                    self.patch_here(done)?;
+                    self.emit_abx(Op::GetGlobal, d, g);
+                    self.release(t as u16);
+                    return Ok(d);
+                }
                 Some(v) => {
                     self.load_constval(&v, Some(d), span)?;
                     return Ok(d);

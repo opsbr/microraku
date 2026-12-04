@@ -25,6 +25,8 @@ pub static NAMES: NameTable<'static> = NameTable::from_pairs(&[
     ("&__class-new", 72),
     ("&__class-parent", 73),
     ("&__class-role", 74),
+    ("&__const-copy", 271),
+    ("&__const-prep", 270),
     ("&__done-outside", 255),
     ("&__emit-outside", 254),
     ("&__end-phaser", 89),

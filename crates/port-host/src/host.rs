@@ -6,7 +6,9 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use bytecode::Image;
-use compiler::{CompileError, CompileOptions, ConstVal, Env, Evaluator, UnitKind};
+use bytecode::image::ImageBuilder;
+use compiler::{CompileError, CompileOptions, ConstVal, Env, EvalError, Evaluator, UnitKind};
+use vm_core::constw::{ConstError, Mirror};
 use hal::{Events, Wake};
 use hal_fake::{ConsoleMode, FakeConfig, FakeHal};
 use vm_core::{BoardIdentity, PauseClock, Status, Value, Vm, VmConfig};
@@ -704,22 +706,35 @@ struct HostEval<'h> {
 }
 
 impl Evaluator for HostEval<'_> {
-    fn eval(&mut self, image: Vec<u8>) -> Result<ConstVal, String> {
+    fn eval(
+        &mut self,
+        image: Vec<u8>,
+        out: &mut ImageBuilder,
+        mirror: &[(u32, u32)],
+    ) -> Result<ConstVal, EvalError> {
         // Compile-time code never reaches MMIO: a register value read here
         // would be baked into the program (ADR 0011).
         self.host.hal.set_mmio_enabled(false);
-        let r = self.eval_inner(image);
+        let r = self.eval_inner(image, out, mirror);
         self.host.hal.set_mmio_enabled(true);
         r
     }
 }
 
 impl HostEval<'_> {
-    fn eval_inner(&mut self, image: Vec<u8>) -> Result<ConstVal, String> {
+    fn eval_inner(
+        &mut self,
+        image: Vec<u8>,
+        out: &mut ImageBuilder,
+        mirror: &[(u32, u32)],
+    ) -> Result<ConstVal, EvalError> {
         let h = &mut *self.host;
         let bytes: &'static [u8] = Box::leak(image.into_boxed_slice());
-        let idx = h.vm.load_image(bytes).map_err(|e| e.render())?;
-        h.vm.start_main(idx)?;
+        let idx = h
+            .vm
+            .load_image(bytes)
+            .map_err(|e| EvalError::Unavailable(e.render()))?;
+        h.vm.start_main(idx).map_err(EvalError::Died)?;
         loop {
             let st = h.vm.run(&mut h.hal, SLICE);
             h.drain();
@@ -727,24 +742,28 @@ impl HostEval<'_> {
                 Status::Yielded => continue,
                 Status::NeedsEvent => {
                     if !h.wait_for_event() {
-                        return Err(String::from("deadlock in compile-time code"));
+                        return Err(EvalError::Died(String::from(
+                            "deadlock in compile-time code",
+                        )));
                     }
                 }
-                Status::Done(v) => return to_const(&h.vm, v, 0),
+                Status::Done(v) => {
+                    let mirror = Mirror { image: idx, map: mirror };
+                    return const_of(&h.vm, v, out, mirror).map_err(EvalError::Died);
+                }
                 Status::Error(e) => {
                     let m = h.exception_message(e);
                     h.vm.reset();
-                    return Err(m);
+                    return Err(EvalError::Died(m));
                 }
             }
         }
     }
 }
 
-fn to_const(vm: &Vm, v: Value, depth: u32) -> Result<ConstVal, String> {
-    if depth > 16 {
-        return Err(String::from("constant nested too deeply"));
-    }
+/// The compile-time value of what compile-time code returned: a scalar, a
+/// container written into `out` ([`Vm::write_const`]), or `Runtime`.
+fn const_of(vm: &Vm, v: Value, out: &mut ImageBuilder, mirror: Mirror<'_>) -> Result<ConstVal, String> {
     if let Some(i) = vm.int_of(v) {
         return Ok(ConstVal::Int(i));
     }
@@ -760,18 +779,18 @@ fn to_const(vm: &Vm, v: Value, depth: u32) -> Result<ConstVal, String> {
         Value::NIL => return Ok(ConstVal::Nil),
         _ => {}
     }
-    if vm.is_list(v) {
-        let mut items = Vec::new();
-        for i in 0..vm.list_len(v) {
-            match to_const(vm, vm.list_get(v, i), depth + 1)? {
-                ConstVal::Runtime => return Ok(ConstVal::Runtime),
-                c => items.push(c),
-            }
-        }
-        return Ok(ConstVal::List(items));
+    match vm.write_const(v, out, Some(mirror), usize::MAX) {
+        Ok(Some(w)) => Ok(ConstVal::Word {
+            word: w.word,
+            mutable: w.mutable,
+            builder: out.id(),
+        }),
+        // Objects, Ranges, lazy lists ...: evaluated again at run time.
+        Ok(None) => Ok(ConstVal::Runtime),
+        Err(ConstError::TooDeep) => Err(String::from("constant nested too deeply")),
+        Err(ConstError::TooLarge(n)) => Err(format!("constant too large ({n} bytes)")),
+        Err(ConstError::Build(e)) => Err(String::from(e.as_str())),
     }
-    // Pairs, hashes, objects ...: evaluated again at run time.
-    Ok(ConstVal::Runtime)
 }
 
 /// `MICRORAKU_IMAGE_LISTS=1`: compile programs in the image-object stress

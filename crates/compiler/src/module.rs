@@ -1276,7 +1276,13 @@ impl Compiler<'_> {
         self.load_constval(c, Some(r), span)?;
         self.set_global(r, g);
         self.release(r as u16);
-        self.record_info(&names, SymInfo::Const(c.clone()));
+        // Importers and later lines fold scalars; a container's word is
+        // this image's, so they read the global (ADR 0016 D9).
+        let info = match c.is_scalar() {
+            true => c.clone(),
+            false => ConstVal::Runtime,
+        };
+        self.record_info(&names, SymInfo::Const(info));
         Ok(())
     }
 }

@@ -1301,3 +1301,72 @@ step 3):
   heap); the run path's stack peak 22,492-22,500 B (unchanged); the Rust
   heap at boot unchanged (11,949 B). The RP2040 silicon figures are
   UNVERIFIED (no Pico 1).
+
+**2026-12-03, step 6 landed** (the writer):
+
+* `Vm::write_const(v, out, mirror, budget)` (`vm-core/src/constw.rs`)
+  measures, then writes, as D7 says. A container reached twice in one
+  value is written once: the write pass lists the distinct containers
+  (sorted value words), orders them parents first (the reverse of a
+  depth-first post-order: a heap value's sharing need not follow any
+  offset order, so the "begin each child after its parent" walk alone
+  could not keep a container reached from two parents), begins them in
+  that order and then fills their slots. The bound counts 13 B of
+  bookkeeping per container and the map index sort. A cyclic Array is
+  "constant nested too deeply", as before.
+* **Deviation, itemized values.** A top-level value that is itemized
+  (`constant x = $(1, 2, 3)`; Rakudo iterates it once) has no
+  constant-table form (I is refused in constant words, D2), so it is
+  unstorable and runs once more at run time (recorded with the other
+  unstorable values in `known-divergences.txt`).
+* `ConstVal::Word { word, mutable, builder }` replaces `List`; the builder
+  id is a counter in `bytecode` (a load and a store, not a
+  read-modify-write, AGENTS.md; two builders made at the same instant on
+  two host threads could share an id, which only weakens the check).
+  `const_word` refuses another builder's word ("Internal: a constant
+  container of another image"). Importers and later REPL lines record a
+  container constant as `SymInfo::Const(Runtime)` and read its global.
+* `EvalError::Unavailable` (a load failure in the evaluator) makes the
+  constant run at run time; `Died` is the compile error as before.
+* `&__const-prep` and `&__const-copy` are Rust natives (builtins
+  `constant.rs`), not prelude subs: the copy needs the image flags
+  (`ARRAY`, `HASH`), which no Raku-visible method shows, and the prep only
+  asks the interpreter to reify (`Vm::need_all`), so it runs no Raku code
+  itself. They are registered after every other native (the boot heap's
+  earlier layout stays).
+* **D5's globals.** A top-level Array or Hash constant gets its own
+  global (or a hidden one), set by `LOADK` + `&__const-copy` at the start
+  of the unit's main code (the declaration pre-pass emits it); inside a
+  block or routine a hidden global behind a once-guard, set the first time
+  the declaration runs (no code reads it earlier: the name is not visible
+  before its declaration). A `BEGIN` whose value holds an Array or Hash
+  gets the same once-guarded global.
+* **`CONST_COPIES` re-derived.** Measured on the QEMU board (standalone
+  REPL, a fresh session): a 2,000-Int table line (writer's bound 8,021 B)
+  peaked 24,641 B of Rust heap above the same line with `my` (3.07 times
+  the bound), a 256-Int one (bound 1,045 B) 3,713 B above (3.55): the
+  data while the line image grows, `finish`'s copy, the rest. The ADR's
+  ESTIMATE ("about three bytes per table byte") holds. Containers are now
+  refused unless 5 times their bound fits (`CONST_COPIES = 5`: a fifth of
+  the free heap). **Deviation:** a Str value keeps its own factor of 10
+  (`STR_COPIES`, the old measured 6.6 copies): a Str still goes through
+  `ConstVal::Str`, the compiler's constant maps and the builder's dedup
+  copy; with 4 for strings too, tether check 18 reset the QEMU board on
+  a 7,000-byte string constant.
+* **Exits.** F1 and F2: `constant @x = do { note "init"; (1, 2) }` prints
+  `init` once (`t/diff/constants.raku` prints it on stdout, as Rakudo);
+  `--disasm` shows `LOADK ... ; List(n)` and no table code. The 256-table
+  program (`t/qemu/const-table.raku`) leaves **0 B** of GC heap in use
+  above the booted VM on both QEMU lanes (`[qemu] const-table-heap-added`
+  = 0, a new kind of key: the suite's `heap` flag; `xtask budgets` takes a
+  0 there as a budget); the same program with `my @w` leaves 5,328 B on
+  the host. The board REPL accepts a 256-Int table within its budget
+  (`t/repl/constants.txt` on the QEMU board's standalone REPL, both
+  lanes, tether check 16).
+* **Costs** (`just budgets`): VM flash +2,024 B (v6m +2,196: the two
+  natives); with the compiler +10,900 B (v6m +11,464; the writer inlined
+  into `BoardEval::eval`, 5,320 B on the Pico 2 with the scalar path);
+  the Pico's firmware +11,020 B, tethered +2,092 B (no writer); vm-boot
+  +0.13%; GC heap free at boot on the Pico split -32 B (78,736: the two
+  natives); `.data` +4 B (the builder-id counter); RUST_HEAP_IDLE
+  unchanged. The Pico 1 silicon figures are UNVERIFIED.

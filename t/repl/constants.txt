@@ -30,3 +30,11 @@ Map.new((a => 2, b => 1))
 9
 > say N
 9
+> constant @W = (^256).map(* * 2); say @W.elems, " ", @W[255]
+256 510
+> say @W.sum
+65280
+> constant @A = [1, 2]; @A.push(3); say @A
+[1 2 3]
+> @A.push(4); say @A, " ", @A.WHAT
+[1 2 3 4] (Array)

@@ -13,6 +13,7 @@
 extern crate alloc;
 
 mod conc;
+mod constant;
 mod io;
 mod list;
 mod names;
@@ -53,6 +54,10 @@ pub fn install(vm: &mut Vm) {
     vm_core::mmio::install(vm);
     // The board natives (ADR 0014 D6) after them, for the same reason.
     react::install_board(vm);
+    // The constant natives (ADR 0016) after them: they run only while a
+    // program is compiled and once when an image with an Array or Hash
+    // constant starts.
+    constant::install(vm);
 }
 
 // ---- helpers shared by the native modules ---------------------------------------

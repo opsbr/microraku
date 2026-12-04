@@ -114,7 +114,14 @@ passing_min = 0            # never decreases
 # [qemu] counts) +1.4 KB; `list_len` kept inline for the INDEX path; the
 # cold image paths of the list, hash and pair accessors; the verifier's
 # 1.3 rules. ADR 0016 estimated +1.5-3 KB.
-vm_bytes_max = 335960  # [293716]
+# Raised on 2026-12-03 by +2,024 B to 337,984 (M7 step 6, ADR 0016 D5,
+# D6; `just budgets`): the natives `&__const-prep` (reifies the pending
+# lazy lists of a compile-time value, 542 B on the Pico 2) and
+# `&__const-copy` (the one heap copy of an Array or Hash constant, with
+# its `mutable` test, 1,044 B), and `Vm::image_raw_flags`. The image
+# writer itself (`Vm::write_const`) is only in builds with the compiler
+# (vm_compiler_bytes_max).
+vm_bytes_max = 337984  # [293716]
 # The same firmware built for thumbv6m-none-eabi (the tier-1 v6m lane,
 # ADR 0014 D8: ARMv6-M code, the RP2040's instruction set), first
 # recorded 2026-12-03 (M6 step 3) from `just budgets`: +14,460 B (+4.5%)
@@ -128,7 +135,7 @@ vm_bytes_max = 335960  # [293716]
 # vm_bytes_max.
 # Raised on 2026-12-03 by +9,796 B to 351,972 (M7 steps 3-5): as
 # vm_bytes_max.
-vm_bytes_v6m_max = 351972
+vm_bytes_v6m_max = 354168
 # VM + builtins + board runtime + parser + compiler: the QEMU tether
 # firmware (`microraku-qemu-tether`), which carries the on-board compiler
 # since M4 (ADR 0012). Measured by `xtask budgets` from tools/test-qemu-tether's
@@ -227,7 +234,17 @@ vm_bytes_v6m_max = 351972
 # stress mode's literal writer (`compiler::imagelit`) is behind the
 # compiler's `image-lists` feature, which only the host tools enable (in
 # the firmware it cost 3,284 B on the Pico's build).
-vm_compiler_bytes_max = 647280  # [307200 provisional]
+# Raised on 2026-12-03 by +10,900 B to 658,180 (M7 step 6, ADR 0016 D7;
+# v6m +11,464 to 687,544; the tether firmware and the Pico 2's and Pico's
+# firmware the same way): the image writer `Vm::write_const` (measure and
+# write passes with their explicit stacks, the dedup and parent-first
+# order of shared containers: a `[u32]` sort, binary searches), inlined
+# into `BoardEval::eval` (5,320 B on the Pico 2, with the scalar path),
+# the compiler's container constants (`mutable_constant`,
+# `emit_const_copy`, the `Word` paths of `load_constval`,
+# `constant_globals`, `evaluate`), and the two natives above. ADR 0016
+# estimated +3-5 KB for the writer and the dependency walk (step 7).
+vm_compiler_bytes_max = 658180  # [307200 provisional]
 # The tether firmware built for thumbv6m-none-eabi with the Pico's RAM
 # split (ADR 0014 D8), first recorded 2026-12-03 (M6 step 3): +26,656 B
 # (+4.3%) over the M33 build; besides Thumb-1 code, the v6m build adds
@@ -242,7 +259,7 @@ vm_compiler_bytes_max = 647280  # [307200 provisional]
 # vm_compiler_bytes_max.
 # Raised on 2026-12-03 by +13,812 B to 676,080 (M7 steps 3-5): as
 # vm_compiler_bytes_max.
-vm_compiler_bytes_v6m_max = 676080
+vm_compiler_bytes_v6m_max = 687544
 # Per-ELF flash, first recorded 2026-12-03 (M2). pico2 (was rp2350) and
 # tether are the board firmwares (VM + board runtime + tether server + chip
 # HAL); pico2 includes the 60,048-byte prelude blob linked at the prelude partition,
@@ -296,7 +313,11 @@ vm_compiler_bytes_v6m_max = 676080
 # the suite holds the new t/spec/constants.raku and the 1,000-element
 # literal lists of t/spec/long-literals.raku and long-literals-bare.raku
 # (two files so each image fits the Pico's 16 KiB RAM image).
-microraku_qemu_suite_bytes = 503328  # [66272]
+# Raised on 2026-12-03 by +28,192 B to 531,520 (M7 step 6, ADR 0016):
+# t/spec/constant-tables.raku and t/qemu/const-table.raku, whose tables
+# the host now writes into the images as data (the 4096-entry table alone
+# is 16,392 B) instead of the code that computed them.
+microraku_qemu_suite_bytes = 531520  # [66272]
 # Raised on 2026-12-03 by +688 B (M5 phase 1, ADR 0013): the prelude's
 # Test and Board export their symbols as `&Test::EXPORT::DEFAULT::ok`,
 # `Board::EXPORT::DEFAULT::Pin` (+ `?mod Test`, `?mod Board`), and their
@@ -344,7 +365,7 @@ microraku_qemu_prelude_bytes = 64624  # [60048]
 # vm_compiler_bytes_max.
 # Raised on 2026-12-03 by +12,720 B to 647,280 (M7 steps 3-5): as
 # vm_compiler_bytes_max.
-microraku_qemu_tether_bytes = 647280  # [310616]
+microraku_qemu_tether_bytes = 658180  # [310616]
 # Raised on 2026-12-03 to 359,856 (M3 hw-events): HEAD 578d4a4 measured
 # 358,384 (+1,384 over the M2 value); M3 adds +1,472: `Pin.pull`
 # (prelude +400 B), the edge task's lost-edge check, the faster XIP setup
@@ -412,7 +433,7 @@ microraku_qemu_tether_bytes = 647280  # [310616]
 # the prelude blob's +768.
 # Raised on 2026-12-03 by +12,160 B to 678,436 (M7 steps 3-5, ADR 0016): as
 # vm_compiler_bytes_max.
-microraku_pico2_bytes = 678436  # [357000]
+microraku_pico2_bytes = 689272  # [357000]
 # The Pico (RP2040, ADR 0014 D5: a 768 KiB firmware region), first
 # recorded 2026-12-03 (M6 step 7) from the main checkout's `tools/build-rp2
 # pico` and `tools/build-rp2 pico tethered` (release, thumbv6m): firmware
@@ -431,8 +452,11 @@ microraku_pico2_bytes = 678436  # [357000]
 # to 433,208 (M7 steps 3-5, ADR 0016): as microraku_pico2_bytes (the
 # tethered profile: vm_bytes_max's growth). The RAM-placed loop in it:
 # 15,160 -> 15,788 B. Built, not run on a Pico 1.
-microraku_pico_bytes = 708480
-microraku_pico_tethered_bytes = 433208
+microraku_pico_bytes = 719500
+# Raised on 2026-12-03 by +2,092 B to 435,300 (M7 step 6): the two
+# constant natives (vm_bytes_max); the writer is not in this profile.
+# Built, not run on a Pico 1.
+microraku_pico_tethered_bytes = 435300
 
 [heap]
 peak_bytes_max = 0         # 0 = not measured yet
@@ -770,11 +794,14 @@ handler_stack_peak_bytes = 0
 # and the inlined `set_field` with its release assert (+80 B for the
 # assert, +228 B for inlining it; see vm_bytes_max). The Pico's loop
 # 15,160 -> 15,788 B (ADR 0016 estimated +0.1-0.3 KB).
-pico2_static_bytes = 23620
+# Raised on 2026-12-03 by +4 B (pico2 23,624, pico 25,692; M7 step 6):
+# `bytecode`'s builder-id counter (ADR 0016 D7: `ConstVal::Word` names its
+# builder), a static `AtomicU32` in .data; not in the tethered profile.
+pico2_static_bytes = 23624
 pico2_thread_stack_min = 50096
 pico2_gc_free_after_boot_min = 262592
 pico2_rust_heap_idle_bytes = 11176
-pico_static_bytes = 25688
+pico_static_bytes = 25692
 pico_thread_stack_min = 32768
 # The Pico's tethered size profile (ADR 0014 D3's fallback), its own split:
 # first recorded 2026-12-03 (M6 review) from `tools/build-rp2 pico
@@ -974,25 +1001,40 @@ pico_rust_heap_idle_bytes = 0
 # counts were 0.6-2.5% higher. Not tightened: gc-churn -1,293,872,
 # arith-strings -5,578, mmio-sio -2,218 and the event latencies -11
 # (layout; left to the GC track to re-base).
-vm-boot = 5700294  # [5498039]
+# Raised on 2026-12-03 (M7 step 6, ADR 0016 D5-D7; `just budgets` from
+# one `just test-qemu` log): vm-boot +0.13% (+7,499), the two constant
+# natives registered at boot (after every other native, as the board
+# natives are, so the boot heap's earlier layout stays); natives +2,091,
+# subs-closures +11,797 (+0.03%), blink +592, int64 +283, mmio-sio +144,
+# modules +83, exit-status +170, uncaught +74, the event latency +43 and
+# GC pauses +36 and +129 (the boot heap's two new objects to mark).
+# const-table and const-table-heap-added are new (t/qemu/const-table.raku,
+# `# qemu-flags: heap`): a 256-entry constant table read 256 times; the
+# image holds the table, so the program leaves 0 B of GC heap in use
+# above the booted VM (the same program with `my @w`: +5,328 B on the
+# host). Not tightened: gc-churn -1,194,807, classes -6,257,
+# arith-strings -5,699 and smaller (layout; left to the GC track).
+vm-boot = 5707793  # [5498039]
 arith-strings = 817514  # [791074]
-blink = 546729  # [528377]
+blink = 547321  # [528377]
 classes = 7056041  # [6977557]
 collections = 1373490  # [1348420]
 exceptions = 578734  # [566375]
-exit-status = 30856  # [28278]
+exit-status = 31026  # [28278]
 gc-churn = 237768866  # [245108210]
 hello = 30885  # [27536]
-subs-closures = 46015328  # [45612873]
+subs-closures = 46027125  # [45612873]
 test-module = 823152  # [835158]
-uncaught = 45860  # [43222]
-int64 = 3209703
+uncaught = 45934  # [43222]
+int64 = 3209986
+const-table = 398736
+const-table-heap-added = 0
 # mmio-sio +7 (to 1,604,685) and gc-churn-v6m +2 (to 282,487,415) between
 # two runs of M6 step 6 that differ only in t/spec/board-names.raku: the
 # suite's image layout.
-mmio-sio = 1604872
-natives = 4151769
-modules = 230684
+mmio-sio = 1605016
+natives = 4153860
+modules = 230767
 
 # The tier-1 event path (ports/qemu/src/board.rs; ADR 0006, "The board's
 # event path"), first measured 2026-12-02 and recorded as ratchets:
@@ -1030,9 +1072,9 @@ react-idle-event-poll-max = 1778
 # instructions, GC pauses +138 and +138 (the prelude's new subs and
 # method to mark).
 react-idle-event-latency-max = 19193  # [19044]
-react-blink-event-latency-max = 24574  # [24567]
-react-blink-gc-max-pause = 1996816  # [2237052]
-gc-churn-gc-max-pause = 3217919  # [3575732]
+react-blink-event-latency-max = 24617  # [24567]
+react-blink-gc-max-pause = 1996852  # [2237052]
+gc-churn-gc-max-pause = 3218048  # [3575732]
 
 # The standalone REPL (ADR 0012), first measured 2026-12-03 by the `repl`
 # group of tools/test-qemu-tether on the QEMU tether board under
@@ -1121,7 +1163,14 @@ gc-churn-gc-max-pause = 3217919  # [3575732]
 #   ADR 0016: measured 21,897,350, 21,897,100 and 21,900,200, the worst
 #   plus 0.1%): the VM's image branches (see vm-boot) on the board
 #   compiler's path and the builder's `finish`; repl-stack-peak unchanged.
-repl-compile = 21922100
+# repl-compile raised on 2026-12-03 by +9.1% to 23,925,800 (M7 step 6,
+#   ADR 0016: measured 23,901,700, 23,901,750 and 23,901,900, the worst
+#   plus 0.1%): t/repl/constants.txt's new lines, a 256-Int table the
+#   board evaluates and writes into the line's image (`&__const-prep`
+#   over 256 elements, `Vm::write_const`) and an Array constant copied by
+#   `&__const-copy`; the board REPL accepts the table within its budget
+#   (ADR 0016 step 6's exit).
+repl-compile = 23925800
 repl-stack-peak = 35701
 
 # The thumbv6m lane (ADR 0014 D8), first recorded 2026-12-03 (M6 step 3)
@@ -1155,28 +1204,37 @@ repl-stack-peak = 35701
 # phase), react-blink-gc-max-pause-v6m +14. Not tightened: gc-churn-v6m
 # -888,160, subs-closures-v6m -91,799, mmio-sio-v6m -6,319,
 # arith-strings-v6m -5,670, react-blink-event-poll-max-v6m -1.
-vm-boot-v6m = 6598613
+# Raised on 2026-12-03 (M7 step 6, ADR 0016 D5-D7), as the M33's keys:
+# vm-boot-v6m +7,710 (+0.12%), natives-v6m +2,312, blink-v6m +663,
+# int64-v6m +428, modules-v6m +97, exit-status-v6m +183, uncaught-v6m
+# +81, event poll +1 and +1, event latency +28, GC pauses +74 and +194;
+# const-table-v6m and const-table-heap-added-v6m new (0 B, as on the
+# M33). Not tightened: gc-churn-v6m -794,598, subs-closures-v6m -77,182,
+# arith-strings-v6m -5,783, classes-v6m -4,306 and smaller.
+vm-boot-v6m = 6606323
 arith-strings-v6m = 1308569
-blink-v6m = 661049
+blink-v6m = 661712
 classes-v6m = 9244007
 collections-v6m = 1674503
 exceptions-v6m = 691204
-exit-status-v6m = 37280
+exit-status-v6m = 37463
 gc-churn-v6m = 282487460
 hello-v6m = 37949
 subs-closures-v6m = 56514243
 test-module-v6m = 981235
-uncaught-v6m = 55821
-int64-v6m = 4367059
+uncaught-v6m = 55902
+int64-v6m = 4367487
 mmio-sio-v6m = 2041596
-natives-v6m = 5717026
-modules-v6m = 280143
-react-blink-event-poll-max-v6m = 3355
-react-idle-event-poll-max-v6m = 3345
+natives-v6m = 5719338
+modules-v6m = 280240
+const-table-v6m = 540699
+const-table-heap-added-v6m = 0
+react-blink-event-poll-max-v6m = 3356
+react-idle-event-poll-max-v6m = 3346
 react-idle-event-latency-max-v6m = 25297
-react-blink-event-latency-max-v6m = 35720
-react-blink-gc-max-pause-v6m = 2159658
-gc-churn-gc-max-pause-v6m = 3558720
+react-blink-event-latency-max-v6m = 35748
+react-blink-gc-max-pause-v6m = 2159732
+gc-churn-gc-max-pause-v6m = 3558914
 # The v6m tether board, with the Pico's RAM split and settings
 # (`max_depth` 20, a 32 KiB thread stack):
 # - repl-compile-v6m: as repl-compile (the transcripts that apply at
@@ -1228,10 +1286,17 @@ gc-churn-gc-max-pause-v6m = 3558720
 # (74,000 is the largest below it). stack-peak-v6m measured 22,500 and
 # 22,492 (the formatter's frame back to its step-3 size, see ADR 0016's
 # status notes); not tightened (the 36 B interrupt margin).
-repl-compile-v6m = 21460000
+# Changed on 2026-12-03 by M7 step 6 (ADR 0016 D7): repl-compile-v6m
+# raised by +11.1% to 23,852,500 (measured 23,828,700, plus 0.1%; as
+# repl-compile, t/repl/constants.txt's table lines); heap-free-boot-v6m_min
+# lowered by -32 to 78,736: the boot heap holds the two constant natives
+# (16 B each), the GC heap the Pico's split has after boot. Still above
+# every `gc-free` tag the lane runs. RUST_HEAP_IDLE unchanged (11,949 on
+# both lanes).
+repl-compile-v6m = 23852500
 repl-stack-peak-v6m = 27736
 stack-peak-v6m = 22544
-heap-free-boot-v6m_min = 78768
+heap-free-boot-v6m_min = 78736
 rust-heap-idle-v6m = 11949
 
 [cycle]

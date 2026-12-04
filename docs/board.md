@@ -550,11 +550,16 @@ starts in a fresh VM), and the modules it `use`d are imported.
   48 KiB of the Rust heap: after about 55 lines like `my @f1 = 1..20; sub
   f1 { @f1.sum }`, or about 100 one-line subs. `:info` shows
   `rust-heap-used` against `rust-heap-bytes`.
-* Values built at compile time (`constant`, `BEGIN`) are copied into the
-  Rust heap several times while the line compiles: one larger than a
-  tenth of the free heap (about 7 KB in a fresh session) is refused
-  (`the value is too large for the board's RAM`); build it with `my` at
-  run time instead.
+* Values built at compile time (`constant`, `BEGIN`) live in the line's
+  compiled code, in the Rust heap, for the session. A string is copied
+  several times while the line compiles: one larger than a tenth of the
+  free heap (about 7 KB in a fresh session) is refused (`the value is too
+  large for the board's RAM`). A List, Map or Pair (a table) is written
+  straight into the line's code, at 4 bytes per element, and peaks at
+  about three times that while the line compiles: one larger than a fifth
+  of the free heap (about 14 KB, a table of some 3,500 Ints, in a fresh
+  session) is refused the same way (ADR 0016). Build such a value with
+  `my` at run time instead, or install the program.
 * Standard error (`note`, warnings) is cut at 4 KiB per call
   (`[standard error cut: too long for this board]`); standard output is
   not limited. One exception to "never a reset": an exception whose

@@ -1383,3 +1383,155 @@ fn segment_zero_refuses_containers() {
         e.render()
     );
 }
+
+// ---- the compile-time value writer (ADR 0016 D7) ------------------------------
+
+/// Finishes `b` with the constant `word` (and a main that returns Nil) and
+/// loads it into `vm`; returns the loaded constant.
+fn load_written(vm: &mut Vm, mut b: ImageBuilder, word: u32) -> Value {
+    b.add_const(word).ok().unwrap();
+    let m = b
+        .add_code(&main_desc(1, vec![abc(Op::LoadNil, 0, 0, 0), abc(Op::Ret, 0, 0, 0)]))
+        .ok()
+        .unwrap();
+    b.set_main(m);
+    let bytes = b.finish().ok().unwrap();
+    let idx = vm.load_image(leak(bytes)).ok().unwrap();
+    vm.image_const(idx, 0)
+}
+
+#[test]
+fn write_const_copies_image_containers() {
+    use crate::constw::ConstError;
+    let (mut vm, idx) = vm_with_containers(0);
+    for i in 0..5 {
+        let v = vm.image_const(idx, i);
+        let mut b = ImageBuilder::new();
+        let w = match vm.write_const(v, &mut b, None, usize::MAX) {
+            Ok(Some(w)) => w,
+            _ => panic!("constant {i} not written"),
+        };
+        // Only the Array-flagged list (constant 4) is mutable.
+        assert_eq!(w.mutable, i == 4, "constant {i}");
+        let copy = load_written(&mut vm, b, w.word);
+        assert!(copy.is_image_container() && !copy.same(v));
+        assert_eq!(gist(&mut vm, copy), gist(&mut vm, v));
+        assert_eq!(raku(&mut vm, copy), raku(&mut vm, v));
+        assert_eq!(vm.image_raw_flags(copy), vm.image_raw_flags(v));
+    }
+    // A budget smaller than the value.
+    let v = vm.image_const(idx, 0);
+    let mut b = ImageBuilder::new();
+    match vm.write_const(v, &mut b, None, 40) {
+        Err(ConstError::TooLarge(n)) => assert!(n > 40),
+        _ => panic!("not refused"),
+    }
+    // A mirror: the evaluation image's container is the builder's word.
+    let mut b = ImageBuilder::new();
+    let mine = b.begin_list(0, 0).ok().unwrap();
+    let off = v.image_off() as u32;
+    let map = [(off, mine)];
+    let mirror = crate::constw::Mirror {
+        image: idx,
+        map: &map,
+    };
+    let w = vm.write_const(v, &mut b, Some(mirror), usize::MAX);
+    assert!(matches!(w, Ok(Some(w)) if w.word == mine && !w.mutable));
+}
+
+#[test]
+fn write_const_writes_heap_values() {
+    use crate::constw::ConstError;
+    use crate::object::{LF_ARRAY, LF_SEQ};
+    let mut vm = new_vm(false);
+    vm.load_image(leak(image(|_| {
+        main_desc(1, vec![abc(Op::LoadNil, 0, 0, 0), abc(Op::Ret, 0, 0, 0)])
+    })))
+    .ok()
+    .unwrap();
+    // (s, s, [1, <hole>, "str"], {a => 2.5}, Map(b => x), z => s.Seq) with
+    // one shared list s = (7, 8).
+    let s = vm.new_list_from(0, &[Value::int(7), Value::int(8)]).ok().unwrap();
+    vm.req_roots.push(s);
+    let txt = vm.new_str("str").ok().unwrap();
+    vm.req_roots.push(txt);
+    let arr = vm.new_list_from(LF_ARRAY, &[Value::int(1), Value::EMPTY, txt]).ok().unwrap();
+    vm.req_roots.push(arr);
+    let h = vm.new_hash(4).ok().unwrap();
+    vm.req_roots.push(h);
+    let ka = vm.new_str("a").ok().unwrap();
+    vm.req_roots.push(ka);
+    let n = vm.new_num(2.5).ok().unwrap();
+    vm.req_roots.push(n);
+    vm.hash_set(h, ka, n).ok().unwrap();
+    let m = vm.new_hash(4).ok().unwrap();
+    vm.req_roots.push(m);
+    let kb = vm.new_str("b").ok().unwrap();
+    vm.req_roots.push(kb);
+    vm.hash_set(m, kb, Value::int(9)).ok().unwrap();
+    vm.set_map(m);
+    let sq = vm.new_list_from(LF_SEQ, &[Value::int(1)]).ok().unwrap();
+    vm.req_roots.push(sq);
+    let kz = vm.new_str("z").ok().unwrap();
+    vm.req_roots.push(kz);
+    let p = vm.new_pair(kz, sq).ok().unwrap();
+    vm.req_roots.push(p);
+    let top = vm
+        .new_list_from(0, &[s, s.itemized(), arr.itemized(), h.itemized(), m, p])
+        .ok()
+        .unwrap();
+    vm.req_roots.push(top);
+    let mut b = ImageBuilder::new();
+    let w = vm.write_const(top, &mut b, None, usize::MAX).ok().flatten().unwrap();
+    assert!(w.mutable, "holds an Array and a Hash");
+    let c = load_written(&mut vm, b, w.word);
+    // Read in place, the Array and the Hash are a List and a Map (their
+    // heap copies are `&__const-copy`'s, in builtins).
+    assert_eq!(
+        gist(&mut vm, c),
+        "((7 8) (7 8) (1 (Any) str) Map.new((a => 2.5)) Map.new((b => 9)) z => (1))"
+    );
+    // The shared list is one object, itemized where it was.
+    let (c0, c1) = (vm.list_get(c, 0), vm.list_get(c, 1));
+    assert!(c0.same(c1) && !c0.is_itemized() && c1.is_itemized());
+    // Flags: ARRAY with its hole, HASH, a plain MAP, SEQ.
+    use bytecode::image::{list, map};
+    let ca = vm.list_get(c, 2);
+    assert_eq!(vm.image_raw_flags(ca), list::ARRAY);
+    assert_eq!(vm.list_get(ca, 1), Value::EMPTY);
+    assert_eq!(vm.image_raw_flags(vm.list_get(c, 3)), map::HASH);
+    assert_eq!(vm.image_raw_flags(vm.list_get(c, 4)), 0);
+    let cp = vm.list_get(c, 5);
+    assert_eq!(vm.image_raw_flags(vm.pair_value(cp)), list::SEQ);
+    // Unstorable: a Range, a type object, a hole outside an Array.
+    let r = vm.new_range(Value::int(1), Value::int(3), 0).ok().unwrap();
+    vm.req_roots.push(r);
+    let any = vm.type_object(crate::Bt::Any);
+    for e in [r, any, Value::EMPTY] {
+        let l = vm.new_list_from(0, &[Value::int(1), e]).ok().unwrap();
+        let mut b = ImageBuilder::new();
+        assert!(matches!(vm.write_const(l, &mut b, None, usize::MAX), Ok(None)));
+        assert!(matches!(vm.write_const(r, &mut b, None, usize::MAX), Ok(None)));
+    }
+    // Too deep: 17 nested lists, and an Array holding itself.
+    let mut l = vm.new_list_from(0, &[]).ok().unwrap();
+    for _ in 0..16 {
+        vm.req_roots.push(l);
+        l = vm.new_list_from(0, &[l]).ok().unwrap();
+    }
+    let mut b = ImageBuilder::new();
+    assert!(matches!(
+        vm.write_const(l, &mut b, None, usize::MAX),
+        Err(ConstError::TooDeep)
+    ));
+    let mut b = ImageBuilder::new();
+    let inner = vm.list_get(l, 0);
+    assert!(matches!(vm.write_const(inner, &mut b, None, usize::MAX), Ok(Some(_))));
+    let cyc = vm.new_list_from(LF_ARRAY, &[Value::int(0)]).ok().unwrap();
+    vm.list_set_raw(cyc, 0, cyc.itemized());
+    let mut b = ImageBuilder::new();
+    assert!(matches!(
+        vm.write_const(cyc, &mut b, None, usize::MAX),
+        Err(ConstError::TooDeep)
+    ));
+}

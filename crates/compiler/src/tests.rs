@@ -32,6 +32,10 @@ fn env() -> Env {
         "?mod Test",
         "&sprintf",
         "&__reduce-triangle",
+        "&__const-prep",
+        "&__const-copy",
+        "&__const-positional",
+        "&__const-associative",
         "&__react",
         "&__supply",
         "&__whenever",
@@ -275,7 +279,12 @@ fn use_module_imports_aliases() {
 struct FixedEval;
 
 impl Evaluator for FixedEval {
-    fn eval(&mut self, image: Vec<u8>) -> Result<ConstVal, String> {
+    fn eval(
+        &mut self,
+        image: Vec<u8>,
+        _out: &mut bytecode::image::ImageBuilder,
+        _mirror: &[(u32, u32)],
+    ) -> Result<ConstVal, crate::EvalError> {
         assert!(Image::from_bytes(&image).is_ok());
         Ok(ConstVal::Int(1234))
     }
@@ -295,6 +304,74 @@ fn begin_and_constants_use_the_evaluator() {
     let view = Image::from_bytes(&img).ok().expect("verified");
     let d = disasm::disassemble(&view);
     assert!(d.contains("1234"), "{d}");
+}
+
+/// Returns a two-element List written into the image being compiled (or,
+/// with `foreign`, into another builder; `mutable` marks it an Array).
+struct ListEval {
+    foreign: bool,
+    mutable: bool,
+}
+
+impl Evaluator for ListEval {
+    fn eval(
+        &mut self,
+        _image: Vec<u8>,
+        out: &mut bytecode::image::ImageBuilder,
+        _mirror: &[(u32, u32)],
+    ) -> Result<ConstVal, crate::EvalError> {
+        use bytecode::image::{list, small_int, ImageBuilder};
+        let mut other = ImageBuilder::new();
+        let b = if self.foreign { &mut other } else { out };
+        let flags = if self.mutable { list::ARRAY } else { 0 };
+        let l = b.begin_list(2, flags).ok().expect("list");
+        b.set_slot(l, 0, small_int(1)).ok().expect("slot");
+        b.set_slot(l, 1, small_int(2)).ok().expect("slot");
+        Ok(ConstVal::Word {
+            word: l,
+            mutable: self.mutable,
+            builder: b.id(),
+        })
+    }
+}
+
+fn disasm_with(src: &str, ev: &mut dyn Evaluator) -> Result<String, CompileError> {
+    let img = compile_str(src, &env(), &CompileOptions::default(), Some(ev))?;
+    let view = Image::from_bytes(&img).ok().expect("verified");
+    Ok(disasm::disassemble(&view))
+}
+
+#[test]
+fn container_constants_are_image_words() {
+    // ADR 0016 D7 (F1): the container is loaded with LOADK, not built.
+    let mut ev = ListEval {
+        foreign: false,
+        mutable: false,
+    };
+    let d = disasm_with("constant @T = 1; say @T; say @T[1]", &mut ev).expect("compiles");
+    assert!(d.contains("List(2)") && d.contains("LOADK"), "{d}");
+    assert!(!d.contains("NEWLIST") && !d.contains("__const-copy"), "{d}");
+    // An Array (D5): the program copies it once into the constant's global.
+    let mut ev = ListEval {
+        foreign: false,
+        mutable: true,
+    };
+    let d = disasm_with("constant @A = 1; @A.push(3)", &mut ev).expect("compiles");
+    assert!(d.contains("Array(2)") && d.contains("&__const-copy"), "{d}");
+    assert!(d.contains("SETGLOBAL"), "{d}");
+    // Inside a sub: a hidden global, copied the first time.
+    let d = disasm_with("sub f { constant @A = 1; @A }", &mut ev).expect("compiles");
+    assert!(d.contains("&__const-copy") && d.contains("JT r"), "{d}");
+}
+
+#[test]
+fn a_container_of_another_builder_is_refused() {
+    let mut ev = ListEval {
+        foreign: true,
+        mutable: false,
+    };
+    let e = disasm_with("constant @T = 1; say @T", &mut ev).expect_err("refused");
+    assert!(e.message.contains("another image"), "{}", e.message);
 }
 
 #[test]

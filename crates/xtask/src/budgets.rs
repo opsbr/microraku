@@ -3,7 +3,10 @@
 //!
 //! Direction is taken from the key: `*_min` must not fall below its budget,
 //! everything else (`*_max`, `[qemu]` per-benchmark instruction counts) must
-//! not rise above it. A `*_max` budget of 0 means "not set yet".
+//! not rise above it. A `*_max` budget of 0 means "not set yet", except
+//! for the `[qemu]` `*-heap-added` keys, whose budget is the GC heap a
+//! program may leave in use, 0 for a constant table in the image (ADR 0016
+//! D10).
 //!
 //! | Key | Measured by |
 //! | --- | --- |
@@ -132,7 +135,8 @@ pub fn compare(doc: &toml::Doc, measurements: &[Measurement]) -> Vec<Row> {
 
 fn row(key: &str, budget: Option<f64>, m: Option<&Measurement>) -> Row {
     let dir = direction(key);
-    let budget = budget.filter(|b| !(dir == Direction::Max && *b == 0.0));
+    let exact_zero = key.starts_with("qemu.") && key.contains("-heap-added");
+    let budget = budget.filter(|b| exact_zero || !(dir == Direction::Max && *b == 0.0));
     let measured = m.and_then(|m| m.value);
     let note = m.map_or_else(|| "no measurement".to_string(), |m| m.note.clone());
     let status = match (budget, measured) {
@@ -852,6 +856,21 @@ mod tests {
         assert!(out.ends_with(
             "# budgets: 1 ok, 2 improved, 1 regressed, 2 without budget, 1 not measured\n"
         ));
+    }
+
+    #[test]
+    fn heap_added_zero_is_a_budget() {
+        let doc = toml::parse("[qemu]\nt-heap-added = 0\nfib = 0\n").unwrap();
+        let rows = compare(
+            &doc,
+            &[
+                Measurement::value("qemu.t-heap-added", 16.0, ""),
+                Measurement::value("qemu.fib", 16.0, ""),
+            ],
+        );
+        let st = |k: &str| rows.iter().find(|r| r.key == k).map(|r| r.status);
+        assert_eq!(st("qemu.t-heap-added"), Some(Status::Regressed));
+        assert_eq!(st("qemu.fib"), Some(Status::NoBudget));
     }
 
     #[test]

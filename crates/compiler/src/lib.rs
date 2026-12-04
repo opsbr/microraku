@@ -316,27 +316,64 @@ pub enum ConstVal {
     Num(f64),
     /// A Str.
     Str(String),
-    /// A List of constants.
-    List(Vec<ConstVal>),
-    /// The code ran, but its value (a Pair, a Hash, an object ...) cannot be
-    /// stored in an image: the compiler evaluates the expression at run
-    /// time instead.
+    /// A container (List, Seq, Map, Pair; an Array or a Hash as content)
+    /// already written into an image being compiled (ADR 0016 D7): its
+    /// constant-table word there. Valid only in that image's builder.
+    Word {
+        /// The constant-table word (C set, I clear).
+        word: u32,
+        /// It is or holds an Array or a Hash: the program copies it into
+        /// the heap once, into a global (ADR 0016 D5).
+        mutable: bool,
+        /// The [`ImageBuilder::id`](bytecode::image::ImageBuilder::id) of
+        /// the builder the word belongs to.
+        builder: u32,
+    },
+    /// The code ran, but its value (an object, a Range, a lazy list ...)
+    /// cannot be stored in an image: the compiler evaluates the expression
+    /// at run time instead.
     Runtime,
 }
 
 impl ConstVal {
-    /// True for a value with a constant-table word of its own (not a List,
-    /// not `Runtime`).
+    /// True for a value with a constant-table word of its own in any
+    /// image (not a container [`Word`](ConstVal::Word), not `Runtime`):
+    /// what another unit may fold.
     pub fn is_scalar(&self) -> bool {
-        !matches!(self, ConstVal::List(_) | ConstVal::Runtime)
+        !matches!(self, ConstVal::Word { .. } | ConstVal::Runtime)
     }
+
+    /// True for a container holding an Array or a Hash (ADR 0016 D5).
+    pub fn is_mutable(&self) -> bool {
+        matches!(self, ConstVal::Word { mutable: true, .. })
+    }
+}
+
+/// Why an [`Evaluator`] returned no value.
+#[derive(Clone)]
+#[cfg_attr(test, derive(Debug))]
+pub enum EvalError {
+    /// The evaluator could not load or link the image (a name it does not
+    /// have): the constant runs at run time, with this reason.
+    Unavailable(String),
+    /// The evaluation died: a compile error.
+    Died(String),
 }
 
 /// Runs code at compile time (`BEGIN`, `constant`).
 pub trait Evaluator {
-    /// Loads and runs an image compiled in the same [`Env`]; returns the
-    /// value of its main code, or an error message.
-    fn eval(&mut self, image: Vec<u8>) -> Result<ConstVal, String>;
+    /// Loads and runs `image` (compiled in the same [`Env`]) and returns
+    /// the value of its main code: scalars as [`ConstVal`]s, containers
+    /// written into `out` (the image being compiled) as
+    /// [`ConstVal::Word`]. `mirror` maps containers of `image` that were
+    /// copied from `out` to their words in `out`, sorted by offset
+    /// (ADR 0016 D6, D7).
+    fn eval(
+        &mut self,
+        image: Vec<u8>,
+        out: &mut bytecode::image::ImageBuilder,
+        mirror: &[(u32, u32)],
+    ) -> Result<ConstVal, EvalError>;
 }
 
 /// A compile error with its location.

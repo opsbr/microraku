@@ -66,7 +66,7 @@ The VM is register-based (in the style of Lua and mruby). Bytecode is read-only 
 
 - Every value is a 32-bit tagged word: a 31-bit small int, a heap reference, an image reference, or an immediate (Nil, True/False). Tags live in the low bits; the exact scheme goes in an ADR.
 - Heap references are 32-bit offsets from the heap base, not machine pointers. The 64-bit host and the 32-bit board therefore use the identical representation, and heap dumps are position-independent, which helps debugging and snapshot comparison.
-- Image references (an image id plus an offset) point into a loaded bytecode image, in flash or RAM. String literals, constants and code are used in place without copying them to the heap, and the GC skips image references. Constant tables (Lists, Maps and Pairs of literals, format 1.3) are image values too: a reference with the C bit (container) and, when itemized, the I bit; the VM reads them through the same list, hash and pair accessors as heap containers and refuses every write to them (ADR 0016 D3).
+- Image references (an image id plus an offset) point into a loaded bytecode image, in flash or RAM. String literals, constants and code are used in place without copying them to the heap, and the GC skips image references. Constant tables (the Lists, Maps and Pairs that `constant` initialisers compute at compile time, format 1.3) are image values too: a reference with the C bit (container) and, when itemized, the I bit; the VM reads them through the same list, hash and pair accessors as heap containers and refuses every write to them (ADR 0016 D3).
 - Type objects (`Int` vs. `Int:D`) are a reference to the class descriptor with an "undefined" bit.
 
 **Containers**
@@ -139,6 +139,7 @@ class SIO is repr('MMIO') is address(0xD000_0000) {
 **Compile-time evaluation**
 
 - The `compiler` crate defines an `Evaluator` trait and never depends on `vm-core`. `port-host` and the board's standalone REPL inject their VM as the evaluator for `BEGIN` and `constant`.
+- The evaluator's value goes into the image being compiled: scalars as constants, containers (Lists, Seqs, Maps, Pairs, nested, with Strs, Nums and Ints) written straight into it by `Vm::write_const` as `LIST`, `MAP` and `PAIR` data objects (format 1.3, ADR 0016 D2, D7), which the program then reads in place, never on the GC heap. The writer measures an upper bound of the bytes first (the board REPL's budget), then writes parents before children. A constant holding an Array or a Hash is stored as content and copied once into a global when the image starts (`&__const-copy`, D5). Pending finite lazy lists are reified first (`&__const-prep`, D6).
 - A constant whose value the image cannot hold is evaluated at run time, once per run: at the top level in program order, inside a block or routine behind a once-guard on a hidden global. Its sigil coerces the value as in Rakudo through the prelude's `&__const-positional` and `&__const-associative` (ADR 0016 D4). A REPL line's constants are also globals that later lines see (D9).
 
 **Builtins (prelude)**

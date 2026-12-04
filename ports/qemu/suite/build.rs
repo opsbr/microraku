@@ -12,7 +12,8 @@
 //! `flags` is `-` or a comma-separated list of `echo` (show the output in
 //! the TAP stream), `icount` (report `# icount <key> <n>`) and
 //! `late-alarm` (the runner's self-test: the board fires every alarm late,
-//! which the punctuality check must catch). `events` is
+//! which the punctuality check must catch) and `heap` (report `# icount
+//! <key>-heap-added <n>`, the GC heap the program left in use). `events` is
 //! the program's event script (`hal-fake`'s text format, as for
 //! `microraku --events`) or `-`; it is parsed here with `hal-fake`'s own
 //! parser and packed as `port_common::timeline::Stimulus` records. `queue`
@@ -27,7 +28,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use hal_fake::{Action as FakeAction, Script};
-use port_common::suite::{Program, SuiteBuilder, FLAG_ECHO, FLAG_ICOUNT, FLAG_LATE_ALARM};
+use port_common::suite::{
+    Program, SuiteBuilder, FLAG_ECHO, FLAG_HEAP, FLAG_ICOUNT, FLAG_LATE_ALARM,
+};
 use port_common::timeline::{Action, PinWrite, Stimulus};
 
 /// Pins of the firmware's simulated board (`ports/qemu/src/board.rs`).
@@ -171,6 +174,7 @@ fn pack(manifest: &Path) -> Result<Vec<u8>, String> {
                         "echo" => FLAG_ECHO,
                         "icount" => FLAG_ICOUNT,
                         "late-alarm" => FLAG_LATE_ALARM,
+                        "heap" => FLAG_HEAP,
                         other => return Err(err(&format!("unknown flag '{other}'"))),
                     };
                 }

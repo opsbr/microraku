@@ -33,7 +33,7 @@ use alloc::vec::Vec;
 use bytecode::image::{hdr, word_at, HEADER_BYTES};
 use hal::{Events, Wake};
 use port_common::expect::{utf8_prefix, Verdict};
-use port_common::suite::{Entry, Kind, Suite, SuiteError, FLAG_ECHO, FLAG_ICOUNT};
+use port_common::suite::{Entry, Kind, Suite, SuiteError, FLAG_ECHO, FLAG_HEAP, FLAG_ICOUNT};
 use port_common::tap::{write_u32, write_u64, CommentLines, Sink, Tap};
 use port_common::timeline::{self, Late, Mismatch, MismatchKind, PinWrite};
 use vm_core::{Status, Vm};
@@ -476,6 +476,8 @@ fn run_program(
         line.push_str(entry.name);
         tap.comment(&line);
     }
+    // What the booted VM holds: a `heap` program reports what it adds.
+    let boot_used = session.stats().used_bytes;
     // The board's clock starts here, as the host's virtual clock does.
     let mut hal = QemuHal::for_program(entry, echo);
     let (outcome, run_cycles) =
@@ -618,6 +620,11 @@ fn run_program(
         if measured.collections > 0 {
             icount(tap, entry.key, "-gc-max-pause", measured.gc_max_pause_insns);
         }
+    }
+    if entry.has(FLAG_HEAP) {
+        // The GC heap the program left in use above the booted VM's.
+        let added = stats.used_bytes.saturating_sub(boot_used);
+        icount(tap, entry.key, "-heap-added", added as u64);
     }
     let out = tap.sink_mut();
     out.write_str("# stats ");

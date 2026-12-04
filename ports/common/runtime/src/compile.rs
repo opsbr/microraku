@@ -23,7 +23,9 @@ use core::cell::RefCell;
 
 use bytecode::image::global;
 use bytecode::Image;
-use compiler::{CompileOptions, ConstVal, Evaluator, Globals, SymInfo, UnitKind};
+use bytecode::image::{BuildError, ImageBuilder};
+use compiler::{CompileOptions, ConstVal, EvalError, Evaluator, Globals, SymInfo, UnitKind};
+use vm_core::constw::{ConstError, Mirror};
 use hal::Wake;
 use parser::ast::{Span, UseKind, UseStmt};
 use parser::{ErrorKind, ParseOptions, ReplParse, UseDecls, UseHook};
@@ -187,7 +189,23 @@ struct BoardEval<'c, 's, 'r, P: Platform> {
 }
 
 impl<P: Platform> Evaluator for BoardEval<'_, '_, '_, P> {
-    fn eval(&mut self, image: Vec<u8>) -> Result<ConstVal, String> {
+    fn eval(
+        &mut self,
+        image: Vec<u8>,
+        out: &mut ImageBuilder,
+        mirror: &[(u32, u32)],
+    ) -> Result<ConstVal, EvalError> {
+        self.eval_inner(image, out, mirror).map_err(EvalError::Died)
+    }
+}
+
+impl<P: Platform> BoardEval<'_, '_, '_, P> {
+    fn eval_inner(
+        &mut self,
+        image: Vec<u8>,
+        out: &mut ImageBuilder,
+        mirror: &[(u32, u32)],
+    ) -> Result<ConstVal, String> {
         if heap::tripped() {
             return Err(String::from(OUT_OF_MEMORY));
         }
@@ -255,8 +273,8 @@ impl<P: Platform> Evaluator for BoardEval<'_, '_, '_, P> {
                     }
                 }
                 Status::Done(v) => {
-                    let mut budget = const_budget();
-                    return to_const(s.vm_ref(), v, 0, &mut budget);
+                    let mirror = Mirror { image: idx, map: mirror };
+                    return const_of(s.vm_ref(), v, out, mirror);
                 }
                 Status::Error(e) => {
                     let m = self.message(s, e);
@@ -266,9 +284,7 @@ impl<P: Platform> Evaluator for BoardEval<'_, '_, '_, P> {
             }
         }
     }
-}
 
-impl<P: Platform> BoardEval<'_, '_, '_, P> {
     /// An exception's message, calling a `message` written in Raku
     /// (bounded: one that loops falls back to the builtin message).
     fn message(&mut self, s: &mut Session, e: Value) -> String {
@@ -308,21 +324,33 @@ impl<P: Platform> BoardEval<'_, '_, '_, P> {
     }
 }
 
-/// How many copies of a compile-time value a compile may hold at once: the
-/// value itself, the compiler's scope tables and the pre-pass's copy,
-/// the constant table while it grows (doubling) and the finished image,
-/// which the session keeps. Measured on a Pico 2: a 5,000-byte string
-/// constant took 32,980 bytes of Rust heap at its compile's peak (6.6
-/// copies), and a 10,000-byte one reset the board (an infallible copy in
-/// the compiler found no room) while 4 copies were budgeted. A value is
-/// refused unless this many fit in the free heap.
-const CONST_COPIES: usize = 10;
+/// How many copies of a compile-time Str a compile may hold at once: the
+/// value itself, the compiler's scope tables and the pre-pass's copy, the
+/// constant table while it grows (doubling) and the finished image, which
+/// the session keeps. Measured on a Pico 2: a 5,000-byte string constant
+/// took 32,980 bytes of Rust heap at its compile's peak (6.6 copies), and
+/// a 10,000-byte one reset the board (an infallible copy in the compiler
+/// found no room) while 4 copies were budgeted. A string is refused unless
+/// this many fit in the free heap.
+const STR_COPIES: usize = 10;
 
-/// Bytes of Rust heap a compile-time value may take (see [`to_const`]):
-/// what the heap has free above the compile reserve, shared among the
-/// copies the compiler makes. No limit without a [`heap::GuardedHeap`]
-/// (the host simulator).
-fn const_budget() -> usize {
+/// How many times a compile-time container's measured bytes
+/// ([`Vm::write_const`]'s upper bound: its objects in the line's image and
+/// the writer's bookkeeping) must fit in the free heap for it to be
+/// written. At the compile's peak the objects are there about three times:
+/// in the line image's data while it grows (old and new buffer) and in
+/// `finish`'s image bytes, which the session keeps. Measured on the QEMU
+/// board (2026-12-03, ADR 0016 step 6): a 2,000-Int table line (bound
+/// 8,021 B) peaked 24,641 B above the same line with `my` (3.07 times), a
+/// 256-Int one (bound 1,045 B) 3,713 B above (3.55); one more for the
+/// compiler's other buffers. (The tree of `ConstVal`s this replaced took
+/// 16 B per element against a tenth of the free heap.)
+const CONST_COPIES: usize = 5;
+
+/// Bytes of Rust heap a compile-time value may take: what the heap has
+/// free above the compile reserve, shared among the `copies` the compiler
+/// makes. No limit without a [`heap::GuardedHeap`] (the host simulator).
+fn const_budget(copies: usize) -> usize {
     if !heap::installed() {
         return usize::MAX;
     }
@@ -330,32 +358,29 @@ fn const_budget() -> usize {
     h.size
         .saturating_sub(h.used)
         .saturating_sub(heap::COMPILE_RESERVE)
-        / CONST_COPIES
+        / copies
 }
 
 /// The message for a compile-time value the board has no room for.
-fn const_too_large() -> String {
-    String::from(
-        "the value is too large for the board's RAM; build it at run time (`my` instead of `constant`), or run the program with `microraku --board`",
-    )
+fn const_too_large(need: usize) -> String {
+    let mut m = String::from("the value is too large for the board's RAM (");
+    push_usize(&mut m, need);
+    m.push_str(
+        " bytes or more); build it at run time (`my` instead of `constant`), or run the program with `microraku --board`",
+    );
+    m
 }
 
-/// Takes `n` bytes from the budget of [`to_const`].
-fn charge(budget: &mut usize, n: usize) -> Result<(), String> {
-    *budget = budget.checked_sub(n).ok_or_else(const_too_large)?;
-    Ok(())
+fn push_usize(s: &mut String, n: usize) {
+    bytecode::verify::push_u32(s, n.min(u32::MAX as usize) as u32);
 }
 
-/// The compile-time value of what the evaluator returned (as
-/// `port-host`'s `to_const`). The value is copied from the GC heap into the
-/// Rust heap, which is much smaller (`constant S = "a" x 200000` is legal):
-/// every copy is charged to `budget` ([`const_budget`]) and reserved
-/// fallibly, so a value that does not fit is an error, never a failed
-/// allocation (a reset).
-fn to_const(vm: &Vm, v: Value, depth: u32, budget: &mut usize) -> Result<ConstVal, String> {
-    if depth > 16 {
-        return Err(String::from("constant nested too deeply"));
-    }
+/// The compile-time value of what the evaluator returned: a scalar (a
+/// string copied into the Rust heap, fallibly and within the budget), a
+/// container written into the line's image (`out`) by
+/// [`Vm::write_const`] within the budget, or `Runtime`. A value that does
+/// not fit is an error, never a failed allocation (a reset).
+fn const_of(vm: &Vm, v: Value, out: &mut ImageBuilder, mirror: Mirror<'_>) -> Result<ConstVal, String> {
     if let Some(i) = vm.int_of(v) {
         return Ok(ConstVal::Int(i));
     }
@@ -364,10 +389,12 @@ fn to_const(vm: &Vm, v: Value, depth: u32, budget: &mut usize) -> Result<ConstVa
     }
     if vm.is_str(v) {
         let text = vm.str_of(v);
-        charge(budget, text.len())?;
+        if text.len() > const_budget(STR_COPIES) {
+            return Err(const_too_large(text.len()));
+        }
         let mut s = String::new();
         s.try_reserve_exact(text.len())
-            .map_err(|_| const_too_large())?;
+            .map_err(|_| const_too_large(text.len()))?;
         s.push_str(text);
         return Ok(ConstVal::Str(s));
     }
@@ -377,20 +404,18 @@ fn to_const(vm: &Vm, v: Value, depth: u32, budget: &mut usize) -> Result<ConstVa
         Value::NIL => return Ok(ConstVal::Nil),
         _ => {}
     }
-    if vm.is_list(v) {
-        let n = vm.list_len(v);
-        charge(budget, n.saturating_mul(core::mem::size_of::<ConstVal>()))?;
-        let mut items = Vec::new();
-        items.try_reserve_exact(n).map_err(|_| const_too_large())?;
-        for i in 0..n {
-            match to_const(vm, vm.list_get(v, i), depth + 1, budget)? {
-                ConstVal::Runtime => return Ok(ConstVal::Runtime),
-                c => items.push(c),
-            }
-        }
-        return Ok(ConstVal::List(items));
+    match vm.write_const(v, out, Some(mirror), const_budget(CONST_COPIES)) {
+        Ok(Some(w)) => Ok(ConstVal::Word {
+            word: w.word,
+            mutable: w.mutable,
+            builder: out.id(),
+        }),
+        Ok(None) => Ok(ConstVal::Runtime),
+        Err(ConstError::TooDeep) => Err(String::from("constant nested too deeply")),
+        Err(ConstError::TooLarge(n)) => Err(const_too_large(n)),
+        Err(ConstError::Build(BuildError::OutOfMemory)) => Err(const_too_large(0)),
+        Err(ConstError::Build(e)) => Err(String::from(e.as_str())),
     }
-    Ok(ConstVal::Runtime)
 }
 
 impl<P: Platform> Runtime<P> {
