@@ -27,7 +27,13 @@
 # Several pools give one TAP stream: one plan, the tests numbered on, each
 # description prefixed with `[DEFINITION]`. Each pool's run is this script
 # again (_MICRORAKU_HW_GROUP names its definition), so its board lock is
-# released before the next pool starts.
+# released before the next pool starts; every pool's board is looked for
+# before the first pool is built, so a missing one bails out at once.
+# The lock names the physical board: `microraku-board-<definition>-<USB
+# serial>.lock` when its serial is known (configured or found), whether
+# a run has tables or not (a git worktree reads the main checkout's
+# runners.local.toml), else the table's name; an unconfigured Pico 2 also
+# takes `microraku-board-default.lock`, the M5 runner's.
 # Without ELF, each pool builds the host `microraku` and ports/rp2 for its
 # board definition and its default size profile (whose build bakes the
 # prelude compiled by that host tool into the ELF), copies cargo's
@@ -36,7 +42,11 @@
 # Without programs, runs the tier-1 set (`tools/run-qemu --list`:
 # t/qemu/*.raku and the spec files t/qemu/spec-list.txt selects, examples
 # included) minus those that need an event script or extra arguments,
-# which a board run cannot take, then the board-only programs t/hw/*.raku. `--list` prints the programs and exits.
+# which a board run cannot take (left out, not skipped), then the
+# board-only programs t/hw/*.raku. `--list` prints the programs and exits.
+# The skips by requirement tag (`# requires:`, ADR 0014 D8) of a run of
+# the default set, programs and transcripts, must be exactly the board's
+# line of t/hw/expected-skips.txt (a runner check fails otherwise).
 # Steps:
 #   1. builds, prints the size report and checks the RAM-placed interpreter
 #      loop's flash calls against ports/rp2/ram-func-allow.txt (as
@@ -92,7 +102,20 @@
 #      board's previous program (blink.raku, or none) is restored;
 #   8. where the board has a handler stack of its own (the RP2040),
 #      `--info`'s handler-stack-peak after everything, as
-#      hw.<board>.handler_stack_peak_bytes.
+#      hw.<board>.handler_stack_peak_bytes;
+#   9. a deliberate stack overflow (ADR 0014 D8): a firmware built with
+#      the `test-commands` feature (never a release build) is flashed, told
+#      to overflow its stack (`microraku --board PORT --test-overflow`),
+#      and must come back with safe boot's report (the Pico 2: "restarted
+#      after a fault", its MSPLIM fault; a Pico: "restarted after a stack
+#      overflow (likely)" after the lockup and the 8 s watchdog, E1), the
+#      time to the reset printed as `# overflow-reset-ms`; then a
+#      requested reset clears it and the run's own firmware is flashed
+#      back. Skipped with runner `none`, which cannot flash.
+# A board whose firmware is tethered-only (`--info` repl: tethered-only,
+# the `tethered` size profile, ADR 0014 D3) runs the `console` transcripts
+# in test 3, skips the board compiler's tests 4 and 5 (none is there) and
+# reads its [ram] figures as `ram.<board>_tethered_*`.
 # Exits 0 only for a complete, passing TAP stream (1 = tests failed or timed
 # out, 2 = could not run, e.g. no board found).
 #
@@ -104,6 +127,9 @@
 #   MICRORAKU_HW_PROGRAM_TIMEOUT  seconds per program (runners.toml
 #                         program_timeout)
 #   MICRORAKU_HW_PROFILE  cargo profile for the default build (or MICRORAKU_PROFILE)
+#   MICRORAKU_HW_SIZE_PROFILE  full | tethered: the firmware's size profile
+#                         (ADR 0014 D3) instead of the board definition's
+#                         default
 #   MICRORAKU_HW_PORT     the board's port as `microraku --board` takes it
 #                         (a tty, tcp:HOST:PORT, unix:PATH), instead of the
 #                         by-id lookup; with runner `none` and a simulated
@@ -113,7 +139,13 @@
 #   MICRORAKU_HW_BOARDS   the board definitions to run (above)
 #   MICRORAKU_BOARD       use only this [hw.boards.NAME]
 #   MICRORAKU_RUNNERS_LOCAL  the machine's runners.local.toml (default: the
-#                         repository root's)
+#                         repository root's, else the main worktree's)
+#   MICRORAKU_HW_DRY_RUN  1: print the pools, each pool's boards and the lock
+#                         a run would take, then stop (nothing is built or
+#                         flashed; tools/test-run-hw)
+#   MICRORAKU_HW_BY_ID, MICRORAKU_HW_USB_DEVICES  where the consoles
+#                         (/dev/serial/by-id) and USB devices
+#                         (/sys/bus/usb/devices) are looked up (tests)
 #   MICRORAKU_BIN         host microraku to use instead of building port-host
 #   CARGO_TARGET_DIR      where the builds go (default: each workspace's target/)
 #
@@ -133,7 +165,9 @@ program_timeout="${MICRORAKU_HW_PROGRAM_TIMEOUT:-$(setting program_timeout 60)}"
 profile="$(tier_env PROFILE || setting profile release)"
 lock_dir="$(setting lock_dir /tmp)"
 lock_wait="$(setting lock_wait 600)"
-by_id=/dev/serial/by-id
+by_id="${MICRORAKU_HW_BY_ID:-/dev/serial/by-id}"
+usb_devices="${MICRORAKU_HW_USB_DEVICES:-/sys/bus/usb/devices}"
+dry_run="${MICRORAKU_HW_DRY_RUN:-}"
 port_dir="$root/ports/rp2"
 allow_file="$port_dir/ram-func-allow.txt"
 
@@ -161,7 +195,9 @@ for a in "$@"; do
         die "usage: tools/run-hw [--list] [ELF] [FILE.raku...]"
     fi
 done
+default_set=""
 if [[ ${#programs[@]} -eq 0 ]]; then
+    default_set=1
     mapfile -t programs < <("$root/tools/run-qemu" --list | grep -v '^Bail out!' || true)
     [[ ${#programs[@]} -gt 0 ]] || die "no programs: tools/run-qemu --list printed none"
     shopt -s nullglob
@@ -181,6 +217,15 @@ needs_args() {
     head -n 20 "$f" | grep -q '^[[:space:]]*# microraku-args:' && return 0
     [[ -f ${f%.raku}.events ]]
 }
+
+# The default set leaves out what a board run cannot pass (no SKIP line:
+# they are not the board's to run, as in tools/test-qemu-tether); a
+# program named on the command line is skipped with the reason.
+if [[ -n $default_set ]]; then
+    kept=()
+    for p in "${programs[@]}"; do needs_args "$p" || kept+=("$p"); done
+    programs=("${kept[@]}")
+fi
 
 if [[ -n $list_only ]]; then
     for p in "${programs[@]}"; do
@@ -227,7 +272,7 @@ detect_attached() {
             [[ ${def_product[$d]} == "$product" ]] && echo "$d $serial console"
         done
     done
-    for dev in /sys/bus/usb/devices/*; do
+    for dev in "$usb_devices"/*; do
         [[ -r $dev/idVendor && -r $dev/idProduct ]] || continue
         [[ $(<"$dev/idVendor") == 2e8a ]] || continue
         case $(<"$dev/idProduct") in
@@ -308,16 +353,36 @@ if [[ -z ${_MICRORAKU_HW_GROUP:-} ]]; then
         die "MICRORAKU_HW_PORT names one board, but this run has ${#groups[@]} board definitions (${groups[*]})" \
             "set MICRORAKU_HW_BOARDS to one of them"
     fi
+    [[ -z $dry_run ]] || echo "# dry-run: pools ${groups[*]}"
     if [[ ${#groups[@]} -eq 1 ]]; then
         _MICRORAKU_HW_GROUP="${groups[0]}" exec "${BASH_SOURCE[0]}" "$@"
     fi
+    work_presence_err="$(mktemp "${TMPDIR:-/tmp}/run-hw-presence.XXXXXX")"
     [[ -z $elf ]] ||
         die "an ELF is built for one board definition, but this run has ${#groups[@]} (${groups[*]})" \
             "set MICRORAKU_HW_BOARDS to the ELF's"
+    # Every pool's board before the first build: a configured pool with no
+    # board attached bails out now, not after the pools before it ran.
+    presence=""
+    for g in "${groups[@]}"; do
+        set +e
+        out="$(_MICRORAKU_HW_GROUP="$g" _MICRORAKU_HW_PRESENCE_ONLY=1 "${BASH_SOURCE[0]}" "$@" 2>"$work_presence_err")"
+        rc=$?
+        set -e
+        if [[ $rc -ne 0 ]]; then
+            grep '^Bail out!' <<<"$out" || echo "Bail out! run-hw: the $g pool cannot run"
+            cat "$work_presence_err" >&2
+            rm -f "$work_presence_err"
+            exit 2
+        fi
+        presence+="$out"$'\n'
+    done
+    rm -f "$work_presence_err"
+    [[ -z $dry_run ]] || { printf '%s' "$presence"; exit 0; }
     # One TAP stream: each pool's run without its plan, its tests numbered
     # on and prefixed with its definition. A pool that bails out ends the
     # run there (exit 2).
-    per_group=$((8 + ${#programs[@]}))
+    per_group=$((9 + ${#programs[@]}))
     echo "1..$((per_group * ${#groups[@]}))"
     status=0
     off=0
@@ -365,17 +430,19 @@ board_value() {
 triple="$(board_value target)"
 board_feature="$(board_value feature)"
 # The board's default size profile (ADR 0014 D3): the full firmware, or
-# the tethered one without the compiler.
-case $(board_value default_profile) in
+# the tethered one without the compiler; MICRORAKU_HW_SIZE_PROFILE picks
+# one.
+size_profile="${MICRORAKU_HW_SIZE_PROFILE:-$(board_value default_profile)}"
+case $size_profile in
     full) build_features=(--features "$board_feature"); board_elf="$(board_value elf)" ;;
     tethered) build_features=(--no-default-features --features "$board_feature"); board_elf="$(board_value elf_tethered)" ;;
-    *) die "board $hw_board: unknown size profile '$(board_value default_profile)'" ;;
+    *) die "board $hw_board: unknown size profile '$size_profile' (full or tethered)" ;;
 esac
 chip="$(board_value probe_chip)"
 # The firmware's USB strings (manufacturer `microraku`, the board's
 # product), as Linux names the console in /dev/serial/by-id.
 usb_prefix="usb-microraku_$(board_value usb_product)_"
-echo "# board definition: $hw_board ($(board_value chip), $(board_value default_profile) firmware)"
+echo "# board definition: $hw_board ($(board_value chip), $size_profile firmware)"
 
 # ---- board selection ---------------------------------------------------------
 # The boards of this pool (found before the build, so an absent board bails
@@ -407,8 +474,17 @@ present() {
     fi
 }
 
-# The lock of a board found without tables: its definition's name, since
-# only one board of a definition may be attached then.
+# lock_file CANDIDATE: the board's lock, named by the physical board
+# (its definition and USB serial) when the serial is known, so a run with
+# tables and one without take the same lock for the same board; else by
+# its table's name.
+lock_file() {
+    local name probe usb tty id
+    read -r name probe usb tty <<<"$1"
+    if [[ $usb != - ]]; then id="$hw_board-$usb"; else id="$name"; fi
+    echo "$lock_dir/microraku-board-${id//[^A-Za-z0-9._-]/_}.lock"
+}
+
 auto_board=""
 if [[ -n ${MICRORAKU_BOARD:-} ]]; then
     add_board "$MICRORAKU_BOARD"
@@ -462,6 +538,15 @@ if [[ $runner != probe-rs && -z ${MICRORAKU_HW_PORT:-} && -z $auto_board ]]; the
     fi
     candidates=("${attached_candidates[@]}")
 fi
+# The pools' presence check of a multi-pool run (above) ends here.
+[[ -z ${_MICRORAKU_HW_PRESENCE_ONLY:-} || -n $dry_run ]] || exit 0
+if [[ -n $dry_run ]]; then
+    for c in "${candidates[@]}"; do
+        echo "# dry-run: $hw_board board ${c%% *} lock $(lock_file "$c")"
+    done
+    [[ -n $auto_board && $hw_board == pico2 ]] && echo "# dry-run: $hw_board also lock $lock_dir/microraku-board-default.lock"
+    exit 0
+fi
 
 # ---- build -------------------------------------------------------------------
 
@@ -500,8 +585,7 @@ trap 'rm -rf "$report" "$work"' EXIT
 mkdir -p "$lock_dir"
 board=""
 for c in "${candidates[@]}"; do
-    name="${c%% *}"
-    lock="$lock_dir/microraku-board-${name//[^A-Za-z0-9._-]/_}.lock"
+    lock="$(lock_file "$c")"
     exec 9>>"$lock"
     if flock -n 9; then board="$c"; break; fi
     exec 9>&-
@@ -509,19 +593,21 @@ done
 if [[ -z $board ]]; then
     board="${candidates[0]}"
     name="${board%% *}"
-    lock="$lock_dir/microraku-board-${name//[^A-Za-z0-9._-]/_}.lock"
+    lock="$(lock_file "$board")"
     echo "run-hw: all boards busy; waiting up to ${lock_wait}s for $name" >&2
     exec 9>>"$lock"
     flock -w "$lock_wait" 9 || die "timed out after ${lock_wait}s waiting for board lock $lock"
 fi
-if [[ -n $auto_board ]]; then
+if [[ -n $auto_board && $hw_board == pico2 ]]; then
     # Before M6 an unconfigured board's lock was `default`: a run-hw of an
-    # older checkout takes that one, so this run takes it too.
+    # older checkout (which knew only the Pico 2) takes that one, so this
+    # run takes it too.
     exec 8>>"$lock_dir/microraku-board-default.lock"
     flock -w "$lock_wait" 8 || die "timed out after ${lock_wait}s waiting for board lock $lock_dir/microraku-board-default.lock"
 fi
 read -r name probe usb_serial tty_path <<<"$board"
 echo "# board: $name"
+echo "# lock: $lock"
 echo "# runner: $runner"
 
 # ---- size report and RAM placement ---------------------------------------------
@@ -566,83 +652,95 @@ find_port() {
     return 0
 }
 
-deadline=$((SECONDS + timeout_s))
-
 # ---- flash and reset -----------------------------------------------------------
 
-flash_log="$work/flash.log"
-case "$runner" in
-    probe-rs)
-        probe_args=(--chip "$chip" --non-interactive)
-        [[ $probe != - ]] && probe_args+=(--probe "$probe")
-        # The ELF's segments include the prelude at its flash region; the
-        # program slots and headers are left as they are (an installed
-        # program survives a firmware update).
-        if ! probe-rs download "${probe_args[@]}" "$elf" >"$flash_log" 2>&1 ||
-            ! probe-rs reset "${probe_args[@]}" >>"$flash_log" 2>&1; then
-            cat "$flash_log" >&2
-            die "probe-rs could not flash board $name" "is the board powered and wired to the probe's SWD port?"
-        fi
-        ;;
-    picotool)
-        # Needs the board in BOOTSEL mode. A board already running microraku
-        # is asked to go there (console command `bootsel`); otherwise hold
-        # BOOTSEL while plugging it in. The Ctrl-C first discards a
-        # half-typed REPL input (ADR 0012: commands count only at the
-        # primary prompt) and is harmless on older firmware.
-        find_port
-        if [[ -n $port && -c $port ]]; then
-            # The port stays open until the board has left (closing it at
-            # once raced the board reading the command on some firmware).
-            if exec 3<>"$port" 2>/dev/null; then
-                { stty raw -echo clocal <&3 && printf '\003bootsel\r' >&3; } 2>/dev/null || true
+# flash_board ELF: flashes ELF with the runner and resets the board (dies
+# when it cannot).
+flash_board() {
+    local elf="$1"
+    local flash_log="$work/flash.log"
+    case "$runner" in
+        probe-rs)
+            probe_args=(--chip "$chip" --non-interactive)
+            [[ $probe != - ]] && probe_args+=(--probe "$probe")
+            # The ELF's segments include the prelude at its flash region; the
+            # program slots and headers are left as they are (an installed
+            # program survives a firmware update).
+            if ! probe-rs download "${probe_args[@]}" "$elf" >"$flash_log" 2>&1 ||
+                ! probe-rs reset "${probe_args[@]}" >>"$flash_log" 2>&1; then
+                cat "$flash_log" >&2
+                die "probe-rs could not flash board $name" "is the board powered and wired to the probe's SWD port?"
             fi
-            for _ in $(seq 50); do
-                picotool info >/dev/null 2>&1 && break
-                sleep 0.2
-            done
-            exec 3>&- 2>/dev/null || true
-        fi
-        # picotool's usage is `load [-v] [-x] <filename> [-t <type>]
-        # [device-selection]`: the file type follows the file (cargo's ELF has
-        # no extension), and device selection comes last.
-        pico_args=(load -v -x "$elf" -t elf)
-        [[ $usb_serial != - ]] && pico_args+=(--ser "$usb_serial")
-        if ! picotool "${pico_args[@]}" >"$flash_log" 2>&1; then
-            cat "$flash_log" >&2
-            die "no board found: picotool could not load $name" "put the $hw_board board in BOOTSEL mode (hold BOOTSEL while plugging it in)"
-        fi
-        ;;
-    none)
-        # Nothing to flash, but a reboot, so the REPL statistics the
-        # standalone-REPL check reads from `:info` (peaks since boot) are
-        # this run's alone, as after a flash. The wait below sees the
-        # board come back.
+            ;;
+        picotool)
+            # Needs the board in BOOTSEL mode. A board already running microraku
+            # is asked to go there (console command `bootsel`); otherwise hold
+            # BOOTSEL while plugging it in. The Ctrl-C first discards a
+            # half-typed REPL input (ADR 0012: commands count only at the
+            # primary prompt) and is harmless on older firmware.
+            find_port
+            if [[ -n $port && -c $port ]]; then
+                # The port stays open until the board has left (closing it at
+                # once raced the board reading the command on some firmware).
+                if exec 3<>"$port" 2>/dev/null; then
+                    { stty raw -echo clocal <&3 && printf '\003bootsel\r' >&3; } 2>/dev/null || true
+                fi
+                for _ in $(seq 50); do
+                    picotool info >/dev/null 2>&1 && break
+                    sleep 0.2
+                done
+                exec 3>&- 2>/dev/null || true
+            fi
+            # picotool's usage is `load [-v] [-x] <filename> [-t <type>]
+            # [device-selection]`: the file type follows the file (cargo's ELF has
+            # no extension), and device selection comes last.
+            pico_args=(load -v -x "$elf" -t elf)
+            [[ $usb_serial != - ]] && pico_args+=(--ser "$usb_serial")
+            if ! picotool "${pico_args[@]}" >"$flash_log" 2>&1; then
+                cat "$flash_log" >&2
+                die "no board found: picotool could not load $name" "put the $hw_board board in BOOTSEL mode (hold BOOTSEL while plugging it in)"
+            fi
+            ;;
+        none)
+            # Nothing to flash, but a reboot, so the REPL statistics the
+            # standalone-REPL check reads from `:info` (peaks since boot) are
+            # this run's alone, as after a flash. The wait below sees the
+            # board come back.
+            find_port
+            if [[ -n $port ]] && [[ -z ${MICRORAKU_HW_PORT:-} ]]; then
+                timeout -k 2 10 "$mr" --board "$port" --reset >/dev/null 2>&1 || true
+                sleep 1
+            fi
+            ;;
+    esac
+}
+
+# wait_board [FILE]: waits until the board's console answers `--info`
+# (saved in FILE, default $work/info), within timeout_s; sets `port`, and
+# `info_ok` when it did.
+wait_board() {
+    local deadline=$((SECONDS + timeout_s)) out="${1:-$work/info}"
+    # Right after a reset the device re-enumerates: the node may be missing
+    # or not answering yet. `--info` exits 2 while the board cannot be used.
+    port=""
+    info_ok=""
+    while [[ $SECONDS -lt $deadline ]]; do
         find_port
-        if [[ -n $port ]] && [[ -z ${MICRORAKU_HW_PORT:-} ]]; then
-            timeout -k 2 10 "$mr" --board "$port" --reset >/dev/null 2>&1 || true
-            sleep 1
+        if [[ -n $port ]] &&
+            timeout -k 2 10 "$mr" --board "$port" --info >"$out" 2>"$work/info.err"; then
+            info_ok=1
+            break
         fi
-        ;;
-esac
+        sleep 0.5
+    done
+}
 
-# Right after a reset the device re-enumerates: the node may be missing or
-# not answering yet. `--info` exits 2 while the board cannot be used.
-port=""
-info_ok=""
-while [[ $SECONDS -lt $deadline ]]; do
-    find_port
-    if [[ -n $port ]] &&
-        timeout -k 2 10 "$mr" --board "$port" --info >"$work/info" 2>"$work/info.err"; then
-        info_ok=1
-        break
-    fi
-    sleep 0.5
-done
+flash_board "$elf"
+wait_board
 
-# Tests 1-6, the programs, the tethered REPL, packages (the multi-pool
-# plan above counts the same).
-total=$((6 + ${#programs[@]} + 2))
+# Tests 1-6, the programs, the tethered REPL, packages, the overflow (the
+# multi-pool plan above counts the same).
+total=$((6 + ${#programs[@]} + 3))
 echo "1..$total"
 if [[ -z $info_ok ]]; then
     echo "not ok 1 - board info"
@@ -667,6 +765,28 @@ fi
 # info_field FILE KEY: KEY's value in a `--info` dump ("" if absent).
 info_field() {
     awk -v k="$2" '$1 == k { print $2; exit }' "$1" 2>/dev/null || true
+}
+
+# info_text FILE KEY: KEY's whole value (all its words) in a `--info` dump.
+info_text() {
+    awk -v k="$2" '$1 == k { $1 = ""; sub(/^ +/, ""); print; exit }' "$1" 2>/dev/null || true
+}
+
+# The board's firmware: the standalone REPL, or tethered-only (the
+# `tethered` size profile, ADR 0014 D3), as its `--info` says.
+tethered_only=""
+[[ $(info_field "$work/info" repl) == tethered-only ]] && tethered_only=1
+
+# Skips by requirement tag (programs and transcripts), compared with
+# t/hw/expected-skips.txt at the end.
+tag_skips=()
+# collect_tag_skips TAP: adds the transcripts a `--repl-transcripts` run
+# skipped by requirement tag.
+collect_tag_skips() {
+    local f
+    while read -r f; do
+        [[ -n $f ]] && tag_skips+=("$f")
+    done < <(sed -n 's/^ok [0-9]* - \([^ ]*\) ([a-z]*) # SKIP needs \(chip\|gc-free\|max-depth\) .*/\1/p' "$1" | sort -u)
 }
 
 # budget_of TABLE.KEY: its value in budgets.toml ("" if absent); TABLE may
@@ -855,11 +975,14 @@ problems=()
 : >"$work/hw.diag"
 ram_static="$(sed -n 's/^# ram-data-bss-bytes: //p' "$report")"
 ram_stack="$(sed -n 's/^# ram-thread-stack-bytes: //p' "$report")"
+# The tethered size profile has a RAM split of its own (ADR 0014 D3).
+ram_board="$hw_board"
+[[ $size_profile == tethered ]] && ram_board="${hw_board}_tethered"
 {
-    echo "ram.${hw_board}_static_bytes $ram_static"
-    echo "ram.${hw_board}_thread_stack_min $ram_stack"
-    echo "ram.${hw_board}_gc_free_after_boot_min $(info_field "$work/info" heap-free-boot)"
-    echo "ram.${hw_board}_rust_heap_idle_bytes $(info_field "$work/info" rust-heap-idle)"
+    echo "ram.${ram_board}_static_bytes $ram_static"
+    echo "ram.${ram_board}_thread_stack_min $ram_stack"
+    echo "ram.${ram_board}_gc_free_after_boot_min $(info_field "$work/info" heap-free-boot)"
+    echo "ram.${ram_board}_rust_heap_idle_bytes $(info_field "$work/info" rust-heap-idle)"
 } >"$work/ram.metrics"
 while read -r key value; do
     [[ -n $value ]] || problems+=("no value for $key (size report or --info)")
@@ -904,7 +1027,11 @@ if [[ $status -ne 0 ]] || grep -q '^not ok' "$work/tr.tap"; then
 fi
 runs=$(grep -cE '^ok ' "$work/tr.tap" || true)
 skips=$(grep -cE '^ok .*# SKIP' "$work/tr.tap" || true)
-echo "#     $((runs - skips)) runs passed, $skips skipped (another installed program); $((SECONDS - start))s" >>"$work/hw.diag"
+echo "#     $((runs - skips)) runs passed, $skips skipped; $((SECONDS - start))s" >>"$work/hw.diag"
+# Each skipped transcript once, with its reason.
+sed -n 's/^ok [0-9]* - \([^ ]*\) ([a-z]*) # SKIP \(.*\)$/\1: \2/p' "$work/tr.tap" | sort -u |
+    sed 's/^/#     skipped /' >>"$work/hw.diag" || true
+collect_tag_skips "$work/tr.tap"
 grep -E '^# repl-(lines-timed|line-slowest)' "$work/tr.tap" | sed 's/^# /#     /' >>"$work/hw.diag" || true
 {
     sed -n 's/^# repl-line-us-median \([0-9]*\)$/hw.repl_line_us_median \1/p' "$work/tr.tap"
@@ -914,9 +1041,15 @@ grep -E '^# repl-(lines-timed|line-slowest)' "$work/tr.tap" | sed 's/^# /#     /
     sed -n 's/^# repl-info repl-heap-peak \([0-9]*\)$/hw.repl_heap_peak_bytes \1/p' "$work/tr.tap"
     sed -n 's/^# repl-info rust-heap-peak \([0-9]*\)$/hw.repl_rust_heap_peak_bytes \1/p' "$work/tr.tap"
 } >"$work/repl.metrics"
-[[ $(wc -l <"$work/repl.metrics") -eq 6 ]] || problems+=("the transcripts printed no timings or no :info")
-check_metrics <"$work/repl.metrics"
-tap_result "standalone REPL: t/repl transcripts on the USB console, as on the host"
+if [[ -n $tethered_only ]]; then
+    # No compiler on the board: the `console` transcripts, no REPL figures.
+    : >"$work/repl.metrics"
+    tap_result "tethered-only console: t/repl console transcripts on the USB console"
+else
+    [[ $(wc -l <"$work/repl.metrics") -eq 6 ]] || problems+=("the transcripts printed no timings or no :info")
+    check_metrics <"$work/repl.metrics"
+    tap_result "standalone REPL: t/repl transcripts on the USB console, as on the host"
+fi
 
 # 4. The 50-line programs and the dense class of ADR 0014 (t/repl/
 # programs*.txt), typed and pasted, after the statistics above were
@@ -930,25 +1063,30 @@ problems=()
 start=$SECONDS
 status=0
 was_reset=""
-if [[ -c $port ]]; then
-    if reboot_board; then was_reset=1; else problems+=("the board did not answer --info after a reset"); fi
+if [[ -n $tethered_only ]]; then
+    echo "ok $n - standalone REPL: the 50-line programs # SKIP tethered-only firmware: no compiler on the board"
+else
+    if [[ -c $port ]]; then
+        if reboot_board; then was_reset=1; else problems+=("the board did not answer --info after a reset"); fi
+    fi
+    (cd "$root" && timeout -k 2 120 "$mr" --board "$port" --repl-transcripts t/repl/programs*.txt) \
+        >"$work/prog.tap" 2>"$work/prog.err" </dev/null || status=$?
+    if [[ $status -ne 0 ]] || grep -q '^not ok' "$work/prog.tap"; then
+        problems+=("$(grep -c '^not ok' "$work/prog.tap" || true) of $(grep -cE '^(not )?ok' "$work/prog.tap" || true) transcript runs failed (exit status $status)")
+        grep -E '^not ok|^#   ' "$work/prog.tap" | head -24 | sed 's/^/#     /' >>"$work/hw.diag" || true
+        sed 's/^/#     stderr: /' "$work/prog.err" | head -5 >>"$work/hw.diag" || true
+    fi
+    echo "#     $(grep -cE '^ok ' "$work/prog.tap" || true) runs passed; $((SECONDS - start))s" >>"$work/hw.diag"
+    grep -E '^# repl-(line-us-max|line-slowest)|^# repl-info (repl-compile-us-max|repl-stack-peak|repl-heap-peak|rust-heap-peak) ' "$work/prog.tap" |
+        sed 's/^# /#     programs: /' >>"$work/hw.diag" || true
+    if [[ -n $was_reset ]]; then
+        sed -n 's/^# repl-info repl-stack-peak \([0-9]*\)$/hw.programs_stack_peak_bytes \1/p' "$work/prog.tap" >"$work/prog.metrics"
+        [[ -s $work/prog.metrics ]] || problems+=("the programs' run printed no :info repl-stack-peak")
+        check_metrics <"$work/prog.metrics"
+    fi
+    tap_result "standalone REPL: the 50-line programs (t/repl/programs*.txt), as on the host"
+    collect_tag_skips "$work/prog.tap"
 fi
-(cd "$root" && timeout -k 2 120 "$mr" --board "$port" --repl-transcripts t/repl/programs*.txt) \
-    >"$work/prog.tap" 2>"$work/prog.err" </dev/null || status=$?
-if [[ $status -ne 0 ]] || grep -q '^not ok' "$work/prog.tap"; then
-    problems+=("$(grep -c '^not ok' "$work/prog.tap" || true) of $(grep -cE '^(not )?ok' "$work/prog.tap" || true) transcript runs failed (exit status $status)")
-    grep -E '^not ok|^#   ' "$work/prog.tap" | head -24 | sed 's/^/#     /' >>"$work/hw.diag" || true
-    sed 's/^/#     stderr: /' "$work/prog.err" | head -5 >>"$work/hw.diag" || true
-fi
-echo "#     $(grep -cE '^ok ' "$work/prog.tap" || true) runs passed; $((SECONDS - start))s" >>"$work/hw.diag"
-grep -E '^# repl-(line-us-max|line-slowest)|^# repl-info (repl-compile-us-max|repl-stack-peak|repl-heap-peak|rust-heap-peak) ' "$work/prog.tap" |
-    sed 's/^# /#     programs: /' >>"$work/hw.diag" || true
-if [[ -n $was_reset ]]; then
-    sed -n 's/^# repl-info repl-stack-peak \([0-9]*\)$/hw.programs_stack_peak_bytes \1/p' "$work/prog.tap" >"$work/prog.metrics"
-    [[ -s $work/prog.metrics ]] || problems+=("the programs' run printed no :info repl-stack-peak")
-    check_metrics <"$work/prog.metrics"
-fi
-tap_result "standalone REPL: the 50-line programs (t/repl/programs*.txt), as on the host"
 
 # 5. What only a real board shows: Ctrl-C of a sleep (real time; the
 # simulator's clock is virtual), an over-long line typed and inside a
@@ -960,7 +1098,9 @@ problems=()
 : >"$work/hw.diag"
 start=$SECONDS
 heap=()
-if [[ ! -c $port ]]; then
+if [[ -n $tethered_only ]]; then
+    echo "ok $n - standalone REPL: Ctrl-C of a sleep, an over-long line, out of memory while compiling # SKIP tethered-only firmware: no compiler on the board"
+elif [[ ! -c $port ]]; then
     echo "ok $n - standalone REPL: Ctrl-C of a sleep, an over-long line, out of memory while compiling # SKIP $port is not a tty"
 elif console_open; then
     printf '\003:new\r' >&3
@@ -1027,7 +1167,7 @@ elif console_open; then
 else
     problems+=("cannot open $port as a terminal")
 fi
-if [[ -c $port ]]; then
+if [[ -c $port && -z $tethered_only ]]; then
     echo "#     $((SECONDS - start))s" >>"$work/hw.diag"
     tap_result "standalone REPL: Ctrl-C of a sleep, an over-long line, out of memory while compiling"
 fi
@@ -1056,10 +1196,14 @@ case $installed in
         if [[ $installed == blink.raku ]]; then
             timeout -k 2 30 "$mr" --board "$port" --uninstall >/dev/null 2>&1 </dev/null || problems+=("--uninstall failed")
         fi
-        (cd "$root" && timeout -k 2 60 "$mr" --board "$port" --repl-transcripts t/repl/run-none.txt) \
-            >"$work/none.tap" 2>&1 </dev/null || problems+=("run-none.txt failed")
-        if grep -Eq '^not ok|# SKIP' "$work/none.tap" || [[ $(grep -c '^ok ' "$work/none.tap") -lt 2 ]]; then
-            problems+=("run-none.txt: $(grep -E '^(not )?ok' "$work/none.tap" | head -2 | tr '\n' ' ')")
+        # On a tethered-only board also its console transcript, which
+        # wants nothing installed too.
+        none_files=(t/repl/run-none.txt)
+        [[ -n $tethered_only ]] && none_files+=(t/repl/tethered-only.txt)
+        (cd "$root" && timeout -k 2 60 "$mr" --board "$port" --repl-transcripts "${none_files[@]}") \
+            >"$work/none.tap" 2>&1 </dev/null || problems+=("${none_files[*]} failed")
+        if grep -Eq '^not ok|# SKIP' "$work/none.tap" || [[ $(grep -c '^ok ' "$work/none.tap") -lt $((2 * ${#none_files[@]})) ]]; then
+            problems+=("${none_files[*]}: $(grep -E '^(not )?ok' "$work/none.tap" | head -4 | tr '\n' ' ')")
         fi
         (cd "$root" && timeout -k 2 30 "$mr" --board "$port" --install examples/blink.raku) \
             >"$work/inst.out" 2>&1 </dev/null || problems+=("--install examples/blink.raku: $(head -c 200 "$work/inst.out")")
@@ -1094,7 +1238,7 @@ for rel in "${programs[@]}"; do
     rc=0
     why="$(unmet "$root/$rel" "$req_chip" "$req_gc_free" "")" || rc=$?
     case $rc in
-        1) echo "ok $n - $rel # SKIP $why"; continue ;;
+        1) echo "ok $n - $rel # SKIP $why"; tag_skips+=("$rel"); continue ;;
         2) echo "not ok $n - $rel"; echo "#     $why"; failed=$((failed + 1)); continue ;;
     esac
     if needs_args "$rel"; then
@@ -1265,12 +1409,17 @@ else
                     console_wait "$2" 5 || problems+=("REPL after the program: $3 ('$1')")
                     console_prompt 5 || problems+=("REPL after the program: no prompt after '$1'")
                 }
-                repl_expect 'blink(25, :times(1), :ms(1))' '^blink 1: off$' "the program's import of the package is gone"
-                repl_expect 'use MicroRaku::Timing; pause-ms(1); say "timing linked"' '^timing linked$' "use of a module linked into the program failed"
-                repl_expect 'use MicroRaku::Nope' 'MicroRaku::Nope is not linked into this session' "use of a module that is not linked was not refused"
-                repl_expect 'use MicroRaku::Blinky:ver<0.2.0>' 'use takes no :ver, :auth or :api adverbs' "an adverb was not refused"
-                repl_expect ':new' '^\[new session\]' "no new session"
-                repl_expect 'use MicroRaku::Blinky' 'MicroRaku::Blinky is not linked into this session' "a fresh session still finds the program's module"
+                if [[ -n $tethered_only ]]; then
+                    # No REPL to continue in: typed Raku is refused.
+                    repl_expect 'use MicroRaku::Blinky' 'This board is tethered-only' "typed Raku was not refused"
+                else
+                    repl_expect 'blink(25, :times(1), :ms(1))' '^blink 1: off$' "the program's import of the package is gone"
+                    repl_expect 'use MicroRaku::Timing; pause-ms(1); say "timing linked"' '^timing linked$' "use of a module linked into the program failed"
+                    repl_expect 'use MicroRaku::Nope' 'MicroRaku::Nope is not linked into this session' "use of a module that is not linked was not refused"
+                    repl_expect 'use MicroRaku::Blinky:ver<0.2.0>' 'use takes no :ver, :auth or :api adverbs' "an adverb was not refused"
+                    repl_expect ':new' '^\[new session\]' "no new session"
+                    repl_expect 'use MicroRaku::Blinky' 'MicroRaku::Blinky is not linked into this session' "a fresh session still finds the program's module"
+                fi
                 console_close
                 if [[ ${#problems[@]} -gt 0 ]]; then
                     tr -d '\r' <"$work/term" | cut -c1-100 | tail -6 | sed 's/^/#     console: /' >>"$work/hw.diag"
@@ -1300,6 +1449,106 @@ if timeout -k 2 10 "$mr" --board "$port" --info >"$work/info.end" 2>/dev/null </
         echo "# handler-stack-peak: $hsp"
         check_metric hw.handler_stack_peak_bytes "$hsp" || runner_failures+=("$why")
     fi
+fi
+
+# 9. A deliberate stack overflow (ADR 0014 D8), on a firmware built with
+# board-runtime's `test-commands` (a tether request that recurses with
+# 1 KiB frames; never in a release build): the stack guard must stop it and
+# the next boot say so. The Pico 2's MSPLIM makes it a fault that safe boot
+# records ("restarted after a fault"); a Pico's M0+ locks up and the 8 s
+# watchdog (RP2040-E1: LOAD is twice the period) resets it, and the stack
+# paint makes it "restarted after a stack overflow (likely)". Then a
+# requested reset clears the record, and the run's own firmware goes back
+# on the board (its installed program is left alone).
+n=$((n + 1))
+problems=()
+: >"$work/hw.diag"
+ovf_desc="a deliberate stack overflow (a test-commands firmware) resets the board, and safe boot says so"
+if [[ $runner == none ]]; then
+    echo "ok $n - $ovf_desc # SKIP runner none cannot flash the test firmware"
+elif [[ $runner == probe-rs && $(board_value chip) == rp2350 ]]; then
+    # A crash halts for an attached debugger on the RP2350 (DHCSR), and
+    # probe-rs may leave the debugger enabled after its reset.
+    echo "ok $n - $ovf_desc # SKIP runner probe-rs: a crash halts for the debugger on the RP2350"
+else
+    start=$SECONDS
+    run_elf="$elf"
+    MICRORAKU_BIN="$mr" build_port "$port_dir" microraku-rp2 "$triple" "$profile" \
+        "${build_features[@]}" --features test-commands
+    # Not `.elf`: `xtask budgets` measures every `microraku-*.elf` copy.
+    test_elf="$(dirname "$elf")/${board_elf%.elf}.overflow-test"
+    cp "$elf" "$test_elf"
+    elf="$run_elf"
+    case $(board_value chip) in
+        rp2040) want="$hw_board (restarted after a stack overflow (likely))"; min_ms=6000 ;;
+        *) want="$hw_board (restarted after a fault)"; min_ms=0 ;;
+    esac
+    flash_board "$test_elf"
+    wait_board "$work/info.test"
+    if [[ -z $info_ok ]]; then
+        problems+=("the test firmware did not answer --info")
+    else
+        t0=$(date +%s%N)
+        timeout -k 2 20 "$mr" --board "$port" --test-overflow >"$work/ovf.out" 2>&1 </dev/null ||
+            problems+=("--test-overflow: $(head -c 200 "$work/ovf.out")")
+        # The board leaves USB when it resets, and comes back.
+        for ((i = 0; i < 200; i++)); do
+            [[ -e $port ]] || break
+            sleep 0.05
+        done
+        wait_board "$work/info.ovf"
+        t1=$(date +%s%N)
+        ms=$(((t1 - t0) / 1000000))
+        echo "#     overflow to a board that answers again: $ms ms" >>"$work/hw.diag"
+        echo "# overflow-reset-ms: $ms"
+        if [[ -z $info_ok ]]; then
+            problems+=("no --info within ${timeout_s}s of the overflow")
+        else
+            got="$(info_text "$work/info.ovf" board)"
+            [[ $got == "$want" ]] || problems+=("board after the overflow: '$got', expected '$want'")
+            ((ms >= min_ms)) || problems+=("back after $ms ms: the watchdog's period is 8 s (RP2040-E1), so at least $min_ms ms")
+            out="$(timeout -k 2 30 "$mr" --board "$port" -e 'say 6 * 7' 2>&1 </dev/null || true)"
+            [[ $out == 42 ]] || problems+=("the board runs no code after the overflow: $out")
+            # A requested reset is not a crash: the next banner is plain.
+            if reboot_board; then
+                timeout -k 2 10 "$mr" --board "$port" --info >"$work/info.rst" 2>/dev/null </dev/null || true
+                got="$(info_text "$work/info.rst" board)"
+                [[ $got == "$hw_board" ]] || problems+=("board after --reset: '$got', expected '$hw_board'")
+            else
+                problems+=("no --info after --reset")
+            fi
+        fi
+    fi
+    # The run's own firmware back on the board.
+    flash_board "$elf"
+    wait_board "$work/info.back"
+    if [[ -z $info_ok ]]; then
+        problems+=("the run's firmware did not answer --info after it was flashed back")
+    else
+        [[ $(info_field "$work/info.back" installed) == "$(info_field "$work/info" installed)" ]] ||
+            problems+=("installed afterwards: $(info_field "$work/info.back" installed), was $(info_field "$work/info" installed)")
+    fi
+    echo "#     $((SECONDS - start))s" >>"$work/hw.diag"
+    tap_result "$ovf_desc"
+fi
+
+# The skips by requirement tag must be exactly the board's expected ones
+# (ADR 0014 D8; t/hw/expected-skips.txt, keyed by board definition, and
+# `<definition>-tethered` for the tethered size profile), for a run of
+# the default set.
+if [[ -n $default_set ]]; then
+    skip_key="$hw_board"
+    [[ $size_profile == tethered ]] && skip_key="$hw_board-tethered"
+    expected_file="$root/t/hw/expected-skips.txt"
+    mapfile -t skip_want < <(awk -v b="$skip_key" '!/^#/ && $1 == b { print $2 }' "$expected_file" | sort -u)
+    mapfile -t skip_got < <(printf '%s\n' "${tag_skips[@]}" | sed '/^$/d' | sort -u)
+    skip_extra="$(comm -13 <(printf '%s\n' "${skip_want[@]}" | sed '/^$/d') <(printf '%s\n' "${skip_got[@]}" | sed '/^$/d') | tr '\n' ' ')"
+    skip_missing="$(comm -23 <(printf '%s\n' "${skip_want[@]}" | sed '/^$/d') <(printf '%s\n' "${skip_got[@]}" | sed '/^$/d') | tr '\n' ' ')"
+    echo "# skips by requirement tag: ${#skip_got[@]} files (t/hw/expected-skips.txt $skip_key: ${#skip_want[@]})"
+    [[ -z $skip_extra ]] ||
+        runner_failures+=("skipped by requirement tag, not in t/hw/expected-skips.txt ($skip_key): ${skip_extra% }")
+    [[ -z $skip_missing ]] ||
+        runner_failures+=("in t/hw/expected-skips.txt ($skip_key) but not skipped: ${skip_missing% }")
 fi
 
 # The board's measurements, one line each (`xtask budgets --hw-log`).

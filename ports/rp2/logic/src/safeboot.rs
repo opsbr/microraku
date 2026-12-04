@@ -167,6 +167,20 @@ pub fn decide(scratch: u32, watchdog_timed_out: bool) -> Decision {
     }
 }
 
+/// Whether the previous boot ended in a watchdog timeout: the watchdog's
+/// `REASON.TIMER`, and a reset that went through the PSM (`psm_reset`).
+///
+/// On the RP2040 a core-only reset (`AIRCR.SYSRESETREQ`: probe-rs, the
+/// `SCB::sys_reset` fallback) clears neither `REASON` nor the scratch
+/// registers (datasheet §2.4, §2.13.1), so after one watchdog reset every
+/// later core-only reset would count as another crash; the firmware tells
+/// them apart by a peripheral it uses that is still held in reset after a
+/// PSM reset (`src/chip/rp2040.rs`, UNVERIFIED on silicon). The RP2350
+/// passes `true`.
+pub const fn watchdog_fired(reason_timer: bool, psm_reset: bool) -> bool {
+    reason_timer && psm_reset
+}
+
 /// The scratch value once the board has been up for [`STABLE_US`]:
 /// crashes no longer count as consecutive.
 pub const fn stable() -> u32 {
@@ -277,5 +291,19 @@ mod tests {
             }
         }
         assert_eq!(boot(record(Cause::Panic, 255), false).crashes, 255);
+    }
+
+    #[test]
+    fn a_core_only_reset_after_a_watchdog_reset_is_not_a_crash() {
+        // A watchdog reset: REASON.TIMER, through the PSM.
+        let d = decide(stable(), watchdog_fired(true, true));
+        assert_eq!((d.last, d.crashes), (LastReset::Watchdog, 1));
+        // Then a probe-rs reset on the RP2040: REASON.TIMER is still set
+        // and scratch 0 still has the magic, but only the core was reset.
+        let d = decide(d.scratch, watchdog_fired(true, false));
+        assert_eq!((d.last, d.crashes), (LastReset::Clean, 0));
+        assert!(d.autorun);
+        assert!(!watchdog_fired(false, true));
+        assert!(!watchdog_fired(false, false));
     }
 }

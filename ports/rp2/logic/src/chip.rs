@@ -21,6 +21,14 @@ pub enum Chip {
 }
 
 impl Chip {
+    /// Both chips.
+    pub const ALL: [Chip; 2] = [Chip::Rp2040, Chip::Rp2350];
+
+    /// The chip [`name`](Self::name) names.
+    pub fn named(name: &str) -> Option<Chip> {
+        Chip::ALL.into_iter().find(|c| c.name() == name)
+    }
+
     /// The chip's name as `Board::chip()`, `HELLO` and the requirement
     /// tags (`# requires: chip rp2040`) write it.
     pub const fn name(self) -> &'static str {
@@ -144,6 +152,15 @@ impl Chip {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chips_by_name() {
+        for c in Chip::ALL {
+            assert_eq!(Chip::named(c.name()), Some(c));
+        }
+        assert_eq!(Chip::named("rp2305"), None);
+        assert_eq!(Chip::named("RP2040"), None);
+    }
 
     #[test]
     fn names_and_targets() {

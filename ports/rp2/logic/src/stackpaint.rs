@@ -16,7 +16,7 @@
 //! within those bytes of its end disturbs them: the stack check's floor
 //! sits [`THREAD_BYTES`] and more above the thread stack's bottom (the
 //! board's stack margin, 2 KiB on the Pico), and the handler stack peaks
-//! far above its lowest bytes (336 of 4,096 B measured on the v6m lane).
+//! far above its lowest bytes (about 1,000 of 4,096 B on rp2040js).
 //! An overflow whose frame jumps the painted bytes and faults before
 //! writing any of them reads as a hang; the safe-boot policy is the same
 //! either way ("likely").
@@ -31,8 +31,12 @@ pub const PAINT: u32 = 0x5AC3_5AC3;
 /// Painted bytes at the bottom of the thread stack.
 pub const THREAD_BYTES: usize = 1024;
 
-/// Painted bytes at the bottom of the handler stack.
-pub const HANDLER_BYTES: usize = 256;
+/// Painted bytes at the bottom of the handler stack that the next boot
+/// reads: more than its largest frame (embassy-executor's
+/// `TaskStorage::poll`, 784 B in the Pico's ELF), so an overflow inside
+/// that frame has disturbed them before it faults, and far below its
+/// peak (about 1,000 of 4,096 B on rp2040js, 336 B on the v6m lane).
+pub const HANDLER_BYTES: usize = 1024;
 
 /// Whether every word still holds [`PAINT`].
 pub fn intact(words: impl IntoIterator<Item = u32>) -> bool {

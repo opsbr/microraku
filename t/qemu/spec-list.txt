@@ -21,6 +21,9 @@ t/spec/*.raku
 t/spec/modules/*.raku
 t/spec/modules/pkg-app/*.raku
 examples/*.raku
+# Num arithmetic, a differential test (t/diff): on a Pico it runs through
+# the boot ROM's doubles (ADR 0014 D4), so every board runs it too.
+t/diff/nums.raku
 # Its event script maps MMIO registers (`map`), a stimulus the QEMU board
 # has no counterpart for; t/spec/mmio.raku covers the RP2350 registers the
 # board simulates (ADR 0011).

@@ -310,12 +310,20 @@ impl<T: HostTransport> Board<T> {
     pub fn info(&mut self) -> Result<Info, Error> {
         let r = self.call(cmd::INFO, &[])?;
         let mut info = proto::decode_info(&r);
-        // Page 1: the keys M6 added (`cmd::INFO`). An older board answers
-        // page 0 again; a key already seen keeps its first value.
-        let r = self.call(cmd::INFO, &[1])?;
-        for (k, v) in proto::decode_info(&r) {
-            if !info.iter().any(|(seen, _)| *seen == k) {
-                info.push((k, v));
+        // The further pages (`cmd::INFO`), until one is empty or brings no
+        // new key: an M5 board answers page 0 to every page; a key already
+        // seen keeps its first value.
+        for page in 1..proto::INFO_PAGES_MAX {
+            let r = self.call(cmd::INFO, &[page])?;
+            let mut new = false;
+            for (k, v) in proto::decode_info(&r) {
+                if !info.iter().any(|(seen, _)| *seen == k) {
+                    info.push((k, v));
+                    new = true;
+                }
+            }
+            if !new {
+                break;
             }
         }
         Ok(info)

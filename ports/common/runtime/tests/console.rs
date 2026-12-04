@@ -137,7 +137,16 @@ fn console_transcripts_banner_and_hello() {
     let hello = Hello::decode(&hello).expect("HELLO");
     assert_eq!(hello.repl, repl_kind::TETHERED_ONLY);
     assert_eq!(hello.chip, "rp2350");
-    let info = proto::decode_info(&request(&h, 2, cmd::INFO, &[1]));
+    // Every page of INFO (they fill in order; a page past the last is
+    // empty).
+    let mut info = Vec::new();
+    for page in 0..proto::INFO_PAGES_MAX {
+        let p = request(&h, 2 + page, cmd::INFO, &[page]);
+        if p.is_empty() {
+            break;
+        }
+        info.extend(proto::decode_info(&p));
+    }
     let get = |k: &str| {
         info.iter()
             .find(|(key, _)| key == k)
@@ -146,7 +155,7 @@ fn console_transcripts_banner_and_hello() {
     assert_eq!(get("repl"), Some(InfoValue::Text("tethered-only".into())));
     assert_eq!(get("chip"), Some(InfoValue::Text("rp2350".into())));
     assert_eq!(get("max-depth"), None, "no compiler, no nesting limit");
-    let _ = request(&h, 3, cmd::BYE, &[]);
+    let _ = request(&h, 2 + proto::INFO_PAGES_MAX, cmd::BYE, &[]);
     sim.power_off();
 }
 

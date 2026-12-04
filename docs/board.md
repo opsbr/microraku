@@ -43,10 +43,13 @@ definition in `ports/rp2/logic/src/boards.rs` (ADR 0014 D6), printed by
 
 Num is a double on both chips. On the RP2040, add, subtract, multiply
 and divide go through its boot ROM (ADR 0014 D4, with the RP2040 chip
-support of M6 step 5), which flushes subnormal inputs and results to zero
-(below about 2.2e-308): a documented divergence, checked by
-`t/hw/num-rom.raku` on a Pico 1; everything else is IEEE as on the host
-(`t/spec/num-edges.raku`).
+support of M6 step 5), which flushes subnormal results to zero (below
+about 2.2e-308): a documented divergence, checked by `t/hw/num-rom.raku`
+on a Pico 1. Subnormal operands, which the ROM would read as zero, take
+the IEEE path, so `1e-310 * 1e10` is about 1e-300 as on the host; so do
+NaN, ±Inf and division by zero, and everything else is IEEE as on the
+host (`t/spec/num-edges.raku`). `t/hw/num-bench.raku` records the Num
+micro-benchmarks of each board (`[hw.<board>] num_*_us`).
 
 Either can be built without the compiler (`--no-default-features`, the
 tethered profile): programs and REPL lines then come from `microraku
@@ -199,7 +202,13 @@ without mounting the drive; `picotool load -x ELF -t elf` works too.
 
 A Pico (RP2040) takes `microraku-pico.uf2` the same way: its BOOTSEL
 drive is named `RPI-RP2`, and the UF2 carries the RP2040 family
-(`0xe48bff56`) with boot2 in the first 256 bytes of flash. Not tried on
+(`0xe48bff56`) with boot2 in the first 256 bytes of flash. For the
+RP2040, `xtask uf2` sends every 4 KiB sector the image touches whole
+(missing pages as `0xFF`), except the last one: erratum RP2040-E14 (every
+stepping) says the boot ROM may write a UF2 wrongly when a partly-filled
+sector is not the last, and the Pico's firmware ends part-way into a
+sector with the prelude further up. picotool and probe-rs loads are not
+affected. Not tried on
 a Pico 1 yet (none was at hand): the firmware boots, enumerates USB and
 runs the standalone REPL on the rp2040js emulator (with three harness
 fixes, ADR 0014 "M6 status notes"), which is all that is checked.
@@ -239,7 +248,7 @@ The Pico (RP2040) runs the same firmware with these differences (ADR
 | --- | --- |
 | Stacks | thread mode (the runtime, the VM, the compiler) on its own 32 KiB stack at the bottom of SRAM, interrupt handlers on 4 KiB at the top of SRAM5; the Cortex-M0+ has no `MSPLIM`, so MPU no-access regions lie below both. An overflow locks the M0+ up until the 8 s watchdog resets it; the next boot reads the painted stack bottoms and says `restarted after a stack overflow (likely)` |
 | RAM | 64 KiB Rust heap, the GC heap the rest (141,840 B; 154,144 B in the tethered profile), 25,072 B of statics; RAM images at most 16 KiB, REPL `max_depth` 20 |
-| Num | double add, subtract, multiply and divide run in the boot ROM (ROM v2, B1 silicon or later) when the operands are finite (and the divisor is a normal number); results and operands too small to be normal (subnormals, below 2.2e-308) become 0 there, unlike every other board. Everything else (NaN, ±Inf, division by zero, conversions such as `.Int`) is compiler-builtins' IEEE arithmetic. A boot ROM v1 (B0 silicon) starts no VM and says why on the console |
+| Num | double add, subtract, multiply and divide run in the boot ROM (ROM v2, B1 silicon or later) when the operands are zero or normal (and the divisor is normal); results too small to be normal (subnormals, below 2.2e-308) become 0 there, unlike every other board. Everything else (NaN, ±Inf, division by zero, conversions such as `.Int`) is compiler-builtins' IEEE arithmetic. A boot ROM v1 (B0 silicon) starts no VM and says why on the console |
 | Watchdog | `LOAD` is twice the period (erratum RP2040-E1) |
 | Pins, MMIO | the RP2040's register map (`ports/rp2/logic/src/mmio.rs`, `RP2040`): SIO's `GPIO_OUT_SET/CLR/XOR` at `0x014`-`0x01C`, `IO_BANK0` `0x4001_4000`, `PADS_BANK0` `0x4001_C000`, `TIMER` `0x4005_4000`, 8 PWM slices at `0x4005_0000`; pads have no isolation latch |
 | Flash | 2 MiB; XIP as boot2 sets it up |
@@ -321,9 +330,15 @@ resets ...)`. Connect and run `microraku --board auto --uninstall` (or
 fix and `--install` again). A banner `pico2 (restarted after a panic)`
 (or a fault, or a hang) tells you the previous boot crashed; on a Pico,
 `pico (restarted after a stack overflow (likely))` is a hang whose
-watchdog reset found a stack's painted bottom overwritten. With a Debug
-Probe attached, a crash halts on a breakpoint instead of resetting, so
-`probe-rs` shows where.
+watchdog reset found a stack's painted bottom overwritten. On a Pico 2
+with a Debug Probe attached, a crash halts on a breakpoint instead of
+resetting, so `probe-rs` shows where; a Pico cannot tell that a debugger
+is attached (its Cortex-M0+ does not let software read `DHCSR`), so it
+always resets. On a Pico a probe-rs reset or flash resets only the core,
+which keeps the watchdog's reset reason: the firmware counts a watchdog
+reset only when the reset also reached the peripherals (USB is still
+held in reset), so a probe-rs reset after a hang is not one more crash.
+Both are UNVERIFIED on a Pico 1.
 
 ## Connect
 
@@ -606,10 +621,15 @@ configuration. A machine names its boards in an untracked
 `runners.local.toml` (copy `runners.local.toml.example`; serials are per
 machine), one `[hw.boards.NAME]` table each with `board =` its definition
 and `usb_serial =`; the boards of one definition are a pool, and a run
-takes the first free board of each pool (per-board locks,
-`/tmp/microraku-board-NAME.lock`). Then every configured pool must have a
-board attached, or the run bails out (exit 2), so a missing Pico can
-never look like a pass. `MICRORAKU_HW_BOARDS=pico2` (definitions,
+takes the first free board of each pool. The lock names the physical
+board, `/tmp/microraku-board-<definition>-<USB serial>.lock` (the
+table's name when it has no `usb_serial`), with tables or without, and a
+git worktree reads the main checkout's `runners.local.toml`, so two
+checkouts never flash one board at once; an unconfigured Pico 2 also
+takes the M5 runner's `microraku-board-default.lock`. Then every
+configured pool must have a board attached, or the run bails out (exit
+2) before anything is built, so a missing Pico can never look like a
+pass. `MICRORAKU_HW_BOARDS=pico2` (definitions,
 comma-separated) runs only those, in that order, and bails out for one
 that is not attached; `MICRORAKU_BOARD=NAME` pins one board. Several
 pools give one TAP stream, each test prefixed with `[pico2]` or

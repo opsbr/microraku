@@ -14,9 +14,13 @@
 //!   (`__microraku_thread_stack_bottom` .. `_top`) through a
 //!   `global_asm!` trampoline; the runtime, the VM and the compiler run
 //!   there, and every handler (the Embassy executor in `SWI_IRQ_0`, USB,
-//!   timers, GPIO) runs on MSP. So interrupt frames never land on the
-//!   compile stack, and the stack check's margin covers only the gap
-//!   between two polls.
+//!   timers, GPIO) runs on MSP. The handlers' own frames and any nested
+//!   exception's frame never land on the compile stack; but an exception
+//!   taken from thread mode stacks its 8-word hardware frame on PSP (32 B,
+//!   plus 4 B of alignment: ARMv6-M pushes on the stack in use). So the
+//!   stack check's margin covers the gap between two polls plus 36 B, and
+//!   an interrupt that arrives with PSP within 36 B of the bottom faults
+//!   while stacking (and locks up, like any overflow).
 //! - **Guards**: the Cortex-M0+ has no `MSPLIM`; two PMSAv6 MPU no-access,
 //!   execute-never regions (`rp2_logic::mpu`): 8 KiB below SRAM (under the
 //!   thread stack) and 1 KiB below the handler stack. Each is larger than
@@ -33,7 +37,8 @@
 //! - **Doubles through the boot ROM** ([`init_float`] and the
 //!   `__aeabi_d*` shims below, ADR 0014 D4): add, subtract, multiply and
 //!   divide call the ROM's `_dadd`/`_dsub`/`_dmul`/`_ddiv` when
-//!   `rp2_logic::romfloat` allows it (finite operands, a normal divisor),
+//!   `rp2_logic::romfloat` allows it (zero or normal operands, a normal
+//!   divisor),
 //!   compiler-builtins' IEEE-exact soft-float otherwise. The ROM pointers
 //!   are read once at boot; before that (and on ROM v1, which has no
 //!   doubles) every operation is soft-float. Conversions and comparisons
@@ -99,6 +104,36 @@ pub fn stack_top() -> usize {
     core::ptr::addr_of!(__microraku_thread_stack_top) as usize
 }
 
+/// Whether a debugger is attached, for a crash to halt for it: never
+/// known on the RP2040. Its Cortex-M0+ does not let software read the
+/// debug registers (`DHCSR`; ARMv6-M makes it implementation defined, the
+/// M0+ TRM says software cannot access them, pico-sdk's `core_cm0plus.h`
+/// says they are only accessible over the DAP), and a read that faulted
+/// inside HardFault would lock the core up. So a crash always records
+/// itself and resets; probe-rs sees it by a breakpoint of its own.
+#[inline(always)]
+pub fn debugger_attached() -> bool {
+    false
+}
+
+/// Whether the last reset went through the PSM (a watchdog, power-on or
+/// RUN-pin reset), not only the core: `USBCTRL` is still held in reset.
+///
+/// On the RP2040 a core-only reset (`AIRCR.SYSRESETREQ`: a probe-rs
+/// reset or flash, `SCB::sys_reset`) resets the Cortex-M0+ alone
+/// (datasheet §2.4, "The NVIC only resets the Cortex-M0+ processor core");
+/// the watchdog's `REASON` and scratch registers keep their values
+/// (§2.13.1), so after one watchdog reset every later core-only reset
+/// would read as another. The RESETS block is a PSM stage our watchdog
+/// resets (`PSM_WDSEL`), and the boot ROM takes `USBCTRL` out of reset only
+/// for the USB bootloader, which never jumps to the firmware; embassy-rp's
+/// `init` takes it out, so it is still in reset here only when the PSM
+/// reset the RESETS block since the firmware last ran. Read before
+/// `embassy_rp::init`. UNVERIFIED on silicon (no Pico 1 at hand).
+pub fn reset_reached_the_peripherals() -> bool {
+    pac::RESETS.reset().read().usbctrl()
+}
+
 /// The current stack pointer (PSP in thread mode, after [`start`]).
 #[inline(always)]
 pub fn stack_pointer() -> usize {
@@ -120,7 +155,7 @@ pub fn start(firmware: extern "C" fn() -> !) -> ! {
     let handler = core::ptr::addr_of!(_stack_end) as *mut u32;
     // SAFETY: both ranges are the lowest bytes of their stacks: RAM that
     // nothing uses yet (thread mode has not switched to PSP, and `main`'s
-    // frames on MSP are at its top, far above 256 bytes).
+    // frames on MSP are at its top, far above the lowest 1 KiB).
     let intact = unsafe {
         words_intact(thread, stackpaint::THREAD_BYTES)
             && words_intact(handler, stackpaint::HANDLER_BYTES)

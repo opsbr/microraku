@@ -24,8 +24,10 @@
 //!   rates cannot keep the CPU in interrupts). It pauses while a debugger
 //!   halts the core.
 //! - **Crashes**: a panic or HardFault records its cause in watchdog
-//!   scratch 0 and resets the chip through the watchdog. With a debugger
-//!   attached it halts on a breakpoint instead, so probe-rs shows where.
+//!   scratch 0 and resets the chip through the watchdog. On the RP2350,
+//!   with a debugger attached it halts on a breakpoint instead, so probe-rs
+//!   shows where; the RP2040's M0+ cannot tell (software cannot read
+//!   `DHCSR` there, `crate::chip::debugger_attached`), so it always resets.
 //! - **Safe boot**: [`boot`] reads the record and the reset reason; after
 //!   three crash resets in a row (each within 30 s of boot) the installed
 //!   program does not autorun once, and the banner says so. Uninstall it
@@ -53,11 +55,6 @@ const WATCHDOG_LOAD: u32 = match CHIP.watchdog_load(WATCHDOG_US) {
     None => panic!("WATCHDOG_US is longer than this chip's watchdog"),
 };
 
-/// Debug Halting Control and Status Register.
-const DHCSR: *const u32 = 0xE000_EDF0 as *const u32;
-/// DHCSR.C_DEBUGEN: a debugger is attached.
-const C_DEBUGEN: u32 = 1;
-
 /// The runtime's stack size in bytes (from its top down to
 /// [`chip::stack_floor`]).
 pub fn stack_size() -> usize {
@@ -65,8 +62,9 @@ pub fn stack_size() -> usize {
 }
 
 /// Decides this boot (autorun or safe boot), records it, and starts the
-/// watchdog.
-pub fn boot() -> Decision {
+/// watchdog. `psm_reset` is `chip::reset_reached_the_peripherals()`, read
+/// before `embassy_rp::init`.
+pub fn boot(psm_reset: bool) -> Decision {
     let wd = pac::WATCHDOG;
     // REASON.TIMER alone, as the Pico SDK's `watchdog_caused_reboot`:
     // hardware resets (and, on the RP2350, debugger warm resets) clear
@@ -74,9 +72,14 @@ pub fn boot() -> Decision {
     // power-on or RUN-pin reset clears. POWMAN.CHIP_RESET's
     // HAD_WATCHDOG_RESET_* bits are not used: they describe watchdog resets
     // routed through POWMAN_WDSEL, and ours goes through PSM_WDSEL
-    // ([`select_watchdog_resets`]), so they may never be set.
+    // ([`select_watchdog_resets`]), so they may never be set. On the
+    // RP2040 a core-only reset (probe-rs, `SYSRESETREQ`) clears neither
+    // REASON nor scratch 0, so the watchdog counts only when the reset
+    // also reached the peripherals (`psm_reset`);
+    // `rp2_logic::safeboot::watchdog_fired` has the rule.
     let reason = wd.reason().read();
-    let d = safeboot::decide(wd.scratch0().read(), reason.timer());
+    let timer = safeboot::watchdog_fired(reason.timer(), psm_reset);
+    let d = safeboot::decide(wd.scratch0().read(), timer);
     wd.scratch0().write_value(d.scratch);
     start_watchdog();
     d
@@ -204,10 +207,10 @@ fn reset_with(cause: Cause) -> ! {
     cortex_m::peripheral::SCB::sys_reset()
 }
 
-/// A crash: halt for an attached debugger, else record and reset.
+/// A crash: halt for an attached debugger (where the chip can tell),
+/// else record and reset.
 fn crash(cause: Cause) -> ! {
-    // SAFETY: DHCSR is an always-readable System Control Block register.
-    if unsafe { DHCSR.read_volatile() } & C_DEBUGEN != 0 {
+    if chip::debugger_attached() {
         loop {
             cortex_m::asm::bkpt();
         }

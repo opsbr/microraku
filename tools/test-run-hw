@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+# Self-test of the tier-2 runner's board selection (tools/run-hw, ADR 0014
+# D8), without a board: fake /dev/serial/by-id and /sys/bus/usb/devices
+# directories (MICRORAKU_HW_BY_ID, MICRORAKU_HW_USB_DEVICES), a fake
+# runners.local.toml (MICRORAKU_RUNNERS_LOCAL) and MICRORAKU_HW_DRY_RUN=1,
+# which prints the pools, each pool's boards and the locks a run would take,
+# then stops before anything is built. Prints TAP; exit status 0 when every
+# check passed, 1 otherwise.
+#
+#   tools/test-run-hw        (`just test-qemu` runs it with test-run-qemu)
+#
+# Checks:
+#  1. without tables, a board running microraku is found by its USB
+#     product string, and its lock names the board (definition and USB
+#     serial); an unconfigured Pico 2 also takes the M5 `default` lock;
+#  2. a Pico 2 on its console and an RP2040 in BOOTSEL are two pools, in
+#     the definitions' order; the Pico's lock names its serial, without
+#     `default`;
+#  3. two boards of one definition without tables: a bail-out;
+#  4. with tables, a configured pool whose board is not attached bails out
+#     before the first pool is built (the presence check of every pool),
+#     naming it;
+#  5. MICRORAKU_HW_BOARDS leaves that pool out; the configured board's lock
+#     is the one the run without tables took for the same board;
+#  6. no board at all, and an unknown definition in MICRORAKU_HW_BOARDS:
+#     bail-outs;
+#  7. `--list` leaves out the programs a board run cannot pass (an event
+#     script or arguments).
+set -uo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+run_hw="$root/tools/run-hw"
+work="$(mktemp -d "${TMPDIR:-/tmp}/test-run-hw.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+
+n=0
+failed=0
+plan=7
+echo "1..$plan"
+
+# ok STATUS NAME: one TAP line, passing when STATUS is 0.
+ok() {
+    n=$((n + 1))
+    if [[ $1 == 0 ]]; then
+        echo "ok $n - $2"
+    else
+        echo "not ok $n - $2"
+        failed=$((failed + 1))
+    fi
+}
+
+# has FILE REGEX...: every extended regex matches a line of FILE.
+has() {
+    local file="$1" re
+    shift
+    for re in "$@"; do
+        if ! grep -Eq -- "$re" "$file"; then
+            echo "#   missing: $re"
+            sed 's/^/#   | /' "$file" | head -12
+            return 1
+        fi
+    done
+}
+
+# lacks FILE REGEX: no line of FILE matches.
+lacks() {
+    if grep -Eq -- "$2" "$1"; then
+        echo "#   unexpected: $2"
+        return 1
+    fi
+}
+
+# setup: empty fake device directories and no runners.local.toml.
+setup() {
+    rm -rf "$work/by-id" "$work/usb" "$work/local.toml"
+    mkdir -p "$work/by-id" "$work/usb"
+}
+
+# console DEFINITION_PRODUCT SERIAL: a board running microraku.
+console() {
+    : >"$work/by-id/usb-microraku_$1_$2-if00"
+}
+
+# bootsel PRODUCT_ID SERIAL: a board in BOOTSEL (2e8a:0003 RP2040,
+# 2e8a:000f RP2350).
+bootsel() {
+    local d="$work/usb/1-$RANDOM"
+    mkdir -p "$d"
+    echo 2e8a >"$d/idVendor"
+    echo "$1" >"$d/idProduct"
+    echo "$2" >"$d/serial"
+}
+
+# dry [ENV=VALUE...]: run-hw in dry-run mode on one program; output in
+# $work/out, exit status in `rc`.
+dry() {
+    env -u MICRORAKU_HW_BOARDS -u MICRORAKU_BOARD -u MICRORAKU_HW_PORT \
+        MICRORAKU_HW_DRY_RUN=1 MICRORAKU_HW_RUNNER=picotool \
+        MICRORAKU_HW_BY_ID="$work/by-id" MICRORAKU_HW_USB_DEVICES="$work/usb" \
+        MICRORAKU_RUNNERS_LOCAL="$work/local.toml" "$@" "$run_hw" "$root/examples/blink.raku" >"$work/out" 2>&1
+    rc=$?
+}
+
+# 1.
+setup
+console microraku-pico2 AAAA1111
+dry
+r=0
+[[ $rc == 0 ]] || { echo "#   exit $rc"; r=1; }
+has "$work/out" '^# dry-run: pools pico2$' \
+    '^# dry-run: pico2 board pico2 lock .*/microraku-board-pico2-AAAA1111\.lock$' \
+    '^# dry-run: pico2 also lock .*/microraku-board-default\.lock$' || r=1
+ok $r "without tables: the board by its USB product string, its lock by definition and serial"
+
+# 2.
+setup
+console microraku-pico2 AAAA1111
+bootsel 0003 E6614103E7000000
+dry
+r=0
+[[ $rc == 0 ]] || { echo "#   exit $rc"; r=1; }
+has "$work/out" '^# dry-run: pools pico pico2$|^# dry-run: pools pico2 pico$' \
+    '^# dry-run: pico board pico lock .*/microraku-board-pico-E6614103E7000000\.lock$' \
+    '^# dry-run: pico2 board pico2 lock .*/microraku-board-pico2-AAAA1111\.lock$' || r=1
+lacks "$work/out" '^# dry-run: pico also lock' || r=1
+ok $r "a Pico 2 on USB and an RP2040 in BOOTSEL: two pools, each locked by its serial"
+
+# 3.
+setup
+console microraku-pico2 AAAA1111
+console microraku-pico2 BBBB2222
+dry
+r=0
+[[ $rc == 2 ]] || { echo "#   exit $rc"; r=1; }
+has "$work/out" '^Bail out! run-hw: several pico2 boards attached' || r=1
+ok $r "two boards of one definition without tables bail out"
+
+# 4.
+setup
+console microraku-pico2 AAAA1111
+cat >"$work/local.toml" <<'EOF'
+[hw.boards.p2]
+board = "pico2"
+usb_serial = "AAAA1111"
+[hw.boards.p1]
+board = "pico"
+usb_serial = "E6614103E7000000"
+EOF
+dry
+r=0
+[[ $rc == 2 ]] || { echo "#   exit $rc"; r=1; }
+has "$work/out" '^Bail out! run-hw: no pico board attached: none of p1' || r=1
+lacks "$work/out" '^# dry-run: pico2 board' || r=1
+ok $r "a configured pool with no board bails out before any pool runs"
+
+# 5.
+dry MICRORAKU_HW_BOARDS=pico2
+r=0
+[[ $rc == 0 ]] || { echo "#   exit $rc"; r=1; }
+has "$work/out" '^# dry-run: pools pico2$' \
+    '^# dry-run: pico2 board p2 lock .*/microraku-board-pico2-AAAA1111\.lock$' || r=1
+lacks "$work/out" 'microraku-board-default\.lock' || r=1
+ok $r "MICRORAKU_HW_BOARDS leaves the pool out; a table's board takes the same lock as without tables"
+
+# 6.
+setup
+dry
+r=0
+[[ $rc == 2 ]] || { echo "#   exit $rc (no board)"; r=1; }
+has "$work/out" '^Bail out! run-hw: no board found' || r=1
+dry MICRORAKU_HW_BOARDS=pico3
+[[ $rc == 2 ]] || { echo "#   exit $rc (pico3)"; r=1; }
+has "$work/out" "^Bail out! run-hw: MICRORAKU_HW_BOARDS names 'pico3'" || r=1
+ok $r "no board, or an unknown board definition: bail-outs"
+
+# 7.
+r=0
+"$run_hw" --list >"$work/list" 2>&1 || { echo "#   --list failed"; r=1; }
+has "$work/list" '^examples/blink\.raku$' '^t/hw/num-bench\.raku$' || r=1
+lacks "$work/list" '^t/spec/board-pins\.raku' || r=1
+lacks "$work/list" '^examples/button\.raku' || r=1
+lacks "$work/list" 'SKIP' || r=1
+ok $r "--list: the default set without the programs that need an event script or arguments"
+
+[[ $failed -eq 0 ]] || { echo "# test-run-hw: $failed of $n checks FAILED"; exit 1; }

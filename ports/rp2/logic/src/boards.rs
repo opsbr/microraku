@@ -25,12 +25,16 @@ use port_common::layout::{self, FlashPlan};
 use crate::chip::Chip;
 
 /// Rust heap in use once a VM has booted, the figure every definition's
-/// contract is checked against: 11,885 B measured on the QEMU tether
-/// firmware (`--info` `rust-heap-used` right after boot, with the
-/// prelude), whose split mirrors the Pico 2's. It was 47,129 B before the
-/// boot-RAM cuts of M6 step 4 (ADR 0014 D3: 256 roots, the natives and
-/// global names as tables in flash).
-pub const RUST_HEAP_IDLE: u32 = 11_885;
+/// contract is checked against: the larger of the QEMU tether firmware's
+/// two lanes (`--info` `rust-heap-used` right after boot, with the
+/// prelude): 11,913 B on the v6m lane (the Pico's split), measured
+/// 2026-12-03 after M6 (11,885 at step 4). `tools/test-qemu-tether`
+/// check 1 fails when a lane's booted firmware uses more, and
+/// `budgets.toml [qemu] rust-heap-idle-v6m` holds the v6m figure exactly,
+/// so growth shows before it eats the contract's margins. It was 47,129 B
+/// before the boot-RAM cuts of M6 step 4 (ADR 0014 D3: 256 roots, the
+/// natives and global names as tables in flash).
+pub const RUST_HEAP_IDLE: u32 = 11_913;
 
 /// Rust heap a program may use for native temporaries: what the host
 /// enforces (`MICRORAKU_RUST_HEAP_LIMIT`, the justfile's `spec`,
@@ -749,11 +753,11 @@ mod tests {
                 assert!(left >= RUST_HEAP_LIMIT, "{} {}: {left}", b.name, p.name());
             }
         }
-        // Pico 2: 131,072 - 11,885 - 32,768 = 86,419 B for natives.
-        assert_eq!(128 * 1024 - RUST_HEAP_IDLE - 32 * 1024, 86_419);
-        // Pico: 65,536 - 11,885 - 16,384 = 37,267 B; REPL 53,651 >= 40,960.
-        assert_eq!(64 * 1024 - RUST_HEAP_IDLE - 16 * 1024, 37_267);
-        assert_eq!(64 * 1024 - RUST_HEAP_IDLE, 53_651);
+        // Pico 2: 131,072 - 11,913 - 32,768 = 86,391 B for natives.
+        assert_eq!(128 * 1024 - RUST_HEAP_IDLE - 32 * 1024, 86_391);
+        // Pico: 65,536 - 11,913 - 16,384 = 37,239 B; REPL 53,623 >= 40,960.
+        assert_eq!(64 * 1024 - RUST_HEAP_IDLE - 16 * 1024, 37_239);
+        assert_eq!(64 * 1024 - RUST_HEAP_IDLE, 53_623);
     }
 
     #[test]
@@ -810,6 +814,7 @@ mod tests {
             assert_eq!(b.pin("GP29"), None);
             assert_eq!(b.pin("GP"), None);
             assert_eq!(b.pin("GP01"), None);
+            assert_eq!(b.pin("GP+5"), None);
             assert_eq!(b.pin("GP-1"), None);
             assert_eq!(b.pin("GP100"), None);
             assert_eq!(b.pin("led"), None);

@@ -216,10 +216,15 @@ impl Host {
                     vm_core::LoadError::Unresolved(_, Some(_)) => host_abi().ok(),
                     _ => None,
                 };
-                eprintln!(
-                    "microraku: cannot load {what}: {}",
-                    e.render_for(ours, "this microraku")
-                );
+                let msg = match &e {
+                    // The host is no board: it simulates one's registers.
+                    vm_core::LoadError::WrongChip(image, chip) => format!(
+                        "this program uses the registers of the {image} (compiled for it); \
+                         this microraku simulates the {chip}'s"
+                    ),
+                    _ => e.render_for(ours, "this microraku"),
+                };
+                eprintln!("microraku: cannot load {what}: {msg}");
                 return Err(());
             }
         };

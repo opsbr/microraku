@@ -11,7 +11,7 @@ was not included in the exported draft; this list is the working version.)
 | M3 Interrupts and MMIO | `whenever` on GPIO edges and timers from ISRs via the event ring; `repr('MMIO')`; GC pause budget on the board |
 | M4 Standalone REPL | Compiler on the board within its flash budget; regex literals decided for on-device REPL |
 | M5 Packages | `use Foo::Bar` resolved by the host compiler from `lib/`, `use lib` and the package cache, with `unit module` and `is export`, linked into one image (install path and verifier unchanged); `microraku pkg add/install/update/remove/list/search` over the zef ecosystem index filtered to `MicroRaku::` distributions (META6.json `microraku` `min-version`, dependencies inside `MicroRaku::` plus the built-in `Test` and `Board`, trust tiers by auth, `microraku.lock` with checksums, a cache in the project); an offline fixture index keeps the gate off the network; a sample `MicroRaku::` package installed into a program runs on the Pico 2 under `just test-hw` |
-| M6 RP2040 | `ports/rp2350` becomes `ports/rp2`, one port for the RP2040 and the RP2350 (chip features, board definitions as data, `rp2-logic` with both chips' tables); the Pico 2 still passes `just test-hw` within its M5 budgets, except keys renamed or re-based in M6 with the reason in `budgets.toml` (the per-board `[hw.pico2]`/`[gc.pico2]` tables, `microraku_pico2_bytes`, the icounts and sizes the boot-RAM cuts change, `repl_rust_heap_peak_bytes`); `just check` builds the core crates for `thumbv6m-none-eabi` and checks `ports/rp2` for both boards and the Pico's tethered profile; tier 1 runs thumbv6m code on `mps2-an505` with unaligned-access trapping, the Pico's RAM split and its own size, instruction-count and stack budgets; `just test-hw` passes on a Pico 1 (RP2040), chosen by `runners.local.toml` and its USB serial and run under its own lock, with exactly the expected skips of ADR 0014 D8 (18 files tagged `chip rp2350`, `gc-free` or `max-depth 32`); a deliberate stack overflow on the Pico 1 ends in a watchdog reset that safe boot reports; the Pico 1's flash, RAM (`[ram]`: static, thread stack, Rust heap after boot, GC heap free after boot, exact) and GC-pause (`[gc.pico]`) budgets recorded in `budgets.toml`; `examples/blink.raku` installs on the Pico 1 and autoruns after a reset; the Pico's default size profile is chosen by ADR 0014 D3's acceptance (≥ 48 KB of GC heap free after boot, the `t/repl` transcripts on its console including `programs-*.txt` and the depth-20 variants, a program holding 40 KB live, the overflow check): either the standalone REPL runs, or the board ships tethered-only and says so (banner, console, `HELLO`/`--info`, `docs/board.md`); Num is f64 on both chips, and on the Pico 1 `t/spec/num.raku`, `math-exact.raku`, `coercions.raku`, `int64.raku`, `num-edges.raku`, `t/diff/nums.raku` and `t/hw/num-rom.raku` pass, with the Num micro-benchmarks recorded in `[hw.pico]`; images carry `?abi` and, with MMIO, `?mmio`, and `HELLO` reports the chip and the REPL kind, with the bytecode format still 1.2 and the tether protocol still 1 (ADR 0014) |
+| M6 RP2040 | `ports/rp2350` becomes `ports/rp2`, one port for the RP2040 and the RP2350 (chip features, board definitions as data, `rp2-logic` with both chips' tables); the Pico 2 still passes `just test-hw` within its M5 budgets, except keys renamed or re-based in M6 with the reason in `budgets.toml` (the per-board `[hw.pico2]`/`[gc.pico2]` tables, `microraku_pico2_bytes`, the icounts and sizes the boot-RAM cuts change, `repl_rust_heap_peak_bytes`, and `edge_gc_latency_median_us`/`edge_gc_idle_pct_min` of `[hw.pico2]`, whose figure is bimodal on the M5 firmware too); `just check` builds the core crates for `thumbv6m-none-eabi` and checks `ports/rp2` for both boards and the Pico's tethered profile; tier 1 runs thumbv6m code on `mps2-an505` with unaligned-access trapping, the Pico's RAM split and its own size, instruction-count and stack budgets; `just test-hw` passes on a Pico 1 (RP2040), chosen by `runners.local.toml` and its USB serial and run under its own lock, with exactly the expected skips of ADR 0014 D8 (18 files tagged `chip rp2350`, `gc-free` or `max-depth 32`); a deliberate stack overflow on the Pico 1 ends in a watchdog reset that safe boot reports; the Pico 1's flash, RAM (`[ram]`: static, thread stack, Rust heap after boot, GC heap free after boot, exact) and GC-pause (`[gc.pico]`) budgets recorded in `budgets.toml`; `examples/blink.raku` installs on the Pico 1 and autoruns after a reset; the Pico's default size profile is chosen by ADR 0014 D3's acceptance (≥ 48 KB of GC heap free after boot, the `t/repl` transcripts on its console including `programs-*.txt` and the depth-20 variants, a program holding 40 KB live, the overflow check): either the standalone REPL runs, or the board ships tethered-only and says so (banner, console, `HELLO`/`--info`, `docs/board.md`); Num is f64 on both chips, and on the Pico 1 `t/spec/num.raku`, `math-exact.raku`, `coercions.raku`, `int64.raku`, `num-edges.raku`, `t/diff/nums.raku` and `t/hw/num-rom.raku` pass, with the Num micro-benchmarks recorded in `[hw.pico]`; images carry `?abi` and, with MMIO, `?mmio`, and `HELLO` reports the chip and the REPL kind, with the bytecode format still 1.2 and the tether protocol still 1 (ADR 0014) |
 | M7 Second port | ESP32-C6/C3 port (RISC-V) |
 | M8 Distribution | Not designed yet. Expected: releases built from the board definitions (one firmware per chip and size profile plus a board blob, ADR 0014 D6), prebuilt images diagnosable by `?abi`/`?mmio`, a host release that talks to every board firmware of the same release |
 
@@ -149,33 +149,53 @@ was not included in the exported draft; this list is the working version.)
   modules include one that dies forgets all of that line's new modules.
 
 - **M6:** designed on 2026-12-03 (ADR 0014, accepted after review), in
-  progress: ADR 0014's "M6 status notes" record each step that landed
-  (step 6, 2026-12-03: `?abi`/`?mmio`, the `HELLO` chip and REPL kind,
+  progress: everything that can be done without a Pico 1 is done and
+  verified; the exit criteria that need RP2040 silicon are open. ADR
+  0014's "M6 status notes" record each step (1-7) and the review's fixes.
+  Done and verified on the host, on QEMU (both lanes) and on the Pico 2:
+  `ports/rp2350` became `ports/rp2`, one port for both chips with board
+  definitions as data (`rp2-logic`, both chips' tables tested on the
+  host); `just check` builds the core crates for `thumbv6m-none-eabi`
+  and checks `ports/rp2` for the Pico 2 and the Pico in both size
+  profiles (and the Pico's `test-commands` build); the boot-RAM cuts (256
+  roots, natives and global names as tables in flash); tier 1's thumbv6m
+  lane (`just test-qemu`: ARMv6-M code on `mps2-an505` with unaligned
+  accesses trapped; its tether board has the Pico's RAM split and runs
+  every t/qemu, t/spec and examples program, 8 skipped by tag; 79,264 B
+  of GC heap free after boot, Rust heap idle 11,913 B, run-path stack
+  peak 24,956 of 32,768 B; its own size, instruction-count and stack
+  budgets); the RP2040 chip support (step 5: boot2, PSP/MPU split stacks,
+  stack-paint classification, E1 watchdog, the RP2040 MMIO table, boot-ROM
+  doubles, E14-safe UF2s) builds: 688,932 B of firmware with the compiler,
+  420,696 B tethered (25,060 / 25,044 B of statics); `?abi`/`?mmio`,
+  `HELLO`'s chip and REPL kind, `INFO` in pages (no key dropped),
   `Pin.new('LED')`, `Board::name()`/`Board::chip()`, the tethered
-  profile's text). No RP2040 is on the runner yet; the design rests on M33
-  measurements, on real `thumbv6m-none-eabi` code run on QEMU
-  (`mps2-an505`, all 82 tier-1 programs pass with unaligned accesses
-  trapped, with the M33's RAM split; flash +3-4%, stack +12%,
-  instructions +20%) and on the RP2040 datasheet. Planned: the
-  standalone REPL on the Pico 1 with `max_depth` 20, a 32 KiB thread
-  stack (handlers on their own 4 KiB in SRAM5), a 96 KiB Rust heap
-  shrinking to 64 KiB after cutting the VM's boot RAM (ESTIMATE ~82 KB
-  of GC heap free for programs, ~94 KB tethered-only), with a `tethered`
-  size profile as the fallback if the Pico 1 does not meet ADR 0014's
-  acceptance; Num f64 with add/sub/mul/div through the RP2040 boot ROM
-  (conversions stay IEEE, subnormals flush to zero); a 2 MiB flash plan
-  (768 KiB firmware, 2 x 256 KiB slots, 128 KiB prelude, 632 KiB
-  littlefs). Step 5 (2026-12-03): the Pico's firmware builds in both
-  size profiles (`just firmware pico [tethered]`: 619,332 B of firmware
-  with the compiler, 349,372 B tethered, plus the 63,440 B prelude; 25,072 B
-  of static RAM, so 141,840 B of GC heap), with the split stacks and MPU
-  guards, boot2, the stack-paint lockup classification, the RP2040-E1
-  watchdog, the RP2040 MMIO table and pins, and the boot-ROM double
-  shims; it boots and runs the standalone REPL on the rp2040js emulator
-  (79,648 B of GC heap free after boot there). Step 7 without a Pico 1
-  (2026-12-03): `tools/run-hw` runs every board definition's pool
-  (`runners.local.toml`, `MICRORAKU_HW_BOARDS`; a configured board that
-  is not attached bails out), the per-board `[hw.pico2]`/`[gc.pico2]`
-  and `[hw.pico]`/`[gc.pico]` tables (the Pico's not set) and the exact
-  `[ram]` table (the Pico 2's recorded, the Pico's from its ELF only),
-  `t/hw/gc-40k.raku`. Nothing has run on a Pico 1 yet.
+  profile's text; `tools/run-hw` with board pools, per-board budget
+  tables, `[ram]`, the expected-skip check (`t/hw/expected-skips.txt`),
+  the deliberate-overflow check (a `test-commands` firmware), a
+  tethered-only firmware and its self-test `tools/test-run-hw`. The
+  Pico 2 still passes `just test-hw` (103 tests: 7 skipped by tag,
+  exactly its expected set; the overflow resets in ~1 s with "restarted
+  after a fault"; also run in the tethered profile) within its budgets,
+  with the Num micro-benchmarks and the 40 KB latency-under-GC figures
+  recorded in `[hw.pico2]`. Rejected review finding: a `constant` calling
+  `Board::chip()` is not folded, so it already gives the chip the image
+  runs on. Open, all needing a Pico 1 (RP2040) on the runner
+  (`runners.local.toml`), every one UNVERIFIED until then: `just test-hw`
+  on it with exactly D8's 18 expected skips; its `[ram]` `--info`
+  figures (GC heap free and Rust heap after boot), `[hw.pico]`/
+  `[gc.pico]` (worst of four runs + 25%, the Num micro-benchmarks
+  included) and `programs_stack_peak_bytes`/`handler_stack_peak_bytes`;
+  ADR 0014 D3's acceptance (>= 48 KB of GC heap free after boot, the
+  transcripts including `programs-*.txt` and the d20 variants on its
+  console, 40 KB live, the overflow check), which decides the Pico's
+  default size profile; the deliberate overflow on silicon (lockup, the
+  8 s E1-compensated watchdog, "restarted after a stack overflow
+  (likely)"); `t/hw/num-rom.raku` and the Num files on the boot ROM;
+  `examples/blink.raku` installed and autorun on a Pico 1; the RP2040
+  `chip rp2040` files (`t/hw/mmio-rp2040.raku`, `edge-storm-rp2040.raku`,
+  `t/repl/mmio-rp2040.txt`, `examples/mmio-blink-rp2040.raku`); the
+  PSM-reset test of safe boot, the stack paint surviving a watchdog
+  reset, a UF2 copied onto its BOOTSEL drive, the BOOTSEL serial equal to
+  the flash unique ID, and the board's `CHIP_ID` and boot ROM version in
+  `docs/board.md`.

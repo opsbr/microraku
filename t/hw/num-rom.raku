@@ -1,12 +1,13 @@
 # requires: chip rp2040
 # Tier 2, a Pico 1 only: Num arithmetic through the RP2040 boot ROM (ADR
 # 0014 D4). The firmware's own add/sub/mul/div shims call the ROM's
-# double routines when both operands are finite (and the divisor is not
-# zero) and compiler-builtins otherwise, so:
+# double routines when both operands are zero or normal (and the divisor
+# is not zero) and compiler-builtins otherwise, so:
 #
-# * the ROM flushes subnormal inputs and results to zero: the documented
-#   RP2040 divergence (docs/board.md), recorded here, not in
-#   known-divergences.txt (the host is right);
+# * the ROM flushes subnormal results to zero: the documented RP2040
+#   divergence (docs/board.md), recorded here, not in
+#   known-divergences.txt (the host is right); subnormal operands, which
+#   the ROM would read as zero, take the IEEE fallback (M6 review);
 # * Inf, NaN and division by zero take the IEEE fallback (the ROM treats
 #   NaN as an infinity, and embassy-rp's wrapper gives NaN for Inf / 0);
 # * conversions never use the ROM (its double-to-int rounds towards -Inf);
@@ -16,7 +17,7 @@
 # Every operand comes through `id` so the compiler folds nothing: each
 # operation runs on the board.
 use Test;
-plan 16;
+plan 19;
 
 sub id($x) { $x }
 
@@ -30,7 +31,12 @@ is (id(1e0) - id(1e-16)).Str, '0.9999999999999999', '1 - 1e-16';
 my $min-normal = id(2.2250738585072014e-308);
 ok id($min-normal / id(2e0)) == 0, 'a subnormal quotient is flushed to zero (host: 1.1125369292536007e-308)';
 ok id($min-normal * id(0.5e0)) == 0, 'a subnormal product is flushed to zero';
-ok id($min-normal - id(2.2250738585072009e-308)) == 0, 'a subnormal difference is flushed to zero';
+my $next-normal = id($min-normal * id(1.0000000000000002e0));
+ok id($next-normal - $min-normal) == 0, 'a subnormal difference of two normals is flushed to zero (host: 5e-324)';
+# ---- subnormal operands: the IEEE fallback --------------------------------------------
+is ($min-normal - id(2.2250738585072009e-308)).Str, '5e-324', 'a subnormal operand is not read as zero';
+is (id(1e-310) * id(1e10)).Str, '9.999999999999969e-301', 'a subnormal times 1e10 is about 1e-300, not 0';
+is (id(1e-310) / id(1e-10)).Str, '9.999999999999969e-301', 'a subnormal over 1e-10 is about 1e-300, not 0';
 ok ($min-normal * id(1e0)) == $min-normal, 'the smallest normal survives';
 
 # ---- non-finite operands and division by zero: the IEEE fallback -------------------

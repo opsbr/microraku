@@ -14,6 +14,8 @@
 //! | `init_float()` | the boot ROM's double routines, or why the firmware cannot run (RP2040 ROM v1) |
 //! | `speed_up_flash()` | faster XIP reads where the chip needs it (at boot, after flash writes) |
 //! | `serial_number(flash)` | the USB serial number (`rp2_logic::boards::Serial`) |
+//! | `debugger_attached()` | whether a crash should halt for a debugger (always false on the RP2040, whose M0+ software cannot read `DHCSR`) |
+//! | `reset_reached_the_peripherals()` | whether the last reset went through the PSM, not only the core (on the RP2040 a core-only reset keeps the watchdog's `REASON`) |
 //! | `handler_stack_peak()` | the deepest the handler stack has reached, where handlers have a stack of their own (the RP2040; `INFO` `handler-stack-peak`) |
 //! | `HardFault` | the fault handler's entry, which moves to a safe stack first |
 //!

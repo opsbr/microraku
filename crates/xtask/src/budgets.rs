@@ -12,7 +12,8 @@
 //! | `flash.vm_compiler_bytes_max` | the `# tether-flash-bytes` line of `tools/test-qemu-tether` (its `repl` group runs with the qemu group); else the newest `microraku-qemu-tether` (the tether firmware: VM, board runtime, parser and compiler, ADR 0012), `vm-compiler` or `*-vm-compiler` ELF, as above |
 //! | `heap.peak_bytes_max` | max `"peak_bytes"` of `microraku --stats` over `t/bench/*.raku` |
 //! | `hw.<board>.*`, `gc.<board>.*` | tier 2: the `# metric` lines of a `tools/run-hw` log passed as `--hw-log` (`crate::hwlog`); one table per board definition (`[hw.pico2]`, `[hw.pico]`) |
-//! | `ram.<board>_static_bytes`, `ram.<board>_thread_stack_min` | the board's firmware ELF `microraku-<board>.elf` (`.data` + `.bss`; the thread stack's linker symbols), found as the flash ELFs are, or the same lines of a `tools/run-hw` log |
+//! | `flash.microraku_<board>[_tethered]_bytes` | the rp2 firmware ELF `microraku-<board>[-tethered].elf`, which the flash group first builds with `tools/build-rp2` (the Pico 2, the Pico in both size profiles; no board needed) |
+//! | `ram.<board>[_tethered]_static_bytes`, `ram.<board>[_tethered]_thread_stack_min` | the board's firmware ELF `microraku-<board>[-tethered].elf` (`.data` + `.bss`; the thread stack's linker symbols), built as above, or the same lines of a `tools/run-hw` log |
 //! | `ram.<board>_gc_free_after_boot_min`, `ram.<board>_rust_heap_idle_bytes` | a `tools/run-hw` log (`--info`'s `heap-free-boot` and `rust-heap-idle` after the flash) |
 //! | `qemu.<bench>` | `# icount <bench> <n>` lines printed by `tools/run-qemu`, and by the `repl` group of `tools/test-qemu-tether` (`repl-compile`, `repl-stack-peak`) |
 //! | `flash.vm_bytes_v6m_max`, `flash.vm_compiler_bytes_v6m_max`, `qemu.<bench>-v6m` | the same on the thumbv6m lane (ADR 0014 D8): `MICRORAKU_QEMU_TARGET=thumbv6m-none-eabi` runs of both tools (the tether's `board` group adds `stack-peak-v6m`); ELFs under a `thumbv6m-none-eabi` target directory |
@@ -328,6 +329,39 @@ fn is_v6m(path: &str) -> bool {
     path.contains("thumbv6m-none-eabi")
 }
 
+/// The rp2 firmwares the flash and `[ram]` budgets measure, built without
+/// a board (`tools/build-rp2 BOARD [PROFILE]`): `microraku-<board>.elf` for
+/// every board definition's default profile and the Pico's tethered one
+/// (ADR 0014 D3). Built here so `xtask budgets` never measures an ELF an
+/// earlier build left behind, or reports one "not measured" in a fresh
+/// worktree. Returns a missing measurement for each build that failed.
+pub fn build_rp2_firmwares(root: &Path) -> Vec<Measurement> {
+    let tool = root.join("tools/build-rp2");
+    if !util::is_executable(&tool) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (board, profile, key) in [
+        ("pico2", None, "flash.microraku_pico2_bytes"),
+        ("pico", None, "flash.microraku_pico_bytes"),
+        ("pico", Some("tethered"), "flash.microraku_pico_tethered_bytes"),
+    ] {
+        let mut cmd = Command::new(&tool);
+        cmd.current_dir(root).arg(board);
+        if let Some(p) = profile {
+            cmd.arg(p);
+        }
+        let r = runner::run_merged(cmd, Duration::from_secs(900));
+        if !r.success() {
+            out.push(Measurement::missing(
+                key,
+                format!("tools/build-rp2 {board} {}: {}", profile.unwrap_or(""), r.describe_exit()),
+            ));
+        }
+    }
+    out
+}
+
 /// Measures flash usage from firmware ELFs: the newest per budget key among
 /// `ports/*/target/<triple>/{size,release}/` and, when `CARGO_TARGET_DIR`
 /// is set (as AGENTS.md asks agents to do), `$CARGO_TARGET_DIR/<triple>/
@@ -459,17 +493,27 @@ pub fn measure_flash_in(root: &Path, target_dir: Option<&Path>) -> Vec<Measureme
     out
 }
 
-/// The `[ram]` figures of a board's full-profile firmware copy
-/// `microraku-<board>.elf` (ADR 0014 D8): `ram.<board>_static_bytes` and
+/// The `[ram]` figures of a board's firmware copy `microraku-<board>.elf`
+/// (ADR 0014 D8): `ram.<board>_static_bytes` and
 /// `ram.<board>_thread_stack_min`, from the ELF (`crate::elf::ram_figures`);
-/// nothing for other ELFs. The figures `INFO` gives after boot come from a
+/// `ram.<board>_tethered_*` for `microraku-<board>-tethered.elf`; nothing
+/// for other ELFs. The figures `INFO` gives after boot come from a
 /// `tools/run-hw` log (`crate::hwlog`).
 pub fn ram_values(name: &str, bytes: &[u8]) -> Vec<(String, u64)> {
-    let Some(board) = name
-        .strip_prefix("microraku-")
-        .filter(|b| rp2_logic::boards::by_name(b).is_some())
-    else {
+    // `microraku-<board>-tethered.elf`: the tethered size profile's own
+    // split (ADR 0014 D3), as `ram.<board>_tethered_*`.
+    let stem = name.strip_prefix("microraku-").unwrap_or("");
+    let (def, tethered) = match stem.strip_suffix("-tethered") {
+        Some(b) => (b, true),
+        None => (stem, false),
+    };
+    if rp2_logic::boards::by_name(def).is_none() {
         return Vec::new();
+    }
+    let board = if tethered {
+        format!("{def}_tethered")
+    } else {
+        def.to_string()
     };
     let Ok(r) = crate::elf::ram_figures(bytes) else {
         return Vec::new();

@@ -24,7 +24,8 @@ default:
 # standalone REPL (the tethered profile, ADR 0014); then the rp2 firmware
 # for the Pico 2 and the Pico (RP2040), each in both size profiles (built
 # without a prelude, so no host tool is needed; a board-runtime API change
-# or a cfg break in a chip or the tethered profile fails here).
+# or a cfg break in a chip or the tethered profile fails here), and the
+# Pico's `test-commands` build tools/run-hw flashes for its overflow check.
 check:
     cargo check --workspace --all-targets --quiet
     for t in {{embedded_targets}}; do RUSTFLAGS= cargo check {{core}} --target $t --quiet; done
@@ -34,6 +35,7 @@ check:
     cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv8m.main-none-eabihf --no-default-features --features board-pico2 --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
     cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv6m-none-eabi --features board-pico --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
     cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv6m-none-eabi --no-default-features --features board-pico --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
+    cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv6m-none-eabi --features board-pico,test-commands --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
 
 # Tier 0: unit tests + spec tests + fudged roast subset + differential tests.
 test-host: unit spec roast difftest
@@ -77,16 +79,19 @@ roast:
 difftest:
     cargo run --quiet -p xtask -- difftest
 
-# Tier 1: VM core on Cortex-M33 under QEMU mps2-an505, then the runner's
-# self-test (checks that broken programs and suites are caught), then the
+# Tier 1: VM core on Cortex-M33 under QEMU mps2-an505, then the runners'
+# self-tests (tools/run-qemu: broken programs and suites are caught;
+# tools/run-hw: its board selection and locks, without a board), then the
 # M2 workflow (`microraku --board`: REPL, run, install, power cuts) against
 # the shared board runtime on the QEMU tether board; then the thumbv6m
 # lane (ADR 0014 D8): the same suite and workflow as ARMv6-M code (the
 # RP2040's) with unaligned accesses trapped, the tether board with the
-# Pico's RAM split and settings.
+# Pico's RAM split and settings, running every t/spec and examples program
+# there (what a Pico runs must fit its split).
 test-qemu:
     tools/run-qemu
     tools/test-run-qemu
+    tools/test-run-hw
     tools/test-qemu-tether
     MICRORAKU_QEMU_TARGET=thumbv6m-none-eabi tools/run-qemu
     MICRORAKU_QEMU_TARGET=thumbv6m-none-eabi tools/test-qemu-tether

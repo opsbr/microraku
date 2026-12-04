@@ -44,11 +44,11 @@ before you stop.
 | `dist` | Distribution identities, versions and their matching, `microraku.lock`, the project root and cache layout, SHA-1/SHA-256: the interface between the compiler and `pkg` (std, host only, ADR 0013) | — |
 | `pkg` | `microraku pkg`: the zef index, trust, resolution, curl and tar subprocesses, safe extraction, JSON, test fixtures (std, host only, ADR 0013, `docs/packages.md`) | `dist` |
 | `modules` | Modules on the host (ADR 0013): finding module sources (`use lib`, `-I`, the project's `lib/`, `microraku.lock` packages), the parser's `use` hook, linking a program and its modules into one image (std) | `parser`, `compiler`, `bytecode`, `dist` |
-| `port-host` | Host CLI + REPL; injects the VM as the `Evaluator` (std) | all of the above |
+| `port-host` | Host CLI + REPL; injects the VM as the `Evaluator` (std) | all of the above, and `rp2-logic` (the chips `--compile --chip` knows) |
 | `tether` | Host client of the tethered protocol: `microraku --board`, the REPL transcripts (`t/repl`) and their board driver (std) | `bytecode`, `parser`, `compiler`, `vm-core`, `builtins`, `prelude`, `port-common`, `modules` |
 | `vm-capi` | C ABI for C-based ports | `vm-core`, `builtins`, `hal` |
 | `xtask` | Dev tooling: fudge, difftest, budgets, UF2, the package fixture registry, the rp2 board definitions for the shell tools (`xtask board`) (std) | anything (`rp2-logic` by path) |
-| `ports/*` | Separate workspaces (target config, linker scripts) | core crates by path |
+| `ports/*` | Separate workspaces (target config, linker scripts) | core crates by path; `ports/qemu` also `port-common`, `board-runtime` and `rp2-logic` (the Pico's split for its v6m lane), `ports/rp2` also `port-common`, `board-runtime` and `rp2-logic` |
 | `port-common` (`ports/common`) | Shared board code: tether protocol, flash layout, program store, prelude blob, test runners (`no_std`) | — |
 | `board-runtime` (`ports/common/runtime`) | The board runtime both firmware ports run: VM lifecycle, console and standalone REPL (compiles on the board, ADR 0012; the default-on feature `standalone-repl`, without which a board is tethered-only, ADR 0014), tether server, installs, the guarded Rust heap (`no_std` + `alloc`) | `port-common`, `bytecode`, `gc`, `hal`, `vm-core`, `builtins`, `parser` and `compiler` (with `standalone-repl`) |
 | `microraku-rp2` (`ports/rp2`) | The rp2 firmware (ADR 0014): one port for the Pico (RP2040; built since M6 step 5, not yet run on a Pico 1) and the Pico 2 (RP2350); a build selects one board (`board-pico2`, `board-pico`) and its chip's target, `--no-default-features` is the tethered profile | `board-runtime`, `port-common`, `rp2-logic`, Embassy |

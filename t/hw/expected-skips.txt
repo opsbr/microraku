@@ -1,0 +1,61 @@
+# The skips by requirement tag (`# requires:`, ADR 0014 D8) tools/run-hw
+# expects on each board definition when it runs its default set: programs
+# and t/repl transcripts. A run that skips anything else by tag, or runs
+# one of these, fails a runner check, so "passes" can never be met by
+# skipping. One `BOARD FILE` per line; `BOARD-tethered` for the tethered
+# size profile (no transcripts of the board compiler run there at all,
+# so only programs are listed). `#` comments.
+
+# The Pico 2 (RP2350): the max_depth 20 transcripts (it has 32) and the
+# RP2040's register maps.
+pico2 t/repl/limits-d20.txt
+pico2 t/repl/nesting-d20.txt
+pico2 t/repl/mmio-rp2040.txt
+pico2 t/hw/num-rom.raku
+pico2 t/hw/mmio-rp2040.raku
+pico2 t/hw/edge-storm-rp2040.raku
+pico2 examples/mmio-blink-rp2040.raku
+pico2-tethered t/hw/num-rom.raku
+pico2-tethered t/hw/mmio-rp2040.raku
+pico2-tethered t/hw/edge-storm-rp2040.raku
+pico2-tethered examples/mmio-blink-rp2040.raku
+
+# The Pico (RP2040): exactly ADR 0014 D8's 18 files. `chip rp2350` (7):
+pico t/hw/mmio.raku
+pico t/hw/mmio-edges.raku
+pico t/hw/edge-storm.raku
+pico t/spec/mmio.raku
+pico t/qemu/mmio-sio.raku
+pico t/repl/mmio.txt
+pico examples/mmio-blink.raku
+# `gc-free N` (9): more GC heap than the Pico has free after boot.
+pico t/qemu/gc-churn.raku
+pico t/qemu/react-blink.raku
+pico t/spec/big-strings.raku
+pico t/spec/gather-take.raku
+pico t/spec/gc-alloc.raku
+pico t/spec/limits.raku
+pico t/spec/recursion.raku
+pico t/hw/gc.raku
+pico t/hw/latency-gc.raku
+# `max-depth 32` (2):
+pico t/repl/limits.txt
+pico t/repl/nesting.txt
+
+# The Pico's tethered profile (ADR 0014 D3's fallback; UNVERIFIED: its GC
+# heap free after boot, 91,760 B on the rp2040js emulator, lets
+# t/spec/gather-take.raku run): the programs above but gather-take.
+pico-tethered t/hw/mmio.raku
+pico-tethered t/hw/mmio-edges.raku
+pico-tethered t/hw/edge-storm.raku
+pico-tethered t/spec/mmio.raku
+pico-tethered t/qemu/mmio-sio.raku
+pico-tethered examples/mmio-blink.raku
+pico-tethered t/qemu/gc-churn.raku
+pico-tethered t/qemu/react-blink.raku
+pico-tethered t/spec/big-strings.raku
+pico-tethered t/spec/gc-alloc.raku
+pico-tethered t/spec/limits.raku
+pico-tethered t/spec/recursion.raku
+pico-tethered t/hw/gc.raku
+pico-tethered t/hw/latency-gc.raku

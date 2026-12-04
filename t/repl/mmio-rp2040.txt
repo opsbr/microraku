@@ -1,0 +1,23 @@
+# repr('MMIO') typed at the prompt (ADR 0011) on a Pico (RP2040): the LED
+# (GPIO 25) on and off through SIO's registers and through its Pin, each
+# seeing the other, as t/repl/mmio.txt on the RP2350 (the RP2040's SIO has
+# GPIO_OUT_SET/CLR at 0x014/0x018). UNVERIFIED on a Pico 1 (M6).
+# targets: board tethered
+# requires: chip rp2040
+> use Board; my $led = Pin.new(25, :out)
+Pin(25, :out)
+> class SIO is repr('MMIO') is address(0xD000_0000) {
+*     has uint32 $.gpio-out     is rw is offset(0x010);
+*     has uint32 $.gpio-out-set is rw is offset(0x014);
+*     has uint32 $.gpio-out-clr is rw is offset(0x018);
+*     method led { $!gpio-out +> 25 +& 1 }
+* }
+(SIO)
+> SIO.gpio-out-set = 1 +< 25; say SIO.led, " ", $led.read
+1 True
+> SIO.gpio-out-clr = 1 +< 25; say SIO.led, " ", $led.read
+0 False
+> $led.high; SIO.led
+1
+> $led.low; SIO.led
+0

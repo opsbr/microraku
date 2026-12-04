@@ -94,10 +94,12 @@ fn main() -> ! {
 #[inline(always)]
 extern "C" fn firmware() -> ! {
     heap::init();
+    // Before `init` takes the peripherals out of reset (safe boot).
+    let psm_reset = chip::reset_reached_the_peripherals();
     let p = embassy_rp::init(Default::default());
     chip::speed_up_flash();
     let float = chip::init_float();
-    let decision = safeboot::boot();
+    let decision = safeboot::boot(psm_reset);
     #[cfg(feature = "defmt")]
     defmt::info!(
         "microraku-rp2 ({}) booted; autorun: {}",

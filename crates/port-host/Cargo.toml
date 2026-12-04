@@ -22,15 +22,17 @@ hal-fake = { workspace = true }
 tether = { path = "../tether" }
 modules = { workspace = true }
 pkg = { workspace = true }
+# The chips `--compile --chip NAME` knows (`rp2_logic::chip::Chip`), and in
+# the tests the Pico's board definition (ADR 0014 D8): the board
+# transcripts run once more on a simulated board with its REPL limits
+# (`max_depth` 20).
+rp2-logic = { path = "../../ports/rp2/logic" }
 
 [dev-dependencies]
 # End-to-end tests of `--board` against the real board runtime on a
 # simulated board (host only).
 board-runtime = { path = "../../ports/common/runtime", features = ["sim"] }
 port-common = { path = "../../ports/common", features = ["sim"] }
-# The Pico's board definition (ADR 0014 D8): the board transcripts run once
-# more on a simulated board with its REPL limits (`max_depth` 20).
-rp2-logic = { path = "../../ports/rp2/logic" }
 
 [lints]
 workspace = true

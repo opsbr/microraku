@@ -234,6 +234,15 @@ fn main() -> ExitCode {
                 let Some(v) = value(&mut i) else {
                     return usage();
                 };
+                if rp2_logic::chip::Chip::named(&v).is_none() {
+                    let known: Vec<&str> =
+                        rp2_logic::chip::Chip::ALL.iter().map(|c| c.name()).collect();
+                    eprintln!(
+                        "microraku: unknown chip '{v}' for --chip (known: {})",
+                        known.join(", ")
+                    );
+                    return ExitCode::from(2);
+                }
                 opts.chip = Some(v);
             }
             "-o" => {
@@ -285,6 +294,12 @@ fn main() -> ExitCode {
     }
     if board_action.is_some() {
         eprintln!("microraku: --install, --uninstall, --info and --reset need --board PORT");
+        return usage();
+    }
+    if opts.chip.is_some() && compile_file.is_none() {
+        // The host simulates the RP2350's registers; another chip's image
+        // is for a board.
+        eprintln!("microraku: --chip goes with --compile FILE -o OUT");
         return usage();
     }
     if let Some(file) = compile_file {

@@ -91,7 +91,9 @@
 #   MICRORAKU_QEMU_PROFILE  cargo profile (profile)
 #   MICRORAKU_BIN           host microraku instead of building port-host
 #   MICRORAKU_QEMU_TETHER_PROGRAMS  `all`: check 4 also runs every t/spec and
-#                           examples program (about 16 s more)
+#                           examples program (about 16 s more; the default on
+#                           the v6m lane, the Pico's split, where they must
+#                           fit: ADR 0014 D8), `qemu`: t/qemu only
 #   MICRORAKU_QEMU_TETHER_GROUPS  run only these groups (of board install
 #                           large noprelude repl overflow), e.g. `repl` for the
 #                           standalone REPL's checks and counts
@@ -341,6 +343,19 @@ group_board() {
         # The host warns when the board's prelude is not the one it compiles
         # against.
         [[ ! -s $work/err ]] || { note "warnings:"; show "$work/err" 5; r=1; }
+        # Every key arrives (INFO pages, M6 review: page 0 used to drop the
+        # M5 REPL keys), and only the split layout (the v6m lane) has a
+        # handler stack of its own to report.
+        local k
+        for k in heap-free-boot repl-heap-peak repl-stack-peak repl-compile-ns chip repl max-depth; do
+            [[ -n $(info_value "$k") ]] || { note "no $k in --info"; r=1; }
+        done
+        if [[ $tether_lane == -v6m ]]; then
+            [[ -n $(info_value handler-stack-peak) ]] || { note "no handler-stack-peak on the split layout"; r=1; }
+        else
+            [[ -z $(info_value handler-stack-peak) ]] ||
+                { note "handler-stack-peak $(info_value handler-stack-peak) on the single-stack layout"; r=1; }
+        fi
         # The Rust-heap contract (ADR 0014 D3) from the boot figures: a
         # program the host accepts may take rust_heap_limit for natives'
         # temporaries while its RAM image sits in the same heap, and the
@@ -350,9 +365,21 @@ group_board() {
         idle=$(info_value rust-heap-used)
         echo "# rust-heap-idle$tether_lane: ${idle:-?} of ${size:-?}"
         echo "# heap-free-boot$tether_lane: $(info_value heap-free-boot)"
+        # The v6m lane's boot figures are budgets (budgets.toml [qemu]): the
+        # GC heap free after boot (D3's floor, the gc-free tags) and the
+        # Rust heap in use.
+        if [[ $tether_lane == -v6m ]]; then
+            echo "# icount heap-free-boot-v6m_min $(info_value heap-free-boot)"
+            echo "# icount rust-heap-idle-v6m ${idle:-?}"
+        fi
         if [[ -z $size || -z $idle ]]; then
             note "no rust-heap figures"; r=1
         else
+            # The contracts are validated against a stated idle figure
+            # (rp2_logic::boards::RUST_HEAP_IDLE): the firmware must not
+            # use more.
+            ((idle <= def[rust_heap_idle])) ||
+                { note "Rust heap idle $idle > the stated RUST_HEAP_IDLE ${def[rust_heap_idle]}"; r=1; }
             ((size - idle - def[max_ram_image] >= def[rust_heap_limit])) ||
                 { note "Rust heap $size - idle $idle - images ${def[max_ram_image]} < ${def[rust_heap_limit]}"; r=1; }
             ((size - idle >= def[repl_heap_reserve])) ||
@@ -363,7 +390,7 @@ group_board() {
         show "$work/err"
         r=1
     fi
-    ok $r "handshake and INFO (protocol, bytecode, build id, prelude in flash; the Rust-heap contract)"
+    ok $r "handshake and INFO (protocol, bytecode, build id, prelude in flash, every key; the Rust-heap contract)"
 
     # 2. The plain console.
     r=0
@@ -396,10 +423,14 @@ group_board() {
     grep -qx 42 "$work/repl.out" || { note "no 42 from \$x + 1"; r=1; }
     ok $r "tethered REPL keeps lexicals and survives errors, as the host REPL"
 
-    # 4. Programs: t/qemu, or with MICRORAKU_QEMU_TETHER_PROGRAMS=all also
-    # every t/spec and examples program.
+    # 4. Programs: t/qemu, and with MICRORAKU_QEMU_TETHER_PROGRAMS=all (the
+    # v6m lane's default: every program a Pico runs must fit its split, so
+    # the stack-peak-v6m budget is the worst of them) every t/spec and
+    # examples program.
     programs=("$root"/t/qemu/*.raku)
-    [[ ${MICRORAKU_QEMU_TETHER_PROGRAMS:-} == all ]] &&
+    local which=${MICRORAKU_QEMU_TETHER_PROGRAMS:-}
+    [[ -z $which && $tether_lane == -v6m ]] && which=all
+    [[ $which == all ]] &&
         programs+=("$root"/t/spec/*.raku "$root"/examples/*.raku)
     r=0
     count=0

@@ -106,7 +106,12 @@ pub fn peak() -> usize {
 /// split layout), apart from the handlers' main stack.
 #[allow(dead_code)] // the tether firmware's
 pub fn split() -> bool {
-    bottom() != core::ptr::addr_of!(_stack_end) as usize
+    // Through `black_box`: the addresses of two distinct extern statics,
+    // which the compiler assumes are never equal, so a plain `!=` folds to
+    // `true` (it did: the M33 lane reported a handler stack it has not).
+    // On the single-stack layout the linker gives both the same address.
+    core::hint::black_box(bottom())
+        != core::hint::black_box(core::ptr::addr_of!(_stack_end) as usize)
 }
 
 /// The handler stack's size (the main stack of the split layout).

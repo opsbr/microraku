@@ -28,12 +28,33 @@ die() {
     exit 2
 }
 
+# local_runners_file: the machine's runners.local.toml: MICRORAKU_RUNNERS_LOCAL,
+# else this checkout's, else the main worktree's (a git worktree has no copy
+# of the untracked file, and its run must name the same boards, and so take
+# the same board locks, as the main checkout's).
+local_runners_file() {
+    if [[ -n ${MICRORAKU_RUNNERS_LOCAL:-} ]]; then
+        echo "$MICRORAKU_RUNNERS_LOCAL"
+    elif [[ -f $root/runners.local.toml ]]; then
+        echo "$root/runners.local.toml"
+    else
+        local common
+        common="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+        if [[ -n $common && -f ${common%/.git}/runners.local.toml ]]; then
+            echo "${common%/.git}/runners.local.toml"
+        else
+            echo "$root/runners.local.toml"
+        fi
+    fi
+}
+
 # config_files: the files toml_get and toml_subtables read, one per line:
 # for runners.toml, the machine's untracked runners.local.toml first
-# (MICRORAKU_RUNNERS_LOCAL overrides its path), so its values win; for any
-# other $config (budget_of reads budgets.toml), that file alone.
+# (local_runners_file), so its values win; for any other $config
+# (budget_of reads budgets.toml), that file alone.
 config_files() {
-    local local_file="${MICRORAKU_RUNNERS_LOCAL:-$root/runners.local.toml}"
+    local local_file
+    local_file="$(local_runners_file)"
     if [[ $config == "$root/runners.toml" && -f $local_file ]]; then
         echo "$local_file"
     fi

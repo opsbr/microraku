@@ -168,82 +168,17 @@ impl Vm {
         } else {
             v
         };
-        // Scalars first.
-        if let Some((b, _)) = self.str_parts(v) {
-            if mode == Mode::Raku {
-                push_raku_str(out, core::str::from_utf8(b).unwrap_or(""));
-            } else {
-                out.push_str(core::str::from_utf8(b).unwrap_or(""));
-            }
-            return Ok(());
-        }
-        if let Some(i) = self.int_of(v) {
-            numfmt::push_i64(out, i);
-            return Ok(());
-        }
-        if let Some(f) = self.num_of(v) {
-            if mode == Mode::Raku {
-                numfmt::push_num_raku(out, f);
-            } else {
-                numfmt::push_num(out, f);
-            }
-            return Ok(());
-        }
-        match v {
-            Value::TRUE | Value::FALSE => {
-                if mode == Mode::Raku {
-                    out.push_str("Bool::");
-                }
-                out.push_str(if v == Value::TRUE { "True" } else { "False" });
-                return Ok(());
-            }
-            Value::NIL | Value::EMPTY => {
-                if mode != Mode::Str {
-                    out.push_str("Nil");
-                }
-                return Ok(());
-            }
-            Value::EMPTY_SLIP => {
-                out.push_str(match mode {
-                    Mode::Str => "",
-                    Mode::Gist => "()",
-                    Mode::Raku => "Empty",
-                });
-                return Ok(());
-            }
-            _ => {}
-        }
-        if v.is_type_object() {
-            let name = String::from(self.class_name(self.class_of(v)));
-            match mode {
-                Mode::Str => {}
-                Mode::Gist => {
-                    // Rakudo shows the short name: `(AdHoc)` for X::AdHoc.
-                    out.push('(');
-                    out.push_str(name.rsplit("::").next().unwrap_or(&name));
-                    out.push(')');
-                }
-                Mode::Raku => out.push_str(&name),
-            }
+        // The values that hold no others, out of line: this function is
+        // one frame of every nesting level, so its frame is kept small (on
+        // the Pico's 32 KiB thread stack 64 levels must fit, ADR 0014
+        // D3.4; ARMv6-M measured 368 B per level before this split).
+        if self.fmt_leaf(v, mode, out) {
             return Ok(());
         }
         match self.kind_of(v) {
             kind::LIST => {
                 if self.is_lazy_list(v) {
-                    // `.is-lazy` lists are never reified for printing:
-                    // `.gist` is `(...)`, `.Str` the elements reified so
-                    // far and `...` (as in Rakudo).
-                    if mode != Mode::Str {
-                        out.push_str(if self.is_array(v) { "[...]" } else { "(...)" });
-                        return Ok(());
-                    }
-                    for i in 0..self.list_len(v) {
-                        let x = self.list_get(v, i);
-                        self.fmt_into(x, Mode::Str, out, depth + 1)?;
-                        out.push(' ');
-                    }
-                    out.push_str("...");
-                    return Ok(());
+                    return self.fmt_lazy_list(v, mode, out, depth);
                 }
                 // A lazy Seq is reified as far as it is printed (`.gist`
                 // shows 100 elements and `...`).
@@ -254,20 +189,6 @@ impl Vm {
                 };
                 self.need_elems(v, need)?;
                 self.fmt_list(v, mode, out, depth)
-            }
-            kind::INSTANT => {
-                let (secs, duration) = self.instant_of(v).unwrap_or((0.0, false));
-                push_instant(out, secs, duration, mode);
-                Ok(())
-            }
-            kind::PROMISE => {
-                let st = self.promise_status(v);
-                out.push_str(
-                    "Promise.new(scheduler => ThreadPoolScheduler.new(uncaught_handler => Callable), status => PromiseStatus::",
-                );
-                out.push_str(["Planned", "Kept", "Broken"][st.clamp(0, 2) as usize]);
-                out.push(')');
-                Ok(())
             }
             kind::SLIP => {
                 let l = self.field(v, 0);
@@ -294,51 +215,7 @@ impl Vm {
                 }
                 Ok(())
             }
-            kind::RANGE => {
-                if mode == Mode::Str {
-                    if let Some((lo, hi)) = self.int_range_bounds(v) {
-                        // Int ranges are streamed: no temporaries, no roots.
-                        for i in lo..=hi {
-                            if i > lo {
-                                out.push(' ');
-                            }
-                            crate::numfmt::push_i64(out, i);
-                        }
-                        return Ok(());
-                    }
-                    // Other ranges: one rooted list of the elements.
-                    let items = self.range_list(v)?;
-                    let mark = self.heap.save();
-                    self.root(items.0)?;
-                    let mut r = Ok(());
-                    for i in 0..self.list_len(items) {
-                        if i > 0 {
-                            out.push(' ');
-                        }
-                        let x = self.list_get(items, i);
-                        r = self.fmt_into(x, Mode::Str, out, depth + 1);
-                        if r.is_err() {
-                            break;
-                        }
-                    }
-                    self.heap.restore(mark);
-                    return r;
-                }
-                self.fmt_range(v, out, depth)
-            }
-            kind::CLOSURE | kind::NATIVE => {
-                self.fmt_code(v, mode, out);
-                Ok(())
-            }
-            kind::ENUM => {
-                if mode == Mode::Raku {
-                    out.push_str(self.class_name(self.field(v, 0)));
-                    out.push_str("::");
-                }
-                let n = String::from(self.str_of(self.field(v, 1)));
-                out.push_str(&n);
-                Ok(())
-            }
+            kind::RANGE => self.fmt_any_range(v, mode, out, depth),
             kind::FAILURE => {
                 if mode == Mode::Raku {
                     out.push_str("Failure.new(exception => ");
@@ -355,16 +232,6 @@ impl Vm {
                 self.fmt_into(inner, mode, out, depth + 1)
             }
             kind::INSTANCE => self.fmt_instance(v, mode, out, depth),
-            kind::CLASS => {
-                out.push('(');
-                out.push_str(self.class_name(v));
-                out.push(')');
-                Ok(())
-            }
-            kind::ITER => {
-                out.push_str("Iterator");
-                Ok(())
-            }
             _ => {
                 if v.is_image() {
                     self.fmt_code(v, mode, out);
@@ -374,6 +241,166 @@ impl Vm {
                 Ok(())
             }
         }
+    }
+
+    /// Formats `v` when it holds no other values (strings, numbers, Bool,
+    /// Nil, type objects, Instants, Promises, code, enums, classes,
+    /// iterators): `true` when done. Out of line ([`Self::fmt_into`]).
+    #[inline(never)]
+    fn fmt_leaf(&mut self, v: Value, mode: Mode, out: &mut String) -> bool {
+        if let Some((b, _)) = self.str_parts(v) {
+            if mode == Mode::Raku {
+                push_raku_str(out, core::str::from_utf8(b).unwrap_or(""));
+            } else {
+                out.push_str(core::str::from_utf8(b).unwrap_or(""));
+            }
+            return true;
+        }
+        if let Some(i) = self.int_of(v) {
+            numfmt::push_i64(out, i);
+            return true;
+        }
+        if let Some(f) = self.num_of(v) {
+            if mode == Mode::Raku {
+                numfmt::push_num_raku(out, f);
+            } else {
+                numfmt::push_num(out, f);
+            }
+            return true;
+        }
+        match v {
+            Value::TRUE | Value::FALSE => {
+                if mode == Mode::Raku {
+                    out.push_str("Bool::");
+                }
+                out.push_str(if v == Value::TRUE { "True" } else { "False" });
+                return true;
+            }
+            Value::NIL | Value::EMPTY => {
+                if mode != Mode::Str {
+                    out.push_str("Nil");
+                }
+                return true;
+            }
+            Value::EMPTY_SLIP => {
+                out.push_str(match mode {
+                    Mode::Str => "",
+                    Mode::Gist => "()",
+                    Mode::Raku => "Empty",
+                });
+                return true;
+            }
+            _ => {}
+        }
+        if v.is_type_object() {
+            let name = String::from(self.class_name(self.class_of(v)));
+            match mode {
+                Mode::Str => {}
+                Mode::Gist => {
+                    // Rakudo shows the short name: `(AdHoc)` for X::AdHoc.
+                    out.push('(');
+                    out.push_str(name.rsplit("::").next().unwrap_or(&name));
+                    out.push(')');
+                }
+                Mode::Raku => out.push_str(&name),
+            }
+            return true;
+        }
+        match self.kind_of(v) {
+            kind::INSTANT => {
+                let (secs, duration) = self.instant_of(v).unwrap_or((0.0, false));
+                push_instant(out, secs, duration, mode);
+            }
+            kind::PROMISE => {
+                let st = self.promise_status(v);
+                out.push_str(
+                    "Promise.new(scheduler => ThreadPoolScheduler.new(uncaught_handler => Callable), status => PromiseStatus::",
+                );
+                out.push_str(["Planned", "Kept", "Broken"][st.clamp(0, 2) as usize]);
+                out.push(')');
+            }
+            kind::CLOSURE | kind::NATIVE => self.fmt_code(v, mode, out),
+            kind::ENUM => {
+                if mode == Mode::Raku {
+                    out.push_str(self.class_name(self.field(v, 0)));
+                    out.push_str("::");
+                }
+                let n = String::from(self.str_of(self.field(v, 1)));
+                out.push_str(&n);
+            }
+            kind::CLASS => {
+                out.push('(');
+                out.push_str(self.class_name(v));
+                out.push(')');
+            }
+            kind::ITER => out.push_str("Iterator"),
+            _ => return false,
+        }
+        true
+    }
+
+    /// An `.is-lazy` list: never reified for printing: `.gist` is `(...)`,
+    /// `.Str` the elements reified so far and `...` (as in Rakudo).
+    #[inline(never)]
+    fn fmt_lazy_list(
+        &mut self,
+        v: Value,
+        mode: Mode,
+        out: &mut String,
+        depth: u32,
+    ) -> Result<(), FmtErr> {
+        if mode != Mode::Str {
+            out.push_str(if self.is_array(v) { "[...]" } else { "(...)" });
+            return Ok(());
+        }
+        for i in 0..self.list_len(v) {
+            let x = self.list_get(v, i);
+            self.fmt_into(x, Mode::Str, out, depth + 1)?;
+            out.push(' ');
+        }
+        out.push_str("...");
+        Ok(())
+    }
+
+    /// A Range in any mode. Out of line ([`Self::fmt_into`]).
+    #[inline(never)]
+    fn fmt_any_range(
+        &mut self,
+        v: Value,
+        mode: Mode,
+        out: &mut String,
+        depth: u32,
+    ) -> Result<(), FmtErr> {
+        if mode != Mode::Str {
+            return self.fmt_range(v, out, depth);
+        }
+        if let Some((lo, hi)) = self.int_range_bounds(v) {
+            // Int ranges are streamed: no temporaries, no roots.
+            for i in lo..=hi {
+                if i > lo {
+                    out.push(' ');
+                }
+                crate::numfmt::push_i64(out, i);
+            }
+            return Ok(());
+        }
+        // Other ranges: one rooted list of the elements.
+        let items = self.range_list(v)?;
+        let mark = self.heap.save();
+        self.root(items.0)?;
+        let mut r = Ok(());
+        for i in 0..self.list_len(items) {
+            if i > 0 {
+                out.push(' ');
+            }
+            let x = self.list_get(items, i);
+            r = self.fmt_into(x, Mode::Str, out, depth + 1);
+            if r.is_err() {
+                break;
+            }
+        }
+        self.heap.restore(mark);
+        r
     }
 
     fn fmt_code(&self, v: Value, mode: Mode, out: &mut String) {
@@ -474,6 +501,7 @@ impl Vm {
         e
     }
 
+    #[inline(never)]
     fn fmt_hash(
         &mut self,
         h: Value,
@@ -594,6 +622,7 @@ impl Vm {
         self.fmt_into(v, Mode::Raku, out, depth + 1)
     }
 
+    #[inline(never)]
     fn fmt_instance(
         &mut self,
         v: Value,

@@ -47,6 +47,11 @@ pub fn pin_named(name: &str) -> Option<hal::PinId> {
     if digits.is_empty() || digits.len() > 2 || (digits.len() > 1 && digits.starts_with('0')) {
         return None;
     }
+    // ASCII digits only, as the boards' `BoardDef::pin` (`parse` would
+    // also take a leading `+`).
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let n: hal::PinId = digits.parse().ok()?;
     (n <= 28).then_some(n)
 }

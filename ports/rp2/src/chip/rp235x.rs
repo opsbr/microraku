@@ -49,6 +49,28 @@ pub fn stack_top() -> usize {
     core::ptr::addr_of!(_stack_start) as usize
 }
 
+/// Debug Halting Control and Status Register.
+const DHCSR: *const u32 = 0xE000_EDF0 as *const u32;
+/// DHCSR.C_DEBUGEN: a debugger is attached.
+const C_DEBUGEN: u32 = 1;
+
+/// Whether a debugger is attached, for a crash to halt for it. The
+/// Cortex-M33 lets software read `DHCSR` (Armv8-M).
+#[inline(always)]
+pub fn debugger_attached() -> bool {
+    // SAFETY: DHCSR is readable by privileged software on Armv8-M.
+    let dhcsr = unsafe { DHCSR.read_volatile() };
+    dhcsr & C_DEBUGEN != 0
+}
+
+/// Whether the last reset went through the PSM, not only the core: always
+/// assumed on the RP2350, whose debugger warm resets clear the watchdog's
+/// `REASON` (`crate::safeboot::boot`).
+#[inline(always)]
+pub fn reset_reached_the_peripherals() -> bool {
+    true
+}
+
 /// The current stack pointer (thread mode runs on MSP).
 #[inline(always)]
 pub fn stack_pointer() -> usize {

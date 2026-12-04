@@ -13,7 +13,7 @@ use port_common::flash::Flash;
 use port_common::layout::FlashPlan;
 use port_common::prelude::PreludeBlob;
 use port_common::proto::{
-    self, cmd, encode_info, outcome, prelude_state, status, stream, Hello, InfoValue, Reader,
+    self, cmd, encode_info_page, outcome, prelude_state, status, stream, Hello, InfoValue, Reader,
     Writer, MAX_PAYLOAD, PROTOCOL_VERSION,
 };
 use port_common::store::{ProgramStore, StoreError};
@@ -1339,7 +1339,7 @@ impl<P: Platform> Runtime<P> {
         v
     }
 
-    /// The `INFO` keys M6 added (ADR 0014 D7), page 1 of a framed reply:
+    /// The `INFO` keys M6 added (ADR 0014 D7), after the M5 keys:
     /// what compiles here and the chip, the board compiler's nesting
     /// limit, the installed program's `?abi`, the Rust heap after boot and
     /// the handler stack's peak (boards with one of their own).
@@ -1413,12 +1413,11 @@ impl<P: Platform> Runtime<P> {
                 self.interrupt_job();
             }
             cmd::INFO => {
-                // The keys come in pages ([`cmd::INFO`]): 1 has M6's.
-                let pairs = match p.first() {
-                    Some(1) => self.info_pairs_more(),
-                    _ => self.info_pairs(),
-                };
-                let body = encode_info(&pairs);
+                // The keys come in pages ([`cmd::INFO`]), filled in order:
+                // the M5 keys, then M6's.
+                let mut pairs = self.info_pairs();
+                pairs.extend(self.info_pairs_more());
+                let body = encode_info_page(&pairs, p.first().copied().unwrap_or(0));
                 self.con.ok(seq, &body);
             }
             cmd::RESET => {

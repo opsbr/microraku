@@ -1,4 +1,4 @@
-//! ELF to UF2, for drag-and-drop flashing of the Pico 2 (BOOTSEL mode).
+//! ELF to UF2, for drag-and-drop flashing of the Pico 2 and the Pico (BOOTSEL mode).
 //!
 //! UF2 (<https://github.com/microsoft/uf2>) is a file of independent
 //! 512-byte blocks, each carrying up to 476 bytes for one flash address:
@@ -60,6 +60,31 @@ pub const FAMILIES: &[(&str, u32)] = &[
 
 /// The family of a Secure Arm image for the RP2350 (this firmware).
 pub const RP2350_ARM_S: u32 = 0xE48B_FF59;
+
+/// The family of an RP2040 image (the Pico's firmware).
+pub const RP2040: u32 = 0xE48B_FF56;
+
+/// A flash sector, the unit the RP2040 boot ROM erases.
+pub const SECTOR: u32 = 4096;
+
+/// Erratum RP2040-E14 (RP2040 datasheet, appendix B, every stepping): the
+/// RP2040 boot ROM can write a UF2 wrongly by drag-and-drop when a
+/// partly-filled 4 KiB sector is not the last one the file touches. The
+/// workaround, as picotool's: every touched sector but the highest is sent
+/// whole, its missing pages filled with `0xFF` (erased flash). picotool and
+/// probe-rs loads do not go through this path; the RP2350 is not affected.
+pub fn fill_sectors_for_rp2040_e14(pages: &mut BTreeMap<u32, [u8; PAGE as usize]>) {
+    let sectors: std::collections::BTreeSet<u32> =
+        pages.keys().map(|a| a & !(SECTOR - 1)).collect();
+    let Some(&last) = sectors.iter().next_back() else {
+        return;
+    };
+    for &sector in sectors.iter().filter(|&&s| s != last) {
+        for page in (sector..sector + SECTOR).step_by(PAGE as usize) {
+            pages.entry(page).or_insert([0xFF; PAGE as usize]);
+        }
+    }
+}
 
 /// A family by name or as a number (`0x...` or decimal).
 pub fn family(name: &str) -> Result<u32, String> {
@@ -206,7 +231,10 @@ pub fn from_elf(elf: &[u8], family: u32) -> Result<Vec<u8>, String> {
     if segments.is_empty() {
         return Err("the ELF file has no loadable contents".into());
     }
-    let pages = pages(&segments)?;
+    let mut pages = pages(&segments)?;
+    if family == RP2040 {
+        fill_sectors_for_rp2040_e14(&mut pages);
+    }
     let n = pages.len() as u32;
     let mut out = Vec::with_capacity(pages.len() * BLOCK_SIZE);
     for (i, (addr, data)) in pages.iter().enumerate() {
@@ -358,6 +386,42 @@ mod tests {
             ranges(&blocks),
             [(0x1000_0000, 0x1000_0200), (0x1020_2000, 0x1020_2100)]
         );
+    }
+
+    #[test]
+    fn rp2040_images_send_every_sector_but_the_last_whole() {
+        // Erratum RP2040-E14: firmware ending part-way into a sector, then
+        // a prelude further up that ends part-way into its last sector.
+        let text = bytes(0x1100, 1); // one whole sector and 1 page of the next
+        let prelude = bytes(0x300, 3);
+        let elf = elf32(&[
+            (PT_LOAD, 0x1000_0000, 0x1000_0000, &text, 0x1100),
+            (PT_LOAD, 0x1014_2000, 0x1014_2000, &prelude, 0x300),
+        ]);
+        let blocks = parse(&from_elf(&elf, RP2040).unwrap()).unwrap();
+        let mut per_sector: BTreeMap<u32, usize> = BTreeMap::new();
+        for b in &blocks {
+            *per_sector.entry(b.addr & !(SECTOR - 1)).or_default() += 1;
+            assert_eq!(b.family, RP2040);
+        }
+        let (&last, &in_last) = per_sector.iter().next_back().unwrap();
+        assert_eq!((last, in_last), (0x1014_2000, 3), "the last sector stays partial");
+        for (&sector, &n) in &per_sector {
+            if sector != last {
+                assert_eq!(n, 16, "sector {sector:#010x} is partial");
+            }
+        }
+        // The filler is erased flash; the data is unchanged.
+        let filler = blocks.iter().find(|b| b.addr == 0x1000_1100).unwrap();
+        assert!(filler.payload.iter().all(|&b| b == 0xFF));
+        let data = blocks.iter().find(|b| b.addr == 0x1000_1000).unwrap();
+        assert_eq!(&data.payload[..], &text[0x1000..]);
+        for (i, b) in blocks.iter().enumerate() {
+            assert_eq!((b.block_no, b.num_blocks), (i as u32, blocks.len() as u32));
+        }
+        // The RP2350's files are left sparse.
+        let rp2350 = parse(&from_elf(&elf, RP2350_ARM_S).unwrap()).unwrap();
+        assert_eq!(rp2350.len(), 17 + 3);
     }
 
     #[test]

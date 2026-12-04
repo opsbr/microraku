@@ -502,3 +502,72 @@ fn loading_a_big_program_counts_and_fails_cleanly() {
         stderr(&o)
     );
 }
+
+#[test]
+fn compiling_for_another_chip() {
+    // Compile-time code that declares an MMIO class compiles for either
+    // chip: the evaluator's image is chip-neutral (M6 review).
+    let src = tmp("chip-const.raku");
+    std::fs::write(
+        &src,
+        "use Board;\n\
+         constant N = do { class S is repr('MMIO') is address(0xD000_0000) { has uint32 $.cpuid }; 42 };\n\
+         constant C = Board::chip();\n\
+         say N, ' ', C, ' ', Board::chip();\n",
+    )
+    .unwrap();
+    let img = tmp("chip-const.mrbc");
+    for chip in ["rp2040", "rp2350"] {
+        let o = run(&[
+            "--compile",
+            src.to_str().unwrap(),
+            "-o",
+            img.to_str().unwrap(),
+            "--chip",
+            chip,
+        ]);
+        assert!(o.status.success(), "{chip}: {}", stderr(&o));
+        // `Board::chip()` in a constant is not folded by the compiler: it
+        // runs where the image runs (here the host's simulated RP2350),
+        // so it is the board's chip there.
+        let o = run(&["--run-image", img.to_str().unwrap()]);
+        assert_eq!(stdout(&o), "42 rp2350 rp2350\n", "{}", stderr(&o));
+    }
+    // An unknown chip is refused, and --chip needs --compile.
+    let o = run(&[
+        "--compile",
+        src.to_str().unwrap(),
+        "-o",
+        img.to_str().unwrap(),
+        "--chip",
+        "rp2305",
+    ]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(stderr(&o).contains("unknown chip 'rp2305'"), "{}", stderr(&o));
+    let o = run(&["--chip", "rp2040", "-e", "say 1"]);
+    assert_eq!(o.status.code(), Some(2));
+    // An image whose MMIO is another chip's: the host says it simulates
+    // the RP2350, not that it is a board.
+    let mmio = tmp("chip-mmio.raku");
+    std::fs::write(
+        &mmio,
+        "class S is repr('MMIO') is address(0xD000_0000) { has uint32 $.cpuid }\nsay S.new.cpuid;\n",
+    )
+    .unwrap();
+    let o = run(&[
+        "--compile",
+        mmio.to_str().unwrap(),
+        "-o",
+        img.to_str().unwrap(),
+        "--chip",
+        "rp2040",
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let o = run(&["--run-image", img.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        stderr(&o).contains("registers of the rp2040 (compiled for it); this microraku simulates the rp2350's"),
+        "{}",
+        stderr(&o)
+    );
+}

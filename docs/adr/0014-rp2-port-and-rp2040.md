@@ -247,10 +247,12 @@ Decision for the RP2040:
   lie between. cortex-m-rt 0.7.7 boots on `_stack_start` (MSP); a short
   `global_asm!` trampoline in `chip/rp2040.rs` sets PSP to the
   thread-stack top, sets `CONTROL.SPSEL` and calls the real `main`, which
-  never returns. The point: interrupt and executor frames never land on
+  never returns. The point: handler and executor frames never land on
   the compile stack, so the stack-check margin covers only the poll gap
-  (D3), and the handler stack's peak is measurable on its own (painted,
-  an `INFO` key). The Pico 2 keeps one MSP stack under `MSPLIM` (the same
+  (D3) plus the one hardware frame an exception taken from thread mode
+  stacks on PSP (8 words and 4 B of alignment, 36 B: ARMv6-M pushes it
+  on the stack in use; corrected after the M6 review), and the handler
+  stack's peak is measurable on its own (painted, an `INFO` key). The Pico 2 keeps one MSP stack under `MSPLIM` (the same
   split there, with `PSPLIM`, is later work).
 * **Linker symbols.** The generated `memory.x` defines
   `_stack_start = 0x2004_2000` and `_stack_end = 0x2004_1000` (the MSP
@@ -962,7 +964,7 @@ table above (7 + 9 + 2). Any other skip fails the M6 exit criterion, so
   tether run path); `[flash]` `vm_bytes_v6m_max` /
   `vm_compiler_bytes_v6m_max`, first recorded from the main checkout
   (the report's absolutes carry worktree paths: ESTIMATE 322.8 KB and
-  625.3 KB; recorded in M6 step 3: 336,704 and 649,228 B, after step 4's
+  625.3 KB; recorded in M6 step 3: 336,700 and 649,224 B, after step 4's
   boot-RAM cuts added ~11-13 KB to both lanes).
 
 ### Tier 2 (a Pico 1 on the runner)
@@ -1323,6 +1325,99 @@ still open and UNVERIFIED):
   REPL heap reserve), the Num micro-benchmarks, and the `chip rp2040`
   files D8 lists (`mmio-rp2040`, `edge-storm-rp2040`, the REPL and
   example variants), which are not written yet.
+
+**The M6 review's fixes** (2026-12-03, three reviews of f15b7c9..98c3449:
+embedded, core, process; still no Pico 1, so every RP2040 behaviour
+below is UNVERIFIED on silicon):
+
+* **Erratum RP2040-E14:** `xtask uf2` sends every 4 KiB sector an RP2040
+  image touches whole (`0xFF` filler) but the last, so a drag-and-drop
+  copy cannot be written wrongly (the Pico's firmware ends part-way into
+  a sector below the prelude); a unit test checks no other sector is
+  partial; `docs/board.md` says why.
+* **Safe boot on the M0+:** `crash()` no longer reads `DHCSR`, which M0+
+  software cannot read (`chip::debugger_attached()` is false on the
+  RP2040: a crash always resets); a core-only reset (probe-rs,
+  `SYSRESETREQ`), which keeps `REASON` and scratch 0, no longer counts as
+  another watchdog crash: the watchdog counts only when `USBCTRL` is still
+  held in reset before `embassy_rp::init`
+  (`chip::reset_reached_the_peripherals`,
+  `rp2_logic::safeboot::watchdog_fired`, a host test).
+* **D1 corrected:** an exception taken from thread mode stacks its
+  hardware frame on PSP (36 B with alignment); the stack-check margin
+  covers it (the D1 text and `chip/rp2040.rs` said frames never land on
+  the thread stack).
+* **D4 tightened:** the ROM shims also send subnormal *operands* to
+  compiler-builtins (`romfloat::zero_or_normal`): `1e-310 * 1e10` is
+  ~1e-300 as on the host; only subnormal results flush.
+  `t/hw/num-rom.raku` checks both.
+* **The stack paint** reads the handler stack's lowest 1 KiB (was 256 B;
+  embassy-executor's poll frame is 784 B).
+* **Compile-time code** builds a chip-neutral image (`chip: None`), so a
+  `constant` that declares an MMIO class compiles for an RP2040. The core
+  review's finding that `Board::chip()` in a constant gives the host's
+  chip in an RP2040 image was rejected: such a constant is not folded (it
+  calls a module sub), it runs where the image runs, so it gives that
+  board's chip (a CLI test). `--chip` takes only the chips `rp2_logic`
+  knows and only with `--compile`; the host's refusal says it simulates
+  the RP2350.
+* **`INFO` in pages, filled in order** (`proto::encode_info_page`): page 0
+  silently dropped M5 keys (`repl-heap-peak`, `repl-stack-peak`) once
+  step 3 added `heap-free-boot`, and a safe-boot board name of 113 B
+  overflows any fixed split; now no pair is dropped, the host asks for
+  pages until one is empty or brings no new key (an M5 board answers page
+  0 to every page), protocol 1 unchanged. Tether check 1 asserts the keys.
+* **The formatter's frame:** `vm_core::fmt` keeps its leaf cases out of
+  the recursive frame: 216 B per nesting level on ARMv6-M (was 368), so
+  D3.4's 64 levels fit the Pico's 32 KiB thread stack and
+  `t/spec/deep-data.raku` passes on the Pico split (step 3's open point
+  (1), settled without a 40 KiB stack or a shorter test). Step 3's (2),
+  the REPL heap reserve, stays as step 3 left it (one program per
+  transcript).
+* **`t/spec/natives.raku`** (a 16,648 B image, over the Pico's 16 KiB
+  RAM-image limit) became `natives.raku` and `natives-stores.raku`: the
+  limit and the Rust-heap contract stay as decided.
+* **Tier 1 runs what a Pico runs:** the v6m tether's check 4 runs every
+  t/qemu, t/spec and examples program by default (so the two programs
+  above would have failed tier 1), `stack-peak-v6m` is their worst
+  (24,992 with 36 B for the interrupt frame on PSP), and the v6m boot
+  figures are budgets (`heap-free-boot-v6m_min` 79,264,
+  `rust-heap-idle-v6m` 11,913; `RUST_HEAP_IDLE` raised to 11,913 and
+  checked by tether check 1). The QEMU M33 firmware no longer reports a
+  `handler-stack-peak` (the split test compared two extern statics'
+  addresses, which the compiler folded to "different").
+* **Tier 2 (`tools/run-hw`):** the skips by requirement tag of a default
+  run must be exactly `t/hw/expected-skips.txt` (the Pico: D8's 18
+  files); programs that need arguments are left out, not skipped;
+  transcript skips are listed with their reasons; a deliberate overflow
+  (check 9: a `test-commands` build of `ports/rp2`, flashed for that one
+  check, then the run's firmware back; on a Pico it must come back as "a
+  stack overflow (likely)" no sooner than 6 s, the watchdog's 8 s with
+  E1's doubled LOAD); `t/diff/nums.raku` is in the board set
+  (`spec-list.txt`); `t/hw/num-bench.raku` records the Num
+  micro-benchmarks (`num_*_us`); locks name the physical board
+  (definition and USB serial) with tables or without, a worktree reads
+  the main checkout's `runners.local.toml`, only an unconfigured Pico 2
+  also takes M5's `default` lock; every pool's board is looked for before
+  the first build; a tethered-only firmware runs (the `console`
+  transcripts, the compiler's checks skipped, `ram.<board>_tethered_*`;
+  `MICRORAKU_HW_SIZE_PROFILE`, a new name, since `MICRORAKU_HW_PROFILE`
+  is the cargo profile); `tools/test-run-hw` tests the selection with
+  fake device directories and `MICRORAKU_HW_DRY_RUN`.
+* **D8's `chip rp2040` files** are written (UNVERIFIED):
+  `t/hw/mmio-rp2040.raku`, `t/hw/edge-storm-rp2040.raku`,
+  `t/repl/mmio-rp2040.txt`, `examples/mmio-blink-rp2040.raku`; and
+  `t/hw/latency-gc-40k.raku` (`gc-free 74000`), the latency under GC with
+  the 40 KB live set every board holds. `[hw.pico]`/`[gc.pico]` lose the
+  keys a Pico can never measure.
+* **`xtask budgets`** builds the rp2 firmwares itself (Pico 2, Pico in
+  both profiles), so their flash and `[ram]` figures are never a stale
+  ELF's.
+* **Budgets:** `[hw.pico2]` `edge_gc_latency_median_us`'s raise is
+  re-explained (the figure is bimodal on the M5 firmware too) and the
+  milestone row names it; the `tether::board_oom` test no longer fails
+  under load (a repetition may raise one high-water mark of the
+  simulated link's buffers; a leak grows the heap on every one).
 
 ## Rejected
 

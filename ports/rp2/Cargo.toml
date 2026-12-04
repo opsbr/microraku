@@ -51,6 +51,10 @@ rp2040 = ["embassy-rp/rp2040", "portable-atomic/critical-section"]
 # Cargo feature because a build script cannot enable a dependency's
 # feature; `build.rs` checks it is the board definition's `boot`.
 boot2-w25q080 = ["embassy-rp/boot2-w25q080"]
+# Test-only tether requests (`proto::cmd::TEST`: a deliberate stack
+# overflow, ADR 0014 D8), for tools/run-hw's overflow check, which builds
+# and flashes such a firmware for that one test. Never in a release build.
+test-commands = ["board-runtime/test-commands"]
 # Debug logging over RTT with defmt. Off by default: the console and the
 # tether protocol (USB CDC) never depend on it (docs/design.md, "Test
 # results never depend on defmt").

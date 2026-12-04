@@ -139,19 +139,25 @@ fn heap_guard() {
             assert!(!out.contains("panic"), "{name}: {out}");
             if oom {
                 assert!(out.contains("Split it, or run it with `microraku --board`"), "{out}");
-                // Nothing of a failed compile is left on the heap: the
-                // first two may raise high-water marks (the console's
-                // queues and history), a third leaves the heap as it was.
+                // Nothing of a failed compile is left on the heap. The
+                // guard counts the whole process, the simulated link's
+                // buffers too, so a repetition may raise a high-water mark
+                // (the console's queues and history, a buffer that grew
+                // while this process was slow to read: seen under load,
+                // +363 B once): a leak grows the heap on every repetition,
+                // a high-water mark once. So of three more failed
+                // compiles, at most one may grow it.
                 drop(out);
                 let mut used = vec![settled_heap()];
-                for _ in 0..2 {
+                for _ in 0..3 {
                     let again = input(&h, lines);
                     assert!(again.contains("Out of memory while compiling"), "{name}: {again}");
                     drop(again);
                     used.push(settled_heap());
                 }
+                let grew = used.windows(2).filter(|w| w[1] > w[0] + 256).count();
                 assert!(
-                    used[2] <= used[1] + 256,
+                    grew <= 1,
                     "{name} with {free} free: the heap went from {before} to {used:?}"
                 );
             }

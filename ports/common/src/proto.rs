@@ -88,13 +88,14 @@ pub mod cmd {
     pub const POLL: u8 = 0x03;
     /// Ctrl-C: stop the running job at the next budget slice.
     pub const INTERRUPT: u8 = 0x04;
-    /// Board statistics. Request: empty, or `page:u8`. Reply:
-    /// [`super::encode_info`] key/value pairs. One frame holds
-    /// [`super::MAX_PAYLOAD`] bytes, so the keys come in pages: page 0 (an
-    /// empty request) has the M5 keys, page 1 those M6 added (ADR 0014
-    /// D7: `chip`, `repl`, `max-depth`, `installed-abi`, ...). An older
-    /// board ignores the page and answers page 0: a host keeps the first
-    /// value of each key.
+    /// Board statistics. Request: empty (page 0), or `page:u8`. Reply:
+    /// [`super::encode_info_page`] key/value pairs. One frame holds
+    /// [`super::MAX_PAYLOAD`] bytes, so the keys come in pages, filled in
+    /// order (the M5 keys first, then those M6 added, ADR 0014 D7:
+    /// `chip`, `repl`, `max-depth`, `installed-abi`, ...); a page past the
+    /// last is empty. The host asks for pages until one is empty or brings
+    /// no new key: an M5 board ignores the page and answers page 0 again,
+    /// and a host keeps the first value of each key.
     pub const INFO: u8 = 0x05;
     /// Reboot the board (the reply is sent first).
     pub const RESET: u8 = 0x06;
@@ -620,11 +621,18 @@ pub enum InfoValue {
     Text(String),
 }
 
-/// Encodes `INFO` key/value pairs: `key:str type:u8 value` with type 0 =
-/// `u32`, 1 = `str`. Pairs that would not fit in [`MAX_PAYLOAD`] are
-/// dropped.
-pub fn encode_info(pairs: &[(&str, InfoValue)]) -> Vec<u8> {
+/// The most `INFO` pages a host asks for ([`cmd::INFO`]).
+pub const INFO_PAGES_MAX: u8 = 8;
+
+/// Encodes page `page` of the `INFO` key/value pairs: `key:str type:u8
+/// value` with type 0 = `u32`, 1 = `str`. The pairs fill pages in order,
+/// each as many as fit in a reply ([`MAX_PAYLOAD`] less the status byte),
+/// so none is dropped; a page past the last is empty. (A pair that alone
+/// would not fit, a 255-byte key with a 255-byte text, is left out: the
+/// keys are short names.)
+pub fn encode_info_page(pairs: &[(&str, InfoValue)], page: u8) -> Vec<u8> {
     let mut w = Writer::new();
+    let mut at = 0u8;
     for (k, v) in pairs {
         let mut one = Writer::new();
         one.str(k);
@@ -637,9 +645,20 @@ pub fn encode_info(pairs: &[(&str, InfoValue)]) -> Vec<u8> {
             }
         }
         // One byte stays free for the status byte in front.
-        if w.buf.len() + one.buf.len() < MAX_PAYLOAD {
-            w.bytes(&one.buf);
+        if one.buf.len() >= MAX_PAYLOAD {
+            continue;
         }
+        if w.buf.len() + one.buf.len() >= MAX_PAYLOAD {
+            if at == page {
+                break;
+            }
+            at += 1;
+            w.buf.clear();
+        }
+        w.bytes(&one.buf);
+    }
+    if at != page {
+        w.buf.clear();
     }
     w.finish()
 }
@@ -832,10 +851,13 @@ mod tests {
         let (_, bad) = PollReply::decode(&p[..p.len() - 1]).unwrap();
         assert_eq!(bad.last(), Some(Err(())));
 
-        let info = encode_info(&[
-            ("heap-peak", InfoValue::Num(1234)),
-            ("installed", InfoValue::Text("blink".into())),
-        ]);
+        let info = encode_info_page(
+            &[
+                ("heap-peak", InfoValue::Num(1234)),
+                ("installed", InfoValue::Text("blink".into())),
+            ],
+            0,
+        );
         assert_eq!(
             decode_info(&info),
             vec![
@@ -843,6 +865,48 @@ mod tests {
                 ("installed".into(), InfoValue::Text("blink".into())),
             ]
         );
+    }
+
+    #[test]
+    fn info_pages_drop_nothing() {
+        // More than a frame of keys, some long (a safe-boot board name, a
+        // 20-digit count): every pair is on exactly one page, in order.
+        let long: String = core::iter::repeat_n('x', 255).collect();
+        let mut pairs: Vec<(String, InfoValue)> = Vec::new();
+        pairs.push((String::from("board"), InfoValue::Text(long.clone())));
+        for i in 0..40 {
+            pairs.push((alloc::format!("key-number-{i}"), InfoValue::Num(i)));
+        }
+        pairs.push((String::from("repl-compile-ns"), InfoValue::Text("9".repeat(20))));
+        pairs.push((String::from("installed-abi"), InfoValue::Text(long.clone())));
+        let refs: Vec<(&str, InfoValue)> =
+            pairs.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        let mut got = Vec::new();
+        let mut pages = 0;
+        for page in 0..INFO_PAGES_MAX {
+            let p = encode_info_page(&refs, page);
+            assert!(p.len() < MAX_PAYLOAD, "page {page}: {} bytes", p.len());
+            if p.is_empty() {
+                break;
+            }
+            pages += 1;
+            got.extend(decode_info(&p));
+        }
+        assert!(pages >= 3, "{pages}");
+        let want: Vec<(String, InfoValue)> = pairs.clone();
+        assert_eq!(got, want);
+        // A page past the end is empty; no pairs, no pages.
+        assert!(encode_info_page(&refs, pages).is_empty());
+        assert!(encode_info_page(&[], 0).is_empty());
+        // A pair too big for any frame is left out, not the ones after it.
+        let p = encode_info_page(
+            &[
+                (long.as_str(), InfoValue::Text(long.clone())),
+                ("after", InfoValue::Num(1)),
+            ],
+            0,
+        );
+        assert_eq!(decode_info(&p), vec![(String::from("after"), InfoValue::Num(1))]);
     }
 
     #[test]

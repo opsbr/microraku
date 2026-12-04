@@ -12,17 +12,19 @@
 //! and compiler-builtins (`__adddf3`, `__subdf3`, `__muldf3`, `__divdf3`,
 //! IEEE-exact) for everything else:
 //!
-//! - add, subtract, multiply: both operands finite ([`rom_may_add`],
+//! - add, subtract, multiply: both operands zero or normal ([`rom_may_add`],
 //!   [`rom_may_mul`]);
-//! - divide: the dividend finite and the divisor a normal number
-//!   ([`rom_may_div`]). ADR 0014 asks for a non-zero divisor; a subnormal
-//!   divisor is sent away too, since the ROM would read it as zero and
-//!   return `±Inf` where the quotient is finite (the fallback costs
-//!   nothing on the path that matters: the exponent is tested anyway).
+//! - divide: the dividend zero or normal and the divisor a normal number
+//!   ([`rom_may_div`]). ADR 0014 asks for finite operands and a non-zero
+//!   divisor; subnormal operands are sent away too, since the ROM reads
+//!   them as zero: a subnormal divisor would give `±Inf` where the
+//!   quotient is finite, and `1e-310 / 1e-10` or `1e-310 * 1e10` would give
+//!   0 where the exact result (about 1e-300) is normal. The test costs
+//!   nothing on the common path: the exponent is tested anyway, and the
+//!   mantissa only when the exponent is zero.
 //!
-//! Subnormal *results*, and subnormal operands of `+ - *`, are flushed to
-//! zero by the ROM: a documented RP2040 divergence (PROFILE.md,
-//! docs/board.md), not checked per operation.
+//! Subnormal *results* are flushed to zero by the ROM: a documented RP2040
+//! divergence (PROFILE.md, docs/board.md), not checked per operation.
 //!
 //! Conversions (`f64 as i64`, `i64 as f64`, ...) and comparisons never go
 //! to the ROM: its conversions round towards −∞ where Rust truncates.
@@ -74,20 +76,31 @@ pub const fn normal(bits: u64) -> bool {
     e != 0 && e != 0x7FF
 }
 
-/// The ROM may add or subtract `a` and `b` (as bits): both finite.
+/// `bits` is a double the ROM reads as it is: ±0 or a normal number (not
+/// subnormal, which it flushes to zero, nor NaN or ±Inf).
+pub const fn zero_or_normal(bits: u64) -> bool {
+    let e = exponent(bits);
+    if e == 0 {
+        bits << 1 == 0
+    } else {
+        e != 0x7FF
+    }
+}
+
+/// The ROM may add or subtract `a` and `b` (as bits): both zero or normal.
 pub const fn rom_may_add(a: u64, b: u64) -> bool {
-    finite(a) && finite(b)
+    zero_or_normal(a) && zero_or_normal(b)
 }
 
-/// The ROM may multiply `a` and `b`: both finite.
+/// The ROM may multiply `a` and `b`: both zero or normal.
 pub const fn rom_may_mul(a: u64, b: u64) -> bool {
-    finite(a) && finite(b)
+    zero_or_normal(a) && zero_or_normal(b)
 }
 
-/// The ROM may divide `a` by `b`: `a` finite, `b` normal (not zero, not
-/// subnormal, not NaN or ±Inf).
+/// The ROM may divide `a` by `b`: `a` zero or normal, `b` normal (not
+/// zero, not subnormal, not NaN or ±Inf).
 pub const fn rom_may_div(a: u64, b: u64) -> bool {
-    finite(a) && normal(b)
+    zero_or_normal(a) && normal(b)
 }
 
 #[cfg(test)]
@@ -128,13 +141,29 @@ mod tests {
         }
         for x in [1.0, -2.5, MIN_NORMAL, -MIN_NORMAL, f64::MAX] {
             assert!(normal(b(x)), "{x}");
+            assert!(zero_or_normal(b(x)), "{x}");
         }
+        for x in [0.0, -0.0] {
+            assert!(zero_or_normal(b(x)), "{x}");
+        }
+        for x in [SUB, -SUB, MIN_NORMAL / 2.0, f64::INFINITY, f64::NAN] {
+            assert!(!zero_or_normal(b(x)), "{x}");
+        }
+        // The largest subnormal, with the sign bit and without.
+        assert!(!zero_or_normal(0x000F_FFFF_FFFF_FFFF));
+        assert!(!zero_or_normal(0x800F_FFFF_FFFF_FFFF));
     }
 
     #[test]
-    fn add_sub_mul_need_finite_operands() {
+    fn add_sub_mul_need_zero_or_normal_operands() {
         assert!(rom_may_add(b(1.5), b(-2.25)));
-        assert!(rom_may_add(b(0.0), b(SUB)));
+        assert!(rom_may_add(b(-0.0), b(MIN_NORMAL)));
+        // MIN_NORMAL + SUB is a normal number the ROM would round down to
+        // MIN_NORMAL; 1e-310 * 1e10 is ~1e-300, not the ROM's 0.
+        assert!(!rom_may_add(b(0.0), b(SUB)));
+        assert!(!rom_may_add(b(MIN_NORMAL), b(SUB)));
+        assert!(!rom_may_mul(b(1e-310), b(1e10)));
+        assert!(!rom_may_mul(b(1e10), b(-SUB)));
         assert!(!rom_may_add(b(f64::INFINITY), b(1.0)));
         assert!(!rom_may_add(b(1.0), b(f64::NEG_INFINITY)));
         assert!(!rom_may_add(b(f64::NAN), b(1.0)));
@@ -148,7 +177,10 @@ mod tests {
     fn division_needs_a_normal_divisor() {
         assert!(rom_may_div(b(1.0), b(3.0)));
         assert!(rom_may_div(b(0.0), b(-7.0)));
-        assert!(rom_may_div(b(SUB), b(2.0)));
+        // A subnormal dividend whose quotient is normal: 1e-310 / 1e-10.
+        assert!(!rom_may_div(b(SUB), b(2.0)));
+        assert!(!rom_may_div(b(1e-310), b(1e-10)));
+        assert!(rom_may_div(b(-0.0), b(MIN_NORMAL)));
         // x / 0, 0 / 0, Inf / 0, -Inf / 0: compiler-builtins.
         assert!(!rom_may_div(b(1.0), b(0.0)));
         assert!(!rom_may_div(b(1.0), b(-0.0)));

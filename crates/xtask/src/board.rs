@@ -43,6 +43,10 @@ pub fn pairs(b: &BoardDef) -> Vec<(&'static str, String)> {
         ("repl_budget", images.repl_budget.to_string()),
         ("install_headroom", images.install_headroom.to_string()),
         ("rust_heap_limit", images.rust_heap_limit.to_string()),
+        // The idle figure every board's Rust-heap contract is checked
+        // against (the same for every board); tools/test-qemu-tether
+        // checks that the booted firmware stays within it.
+        ("rust_heap_idle", boards::RUST_HEAP_IDLE.to_string()),
         ("clock_hz", b.run.clock_hz.to_string()),
     ]
 }

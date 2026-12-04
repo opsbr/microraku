@@ -1135,7 +1135,10 @@ impl Compiler<'_> {
             module: None,
             abort: self.opts.abort,
             abi: None,
-            chip: self.opts.chip,
+            // Compile-time code never has MMIO access, and its image never
+            // leaves the compiler: chip-neutral, so the evaluator's VM (the
+            // host's, whatever chip the program is for) loads it.
+            chip: None,
         };
         let image = match Compiler::new(self.env, &opts, None).compile_stmts(stmts, span) {
             Ok(i) => i,
