@@ -921,6 +921,23 @@ impl<P: Platform> Runtime<P> {
         match st {
             Status::Yielded => {}
             Status::NeedsEvent => {
+                // Idle-time GC work first (ADR 0015 D5): the rest of a lazy
+                // sweep, and a collection when the heap is near full and
+                // the next timer far enough; it stops as soon as a task
+                // can run, and then there is nothing to wait for.
+                let runnable = {
+                    let mut h = RtHal {
+                        plat: &mut self.plat,
+                        hal: &mut self.hal,
+                        transport: &mut self.transport,
+                        con: &mut self.con,
+                        no_mmio: false,
+                    };
+                    s.vm().idle(&mut h)
+                };
+                if runnable {
+                    return;
+                }
                 let deadline = s.vm().next_deadline();
                 let w = self
                     .plat

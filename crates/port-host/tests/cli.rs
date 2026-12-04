@@ -571,3 +571,71 @@ fn compiling_for_another_chip() {
         stderr(&o)
     );
 }
+
+/// The repository root (tests run in the crate's directory).
+fn repo_root() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+#[test]
+fn print_allocs_matches_its_golden_file() {
+    // ADR 0015 D6: the report of the fixture, pinned; a linked module's
+    // sites carry its own file name. `--print-allocs` compiles without
+    // running, so nothing the program prints appears.
+    let root = repo_root();
+    let o = bin()
+        .current_dir(&root)
+        .args([
+            "-I",
+            "t/print-allocs/lib",
+            "--print-allocs=all",
+            "t/print-allocs/allocs.raku",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let want = std::fs::read_to_string(root.join("t/print-allocs/allocs.txt")).unwrap();
+    assert_eq!(
+        stdout(&o),
+        want,
+        "regenerate t/print-allocs/allocs.txt if intended"
+    );
+    // Without `=all`: only the `always` sites.
+    let o = bin()
+        .current_dir(&root)
+        .args([
+            "-I",
+            "t/print-allocs/lib",
+            "--print-allocs",
+            "t/print-allocs/allocs.raku",
+        ])
+        .output()
+        .unwrap();
+    let always: String = want
+        .lines()
+        .filter(|l| l.ends_with(" always"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_eq!(stdout(&o), always);
+}
+
+#[test]
+fn print_allocs_runs_on_every_spec_file() {
+    let root = repo_root();
+    let mut n = 0;
+    for e in std::fs::read_dir(root.join("t/spec")).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().is_none_or(|x| x != "raku") {
+            continue;
+        }
+        let o = bin()
+            .current_dir(&root)
+            .arg("--print-allocs=all")
+            .arg(&p)
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(0), "{}: {}", p.display(), stderr(&o));
+        n += 1;
+    }
+    assert!(n > 50);
+}

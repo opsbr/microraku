@@ -11,6 +11,11 @@
 //!   is capped at [`vm_core::GC_TRACE_MAX`].
 //! * `&__gc-trace-log()`: the log so far, oldest first, as a List of
 //!   `[start-us, end-us, kind]`.
+//! * `&__gc-threshold()`, `&__gc-threshold($bytes)`: the collection
+//!   threshold (net bytes since the last collection), Inf when off; sets
+//!   it (`Inf` turns it off) and returns the new value.
+//! * `&__gc-idle()`, `&__gc-idle($on)`: idle-time collection (ADR 0015
+//!   D5) on or off; sets it and returns the new value.
 
 use hal::Hal;
 use vm_core::{Args, GcKind, Native, Value, Vm, VmResult};
@@ -24,6 +29,8 @@ pub(crate) fn install(vm: &mut Vm) {
         Native::new("__gc-info", info),
         Native::new("__gc-trace", trace),
         Native::new("__gc-trace-log", trace_log),
+        Native::new("__gc-threshold", threshold),
+        Native::new("__gc-idle", idle),
     ];
     vm.register_subs(SUBS);
 }
@@ -38,19 +45,21 @@ fn collect(vm: &mut Vm, _h: &mut dyn Hal, _a: &Args) -> VmResult<Value> {
 fn info(vm: &mut Vm, _h: &mut dyn Hal, _a: &Args) -> VmResult<Value> {
     let s = vm.stats();
     let g = vm.gc_times();
+    let gi = vm.gc_idle();
+    let largest = vm.heap.largest_free_bytes();
     let hs = vm.heap.stats();
     let (wrapped, tracing) = match vm.gc_trace() {
         Some(t) => (t.wrapped, true),
         None => (false, false),
     };
-    let fields: [(&str, u64); 14] = [
+    let fields: [(&str, u64); 17] = [
         ("heap-bytes", hs.region_bytes as u64),
         ("heap-capacity", hs.limit as u64),
         ("heap-used", hs.used as u64),
         ("heap-peak", hs.peak as u64),
         ("heap-free", hs.limit.saturating_sub(hs.used) as u64),
         ("heap-live", hs.live_last as u64),
-        ("largest-free", vm.heap.largest_free_bytes() as u64),
+        ("largest-free", largest as u64),
         ("gc-runs", u64::from(hs.collections)),
         ("gc-max-pause-us", u64::from(s.max_pause_us)),
         (
@@ -68,8 +77,14 @@ fn info(vm: &mut Vm, _h: &mut dyn Hal, _a: &Args) -> VmResult<Value> {
         ("allocated-since-gc", hs.allocated_since_gc),
         (
             "alloc-max-us",
-            u64::from(vm.ticks_to_us(g.alloc_max_ticks.into())),
+            u64::from(vm.ticks_to_us(hs.alloc_max_ticks.into())),
         ),
+        (
+            "alloc-sweep-max-us",
+            u64::from(vm.ticks_to_us(hs.alloc_sweep_max_ticks.into())),
+        ),
+        ("gc-idle-runs", u64::from(gi.runs)),
+        ("gc-idle-overruns", u64::from(gi.overruns)),
     ];
     let h = vm.new_hash(fields.len() + 2)?;
     let mark = vm.heap.save();
@@ -98,6 +113,39 @@ fn put(vm: &mut Vm, h: Value, k: &str, v: Value) -> VmResult<()> {
     r.map(|_| ())
 }
 
+/// `&__gc-threshold()` / `&__gc-threshold($bytes)`: the threshold in
+/// bytes, or Inf when off; a non-negative Int sets it, Inf turns it off.
+fn threshold(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    if a.len(vm) > 0 {
+        let v = a.pos(vm, 0);
+        let n = int_arg(vm, v)?;
+        if n < 0 {
+            return Err(vm.die_str("GC::threshold: the threshold must be >= 0 (or Inf)"));
+        }
+        let bytes = if n == i64::MAX {
+            usize::MAX // gc::NO_THRESHOLD
+        } else {
+            usize::try_from(n).unwrap_or(usize::MAX - 1)
+        };
+        vm.heap.set_threshold(bytes);
+    }
+    match vm.heap.threshold() {
+        usize::MAX => vm.new_num(f64::INFINITY),
+        t => vm.int_result(t as i64),
+    }
+}
+
+/// `&__gc-idle()` / `&__gc-idle($on)`: whether idle-time collection is on;
+/// an argument sets it.
+fn idle(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    if a.len(vm) > 0 {
+        let v = a.pos(vm, 0);
+        let on = vm.truthy_checked(v)?;
+        vm.set_gc_idle(on);
+    }
+    Ok(Value::bool(vm.gc_idle().on))
+}
+
 /// `&__gc-trace($n)`: Nil; dies when `$n` is negative or above the cap,
 /// the port has no GC clock, or the Rust heap cannot hold the ring.
 fn trace(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
@@ -112,7 +160,8 @@ fn trace(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 
 /// `&__gc-trace-log()`: `[start-us, end-us, kind]` per entry, oldest
 /// first (empty when not tracing). Times are microseconds since the trace
-/// started; the kind is a Str (`alloc`, `stress`, `explicit`). The entries
+/// started; the kind is a Str (`alloc`, `stress`, `explicit`,
+/// `threshold`, `idle`, `sweep`: a lazy sweep's chunks at idle). The entries
 /// are those held when it was called (building the list may collect and
 /// log more).
 fn trace_log(vm: &mut Vm, _h: &mut dyn Hal, _a: &Args) -> VmResult<Value> {

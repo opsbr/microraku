@@ -34,8 +34,10 @@ use crate::chip::Chip;
 /// before the boot-RAM cuts of M6 step 4 (ADR 0014 D3: 256 roots, the
 /// natives and global names as tables in flash). Raised on 2026-12-03 by
 /// +52 B to 11,965 (ADR 0015 step "metrics first"): the prelude's fourth
-/// image, the built-in `GC` module, and `class VM`.
-pub const RUST_HEAP_IDLE: u32 = 11_965;
+/// image, the built-in `GC` module, and `class VM`. Raised on 2026-12-03
+/// by +16 B to 11,981 (ADR 0015 step 2): `GC::threshold` and `GC::idle`
+/// (the M33 lane read 11,981, now the larger).
+pub const RUST_HEAP_IDLE: u32 = 11_981;
 
 /// Rust heap a program may use for native temporaries: what the host
 /// enforces (`MICRORAKU_RUST_HEAP_LIMIT`, the justfile's `spec`,
@@ -754,12 +756,12 @@ mod tests {
                 assert!(left >= RUST_HEAP_LIMIT, "{} {}: {left}", b.name, p.name());
             }
         }
-        // Pico 2: 131,072 - 11,965 - 32,768 = 86,339 B for natives.
-        assert_eq!(128 * 1024 - RUST_HEAP_IDLE - 32 * 1024, 86_339);
-        // Pico: 65,536 - 11,965 - 16,384 = 37,187 B (4,419 above the 32 KiB
-        // limit); REPL 53,571 >= 40,960.
-        assert_eq!(64 * 1024 - RUST_HEAP_IDLE - 16 * 1024, 37_187);
-        assert_eq!(64 * 1024 - RUST_HEAP_IDLE, 53_571);
+        // Pico 2: 131,072 - 11,981 - 32,768 = 86,323 B for natives.
+        assert_eq!(128 * 1024 - RUST_HEAP_IDLE - 32 * 1024, 86_323);
+        // Pico: 65,536 - 11,981 - 16,384 = 37,171 B (4,403 above the 32 KiB
+        // limit); REPL 53,555 >= 40,960.
+        assert_eq!(64 * 1024 - RUST_HEAP_IDLE - 16 * 1024, 37_171);
+        assert_eq!(64 * 1024 - RUST_HEAP_IDLE, 53_555);
     }
 
     #[test]

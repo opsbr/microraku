@@ -1,6 +1,8 @@
 //! Mark-and-sweep with a fixed mark stack and rescan-on-overflow.
 
-use crate::heap::{CollectStats, Heap, FREE, HEAD, MARK, MARK_STACK_LEN, TAIL};
+use crate::heap::{
+    CollectStats, Heap, FREE, HEAD, MARK, MARK_STACK_LEN, SWEEP_CHUNK_WORDS, TAIL, WORD_BLOCKS,
+};
 use crate::value::{is_heap_ref, BLOCK_BYTES};
 
 /// An in-progress collection; see [`Heap::begin_collection`].
@@ -9,9 +11,11 @@ use crate::value::{is_heap_ref, BLOCK_BYTES};
 /// created. Mark the VM's roots with [`mark`](Self::mark), complete the
 /// marking with [`rescan`](Self::rescan) (the overflow rescan; optional, so
 /// that a caller can time it as its own phase), then call
-/// [`finish`](Self::finish) to sweep.
+/// [`finish`](Self::finish) to sweep the whole heap now, or
+/// [`finish_lazy`](Self::finish_lazy) to leave the sweep to allocation and
+/// idle time (ADR 0015 D4).
 ///
-/// Only `finish` sweeps. A collection dropped unfinished (for example because
+/// Only `finish` and `finish_lazy` free. A collection dropped unfinished (for example because
 /// root enumeration returned early through `?`, or unwound) is **aborted**:
 /// its marks are cleared and nothing is freed, because the roots not yet
 /// marked may still reach live objects. [`abort`](Self::abort) does the same
@@ -22,10 +26,12 @@ pub struct Collection<'h> {
 }
 
 impl Heap {
-    /// Starts a collection: marks the root stack and the emergency reserve
-    /// and returns a handle for marking further roots. This lets the VM
-    /// enumerate its roots without collecting them into a buffer.
+    /// Starts a collection: finishes a pending lazy sweep, marks the root
+    /// stack and the emergency reserve and returns a handle for marking
+    /// further roots. This lets the VM enumerate its roots without
+    /// collecting them into a buffer.
     pub fn begin_collection(&mut self) -> Collection<'_> {
+        self.finish_sweep();
         if self.marking {
             // A previous `Collection` was leaked mid-mark; start clean.
             self.abort_collection();
@@ -214,83 +220,230 @@ impl Heap {
         }
     }
 
-    /// Sweeps the whole heap: MARK becomes HEAD, unmarked objects become
-    /// FREE. Fills `s`'s live and freed counts and returns the first free
-    /// block (0 when none).
+    /// Sweeps from block `from` (nothing being freed there) to the end of
+    /// table word `nominal - 1` and then on to the end of an object being
+    /// freed across that point (R2: a chunk ends at an object boundary, so
+    /// the next one starts with nothing being freed and keeps a TAIL at its
+    /// start). MARK becomes HEAD, unmarked objects become FREE. Adds the
+    /// counts to `acc` and returns the block after the last one swept.
     ///
     /// Table-driven (ADR 0015 D2): one allocation-table word (16 blocks)
     /// per step. A word of FREE blocks is skipped, and so is a word of
     /// TAILs (the middle of a large object: kept or freed whole); any
     /// other word takes four lookups in [`SWEEP`], one per table byte,
     /// which give the new byte, whether an object being freed continues
-    /// into the next byte, and the byte's live and freed counts.
-    fn sweep(&mut self, s: &mut CollectStats) -> usize {
+    /// into the next byte, and the byte's live and freed counts. Only a
+    /// chunk's first word (when it starts inside one) goes field by field.
+    ///
+    /// The sweep does not feed the free lists (ADR 0015 step 2 measured it
+    /// on tier 1: no gain in the programs' totals or the longest search,
+    /// and a third more sweep work inside an allocation); `free` does.
+    fn sweep_words(&mut self, from: usize, nominal: usize, acc: &mut SweepAcc) -> usize {
         const ALL_TAIL: u32 = 0xAAAA_AAAA;
-        let n_blocks = self.n_blocks;
-        let (mut live_blocks, mut freed_blocks) = (0usize, 0usize);
-        let (mut live_objects, mut freed_objects) = (0usize, 0usize);
-        let mut first_free = 0;
+        let n_words = self.atb.len() / 4;
+        let mut wi = from / WORD_BLOCKS;
         let mut freeing = 0usize;
-        for (wi, slot) in self.atb_words().iter_mut().enumerate() {
-            let old = u32::from_le(*slot);
+        let skip = from % WORD_BLOCKS;
+        if skip != 0 {
+            // The fields below `from` are swept already: field by field.
+            let old = self.atb_word(wi);
+            let mut new = old;
+            for j in skip..WORD_BLOCKS {
+                let v = (old >> (2 * j)) & 3;
+                let out = match v as u8 {
+                    MARK => {
+                        freeing = 0;
+                        acc.live_blocks += 1;
+                        acc.live_objects += 1;
+                        HEAD
+                    }
+                    HEAD => {
+                        freeing = 1;
+                        acc.freed_blocks += 1;
+                        acc.freed_objects += 1;
+                        FREE
+                    }
+                    TAIL if freeing != 0 => {
+                        acc.freed_blocks += 1;
+                        FREE
+                    }
+                    TAIL => {
+                        acc.live_blocks += 1;
+                        TAIL
+                    }
+                    _ => {
+                        freeing = 0;
+                        FREE
+                    }
+                };
+                new = (new & !(3 << (2 * j))) | (u32::from(out) << (2 * j));
+            }
+            self.store_swept(wi, old, new, !0u32 << (2 * skip), acc);
+            wi += 1;
+        }
+        while wi < n_words && wi < nominal {
+            let old = self.atb_word(wi);
             let new = if old == 0 {
                 freeing = 0;
                 0
             } else if old == ALL_TAIL {
                 if freeing == 0 {
-                    live_blocks += 16;
+                    acc.live_blocks += 16;
+                    wi += 1;
                     continue;
                 }
-                *slot = 0;
-                freed_blocks += 16;
+                acc.freed_blocks += 16;
                 0
             } else {
-                let (mut nw, mut acc) = (0u32, 0u32);
+                let (mut nw, mut sum) = (0u32, 0u32);
                 for k in 0..4 {
                     let e = SWEEP[freeing][((old >> (8 * k)) & 0xFF) as usize];
                     nw |= (e & 0xFF) << (8 * k);
                     freeing = ((e >> 8) & 1) as usize;
-                    acc += e >> 9;
+                    sum += e >> 9;
                 }
-                *slot = nw.to_le();
-                live_blocks += (acc & 31) as usize;
-                freed_blocks += ((acc >> 5) & 31) as usize;
-                live_objects += ((acc >> 10) & 31) as usize;
-                freed_objects += ((acc >> 15) & 31) as usize;
+                acc.live_blocks += (sum & 31) as usize;
+                acc.freed_blocks += ((sum >> 5) & 31) as usize;
+                acc.live_objects += ((sum >> 10) & 31) as usize;
+                acc.freed_objects += ((sum >> 15) & 31) as usize;
                 nw
             };
-            if first_free == 0 {
-                // Bit 2j is set iff block j of this word is FREE; block 0
-                // of the heap never counts.
-                let mut f = !(new | (new >> 1)) & 0x5555_5555;
-                if wi == 0 {
-                    f &= !1;
-                }
-                if f != 0 {
-                    let b = wi * 16 + (f.trailing_zeros() / 2) as usize;
-                    if b < n_blocks {
-                        first_free = b;
-                    }
-                }
-            }
+            self.store_swept(wi, old, new, !0, acc);
+            wi += 1;
         }
-        s.live_bytes = live_blocks * BLOCK_BYTES;
-        s.freed_bytes = freed_blocks * BLOCK_BYTES;
-        s.live_objects = live_objects;
-        s.freed_objects = freed_objects;
-        first_free
+        let mut end = wi * WORD_BLOCKS;
+        // R2: run on to the end of an object being freed across the end.
+        while freeing != 0 && wi < n_words {
+            let old = self.atb_word(wi);
+            if old == ALL_TAIL {
+                acc.freed_blocks += 16;
+                self.store_swept(wi, old, 0, !0, acc);
+                wi += 1;
+                end = wi * WORD_BLOCKS;
+                continue;
+            }
+            // Its last TAILs: the TAIL fields at the bottom of the word.
+            // Bit 2j: field j is TAIL (10).
+            let tails = (old >> 1) & !old & 0x5555_5555;
+            let k = ((tails | 0xAAAA_AAAA).trailing_ones() / 2) as usize;
+            let mask = (1u32 << (2 * k)) - 1; // k < 16
+            acc.freed_blocks += k;
+            self.store_swept(wi, old, old & !mask, mask, acc);
+            end = wi * WORD_BLOCKS + k;
+            freeing = 0;
+        }
+        end.min(self.n_blocks)
+    }
+
+    /// Stores swept table word `wi` (`old` -> `new`) and notes the first
+    /// free block among the fields in `fields` (both bits of each field
+    /// swept now).
+    #[inline(always)]
+    fn store_swept(&mut self, wi: usize, old: u32, new: u32, fields: u32, acc: &mut SweepAcc) {
+        if new != old {
+            self.atb_words()[wi] = new.to_le();
+        }
+        if acc.first_free != 0 {
+            return;
+        }
+        // Bit 2j is set iff block j of this word is FREE; block 0 of the
+        // heap and the fields past the last block never count.
+        let mut f = !(new | (new >> 1)) & 0x5555_5555 & fields;
+        if wi == 0 {
+            f &= !1;
+        }
+        let base = wi * WORD_BLOCKS;
+        if base + WORD_BLOCKS > self.n_blocks {
+            f &= (1u32 << (2 * (self.n_blocks - base))) - 1;
+        }
+        if f != 0 {
+            acc.first_free = base + (f.trailing_zeros() / 2) as usize;
+        }
+    }
+
+    /// The whole sweep at once (see [`Collection::finish`]): fills `s`'s
+    /// live and freed counts and returns the first free block (0 when
+    /// none).
+    fn sweep(&mut self, s: &mut CollectStats) -> usize {
+        let mut acc = SweepAcc::default();
+        let n_words = self.atb.len() / 4;
+        self.sweep_words(0, n_words, &mut acc);
+        s.live_bytes = acc.live_blocks * BLOCK_BYTES;
+        s.freed_bytes = acc.freed_blocks * BLOCK_BYTES;
+        s.live_objects = acc.live_objects;
+        s.freed_objects = acc.freed_objects;
+        acc.first_free
+    }
+
+    /// Whether a lazy sweep is pending (ADR 0015 D4).
+    #[inline]
+    pub fn sweep_pending(&self) -> bool {
+        self.sweep_ptr < self.n_blocks
+    }
+
+    /// Sweeps the next chunk of a pending lazy sweep ([`SWEEP_CHUNK_WORDS`]
+    /// table words, run on to an object boundary) and returns the blocks it
+    /// covered (0 when none is pending). The hints come down to the
+    /// chunk's first free block. The last chunk completes the sweep:
+    /// `heap-live` and `freed_last` are then known, and the threshold
+    /// counts again from the collection.
+    pub fn sweep_chunk(&mut self) -> usize {
+        self.sweep_some(SWEEP_CHUNK_WORDS)
+    }
+
+    /// Finishes a pending lazy sweep (all remaining chunks at once).
+    pub fn finish_sweep(&mut self) {
+        let n_words = self.atb.len() / 4;
+        self.sweep_some(n_words);
+    }
+
+    fn sweep_some(&mut self, words: usize) -> usize {
+        if !self.sweep_pending() {
+            return 0;
+        }
+        let mut acc = SweepAcc::default();
+        let from = self.sweep_ptr;
+        let w0 = from / WORD_BLOCKS;
+        let next = self.sweep_words(from, w0 + words, &mut acc);
+        let freed = acc.freed_blocks * BLOCK_BYTES;
+        debug_assert!(self.used >= freed);
+        self.used -= freed;
+        self.swept += freed as u64;
+        self.sweep_freed += acc.freed_blocks;
+        let ff = acc.first_free;
+        self.chunk_freed = acc.freed_blocks;
+        if ff != 0 {
+            if ff < self.hint {
+                self.hint = ff;
+            }
+            self.lower_fit(ff);
+        }
+        self.sweep_ptr = next;
+        if !self.sweep_pending() {
+            self.freed_last = self.sweep_freed * BLOCK_BYTES;
+            self.live_last = self.used;
+        }
+        self.update_alloc_limit();
+        next - from
+    }
+
+    /// Ends marking (rescan included) and resets what every collection
+    /// resets; the caller sweeps.
+    fn end_marking(&mut self) -> CollectStats {
+        self.rescan_overflowed();
+        debug_assert!(self.msp == 0 && self.ovf_lo > self.ovf_hi);
+        self.collections += 1;
+        self.marking = false;
+        CollectStats {
+            mark_overflows: self.overflows,
+            rescan_blocks: self.rescan_blocks,
+            ..CollectStats::default()
+        }
     }
 
     /// Completes marking, then sweeps (see [`Collection::finish`]).
     fn finish_collection(&mut self) -> CollectStats {
-        self.rescan_overflowed();
-        debug_assert!(self.msp == 0 && self.ovf_lo > self.ovf_hi);
-
-        let mut s = CollectStats {
-            mark_overflows: self.overflows,
-            rescan_blocks: self.rescan_blocks,
-            ..CollectStats::default()
-        };
+        let mut s = self.end_marking();
         let first_free = self.sweep(&mut s);
         debug_assert_eq!(self.used, s.live_bytes + s.freed_bytes);
         self.used = s.live_bytes;
@@ -299,15 +452,39 @@ impl Heap {
         } else {
             first_free
         };
-        self.fit_hint = self.hint;
-        self.fit_len = 1;
+        self.fit = [(self.hint, 1); 2];
         self.freed_last = s.freed_bytes;
         self.live_last = s.live_bytes;
         self.swept += s.freed_bytes as u64;
-        self.collections += 1;
-        self.marking = false;
+        self.gc_base = self.used as u64 + self.swept;
+        self.update_alloc_limit();
         s
     }
+
+    /// Completes marking and leaves the sweep pending (see
+    /// [`Collection::finish_lazy`]).
+    fn finish_collection_lazy(&mut self) -> CollectStats {
+        let mut s = self.end_marking();
+        s.lazy = true;
+        self.sweep_ptr = 0;
+        self.sweep_freed = 0;
+        // `used + swept` stays constant while the sweep frees garbage, so
+        // the net count starts here.
+        self.gc_base = self.used as u64 + self.swept;
+        self.update_alloc_limit();
+        s
+    }
+}
+
+/// Counts of a sweep (or of one chunk).
+#[derive(Default)]
+struct SweepAcc {
+    live_blocks: usize,
+    freed_blocks: usize,
+    live_objects: usize,
+    freed_objects: usize,
+    /// The first free block seen (0: none).
+    first_free: usize,
 }
 
 impl Collection<'_> {
@@ -341,11 +518,23 @@ impl Collection<'_> {
         self.heap.rescan_overflowed();
     }
 
-    /// Completes marking (including overflow rescans), sweeps, and returns
-    /// the collection's statistics.
+    /// Completes marking (including overflow rescans), sweeps the whole
+    /// heap, and returns the collection's statistics.
     pub fn finish(mut self) -> CollectStats {
         self.done = true;
         self.heap.finish_collection()
+    }
+
+    /// Completes marking (including overflow rescans) and leaves the sweep
+    /// to run lazily (ADR 0015 D4): allocations sweep the next chunk when
+    /// the free lists and the swept region cannot serve them
+    /// ([`Heap::sweep_chunk`]), idle time sweeps on, and the next
+    /// collection finishes what is left first. Until then `used` still
+    /// counts the garbage not reached, and the statistics' live and freed
+    /// counts are 0 ([`CollectStats::lazy`]).
+    pub fn finish_lazy(mut self) -> CollectStats {
+        self.done = true;
+        self.heap.finish_collection_lazy()
     }
 
     /// Abandons the collection: clears the marks and frees nothing, exactly

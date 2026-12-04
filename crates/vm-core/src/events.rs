@@ -22,6 +22,13 @@
 //! | 6 `DROPPED` | raw: events dropped because the buffer was full |
 //! | 7 `LAST` | raw: the code of the event [`Vm::next_event`] returned last ([`EV_TIMER`] before any) |
 //! | 8.. | raw: [`QUEUE`] slots of `[timestamp lo, timestamp hi, code]` |
+//! | 32 `DUE`, 33 | raw: a timer's next due time (µs, lo and hi; all ones: none) |
+//! | 34 `PERIOD` | raw: a timer's period (µs, saturated at `u32::MAX`; 0: once) |
+//!
+//! `DUE` and `PERIOD` let the idle-time collector see the HAL timers
+//! (`Supply.interval`), which the scheduler's own timer list does not
+//! ([`Vm::next_hal_due`], ADR 0015 D5). They are set at subscribe time and
+//! advanced per event; a pin subscription leaves them at "none".
 //!
 //! `LAST` exists because the slot an event was read from cannot be read
 //! again: once a full buffer is popped, the next drain writes at
@@ -59,13 +66,15 @@ pub mod sw {
     pub const DROPPED: usize = 6;
     pub const LAST: usize = 7;
     pub const RING: usize = 8;
+    pub const DUE: usize = RING + 3 * super::QUEUE;
+    pub const PERIOD: usize = DUE + 2;
     /// Traced words (`NEXT`, `WAITER`, `CONSUMER`).
     pub const SCAN: u16 = 3;
 }
 
 /// Events a subscription buffers between two reads by its consumer.
 pub const QUEUE: usize = 8;
-const WORDS: usize = sw::RING + 3 * QUEUE;
+const WORDS: usize = sw::PERIOD + 1;
 
 /// `INFO` flag: closed (no longer in the VM's list).
 pub const SF_CLOSED: u32 = 1 << 24;
@@ -123,6 +132,8 @@ impl Vm {
         for i in 0..WORDS {
             self.set_sub_word(s, i, 0);
         }
+        self.set_sub_word(s, sw::DUE, u32::MAX);
+        self.set_sub_word(s, sw::DUE + 1, u32::MAX);
         self.set_sub_word(s, sw::INFO, source.raw() as u32 | edges << 16);
         Ok(s)
     }
@@ -169,11 +180,14 @@ impl Vm {
             return Ok(None);
         };
         let s = self.new_subscription(SourceId::timer(id), 0)?;
+        let due = hal.now_us().saturating_add(delay_us);
         match hal.timer_start(id, delay_us, period_us) {
             Ok(()) => {}
             Err(HalError::Unsupported) => return Ok(None),
             Err(e) => return Err(self.hal_error("cannot start timer", e)),
         }
+        self.set_due(s, due);
+        self.set_sub_word(s, sw::PERIOD, period_us.min(u64::from(u32::MAX)) as u32);
         self.timer_ids |= 1 << id;
         self.link_subscription(s);
         Ok(Some(s))
@@ -277,6 +291,48 @@ impl Vm {
             self.set_field(s, sw::NEXT, self.dead_subs);
             self.dead_subs = s;
         }
+    }
+
+    // ---- timer due times (ADR 0015 D5) ----------------------------------------------------
+
+    fn due(&self, s: Value) -> u64 {
+        u64::from(self.sub_word(s, sw::DUE + 1)) << 32 | u64::from(self.sub_word(s, sw::DUE))
+    }
+
+    fn set_due(&mut self, s: Value, t: u64) {
+        self.set_sub_word(s, sw::DUE, t as u32);
+        self.set_sub_word(s, sw::DUE + 1, (t >> 32) as u32);
+    }
+
+    /// A timer of `s` fired at `at`: its next due time is one period on
+    /// (past `at`, if events were lost), or none for a one-shot timer.
+    fn advance_due(&mut self, s: Value, at: u64) {
+        let period = u64::from(self.sub_word(s, sw::PERIOD));
+        let mut due = self.due(s);
+        if period == 0 || due == u64::MAX {
+            due = u64::MAX;
+        } else {
+            due = due.saturating_add(period);
+            if due <= at {
+                // Behind: skip the periods already past.
+                due = at + period - (at - due) % period;
+            }
+        }
+        self.set_due(s, due);
+    }
+
+    /// The earliest due time of the open HAL timer subscriptions
+    /// (`Supply.interval`), which [`Vm::next_deadline`] does not see.
+    pub fn next_hal_due(&self) -> Option<u64> {
+        let mut best = u64::MAX;
+        let mut s = self.subs;
+        while !s.is_empty() {
+            if self.sub_source(s).kind() == SourceKind::Timer {
+                best = best.min(self.due(s));
+            }
+            s = self.field(s, sw::NEXT);
+        }
+        (best != u64::MAX).then_some(best)
     }
 
     // ---- reading -----------------------------------------------------------------------
@@ -388,6 +444,9 @@ impl Vm {
             if self.sub_source(s) == ev.source
                 && (code == EV_TIMER || self.sub_edges(s) & code != 0)
             {
+                if code == EV_TIMER {
+                    self.advance_due(s, ev.timestamp_us);
+                }
                 self.sub_push(s, ev.timestamp_us, code);
             }
             s = next;

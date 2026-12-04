@@ -11,8 +11,12 @@
 //!   `EMPTY` value word `0`).
 //! * A side table (the ATB) holds 2 bits per block: FREE, HEAD, TAIL, MARK.
 //!   It and the mark stack (512 bytes) follow the arena in the same region.
-//!   Allocation is first fit from a free-block hint. The collector is
-//!   non-moving and stop-the-world.
+//!   Requests of 1-4 blocks take the run at the free hint (the lowest
+//!   free block) when it fits, else pop per-size free lists that eager
+//!   frees feed (validated hints threaded through free runs); the rest
+//!   take the first fit from the hint, a table word at a time. The
+//!   collector is non-moving; marking is stop-the-world, sweeping may be
+//!   lazy (ADR 0015 D4).
 //! * A [`Ref`] is an object's byte offset from the heap base, so heap dumps
 //!   ([`Heap::objects`]) are position-independent and identical on the 64-bit
 //!   host and the 32-bit board.
@@ -56,7 +60,18 @@
 //!   rewinding to the lowest one, so long chains are linear whichever way
 //!   their links point.
 //! * The sweep is table-driven: one allocation-table word (16 blocks) per
-//!   step, skipping words of free blocks and of an object's TAILs.
+//!   step, skipping words of free blocks and of an object's TAILs. It runs
+//!   at once ([`Collection::finish`]) or lazily
+//!   ([`Collection::finish_lazy`]): a sweep pointer separates the swept
+//!   region; above it MARK is live and HEAD garbage. Allocation sweeps the
+//!   next chunk ([`Heap::sweep_chunk`]) when the lists and the swept
+//!   region cannot serve it, a new object above the pointer is written
+//!   MARK (allocate black), a chunk ends at an object boundary, and list
+//!   entries are validated against the table before use (rules R1-R3).
+//! * [`Heap::set_threshold`] makes allocation ask for a collection
+//!   ([`AllocError::Threshold`]) after so many net bytes; [`Heap::lock`]
+//!   makes it fail ([`AllocError::Locked`]). Both, and the limit, share
+//!   the one compare of the fast path.
 //! * Object sizes are not stored: size queries ([`Heap::size_blocks`],
 //!   [`Heap::bytes`], ...) walk the allocation table and cost O(object
 //!   size). Word access ([`Heap::word`]) is O(1). Keep lengths the VM needs
@@ -145,7 +160,7 @@ mod tests;
 pub use collect::Collection;
 pub use heap::{
     AllocError, CollectStats, Heap, HeapStats, ObjectInfo, Objects, VerifyError,
-    DEFAULT_ROOT_CAPACITY, MARK_STACK_LEN,
+    DEFAULT_ROOT_CAPACITY, FREE_LISTS, MARK_STACK_LEN, NO_THRESHOLD, SWEEP_CHUNK_WORDS,
 };
 pub use roots::{RootMark, RootScope, RootSlot, RootStackFull, ROOT_RESERVE};
 pub use value::{

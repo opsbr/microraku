@@ -64,6 +64,12 @@ const STDERR_PREFIX: &str = "# ! ";
 /// MMU.
 const GC_TRACE_ENTRIES: usize = 256;
 
+/// The programs whose allocations are timed too (ADR 0015 D9: the
+/// `KEY-alloc-max` and `KEY-alloc-sweep-max` keys): two clock reads per
+/// allocation that misses its free list and per lazy-sweep chunk inside
+/// one, which their instruction counts include.
+const ALLOC_TIMED: &[&str] = &["react-blink", "gc-churn"];
+
 /// The program partition: whatever QEMU's loader put at `__program_start`.
 pub fn partition() -> &'static [u8] {
     // Linker symbols: only their addresses are meaningful.
@@ -285,6 +291,10 @@ fn run_to_end(vm: &mut Vm, hal: &mut QemuHal<'_>, err: &mut ErrSink) -> Ended {
         match status {
             Status::Yielded => continue,
             Status::NeedsEvent => {
+                // Idle-time GC work first (ADR 0015 D5).
+                if vm.idle(hal) {
+                    continue;
+                }
                 if hal.wait_for_event(vm.next_deadline()) == Wake::Exhausted {
                     hal.finish_echo();
                     err.write(DEADLOCK);
@@ -492,8 +502,11 @@ fn run_program(
     // budgets`, `xtask mmu`): collections only, no allocation timing, so
     // the instruction counts do not move. Started just before the run, so
     // its times count from the program's start.
+    let time_allocs = ALLOC_TIMED.contains(&entry.key);
     let traced = entry.has(FLAG_ICOUNT)
-        && session.gc_trace_start(GC_TRACE_ENTRIES, false).is_ok();
+        && session
+            .gc_trace_start(GC_TRACE_ENTRIES, time_allocs)
+            .is_ok();
     let (outcome, run_cycles) =
         cycles::measure(|| run_images(&mut session, entry.image, &mut hal, &mut err, None));
     // Sleeping in WFI is not work: count what ran.
@@ -649,6 +662,23 @@ fn run_program(
                 report_gc_trace(tap, entry.key, &session, clock, run_cycles);
             }
         }
+        if traced && time_allocs {
+            // The longest allocation off the free lists (search, lazy
+            // sweep and claim) and the most sweeping inside one.
+            let h = session.heap.stats();
+            icount(
+                tap,
+                entry.key,
+                "-alloc-max",
+                clock.insns(h.alloc_max_ticks.into()),
+            );
+            icount(
+                tap,
+                entry.key,
+                "-alloc-sweep-max",
+                clock.insns(h.alloc_sweep_max_ticks.into()),
+            );
+        }
     }
     let out = tap.sink_mut();
     out.write_str("# stats ");
@@ -677,6 +707,15 @@ fn run_program(
         out.write_str(" gc-worst-rescan-blocks=");
         write_u32(out, w.rescan_blocks);
         let h = session.heap.stats();
+        out.write_str(" alloc-search-words-max=");
+        write_u32(out, h.alloc_search_words_max);
+        out.write_str(" alloc-sweep-blocks-max=");
+        write_u32(out, h.alloc_sweep_blocks_max);
+        let gi = session.gc_idle();
+        out.write_str(" gc-idle-runs=");
+        write_u32(out, gi.runs);
+        out.write_str(" gc-idle-sweeps=");
+        write_u32(out, gi.sweep_chunks);
         out.write_str(" bytes-claimed=");
         write_u64(out, h.bytes_claimed);
         out.write_str(" bytes-released-eager=");

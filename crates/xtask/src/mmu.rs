@@ -32,6 +32,9 @@ pub struct Trace {
     pub wrapped: bool,
     /// `(start, end)` of every interval, in input order.
     pub intervals: Vec<(f64, f64)>,
+    /// The kind of every interval (`alloc`, `idle`, `sweep`, ...; empty
+    /// when the line had none), in input order.
+    pub kinds: Vec<String>,
 }
 
 impl Trace {
@@ -41,7 +44,20 @@ impl Trace {
             span: None,
             wrapped: false,
             intervals: Vec::new(),
+            kinds: Vec::new(),
         }
+    }
+
+    /// Permille of the collections (every kind but `sweep`, a lazy
+    /// sweep's chunks at idle) that ran at idle, rounded down; `None`
+    /// without collections or when the trace wrapped.
+    pub fn idle_share(&self) -> Option<f64> {
+        if self.wrapped {
+            return None;
+        }
+        let collections = self.kinds.iter().filter(|k| *k != "sweep").count();
+        let idle = self.kinds.iter().filter(|k| *k == "idle").count();
+        (collections > 0).then(|| (idle * 1000 / collections) as f64)
     }
 
     /// The span MMU is computed over: the given one, else the last end.
@@ -111,7 +127,10 @@ pub fn parse(text: &str) -> Vec<Trace> {
                 ) else {
                     continue;
                 };
-                get(&mut out, key).intervals.push((s, e.max(s)));
+                let t = get(&mut out, key);
+                t.intervals.push((s, e.max(s)));
+                t.kinds
+                    .push(nums.get(2).map_or(String::new(), |k| k.to_string()));
             }
             _ => {}
         }
@@ -225,6 +244,10 @@ pub fn report(t: &Trace) -> String {
 /// budgeted.
 pub const MMU_PROGRAMS: &[&str] = &["react-blink", "gc-churn"];
 
+/// The tier-1 program whose share of collections made at idle is budgeted
+/// (`qemu.gc-idle-idle-share[-v6m]_min`).
+pub const IDLE_PROGRAM: &str = "gc-idle";
+
 /// `KEY-mmu-1m_min` in `[qemu]` for the complete tier-1 traces of
 /// [`MMU_PROGRAMS`]: MMU at 1M instructions in permille, rounded down (a
 /// minimum; ADR 0015 D9). A `-v6m` key keeps the lane suffix last before
@@ -236,6 +259,18 @@ pub fn budget_measurements(text: &str) -> Vec<crate::budgets::Measurement> {
             Some(b) => (b, "-v6m"),
             None => (t.key.as_str(), ""),
         };
+        if base == IDLE_PROGRAM {
+            // ADR 0015 D9: the share of t/qemu/gc-idle.raku's collections
+            // made at idle, a minimum.
+            let key = format!("qemu.{base}-idle-share{lane}_min");
+            match t.idle_share() {
+                Some(p) => out.push(crate::budgets::Measurement::value(&key, p, "")),
+                None => out.push(crate::budgets::Measurement::missing(
+                    &key,
+                    "no collections, or the GC trace wrapped",
+                )),
+            }
+        }
         if t.span.is_none() || !MMU_PROGRAMS.contains(&base) {
             continue;
         }
@@ -346,5 +381,25 @@ mod tests {
         assert_eq!(m[1].value, None);
         assert!(report(&t[0]).contains("window"));
         assert_eq!(grid(250.0), vec![10.0, 20.0, 50.0, 100.0, 200.0]);
+    }
+
+    #[test]
+    fn idle_share_of_gc_idle() {
+        // Sweep intervals are not collections; 2 of 3 collections at idle.
+        let text = "# gc-trace gc-idle span=9000 entries=5 wrapped=0\n\
+                    # gc-interval gc-idle 100 200 alloc\n\
+                    # gc-interval gc-idle 1000 1100 idle\n\
+                    # gc-interval gc-idle 1100 1150 sweep\n\
+                    # gc-interval gc-idle 5000 5100 idle\n\
+                    # gc-interval gc-idle 5100 5150 sweep\n\
+                    # gc-trace gc-idle-v6m span=9000 entries=0 wrapped=0\n";
+        let t = parse(text);
+        assert_eq!(t[0].kinds[1], "idle");
+        assert_eq!(t[0].idle_share(), Some(666.0));
+        let m = budget_measurements(text);
+        assert_eq!(m[0].key, "qemu.gc-idle-idle-share_min");
+        assert_eq!(m[0].value, Some(666.0));
+        assert_eq!(m[1].key, "qemu.gc-idle-idle-share-v6m_min");
+        assert_eq!(m[1].value, None);
     }
 }

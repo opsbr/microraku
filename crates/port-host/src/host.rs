@@ -18,6 +18,9 @@ pub struct Opts {
     pub rust_heap_limit: Option<usize>,
     pub stats: bool,
     pub disasm: bool,
+    /// `--print-allocs` (`Some(false)`) or `--print-allocs=all`
+    /// (`Some(true)`): report where the program allocates and exit.
+    pub print_allocs: Option<bool>,
     pub no_prelude: bool,
     pub gc_stress: bool,
     pub events: Option<String>,
@@ -43,6 +46,7 @@ impl Default for Opts {
             rust_heap_limit: None,
             stats: false,
             disasm: false,
+            print_allocs: None,
             no_prelude: false,
             gc_stress: false,
             events: None,
@@ -107,9 +111,9 @@ impl Host {
         // would count as VM memory).
         let measuring = opts.stats || opts.rust_heap_limit.is_some();
         if opts.stats {
-            // `--stats` reports the longest allocation search and time
-            // (ADR 0015 D9): watched allocations take the VM's slow path.
-            vm.heap.set_alloc_watch(true);
+            // `--stats` reports the longest allocation off the free lists
+            // and its sweep work (ADR 0015 D9): the heap times them.
+            vm.heap.set_alloc_clock(Some(clock_us));
         }
         let mut hal = FakeHal::with_config(FakeConfig {
             console: if measuring {
@@ -249,6 +253,11 @@ impl Host {
     /// this never sleeps for real. `false` when nothing can ever wake the
     /// program (the VM is reset and a message printed).
     fn wait_for_event(&mut self) -> bool {
+        // Idle-time GC work first (ADR 0015 D5); it may make a task
+        // runnable, and then there is nothing to wait for.
+        if self.vm.idle(&mut self.hal) {
+            return true;
+        }
         match self.hal.wait_for_event(self.vm.next_deadline()) {
             Wake::Exhausted => {
                 self.flush();
@@ -512,6 +521,18 @@ impl Host {
                 eprint!("{}", bytecode::disasm::disassemble(&view));
             }
         }
+        if let Some(all) = self.opts.print_allocs {
+            return match crate::allocs::report(&img, name, all) {
+                Ok(r) => {
+                    print!("{r}");
+                    0
+                }
+                Err(m) => {
+                    eprintln!("{m}");
+                    1
+                }
+            };
+        }
         let code = self.run_image(img, name);
         self.finish(code)
     }
@@ -633,7 +654,7 @@ impl Host {
         let h = self.vm.heap.stats();
         let w = g.worst;
         eprintln!(
-            "{{\"peak_bytes\": {}, \"used_bytes\": {}, \"capacity\": {}, \"allocs\": {}, \"collections\": {}, \"max_pause_us\": {}, \"gc_max_mark_us\": {}, \"gc_max_sweep_us\": {}, \"gc_worst_mark_us\": {}, \"gc_worst_rescan_us\": {}, \"gc_worst_sweep_us\": {}, \"gc_worst_overflows\": {}, \"gc_worst_rescan_blocks\": {}, \"bytes_claimed\": {}, \"bytes_released_eager\": {}, \"alloc_search_words_max\": {}, \"alloc_max_us\": {}, \"rust_heap_peak_bytes\": {}}}",
+            "{{\"peak_bytes\": {}, \"used_bytes\": {}, \"capacity\": {}, \"allocs\": {}, \"collections\": {}, \"max_pause_us\": {}, \"gc_max_mark_us\": {}, \"gc_max_sweep_us\": {}, \"gc_worst_mark_us\": {}, \"gc_worst_rescan_us\": {}, \"gc_worst_sweep_us\": {}, \"gc_worst_overflows\": {}, \"gc_worst_rescan_blocks\": {}, \"bytes_claimed\": {}, \"bytes_released_eager\": {}, \"alloc_search_words_max\": {}, \"alloc_sweep_blocks_max\": {}, \"alloc_max_us\": {}, \"alloc_sweep_max_us\": {}, \"gc_idle_runs\": {}, \"gc_idle_overruns\": {}, \"gc_idle_sweeps\": {}, \"rust_heap_peak_bytes\": {}}}",
             s.peak_bytes,
             s.used_bytes,
             s.capacity,
@@ -650,7 +671,12 @@ impl Host {
             h.bytes_claimed,
             h.bytes_released_eager,
             h.alloc_search_words_max,
-            us(g.alloc_max_ticks.into()),
+            h.alloc_sweep_blocks_max,
+            us(h.alloc_max_ticks.into()),
+            us(h.alloc_sweep_max_ticks.into()),
+            self.vm.gc_idle().runs,
+            self.vm.gc_idle().overruns,
+            self.vm.gc_idle().sweep_chunks,
             crate::rheap::peak_above_baseline()
         );
     }

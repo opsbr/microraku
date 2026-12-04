@@ -256,13 +256,19 @@ fn first_fit_finds_holes_at_every_bitmap_position() {
 }
 
 // Random allocations and frees, with every placement checked against a
-// naive first-fit model of the block map.
+// naive first-fit model of the block map. With the free lists off the
+// placement is exactly first fit (the word-mask search); with them on, an
+// allocation lands on free blocks and fails only when no run fits.
 #[test]
 fn placement_matches_a_naive_first_fit_model() {
     const N: usize = 700;
-    for seed in [1u32, 0x9E37_79B9, 0xDEAD_BEEF, 12345] {
+    for (seed, lists) in [1u32, 0x9E37_79B9, 0xDEAD_BEEF, 12345]
+        .into_iter()
+        .flat_map(|s| [(s, false), (s, true)])
+    {
         let mut rng = Rng(seed);
         let mut h = heap(16 * (N + 1));
+        h.lists_off = !lists;
         let mut used = vec![false; N + 1];
         used[0] = true;
         let mut live: Vec<(Ref, usize)> = Vec::new();
@@ -277,7 +283,14 @@ fn placement_matches_a_naive_first_fit_model() {
                 match (blocks(&mut h, n), model_first_fit(&used, n)) {
                     (Ok(r), Some(at)) => {
                         let b = r.offset() as usize / 16;
-                        assert_eq!(b, at, "seed {seed:#x} step {step}: {n} blocks");
+                        if lists {
+                            assert!(
+                                used[b..b + n].iter().all(|u| !u),
+                                "seed {seed:#x} step {step}: {n} blocks at {b} not free"
+                            );
+                        } else {
+                            assert_eq!(b, at, "seed {seed:#x} step {step}: {n} blocks");
+                        }
                         used[b..b + n].iter_mut().for_each(|u| *u = true);
                         live.push((r, n));
                     }
@@ -335,7 +348,7 @@ fn large_objects() {
 fn table_sweep_matches_the_per_block_rule() {
     for seed in 1..40u32 {
         let mut rng = Rng(seed * 7919);
-        let blocks = 200 + rng.below(300);
+        let blocks = 200 + rng.below(if seed % 2 == 0 { 2000 } else { 300 });
         let mut h = heap(blocks * BLOCK_BYTES);
         let mut objs = Vec::new();
         while let Ok(r) = h.alloc(Header::new(K_RAW, 0, 0), rng.below(70 * 16)) {
@@ -382,6 +395,26 @@ fn table_sweep_matches_the_per_block_rule() {
             want.push(v);
         }
         let first_free = want.iter().position(|&v| v == FREE).map_or(n, |i| i + 1);
+        if seed % 2 == 0 {
+            // Lazily, in chunks (some starting inside a table word after
+            // an object run on past a chunk end): the same table.
+            let freed_before = h.stats().bytes_released_eager;
+            let mut c = h.begin_collection();
+            c.mark_all(keep.iter().map(|r| r.to_word()));
+            let s = c.finish_lazy();
+            assert!(s.lazy);
+            while h.sweep_pending() {
+                h.sweep_chunk();
+                h.verify().unwrap();
+            }
+            let got: Vec<u8> = (1..n).map(|b| h.atb_get(b)).collect();
+            assert_eq!(got, want, "seed {seed} (lazy)");
+            let st = h.stats();
+            assert_eq!(st.freed_last, freed_b * BLOCK_BYTES, "seed {seed}");
+            assert_eq!(st.live_last, live_b * BLOCK_BYTES, "seed {seed}");
+            assert_eq!(st.bytes_released_eager, freed_before);
+            continue;
+        }
         let s = h.collect(keep.iter().map(|r| r.to_word()));
         assert_eq!(
             (s.live_objects, s.freed_objects),
@@ -1217,25 +1250,35 @@ fn net_allocation_counters() {
 
 #[test]
 fn search_span_counter() {
-    // A request that fits nowhere walks the whole table: n_blocks / 16
-    // table words (rounded up) from the hint.
+    // Allocations that miss their free list count the table words their
+    // first-fit search visited; a request that fits nowhere visits every
+    // word from the hint.
     let mut h = heap(64 * 16);
-    let _a = node(&mut h, 0, 0); // block 1
-                                 // Plain allocations are not counted.
+    h.lists_off = true;
+    let _a = node(&mut h, 0, 0); // block 1, at the hint: no search
     assert_eq!(h.stats().alloc_search_words_max, 0);
-    h.alloc_watched(Header::new(K_NODE, 0, 0), 0).unwrap(); // block 2
-    assert_eq!(h.stats().alloc_search_words_max, 1);
-    assert!(h.free(Ref::from_block(2)));
     let f = h.alloc(Header::new(K_NODE, 0, 0), 29 * 16).unwrap(); // 2..32
     let _m = node(&mut h, 0, 0); // block 32
     assert!(h.free(f));
-    // Free runs of 30 and 31 blocks: 40 fit nowhere; the search spans
-    // blocks 2..64, 62 blocks = 4 table words.
+    // Free runs of 30 and 31 blocks: 40 fit nowhere; the search visits
+    // blocks 2..64, 4 table words.
     assert_eq!(
-        h.alloc_watched(Header::new(K_NODE, 0, 0), 39 * 16),
+        h.alloc(Header::new(K_NODE, 0, 0), 39 * 16),
         Err(AllocError::NoSpace)
     );
     assert_eq!(h.stats().alloc_search_words_max, 4);
+    // A clock resets the maxima and times the slow path.
+    fn tick() -> u64 {
+        use core::sync::atomic::{AtomicU64, Ordering};
+        static T: AtomicU64 = AtomicU64::new(0);
+        T.fetch_add(5, Ordering::Relaxed)
+    }
+    h.set_alloc_clock(Some(tick));
+    assert_eq!(h.stats().alloc_search_words_max, 0);
+    // 17 blocks: past the fast path's bump, the first-fit search.
+    let _b = h.alloc(Header::new(K_NODE, 0, 0), 16 * 16).unwrap();
+    assert!(h.stats().alloc_max_ticks > 0);
+    assert_eq!(h.stats().alloc_sweep_max_ticks, 0);
 }
 
 #[test]
@@ -1333,13 +1376,38 @@ fn verify_detects_corruption() {
 #[test]
 fn randomized_stress() {
     for seed in [1u32, 0xC0FFEE, 0xDEAD_BEEF, 12345] {
-        stress_run(seed, 3000, 32 * 1024);
+        stress_run(seed, 3000, 32 * 1024, false);
     }
 }
 
-fn stress_run(seed: u32, steps: usize, cap: usize) {
+// The same workload with lazy collections (ADR 0015 D4), eager frees of
+// singly referenced objects, sweep chunks at random points and `verify`
+// after every step: allocations land in the unswept region (black), on
+// blocks freed early there, and on free-list entries.
+#[test]
+fn randomized_stress_lazy_sweep() {
+    for seed in [1u32, 0xC0FFEE, 0xDEAD_BEEF, 12345, 99] {
+        stress_run(seed, 3000, 32 * 1024, true);
+    }
+}
+
+/// A collection with `roots`: eager, or leaving the sweep lazy.
+fn gc(h: &mut Heap, roots: &[u32], lazy: bool) {
+    let mut c = h.begin_collection();
+    c.mark_all(roots.iter().copied());
+    if lazy {
+        c.finish_lazy();
+    } else {
+        c.finish();
+    }
+}
+
+fn stress_run(seed: u32, steps: usize, cap: usize, lazy: bool) {
     let mut rng = Rng(seed);
     let mut h = heap(cap);
+    if lazy {
+        h.set_stress(true);
+    }
     h.set_root_capacity(64);
     h.reserve_emergency(16).unwrap();
     let mut roots: Vec<u32> = Vec::new(); // VM roots
@@ -1362,7 +1430,7 @@ fn stress_run(seed: u32, steps: usize, cap: usize) {
                 let r = match alloc_obj(&mut h, &mut rng, &mut tag) {
                     Some(r) => r,
                     None => {
-                        h.collect(roots.iter().copied());
+                        gc(&mut h, &roots, lazy);
                         collections += 1;
                         check_model(&h, &roots);
                         continue;
@@ -1410,11 +1478,28 @@ fn stress_run(seed: u32, steps: usize, cap: usize) {
                 let m = h.save();
                 if let Some(r) = alloc_obj(&mut h, &mut rng, &mut tag) {
                     h.push(r.to_word());
-                    h.collect(roots.iter().copied());
+                    gc(&mut h, &roots, lazy);
                     collections += 1;
                     assert!(h.is_object(r));
                 }
                 h.restore(m);
+            }
+            85..=87 if lazy => {
+                // Free a singly referenced root eagerly (as the VM frees a
+                // frame on return), in the swept or the unswept region.
+                if roots.is_empty() {
+                    continue;
+                }
+                let i = rng.below(roots.len());
+                let r = ref_of(roots[i]);
+                if count_refs(&h, &roots, r) != 1 || h.emergency() == Some(r) {
+                    continue;
+                }
+                roots.swap_remove(i);
+                assert!(h.free(r));
+            }
+            88..=91 if lazy => {
+                h.sweep_chunk();
             }
             80..=84 => {
                 // Grow a rooted object; only its root refers to it if nothing
@@ -1437,7 +1522,7 @@ fn stress_run(seed: u32, steps: usize, cap: usize) {
                 }
             }
             _ => {
-                h.collect(roots.iter().copied());
+                gc(&mut h, &roots, lazy);
                 collections += 1;
                 check_model(&h, &roots);
             }
@@ -1445,6 +1530,10 @@ fn stress_run(seed: u32, steps: usize, cap: usize) {
         if h.stress() {
             h.verify().unwrap();
         }
+    }
+    if lazy {
+        // Some collections left their sweep to allocations.
+        assert!(h.stats().alloc_sweep_blocks_max > 0, "seed {seed}");
     }
     h.collect(roots.iter().copied());
     check_model(&h, &roots);
@@ -1535,6 +1624,388 @@ fn randomized_stress_with_stress_flag_verifies_every_step() {
     assert!(h.stats().collections >= 500);
 }
 
+// ---- lazy sweep (ADR 0015 D4) ------------------------------------------------
+
+/// A heap of `blocks` usable blocks, lists on, after a lazy collection
+/// that kept `keep` alive: the sweep is pending from block 0.
+fn lazy_after(h: &mut Heap, keep: &[Ref]) {
+    let roots: Vec<u32> = keep.iter().map(|r| r.to_word()).collect();
+    gc(h, &roots, true);
+    assert!(h.sweep_pending());
+    h.verify().unwrap();
+}
+
+/// Sweeps chunk by chunk, verifying after each.
+fn sweep_out(h: &mut Heap) {
+    while h.sweep_pending() {
+        assert!(h.sweep_chunk() > 0);
+        h.verify().unwrap();
+    }
+}
+
+#[test]
+fn lazy_collection_leaves_garbage_until_swept() {
+    let mut h = heap(64 * 1024);
+    let keep = node(&mut h, 1, 3);
+    let garbage: Vec<Ref> = (0..100).map(|_| node(&mut h, 0, 3)).collect();
+    let kept_child = node(&mut h, 0, 0);
+    h.set_word(keep, 0, kept_child.to_word());
+    let used = h.used();
+    lazy_after(&mut h, &[keep]);
+    // Marking freed nothing yet: `used` still counts the garbage, which
+    // is no longer an object for `objects` or `verify`.
+    assert_eq!(h.used(), used);
+    assert_eq!(live(&h), 2);
+    let st = h.stats();
+    assert!(st.sweep_pending);
+    assert_eq!(st.allocated_since_gc, 0);
+    assert!(h.is_object(garbage[0]), "garbage stays HEAD until swept");
+    sweep_out(&mut h);
+    assert_eq!(h.used(), 2 * 16);
+    let st = h.stats();
+    assert_eq!((st.live_last, st.freed_last), (32, 100 * 16));
+    assert!(!st.sweep_pending);
+    assert_eq!(
+        st.bytes_released_eager, 0,
+        "the sweep is not an eager release"
+    );
+    assert!(!h.is_object(garbage[0]));
+}
+
+#[test]
+fn allocation_sweeps_chunks_on_demand() {
+    // 2,000 garbage objects of 2 blocks: an allocation finds nothing in the
+    // empty swept region and sweeps one chunk, not the heap.
+    let mut h = heap(80 * 1024);
+    for _ in 0..2000 {
+        node(&mut h, 0, 7);
+    }
+    lazy_after(&mut h, &[]);
+    let a = node(&mut h, 0, 7);
+    assert!(h.sweep_pending());
+    let st = h.stats();
+    // One chunk: 256 blocks and the end of the object across block 256.
+    assert_eq!(st.alloc_sweep_blocks_max, 257);
+    assert_eq!(a.block(), 1, "the lowest run, from the first chunk");
+    h.verify().unwrap();
+    // The rest of the chunk serves the next ones without a sweep.
+    let b = node(&mut h, 0, 7);
+    assert_eq!(b.block(), 3);
+    // The rest gets swept by allocations or `finish_sweep`.
+    h.finish_sweep();
+    assert!(!h.sweep_pending());
+    assert_eq!(h.used(), 64);
+    h.verify().unwrap();
+}
+
+#[test]
+fn eager_free_in_the_unswept_region_then_allocation_there() {
+    // A frame freed on return before the sweep reached it: its blocks are
+    // FREE in the unswept region and go on the free list; the next
+    // allocation of its size takes them, written MARK (R1), and the sweep
+    // keeps it.
+    let mut h = heap(64 * 1024);
+    let mut objs = Vec::new();
+    for _ in 0..600 {
+        objs.push(node(&mut h, 0, 3));
+    }
+    let frame = objs[500]; // far above the first chunk
+    lazy_after(&mut h, &[frame]);
+    assert!(frame.block() >= 256);
+    assert!(h.free(frame));
+    h.verify().unwrap();
+    let again = node(&mut h, 0, 3);
+    assert_eq!(again, frame, "the free list hands back the freed frame");
+    assert!(h.sweep_pending());
+    h.set_word(again, 0, 0x1234_5679);
+    h.verify().unwrap();
+    sweep_out(&mut h);
+    assert!(h.is_object(again), "allocated black, kept by the sweep");
+    assert_eq!(h.word(again, 0), 0x1234_5679);
+    assert_eq!(live(&h), 1);
+}
+
+#[test]
+fn free_list_pop_above_the_sweep() {
+    // A list entry above `sweep_ptr`, from an eager free of a 3-block
+    // object: popped for a 3-block request (and split for a 2-block one).
+    let mut h = heap(64 * 1024);
+    let mut objs = Vec::new();
+    for _ in 0..400 {
+        objs.push(node(&mut h, 0, 10)); // 3 blocks
+    }
+    let keep = objs[300];
+    lazy_after(&mut h, &[keep]);
+    assert!(h.free(keep));
+    // Two blocks from the 3-block run; its last block goes on list 1.
+    let a = node(&mut h, 0, 7);
+    assert_eq!(a, keep);
+    let b = node(&mut h, 0, 0);
+    assert_eq!(b.block(), keep.block() + 2);
+    h.verify().unwrap();
+    sweep_out(&mut h);
+    assert!(h.is_object(a) && h.is_object(b));
+    assert_eq!(live(&h), 2);
+}
+
+#[test]
+fn grow_in_place_across_the_sweep_pointer_and_a_chunk_end() {
+    // An object below `sweep_ptr` grows in place into FREE blocks above
+    // it, then across the end of the next chunk: the TAILs it gained in
+    // the unswept region start a chunk (nothing being freed, R2) and stay.
+    let mut h = heap(64 * 1024);
+    let mut filler = Vec::new();
+    for _ in 0..300 {
+        filler.push(node(&mut h, 0, 3));
+    }
+    // Free blocks 250..290 eagerly before the collection: FREE in the
+    // unswept region, so in-place growth can use them.
+    for r in &filler[249..289] {
+        assert!(h.free(*r));
+    }
+    let obj = filler[248]; // block 249
+    lazy_after(&mut h, &[obj]);
+    // Sweep the first chunk (blocks 0..256): `obj` at 249 is swept.
+    h.sweep_chunk();
+    assert_eq!(h.stats().sweep_pending, true);
+    // Grow 1 -> 20 blocks: 249..269, across sweep_ptr = 256.
+    let g = h.grow(obj, 19 * 16 + 12).unwrap();
+    assert_eq!(g, obj, "grown in place");
+    h.set_word(g, 75, 0x55);
+    h.verify().unwrap();
+    // Grow again across the next chunk end (512) is impossible here (the
+    // blocks after 290 are garbage, not FREE): it relocates.
+    let g2 = h.grow(g, 300 * 16).unwrap();
+    assert_ne!(g2, g);
+    assert_eq!(h.word(g2, 75), 0x55);
+    h.verify().unwrap();
+    sweep_out(&mut h);
+    assert!(h.is_object(g2));
+    assert_eq!(h.size_blocks(g2), 301);
+    assert_eq!(live(&h), 1);
+}
+
+#[test]
+fn growth_across_a_chunk_end_survives_the_sweep() {
+    // In-place growth from the swept region far into the unswept one,
+    // across several chunk boundaries.
+    let mut h = heap(64 * 1024);
+    let a = node(&mut h, 0, 0); // block 1
+    let big = h.alloc(Header::new(K_RAW, 0, 0), 1000 * 16).unwrap(); // 2..1003
+    assert!(h.free(big));
+    lazy_after(&mut h, &[a]);
+    h.sweep_chunk(); // 0..256
+    let g = h.grow(a, 700 * 16).unwrap(); // 1..702: chunks end at 256 and 512
+    assert_eq!(g, a);
+    h.verify().unwrap();
+    sweep_out(&mut h);
+    assert_eq!(h.size_blocks(g), 701);
+    assert_eq!(live(&h), 1);
+}
+
+#[test]
+fn garbage_straddling_a_chunk_end_is_freed_whole() {
+    // A garbage object across the nominal end of the first chunk: the
+    // chunk runs on to its end (R2), so the next chunk starts with nothing
+    // being freed, and the live object right after it stays.
+    let mut h = heap(64 * 1024);
+    let mut objs = Vec::new();
+    for _ in 0..250 {
+        objs.push(node(&mut h, 0, 0)); // blocks 1..251
+    }
+    let straddle = h.alloc(Header::new(K_RAW, 0, 0), 40 * 16).unwrap(); // 251..292
+    assert_eq!(straddle.block(), 251);
+    let after = node(&mut h, 0, 0); // block 292
+    lazy_after(&mut h, &[objs[0], after]);
+    let swept = h.sweep_chunk();
+    assert!(swept > 256, "ran on past the nominal end: {swept}");
+    h.verify().unwrap();
+    assert!(!h.is_object(straddle));
+    sweep_out(&mut h);
+    assert!(h.is_object(after));
+    assert_eq!(live(&h), 2);
+}
+
+#[test]
+fn invalid_free_list_entries_drop_the_list() {
+    // R3: a list entry whose blocks are no longer FREE (or out of range)
+    // is not used, and the rest of its list goes too.
+    let mut h = heap(4096);
+    let objs: Vec<Ref> = (0..10).map(|_| node(&mut h, 0, 0)).collect();
+    assert!(h.free(objs[2]));
+    assert!(h.free(objs[5]));
+    // List 1: 6 -> 3. Corrupt the head's link and take 6 by another path.
+    let six = objs[5].block();
+    h.mem[six * 4] = 0xFFFF_FFF0;
+    h.lists_off = true;
+    let x = h.grow(objs[4], 16 + 12).unwrap(); // 5 grows in place over 6
+    assert_eq!(x, objs[4]);
+    h.lists_off = false;
+    assert_eq!(h.lists[0] as usize, six);
+    assert_eq!(h.pop_list(1), None, "6 is taken: the list is dropped");
+    assert_eq!(h.lists[0], 0);
+    // An out-of-range link is dropped at its pop too.
+    assert!(h.free(objs[7]));
+    h.mem[objs[7].block() * 4] = 1_000_000;
+    assert_eq!(h.pop_list(1), Some(objs[7].block()));
+    assert_eq!(h.lists[0], 1_000_000);
+    assert_eq!(h.pop_list(1), None);
+    assert_eq!(h.lists[0], 0);
+    h.verify().unwrap();
+    // First fit still finds what the lists lost.
+    assert_eq!(node(&mut h, 0, 0), objs[2]);
+}
+
+#[test]
+fn verify_after_every_chunk_and_stray_marks_below_the_sweep() {
+    let mut h = heap(128 * 1024);
+    let mut keep = Vec::new();
+    for i in 0..3000 {
+        let r = node(&mut h, 1, i % 9);
+        if i % 7 == 0 {
+            if let Some(&p) = keep.last() {
+                h.set_word(r, 0, Ref::to_word(p));
+            }
+            keep.push(r);
+        }
+    }
+    let roots: Vec<u32> = keep.iter().map(|r| r.to_word()).collect();
+    gc(&mut h, &roots, true);
+    let mut chunks = 0;
+    while h.sweep_pending() {
+        h.sweep_chunk();
+        chunks += 1;
+        h.verify().unwrap();
+        // Interleave allocations, frees and growth with the chunks.
+        let r = node(&mut h, 1, chunks % 5);
+        h.set_word(r, 0, roots[chunks % roots.len()]);
+        if chunks % 3 == 0 {
+            assert!(h.free(r));
+        }
+        h.verify().unwrap();
+    }
+    assert!(chunks > 5);
+    for r in &keep {
+        assert!(h.is_object(*r));
+    }
+    // A MARK left below the sweep is a stray.
+    let b = keep[0].block();
+    h.atb_set(b, crate::heap::MARK);
+    assert_eq!(h.verify(), Err(VerifyError::StrayMark(b as u32)));
+}
+
+#[test]
+fn collection_finishes_a_pending_sweep_first() {
+    let mut h = heap(32 * 1024);
+    for _ in 0..500 {
+        node(&mut h, 0, 3);
+    }
+    let a = node(&mut h, 0, 3);
+    lazy_after(&mut h, &[a]);
+    h.sweep_chunk();
+    // An eager collection now: the rest of the old sweep, then its own.
+    let s = h.collect([a.to_word()]);
+    assert!(!h.sweep_pending());
+    assert_eq!((s.freed_objects, s.live_objects), (0, 1));
+    assert_eq!(h.used(), 16);
+    h.verify().unwrap();
+}
+
+#[test]
+fn limit_sweeps_before_failing() {
+    // `used` counts unswept garbage, so an allocation over the limit
+    // sweeps first.
+    let mut h = heap(16 * 1024);
+    let cap = h.capacity();
+    let mut n = 0;
+    while node(&mut h, 0, 3).block() != 0 && h.used() + 16 <= cap {
+        n += 1;
+    }
+    assert!(n > 900);
+    lazy_after(&mut h, &[]);
+    assert!(h.used() + 16 > h.capacity());
+    let r = node(&mut h, 0, 3);
+    assert!(h.is_object(r));
+    h.verify().unwrap();
+}
+
+#[test]
+fn threshold_asks_for_a_collection() {
+    let mut h = heap(64 * 1024);
+    h.set_threshold(1024);
+    // The first allocation after a collection never trips it.
+    let big = h.alloc(Header::new(K_RAW, 0, 0), 4000).unwrap();
+    let mut got = None;
+    for i in 0..100 {
+        if let Err(e) = h.alloc(Header::new(K_RAW, 0, 0), 12) {
+            got = Some((i, e));
+            break;
+        }
+    }
+    assert_eq!(got.map(|g| g.1), Some(AllocError::Threshold));
+    h.collect([big.to_word()]);
+    assert_eq!(h.stats().allocated_since_gc, 0);
+    // Net counting: allocating and freeing does not trip it.
+    for _ in 0..1000 {
+        let r = node(&mut h, 0, 3);
+        assert!(h.free(r));
+    }
+    assert!(node(&mut h, 0, 3).block() != 0);
+    // A lazy collection: the threshold counts from its marking, while
+    // the sweep frees garbage.
+    let mut c = h.begin_collection();
+    c.mark(big.to_word());
+    c.finish_lazy();
+    for _ in 0..64 {
+        h.alloc(Header::new(K_RAW, 0, 0), 12).unwrap();
+    }
+    assert_eq!(
+        h.alloc(Header::new(K_RAW, 0, 0), 12),
+        Err(AllocError::Threshold)
+    );
+    h.set_threshold(NO_THRESHOLD);
+    assert!(h.alloc(Header::new(K_RAW, 0, 0), 12).is_ok());
+    h.verify().unwrap();
+}
+
+#[test]
+fn lock_fails_allocation_except_the_allowed_kind() {
+    let mut h = heap(4096);
+    let a = node(&mut h, 0, 3);
+    h.lock(Some(K_RAW));
+    assert!(h.is_locked());
+    assert_eq!(
+        h.alloc(Header::new(K_NODE, 0, 0), 4),
+        Err(AllocError::Locked)
+    );
+    assert_eq!(h.grow(a, 100), Err(AllocError::Locked));
+    let f = h.alloc(Header::new(K_RAW, 0, 0), 4).unwrap();
+    assert!(h.free(f), "freeing works while locked");
+    h.lock(None);
+    assert_eq!(
+        h.alloc(Header::new(K_RAW, 0, 0), 4),
+        Err(AllocError::Locked)
+    );
+    h.unlock();
+    assert!(h.alloc(Header::new(K_NODE, 0, 0), 4).is_ok());
+    h.verify().unwrap();
+}
+
+#[test]
+fn free_list_reuse_is_lifo_for_frames() {
+    // The interpreter frees frames on return: a call loop reuses one
+    // frame's blocks through the list without a search.
+    let mut h = heap(64 * 1024);
+    let _base = node(&mut h, 0, 20);
+    let f = node(&mut h, 0, 10);
+    h.set_alloc_clock(None);
+    for _ in 0..100 {
+        assert!(h.free(f));
+        assert_eq!(node(&mut h, 0, 10), f);
+    }
+    assert_eq!(h.stats().alloc_search_words_max, 0, "all from the list");
+}
+
 // ---- benchmark-ish -----------------------------------------------------------
 
 /// Allocation-heavy workload on an MCU-sized heap; prints the counters the
@@ -1608,4 +2079,44 @@ fn fit_hint_keeps_first_fit_and_skips_small_holes() {
     let v = node(&mut h, 0, 7);
     assert_eq!(v, small, "two adjacent one-block holes merge into a fit");
     h.verify().unwrap();
+}
+
+#[test]
+#[ignore]
+fn bench_lazy_vs_eager_sweep() {
+    use std::time::{Duration, Instant};
+    for lazy in [false, true, false, true] {
+        let mut h = heap(320 * 1024);
+        let mut keep = Vec::new();
+        let mut i = 0;
+        while let Ok(r) = h.alloc(Header::new(K_RAW, 0, 0), (i % 5) * 16 + 4) {
+            if i % 7 == 0 {
+                keep.push(r.to_word());
+            }
+            i += 1;
+        }
+        let mut total = Duration::ZERO;
+        let mut n = 0;
+        for _ in 0..200 {
+            let t = Instant::now();
+            let mut c = h.begin_collection();
+            c.mark_all(keep.iter().copied());
+            if lazy {
+                c.finish_lazy();
+                while h.sweep_pending() {
+                    h.sweep_chunk();
+                    n += 1;
+                }
+            } else {
+                c.finish();
+            }
+            total += t.elapsed();
+            // Refill with garbage of mixed sizes.
+            let mut j = 0;
+            while h.alloc(Header::new(K_RAW, 0, 0), (j % 5) * 16 + 4).is_ok() {
+                j += 1;
+            }
+        }
+        println!("lazy={lazy}: {:?} per collection ({n} chunks)", total / 200);
+    }
 }

@@ -91,6 +91,10 @@ impl Session {
             ticks_per_us: COUNTS_PER_US as u32,
         });
         vm.board = &crate::board::IDENTITY;
+        // The idle collector's pause prediction before any pause (ADR 0015
+        // D5): about 3 instructions of marking per live byte (react-blink,
+        // ADR 0015 step 1) at 128 ns of virtual time each.
+        vm.gc_mark_ns_per_byte = 380;
         builtins::install(&mut vm);
         Some(Session {
             vm: ManuallyDrop::new(vm),

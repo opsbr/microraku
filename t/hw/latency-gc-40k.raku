@@ -19,15 +19,44 @@
 #
 # hw-info-metric: hw.edge_gc_40k_idle_pct_min idle-pct
 #
+# Then the same load runs again, for 100 edges, under a GC trace (ADR
+# 0015 D9): its minimum mutator utilisation at 10 ms
+# (gc.mmu_10ms_40k_pct_min, computed here from the trace as `xtask mmu`
+# does) and the longest allocation search (gc.alloc_max_40k_us) go to
+# budgets.toml [gc.<board>]. A phase of its own, so the latency above is
+# measured without the trace's clock reads (two per allocation off the
+# free lists).
+#
 # Prints TAP and `# metric hw.KEY VALUE` lines (budgets.toml [hw.<board>]).
 use Test;
 use Board;
+use GC;
 plan 3;
 
 my $EDGES = 200;
 my $p = Pin.new(2, :in, :pull-down);
 
 sub us($d) { ($d * 1e6).round }
+
+# MMU(w) of the GC log `@iv` ([start, end] in µs over [0, $span]): 1 minus
+# the most GC time in a window of `w`; the worst window starts at an
+# interval's start or ends at an interval's end.
+sub mmu(@iv, $span, $w) {
+    my $worst = 0;
+    for @iv -> $i {
+        for $i[0], $i[1] - $w -> $s0 {
+            my $s = ($s0 max 0) min ($span - $w);
+            my $gc = 0;
+            for @iv -> $j {
+                my $a = $j[0] max $s;
+                my $b = $j[1] min ($s + $w);
+                $gc += $b - $a if $b > $a;
+            }
+            $worst = $gc if $gc > $worst;
+        }
+    }
+    1 - $worst / $w
+}
 sub median(@xs) { my @s = @xs.sort; @s[@s.elems div 2] }
 
 # Garbage, dropped on return (as in t/qemu/react-blink.raku).
@@ -76,4 +105,25 @@ say "# metric hw.edge_gc_40k_latency_max_us {@lat.max}";
 say "# metric hw.edge_gc_40k_lag_max_us {@lag.max}";
 say "# gc: latency min {@lat.min} median {median(@lat)} max {@lat.max} us; "
     ~ "lag min {@lag.min} median {median(@lag)} max {@lag.max} us; {$churned div 400} arrays dropped";
+$p = Pin.new(2, :in, :pull-down);
+
+# The same load under a GC trace: MMU(10 ms) and the longest search.
+my $seen = 0;
+my $pulled = 0;
+GC::trace(1024);
+my $t0 = now;
+react {
+    whenever $p.edges { done if ++$seen == 100 }
+    whenever Supply.interval(0.01) { $p.pull($pulled++ %% 2 ?? 'up' !! 'down') }
+    whenever Supply.interval(0.0047) { churn(400) }
+    whenever Promise.in(3) { done }
+}
+my $span = us(now - $t0);
+my %gi = GC::info();
+my @log = GC::trace-log();
+GC::trace(0);
+say "# metric gc.mmu_10ms_40k_pct_min {(mmu(@log, $span, 10_000) * 100).floor}"
+    unless %gi<gc-trace-wrapped>;
+say "# metric gc.alloc_max_40k_us {%gi<alloc-max-us>}";
+say "# gc trace: {@log.elems} intervals over $span us, $seen edges";
 $p = Pin.new(2, :in, :pull-down);

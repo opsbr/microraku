@@ -898,9 +898,10 @@ fn gc_trace_logs_collections_in_a_capped_fallible_ring() {
     assert_eq!(e.len(), 3);
     assert_eq!(GcKind::from_code(e[0].kind), Some(GcKind::Alloc));
     assert!(e.windows(2).all(|w| w[0].end <= w[1].start));
-    // Allocations were timed while the trace asked for it.
-    assert!(vm.new_str("timed").is_ok());
-    assert!(vm.gc_times().alloc_max_ticks > 0);
+    // Allocations off the free lists were timed while the trace asked
+    // for it (a 6-block string takes the first-fit search).
+    assert!(vm.new_str(&"timed".repeat(16)).is_ok());
+    assert!(vm.heap.stats().alloc_max_ticks > 0);
     // 0 stops it.
     vm.gc_trace_start(0, false).unwrap();
     assert!(vm.gc_trace().is_none());
@@ -1199,4 +1200,328 @@ fn abi_note_and_mmio_chip_at_load() {
         m,
         "this program uses the registers of the rp2350 (compiled for it); this board is an rp2040"
     );
+}
+
+/// ADR 0015 D6: every opcode the `allocates` column calls `Never` runs
+/// with the heap locked (frames allowed), for the operand types listed
+/// here: Int, Num, Str, Bool, Nil, a box, an Array, a Hash, an instance
+/// and a type object. The program is straight-line; it is stepped one
+/// instruction at a time, and the heap is locked for the steps under test.
+#[test]
+fn never_opcodes_run_with_the_heap_locked() {
+    use crate::class::cw;
+    use crate::object::{kind, LF_ARRAY};
+    use bytecode::op::{ext, sax, Allocates};
+
+    let mut vm = new_vm(false);
+    // An instance with one attribute, and a type object, as globals.
+    let tname = vm.new_str("T").ok().unwrap();
+    let cls = vm.new_class(tname, -1, 0).ok().unwrap();
+    vm.define_global("T", cls);
+    let an = vm.new_str("$!x").ok().unwrap();
+    let d = vm.new_list_from(LF_ARRAY, &[an]).ok().unwrap();
+    let attrs = vm.field(cls, cw::ATTRS);
+    vm.list_push(attrs, d).ok().unwrap();
+    vm.compose(cls).ok().unwrap();
+    let obj = vm.new_instance(cls).ok().unwrap();
+    vm.define_global("obj", obj);
+    vm.define_global("x", Value::int(1));
+    let int_type = vm.type_object(crate::Bt::Int);
+    vm.define_global("Int", int_type);
+
+    // (word(s), locked?, name)
+    let mut steps: Vec<(Vec<u32>, bool, &'static str)> = Vec::new();
+    let mut tested: Vec<Op> = Vec::new();
+    let img = image(|b| {
+        let k_num = {
+            let v = b.add_num(2.5);
+            b.add_const(v).ok().unwrap()
+        };
+        let k_neg = {
+            let v = b.add_num(-1.0);
+            b.add_const(v).ok().unwrap()
+        };
+        let k_s1 = {
+            let v = b.add_str("abc");
+            b.add_const(v).ok().unwrap()
+        };
+        let k_s2 = {
+            let v = b.add_str("abd");
+            b.add_const(v).ok().unwrap()
+        };
+        let k_attr = {
+            let v = b.add_str("$!x");
+            b.add_const(v).ok().unwrap()
+        };
+        let k_p = {
+            let v = b.add_str("p");
+            b.add_const(v).ok().unwrap()
+        };
+        let cache = b.add_caches(3).ok().unwrap();
+        let g_obj = b.add_global("obj", 0).ok().unwrap();
+        let g_int = b.add_global("Int", 0).ok().unwrap();
+        let g_x = b.add_global("x", 0).ok().unwrap();
+        let set = |steps: &mut Vec<(Vec<u32>, bool, &'static str)>, w: Vec<u32>| {
+            steps.push((w, false, "setup"));
+        };
+        // r1, r2 Int; r3, r4 Num; r5, r6 Str; r7 True; r8 Nil; r9 box;
+        // r10 Array; r11 instance; r12 Int type; r13 Hash; r14 Pair.
+        set(&mut steps, vec![asbx(Op::LoadI, 1, 5)]);
+        set(&mut steps, vec![asbx(Op::LoadI, 2, 7)]);
+        set(&mut steps, vec![abx(Op::LoadK, 3, k_num)]);
+        set(&mut steps, vec![abx(Op::LoadK, 4, k_neg)]);
+        set(&mut steps, vec![abx(Op::LoadK, 5, k_s1)]);
+        set(&mut steps, vec![abx(Op::LoadK, 6, k_s2)]);
+        set(&mut steps, vec![abc(Op::LoadBool, 7, 1, 0)]);
+        set(&mut steps, vec![abc(Op::LoadNil, 8, 0, 0)]);
+        set(&mut steps, vec![abc(Op::NewBox, 9, 1, 0)]);
+        set(&mut steps, vec![abc(Op::NewArray, 10, 1, 2)]);
+        set(&mut steps, vec![abx(Op::GetGlobal, 11, g_obj)]);
+        set(&mut steps, vec![abx(Op::GetGlobal, 12, g_int)]);
+        set(&mut steps, vec![abc(Op::NewHash, 13, 5, 2)]);
+        set(&mut steps, vec![abc(Op::NewPair, 14, 5, 1)]);
+        let mut t = |steps: &mut Vec<(Vec<u32>, bool, &'static str)>, op: Op, w: Vec<u32>| {
+            tested.push(op);
+            steps.push((w, true, op.name()));
+        };
+        t(&mut steps, Op::Nop, vec![abc(Op::Nop, 0, 0, 0)]);
+        t(&mut steps, Op::Move, vec![abc(Op::Move, 0, 10, 0)]);
+        t(&mut steps, Op::LoadK, vec![abx(Op::LoadK, 0, k_num)]);
+        t(&mut steps, Op::LoadK, vec![abx(Op::LoadK, 0, k_s1)]);
+        t(&mut steps, Op::LoadI, vec![asbx(Op::LoadI, 0, -3)]);
+        t(&mut steps, Op::LoadNil, vec![abc(Op::LoadNil, 0, 0, 0)]);
+        t(&mut steps, Op::LoadBool, vec![abc(Op::LoadBool, 0, 0, 0)]);
+        t(&mut steps, Op::LoadEmpty, vec![abc(Op::LoadEmpty, 0, 0, 0)]);
+        t(&mut steps, Op::GetGlobal, vec![abx(Op::GetGlobal, 0, g_x)]);
+        t(&mut steps, Op::SetGlobal, vec![abx(Op::SetGlobal, 1, g_x)]);
+        t(&mut steps, Op::GetBox, vec![abc(Op::GetBox, 0, 9, 0)]);
+        t(&mut steps, Op::SetBox, vec![abc(Op::SetBox, 9, 2, 0)]);
+        // Binary operators on Int/Int, Num/Num, Int/Num, Str/Str.
+        let pairs = [(1u8, 2u8), (3, 4), (1, 3), (5, 6)];
+        let numeric = [
+            Op::NumEq,
+            Op::NumNe,
+            Op::NumLt,
+            Op::NumLe,
+            Op::NumGt,
+            Op::NumGe,
+            Op::Min,
+            Op::Max,
+            Op::Cmp,
+            Op::NumCmp,
+            Op::Eqv,
+            Op::Ident,
+            Op::Before,
+            Op::After,
+        ];
+        for op in numeric {
+            for (x, y) in pairs.iter().take(3) {
+                t(&mut steps, op, vec![abc(op, 0, *x, *y)]);
+            }
+        }
+        let strings = [
+            Op::StrEq,
+            Op::StrNe,
+            Op::StrLt,
+            Op::StrLe,
+            Op::StrGt,
+            Op::StrGe,
+            Op::Leg,
+            Op::Cmp,
+            Op::Eqv,
+            Op::Ident,
+            Op::Min,
+            Op::Max,
+            Op::Before,
+            Op::After,
+        ];
+        for op in strings {
+            t(&mut steps, op, vec![abc(op, 0, 5, 6)]);
+        }
+        // Smartmatch against a type object and a value.
+        t(&mut steps, Op::Smatch, vec![abc(Op::Smatch, 0, 1, 12)]);
+        t(&mut steps, Op::Smatch, vec![abc(Op::Smatch, 0, 1, 2)]);
+        t(&mut steps, Op::Smatch, vec![abc(Op::Smatch, 0, 5, 6)]);
+        for v in [1u8, 3, 5, 7, 8, 10, 13] {
+            t(&mut steps, Op::Not, vec![abc(Op::Not, 0, v, 0)]);
+            t(&mut steps, Op::ToBool, vec![abc(Op::ToBool, 0, v, 0)]);
+            t(&mut steps, Op::Defined, vec![abc(Op::Defined, 0, v, 0)]);
+            t(&mut steps, Op::Item, vec![abc(Op::Item, 0, v, 0)]);
+        }
+        for op in [
+            Op::NumEqI,
+            Op::NumNeI,
+            Op::NumLtI,
+            Op::NumLeI,
+            Op::NumGtI,
+            Op::NumGeI,
+        ] {
+            t(&mut steps, op, vec![abc(op, 0, 1, 3)]);
+            t(&mut steps, op, vec![abc(op, 0, 3, 3)]);
+        }
+        // Jumps to the next instruction.
+        t(&mut steps, Op::Jmp, vec![sax(Op::Jmp, 0)]);
+        for op in [
+            Op::JmpTrue,
+            Op::JmpFalse,
+            Op::JmpDef,
+            Op::JmpNotDef,
+            Op::JmpEmpty,
+            Op::JmpNotEmpty,
+        ] {
+            t(&mut steps, op, vec![asbx(op, 7, 0)]);
+            t(&mut steps, op, vec![asbx(op, 8, 0)]);
+        }
+        t(
+            &mut steps,
+            Op::TypeCheck,
+            vec![abc(Op::TypeCheck, 1, 12, 0), ext(k_p, 0)],
+        );
+        t(
+            &mut steps,
+            Op::GetAttr,
+            vec![abc(Op::GetAttr, 0, 11, 0), ext(k_attr, cache)],
+        );
+        t(
+            &mut steps,
+            Op::SetAttr,
+            vec![abc(Op::SetAttr, 11, 1, 0), ext(k_attr, cache + 1)],
+        );
+        t(
+            &mut steps,
+            Op::GetAttr,
+            vec![abc(Op::GetAttr, 0, 11, 0), ext(k_attr, cache + 2)],
+        );
+        t(
+            &mut steps,
+            Op::ItemAssign,
+            vec![abc(Op::ItemAssign, 0, 1, 0)],
+        );
+        t(
+            &mut steps,
+            Op::ItemAssign,
+            vec![abc(Op::ItemAssign, 0, 8, 0)],
+        );
+        t(
+            &mut steps,
+            Op::TypeAssign,
+            vec![abc(Op::TypeAssign, 1, 12, 0), ext(k_p, 0)],
+        );
+        t(
+            &mut steps,
+            Op::RwParam,
+            vec![abc(Op::RwParam, 9, 9, 0), ext(k_p, 0)],
+        );
+        // A closure (made unlocked) whose body reads its upvalues and
+        // state: GETUPVAL, GETUPBOX, SETUPBOX, SETSTATE, GETSTATE, RET.
+        let child = CodeDesc {
+            nregs: 3,
+            flags: code::F_SIMPLE,
+            upvals: vec![1, 9],
+            nstates: 1,
+            code: vec![
+                abc(Op::GetUpval, 0, 0, 0),
+                abc(Op::GetUpBox, 1, 1, 0),
+                abc(Op::SetUpBox, 0, 1, 0),
+                abc(Op::SetState, 1, 0, 0),
+                abc(Op::GetState, 2, 0, 0),
+                abc(Op::Ret, 2, 0, 0),
+            ],
+            ..Default::default()
+        };
+        // A routine with an argument object (not F_SIMPLE), called with one
+        // positional: the argument-binding prologue.
+        let binder = CodeDesc {
+            nregs: 4,
+            flags: code::F_ROUTINE,
+            code: vec![
+                abc(Op::ArgCheck, 0, 255, 1),
+                abc(Op::ArgPos, 1, 0, 0),
+                abc(Op::ArgPos, 2, 3, 0),
+                abx(Op::ArgNamed, 2, k_p),
+                abx(Op::GetGlobal, 3, g_int),
+                abc(Op::TypeCheck, 1, 3, 0),
+                ext(k_p, 0),
+                abc(Op::Ret, 1, 0, 0),
+            ],
+            ..Default::default()
+        };
+        let c = b.add_code(&child).ok().unwrap();
+        let kc = b.add_const(c).ok().unwrap();
+        let c2 = b.add_code(&binder).ok().unwrap();
+        let kc2 = b.add_const(c2).ok().unwrap();
+        let mut main_code: Vec<u32> = steps.iter().flat_map(|s| s.0.clone()).collect();
+        let tail = [
+            abx(Op::Closure, 15, kc),
+            abc(Op::Call, 15, 0, 0),
+            abx(Op::LoadK, 16, kc2),
+            abc(Op::Move, 17, 1, 0),
+            abc(Op::Call, 16, 1, 0),
+            abc(Op::Ret, 1, 0, 0),
+        ];
+        main_code.extend_from_slice(&tail);
+        set(&mut steps, vec![]); // CLOSURE
+        set(&mut steps, vec![]); // CALL
+        for w in &child.code {
+            t(
+                &mut steps,
+                Op::from_u8(bytecode::op::op_byte(*w)).unwrap(),
+                vec![],
+            );
+        }
+        set(&mut steps, vec![]); // LOADK
+        set(&mut steps, vec![]); // MOVE
+        set(&mut steps, vec![]); // CALL
+        for w in &binder.code {
+            if let Some(op) = Op::from_u8(bytecode::op::op_byte(*w)) {
+                if *w != ext(k_p, 0) {
+                    t(&mut steps, op, vec![]);
+                }
+            }
+        }
+        t(&mut steps, Op::Ret, vec![]);
+        CodeDesc {
+            nregs: 20,
+            flags: code::F_MAIN | code::F_ROUTINE,
+            code: main_code,
+            ..Default::default()
+        }
+    });
+    // Every Never opcode is covered.
+    for &op in Op::ALL {
+        if op.allocates() == Allocates::Never {
+            assert!(tested.contains(&op), "{} is not tested", op.name());
+        } else {
+            assert!(!tested.contains(&op), "{} is not Never", op.name());
+        }
+    }
+    let idx = match vm.load_image(leak(img)) {
+        Ok(i) => i,
+        Err(e) => panic!("load: {}", e.render()),
+    };
+    vm.start_main(idx).ok().unwrap();
+    let mut h = TestHal { out: Vec::new() };
+    let n = steps.len();
+    for (i, (_, locked, name)) in steps.iter().enumerate() {
+        if *locked {
+            vm.heap.lock(Some(kind::FRAME));
+        }
+        let allocs = vm.heap.stats().allocs;
+        let st = vm.run(&mut h, 1);
+        vm.heap.unlock();
+        match st {
+            Status::Yielded => {}
+            Status::Done(v) if i + 1 == n => assert_eq!(v, Value::int(5)),
+            Status::Error(e) => panic!("step {i} ({name}) failed: {}", vm.builtin_message(e)),
+            _ => panic!("step {i} ({name}): unexpected status"),
+        }
+        if *locked {
+            assert_eq!(
+                vm.heap.stats().allocs,
+                allocs,
+                "step {i} ({name}) allocated"
+            );
+        }
+    }
+    vm.heap.verify().ok().unwrap();
 }

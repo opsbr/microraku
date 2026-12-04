@@ -312,6 +312,13 @@ pub struct Vm {
     pub(crate) gc_times: GcTimes,
     /// The GC interval log (`GC::trace`), if on.
     pub(crate) gc_trace: Option<alloc::boxed::Box<[GcTrace; 1]>>,
+    /// Idle-time collection (`GC::idle`) and its record ([`Vm::idle`]).
+    pub(crate) gc_idle: crate::gctrace::GcIdle,
+    /// Nanoseconds of marking per live byte, the port's measured rate: the
+    /// idle collection's pause prediction before any pause was timed
+    /// (ADR 0015 D5). In pause-clock terms the board's real time; on a
+    /// virtual clock (QEMU) virtual time.
+    pub gc_mark_ns_per_byte: u32,
     /// Random-number state (xorshift64*), seeded by the port or `srand`.
     pub rng: u64,
     /// Set by `exit`: the exit code requested by the program.
@@ -453,6 +460,8 @@ impl Vm {
             max_pause_ticks: 0,
             gc_times: GcTimes::default(),
             gc_trace: None,
+            gc_idle: crate::gctrace::GcIdle::default(),
+            gc_mark_ns_per_byte: 25,
             exit_code: None,
             end_phasers: Vec::new(),
             yield_req: false,
@@ -576,41 +585,68 @@ impl Vm {
     /// exception if that fails too. Values held across the call must be
     /// rooted (registers, globals, the root stack).
     pub fn alloc(&mut self, header: Header, payload_bytes: usize) -> VmResult<Ref> {
-        // Stress mode and allocation timing share one test.
-        if self.heap.alloc_hooked() {
-            return self.alloc_hooked(header, payload_bytes);
+        if self.heap.stress() {
+            return self.alloc_stressed(header, payload_bytes);
         }
         match self.heap.alloc(header, payload_bytes) {
             Ok(r) => Ok(r),
-            Err(_) => self.alloc_after_collection(header, payload_bytes),
+            Err(e) => self.alloc_failed(e, header, payload_bytes),
         }
     }
 
-    /// [`alloc`](Self::alloc) in stress mode (collect first) or while a GC
-    /// trace times allocations ([`gc::Heap::alloc_watch`]).
+    /// [`alloc`](Self::alloc) in stress mode: collect first.
     #[cold]
     #[inline(never)]
-    fn alloc_hooked(&mut self, header: Header, payload_bytes: usize) -> VmResult<Ref> {
-        if self.heap.stress() {
-            self.collect_as(GcKind::Stress);
-        }
-        let first = if self.heap.alloc_watch() {
-            self.timed_heap_alloc(header, payload_bytes)
-        } else {
-            self.heap.alloc(header, payload_bytes)
-        };
-        match first {
+    fn alloc_stressed(&mut self, header: Header, payload_bytes: usize) -> VmResult<Ref> {
+        self.collect_as(GcKind::Stress);
+        match self.heap.alloc(header, payload_bytes) {
             Ok(r) => Ok(r),
-            Err(_) => self.alloc_after_collection(header, payload_bytes),
+            Err(e) => self.alloc_failed(e, header, payload_bytes),
         }
     }
 
-    /// The heap had no room: collect, retry, else throw.
-    fn alloc_after_collection(&mut self, header: Header, payload_bytes: usize) -> VmResult<Ref> {
-        self.collect_as(GcKind::Alloc);
+    /// The heap refused: collect (a threshold collection when the threshold
+    /// asked for it), retry, else throw.
+    #[inline(never)]
+    fn alloc_failed(
+        &mut self,
+        e: gc::AllocError,
+        header: Header,
+        payload_bytes: usize,
+    ) -> VmResult<Ref> {
+        if let Some(c) = self.gc_failure(e) {
+            return Err(c);
+        }
         match self.heap.alloc(header, payload_bytes) {
             Ok(r) => Ok(r),
+            Err(gc::AllocError::Threshold) => {
+                // Never right after a collection; be safe anyway.
+                self.collect_as(GcKind::Alloc);
+                self.heap
+                    .alloc(header, payload_bytes)
+                    .map_err(|_| self.oom())
+            }
             Err(_) => Err(self.oom()),
+        }
+    }
+
+    /// The response to a refused allocation or growth `e`: the collection
+    /// it calls for (then the caller retries once), or the exception for a
+    /// locked heap.
+    #[inline(never)]
+    pub(crate) fn gc_failure(&mut self, e: gc::AllocError) -> Option<Ctl> {
+        match e {
+            // Building a message would allocate too: the preallocated
+            // out-of-memory exception reports it.
+            gc::AllocError::Locked => Some(self.oom()),
+            gc::AllocError::Threshold => {
+                self.collect_as(GcKind::Threshold);
+                None
+            }
+            gc::AllocError::NoSpace | gc::AllocError::Limit => {
+                self.collect_as(GcKind::Alloc);
+                None
+            }
         }
     }
 
@@ -658,13 +694,20 @@ impl Vm {
     }
 
     /// Runs a full collection with the VM's roots, timing its phases
-    /// (ADR 0015 D9): marking from the roots, the overflow rescan, the
-    /// sweep. `kind` says what started it (the interval log's kind).
+    /// (ADR 0015 D9): the rest of a pending lazy sweep, marking from the
+    /// roots, the overflow rescan, the sweep. `kind` says what started it
+    /// (the interval log's kind). An explicit collection sweeps the whole
+    /// heap before it returns; the others leave the sweep to allocation
+    /// and idle time (ADR 0015 D4), so their pause is the marking.
     pub fn collect_as(&mut self, kind: GcKind) {
         let clock = self.pause_clock.map(|c| c.now);
         let now = || clock.map_or(0, |f| f());
         let t0 = now();
+        // Finishes the rest of a pending lazy sweep first (and marks the
+        // root stack, which `ts` then counts as sweep time: a few roots).
+        let pending = self.heap.sweep_pending();
         let mut c = self.heap.begin_collection();
+        let ts = if pending { now() } else { t0 };
         c.mark(self.frame.0);
         c.mark(self.coro.0);
         c.mark(self.root_coro.0);
@@ -715,10 +758,19 @@ impl Vm {
         let t1 = now();
         c.rescan();
         let t2 = now();
-        let s = c.finish();
+        let s = if kind == GcKind::Explicit {
+            c.finish()
+        } else {
+            c.finish_lazy()
+        };
         if let Some(f) = clock {
             let t3 = f();
-            self.note_collection(kind, [t0, t1, t2, t3], s.mark_overflows, s.rescan_blocks);
+            self.note_collection(
+                kind,
+                [t0, ts, t1, t2, t3],
+                s.mark_overflows,
+                s.rescan_blocks,
+            );
         }
     }
 
@@ -1216,8 +1268,8 @@ impl Vm {
 /// greatest offset not above `off`. They are `DEFINE`-only metadata (the VM
 /// gives each a slot and never reads it); only backtraces look them up, so
 /// loading an image costs nothing for them. `None` for an image of one unit.
-fn unit_source(view: &ImageView<'static>, off: u32) -> Option<&'static str> {
-    let mut best: Option<(u32, &'static str)> = None;
+pub fn unit_source<'a>(view: &ImageView<'a>, off: u32) -> Option<&'a str> {
+    let mut best: Option<(u32, &'a str)> = None;
     for i in 0..view.global_count() {
         let g = view.global(i);
         if g.flags != global::DEFINE {

@@ -84,6 +84,11 @@ in the VM's subscription list, a GC root:
 | `HEAD`, `LEN`, `DROPPED` | its event buffer and VM-side drops |
 | `LAST` | the code of the event `next_event` returned last (ADR 0015 D3) |
 | ring | 8 × `[timestamp lo, hi, code]` |
+| `DUE`, `PERIOD` | a timer's next due time (2 words, none for a pin) and period, set at subscribe time and advanced per event (ADR 0015 D5) |
+
+Amended by ADR 0015 D5 (2026-12-03): the two timer words let the idle
+collector see `Supply.interval`'s HAL timers, which the scheduler's own
+timer list does not (`Vm::next_hal_due`); the subscription stays 9 blocks.
 
 * The scheduler's drain (`poll_hal`, before it picks a coroutine) moves
   each HAL event into the buffer of every open subscription of its source

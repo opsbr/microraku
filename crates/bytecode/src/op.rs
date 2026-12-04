@@ -406,6 +406,101 @@ opcodes! {
     MmioWrite = 128, Mmio, "MMIOWRITE";
 }
 
+/// What an instruction allocates on the GC heap (ADR 0015 D6): the
+/// column `microraku --print-allocs` reports. The classes are for the path
+/// that does not throw (an exception is always an allocation).
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
+pub enum Allocates {
+    /// Allocates nothing for the operand types `vm-core`'s opcode test
+    /// enumerates (Int, Num, Str, Bool, containers it reads). Some can call
+    /// user code (`TOBOOL`, `SMATCH`, `EQV` on objects), which is a call.
+    Never,
+    /// A call: allocates a FRAME (freed on return unless kept by a
+    /// closure or a coroutine), which, like any allocation, can start a
+    /// collection; a native callee may allocate more.
+    Frame,
+    /// Depends on the operands: arithmetic that boxes a Num or an Int
+    /// beyond 31 bits, coercions to Str, slices, growth of a container.
+    Maybe,
+    /// Allocates every time: new containers, closures, strings.
+    Always,
+}
+
+impl Allocates {
+    /// The report's wording.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Allocates::Never => "never",
+            Allocates::Frame => "frame",
+            Allocates::Maybe => "maybe",
+            Allocates::Always => "always",
+        }
+    }
+}
+
+impl Op {
+    /// The allocation class of the opcode (ADR 0015 D6).
+    pub const fn allocates(self) -> Allocates {
+        use Allocates::*;
+        match self {
+            Op::Nop
+            | Op::Move
+            | Op::LoadK
+            | Op::LoadI
+            | Op::LoadNil
+            | Op::LoadBool
+            | Op::LoadEmpty => Never,
+            Op::GetGlobal | Op::SetGlobal | Op::GetUpval | Op::GetUpBox | Op::SetUpBox => Never,
+            Op::NewBox => Always,
+            Op::GetBox | Op::SetBox | Op::GetState | Op::SetState => Never,
+            Op::Closure => Always,
+            Op::Add | Op::Sub | Op::Mul | Op::Div | Op::IntDiv | Op::Mod | Op::IntMod | Op::Pow => {
+                Maybe
+            }
+            Op::Concat | Op::Repeat => Always,
+            Op::Gcd | Op::Lcm => Maybe,
+            Op::BitAnd | Op::BitOr | Op::BitXor | Op::Shl | Op::Shr => Maybe,
+            Op::Divisible => Maybe,
+            Op::Min | Op::Max => Never,
+            Op::NumEq | Op::NumNe | Op::NumLt | Op::NumLe | Op::NumGt | Op::NumGe => Never,
+            Op::StrEq | Op::StrNe | Op::StrLt | Op::StrLe | Op::StrGt | Op::StrGe => Never,
+            Op::Cmp | Op::NumCmp | Op::Leg | Op::Eqv | Op::Ident | Op::Smatch => Never,
+            Op::Before | Op::After => Never,
+            Op::Neg => Maybe,
+            Op::Not => Never,
+            Op::ToNum | Op::ToStr => Maybe,
+            Op::ToBool => Never,
+            Op::BitNot | Op::Succ | Op::Pred => Maybe,
+            Op::Defined | Op::Item => Never,
+            Op::Decont => Maybe,
+            Op::Slip => Always,
+            Op::AddI => Maybe,
+            Op::NumEqI | Op::NumNeI | Op::NumLtI | Op::NumLeI | Op::NumGtI | Op::NumGeI => Never,
+            Op::Jmp
+            | Op::JmpTrue
+            | Op::JmpFalse
+            | Op::JmpDef
+            | Op::JmpNotDef
+            | Op::JmpEmpty
+            | Op::JmpNotEmpty => Never,
+            Op::Call | Op::CallMethod | Op::CallFlat | Op::CallMethodFlat => Frame,
+            Op::Ret => Never,
+            Op::Throw | Op::Sink => Maybe,
+            Op::ArgPos | Op::ArgNamed | Op::ArgCheck | Op::TypeCheck => Never,
+            Op::ArgSlurpy | Op::ArgSlurpyHash | Op::ArgRest => Always,
+            Op::NewArray | Op::NewList | Op::NewHash | Op::NewPair => Always,
+            Op::Range | Op::RangeExMin | Op::RangeExMax | Op::RangeExBoth => Always,
+            Op::Index | Op::SetIndex | Op::Key | Op::SetKey | Op::Viv | Op::Store => Maybe,
+            Op::Iter => Always,
+            Op::Next => Maybe,
+            Op::GetAttr | Op::SetAttr => Never,
+            Op::ItemAssign | Op::TypeAssign | Op::RwParam => Never,
+            Op::NCoerce | Op::MmioRead | Op::MmioWrite => Maybe,
+        }
+    }
+}
+
 /// `MMIOREAD`/`MMIOWRITE` flag: the register is an `int32` view.
 pub const MMIO_SIGNED: u8 = 1;
 

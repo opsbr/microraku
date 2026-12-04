@@ -28,6 +28,8 @@
 //!          --event-queue N (fake HAL event queue capacity, default 32)
 //!          --trace-pins (pin writes on stderr at exit)  --hal-trace FILE
 //!          --disasm  --no-prelude
+//!          --print-allocs[=all] (where FILE allocates, without running it;
+//!          ADR 0015 D6)
 //!          -I DIR (module search directory, repeatable; also with --compile
 //!          and --board; ADR 0013)
 //! env: MICRORAKU_GC_STRESS=1, MICRORAKU_PRELUDE_DIR=dir,
@@ -37,6 +39,7 @@
 //! Exit status: 0 on success, 1 on an uncaught exception or compile error
 //! (message on stderr), 2 on usage errors; `exit(n)` exits with `n`.
 
+mod allocs;
 mod host;
 mod repl;
 mod rheap;
@@ -53,6 +56,7 @@ fn usage() -> ExitCode {
     eprintln!(
         "usage: microraku [-I DIR]... [--heap-limit BYTES] [--rust-heap-limit BYTES] [--stats] [--events FILE]\n\
          \x20      [--event-queue N] [--trace-pins] [--hal-trace FILE] [--disasm] FILE.raku | -e CODE\n\
+         \x20      microraku [-I DIR]... --print-allocs[=all] FILE.raku | -e CODE\n\
          \x20      microraku --compile FILE.raku -o OUT.mrbc [--chip rp2350|rp2040]\n\
          \x20      microraku --compile-prelude -o OUT.mrbc\n\
          \x20      microraku [--no-prelude] --run-image IMAGE.mrbc...\n\
@@ -154,6 +158,8 @@ fn main() -> ExitCode {
                 opts.stats = true;
             }
             "--disasm" => opts.disasm = true,
+            "--print-allocs" => opts.print_allocs = Some(false),
+            "--print-allocs=all" => opts.print_allocs = Some(true),
             "--repl-echo" => repl_echo = true,
             "--no-prelude" => opts.no_prelude = true,
             "--events" => {
@@ -393,8 +399,8 @@ fn board_main(
         eprintln!("microraku: {o} is not supported with --board (it configures the host's own VM)");
         return ExitCode::from(2);
     }
-    if !images.is_empty() || compiling || opts.disasm || opts.no_prelude {
-        eprintln!("microraku: --board runs programs from source; --run-image, --compile, --disasm and --no-prelude are host-only");
+    if !images.is_empty() || compiling || opts.disasm || opts.no_prelude || opts.print_allocs.is_some() {
+        eprintln!("microraku: --board runs programs from source; --run-image, --compile, --disasm, --print-allocs and --no-prelude are host-only");
         return ExitCode::from(2);
     }
     if !opts.program_args.is_empty() {

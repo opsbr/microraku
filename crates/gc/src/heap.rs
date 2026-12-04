@@ -13,12 +13,26 @@ use crate::value::{
 pub(crate) const FREE: u8 = 0;
 pub(crate) const HEAD: u8 = 1;
 pub(crate) const TAIL: u8 = 2;
-/// A marked head block; only present while a collection is in progress.
+/// A marked head block: during marking, and after it in the region the
+/// lazy sweep has not reached yet (a live object, ADR 0015 D4).
 pub(crate) const MARK: u8 = 3;
 
-/// `Heap::hooks` bits.
-const HOOK_STRESS: u8 = 1;
-const HOOK_WATCH: u8 = 2;
+/// Blocks per allocation-table word (the sweep's and the search's step).
+pub(crate) const WORD_BLOCKS: usize = 16;
+
+/// Nominal table words a lazy-sweep chunk covers (64 table bytes, 256
+/// blocks, ADR 0015 D4); a chunk runs on to the end of an object being
+/// freed across its end (rule R2).
+pub const SWEEP_CHUNK_WORDS: usize = 16;
+
+/// Size classes of the free lists: runs of 1 to `FREE_LISTS` blocks.
+pub const FREE_LISTS: usize = 4;
+
+/// [`HeapStats::threshold`] when no threshold is set.
+pub const NO_THRESHOLD: usize = usize::MAX;
+
+/// `Heap::lock_allow` when no kind is exempt from the lock.
+const LOCK_ALLOW_NONE: u16 = 0x100;
 
 /// Capacity of the fixed mark stack, in entries. An entry is one object
 /// being traced, as (next word, end word), and the stack holds the path
@@ -30,20 +44,36 @@ pub const MARK_STACK_LEN: usize = 64;
 /// Root stack capacity a new heap starts with (see [`Heap::set_root_capacity`]).
 pub const DEFAULT_ROOT_CAPACITY: usize = 256;
 
+/// The work of one allocation's slow path (ADR 0015 D9).
+#[derive(Default)]
+pub(crate) struct AllocWork {
+    search_words: u32,
+    sweep_blocks: u32,
+    sweep_ticks: u32,
+}
+
 /// One 16-byte, 16-aligned block of the arena.
 #[derive(Clone, Copy)]
 #[repr(C, align(16))]
 pub(crate) struct Block([u32; 4]);
 
-/// Why an allocation failed. The VM's response is the same for both (collect,
-/// retry, then throw the out-of-memory exception); the distinction is for
-/// diagnostics.
+/// Why an allocation failed. The VM's response to `NoSpace` and `Limit` is
+/// the same (collect, retry, then throw the out-of-memory exception); the
+/// distinction is for diagnostics. `Threshold` asks for a collection
+/// before the heap is full ([`Heap::set_threshold`]); `Locked` is a bug
+/// report ([`Heap::lock`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AllocError {
     /// No run of free blocks is large enough (or the size is absurd).
     NoSpace,
     /// The allocation would push `used` past the configured limit.
     Limit,
+    /// More than the threshold has been allocated (net) since the last
+    /// collection: collect, then retry. Never returned for the first
+    /// allocation after a collection.
+    Threshold,
+    /// The heap is locked ([`Heap::lock`]).
+    Locked,
 }
 
 /// Accounting snapshot returned by [`Heap::stats`].
@@ -80,14 +110,24 @@ pub struct HeapStats {
     /// Bytes live after the last completed sweep (0 before the first
     /// collection).
     pub live_last: usize,
-    /// The longest first-fit search among the allocations made through
-    /// [`Heap::alloc_watched`] (while the VM watches allocations), in
-    /// allocation-table words (16 blocks each) spanned from the free hint
-    /// to where the search stopped.
+    /// The most allocation-table words (16 blocks each) the first-fit
+    /// search visited in one allocation (allocations served by a free list
+    /// visit none).
     pub alloc_search_words_max: u32,
-    /// The most blocks swept inside one allocation. Always 0 until the lazy
-    /// sweep (ADR 0015 D4) makes allocations sweep.
+    /// The most blocks the lazy sweep covered inside one allocation.
     pub alloc_sweep_blocks_max: u32,
+    /// The longest search of an allocation off the fast path (the free
+    /// lists, the first-fit search and the claim, the lazy sweep inside it
+    /// left out), in ticks of the clock given to [`Heap::set_alloc_clock`]
+    /// (0 without one).
+    pub alloc_max_ticks: u32,
+    /// The most lazy-sweep ticks inside one allocation (0 without a clock).
+    pub alloc_sweep_max_ticks: u32,
+    /// The lazy sweep has not finished: `heap-used` still counts the
+    /// garbage it has not reached.
+    pub sweep_pending: bool,
+    /// The collection threshold in bytes ([`NO_THRESHOLD`]: off).
+    pub threshold: usize,
 }
 
 /// Summary of one collection.
@@ -108,6 +148,11 @@ pub struct CollectStats {
     /// About the span of the overflowed objects per downward chain being
     /// followed at once, not per overflow.
     pub rescan_blocks: u32,
+    /// The sweep was left to run lazily ([`Collection::finish_lazy`]): the
+    /// four counts above it are 0.
+    ///
+    /// [`Collection::finish_lazy`]: crate::Collection::finish_lazy
+    pub lazy: bool,
 }
 
 /// One live object, as yielded by [`Heap::objects`].
@@ -127,7 +172,7 @@ pub struct ObjectInfo {
 pub enum VerifyError {
     /// Block 0 is not FREE (it must never be handed out).
     Block0Used,
-    /// A MARK block outside a collection.
+    /// A MARK block outside a collection (and below the lazy sweep).
     StrayMark(u32),
     /// A TAIL block not preceded by HEAD or TAIL.
     OrphanTail(u32),
@@ -139,7 +184,8 @@ pub enum VerifyError {
     PeakBelowUsed,
     /// The emergency reserve is not a live object.
     BadEmergency,
-    /// A traced payload word refers to something that is not a live object.
+    /// A traced payload word refers to something that is not a live object
+    /// (or to garbage the lazy sweep has not freed yet).
     DanglingRef { object: Ref, index: u32, word: u32 },
     /// A root-stack slot refers to something that is not a live object.
     DanglingRoot { slot: u32, word: u32 },
@@ -159,14 +205,29 @@ pub struct Heap {
     pub(crate) n_blocks: usize,
     /// Every block in `1..hint` is allocated.
     pub(crate) hint: usize,
-    /// No free run of `fit_len` or more blocks lies entirely in
-    /// `hint..fit_hint`, so first-fit searches for at least `fit_len`
-    /// blocks may start at `fit_hint` (backed up over a free run ending
-    /// there). Lowered by every release; reset by a sweep.
-    pub(crate) fit_hint: usize,
-    pub(crate) fit_len: usize,
+    /// For requests of up to [`FREE_LISTS`] blocks (`[0]`) and larger ones
+    /// (`[1]`): no free run of `fit[c].1` or more blocks lies entirely in
+    /// `hint..fit[c].0`, so first-fit searches of class `c` for at least
+    /// `fit[c].1` blocks may start at `fit[c].0` (backed up over a free run
+    /// ending there). Lowered by every release and sweep chunk; reset by a
+    /// full sweep. Two classes, so small requests (frames, boxes) do not
+    /// send every growth of a list back to the lowest hole.
+    pub(crate) fit: [(usize, usize); 2],
     pub(crate) used: usize,
     limit: usize,
+    /// What `used` may reach before an allocation takes the slow path:
+    /// `limit`, lowered by the threshold, 0 while locked (one compare on
+    /// the fast path covers all three).
+    alloc_limit: usize,
+    /// [`HeapStats::threshold`].
+    threshold: usize,
+    /// `used + swept` when the last collection's marking ended: net
+    /// allocation since then is `used + swept - gc_base`.
+    pub(crate) gc_base: u64,
+    /// The heap is locked ([`Heap::lock`]); `lock_allow` is the kind still
+    /// allowed (a `u8`), or `LOCK_ALLOW_NONE`.
+    locked: bool,
+    lock_allow: u16,
     peak: usize,
     allocs: u64,
     pub(crate) collections: u32,
@@ -185,6 +246,32 @@ pub struct Heap {
     pub(crate) live_last: usize,
     /// [`HeapStats::alloc_search_words_max`].
     search_words_max: u32,
+    /// [`HeapStats::alloc_sweep_blocks_max`].
+    sweep_blocks_max: u32,
+    /// [`Heap::set_alloc_clock`] and the two maxima it times.
+    alloc_clock: Option<fn() -> u64>,
+    alloc_max_ticks: u32,
+    alloc_sweep_max_ticks: u32,
+    /// The lazy sweep's position (ADR 0015 D4): blocks from here on have
+    /// not been swept since the last marking (a multiple of 16), or
+    /// `n_blocks` when no sweep is pending. In the unswept region MARK is
+    /// a live object and HEAD garbage; allocation there writes MARK (R1).
+    pub(crate) sweep_ptr: usize,
+    /// Blocks the pending lazy sweep has freed so far.
+    pub(crate) sweep_freed: usize,
+    /// The blocks the last sweep chunk freed: until chunks have freed `n`
+    /// blocks, a search for `n` would find nothing new in them.
+    pub(crate) chunk_freed: usize,
+    /// Free-list heads, one per size class (1..=`FREE_LISTS` blocks): a
+    /// block number, 0 for an empty list; each entry's link is the first
+    /// word of its run. Fed by `free` (frames freed on return); hints,
+    /// validated before use (R3), kept across collections (marking never
+    /// changes a FREE block).
+    pub(crate) lists: [u32; FREE_LISTS],
+    /// Tests only: `free` does not feed the lists, so placements follow
+    /// plain first fit.
+    #[cfg(test)]
+    pub(crate) lists_off: bool,
     pub(crate) roots: Vec<u32>,
     pub(crate) root_cap: usize,
     /// Where [`Heap::try_push`] stops: `root_cap - ROOT_RESERVE`.
@@ -202,10 +289,8 @@ pub struct Heap {
     pub(crate) rescan_blocks: u32,
     /// Offset of the emergency reserve, 0 if none.
     pub(crate) emergency: u32,
-    /// Bit 0: gc-stress mode; bit 1: the VM watches every allocation
-    /// ([`Heap::set_alloc_watch`]). One byte, so the VM's allocation fast
-    /// path tests both with one load ([`Heap::alloc_hooked`]).
-    hooks: u8,
+    /// gc-stress mode ([`Heap::stress`]).
+    stress: bool,
 
     /// A collection is in progress (or was leaked mid-way).
     pub(crate) marking: bool,
@@ -318,10 +403,14 @@ impl Heap {
             owned,
             n_blocks: n,
             hint: 1,
-            fit_hint: 1,
-            fit_len: 1,
+            fit: [(1, 1); 2],
             used: 0,
             limit: capacity,
+            alloc_limit: capacity,
+            threshold: NO_THRESHOLD,
+            gc_base: 0,
+            locked: false,
+            lock_allow: LOCK_ALLOW_NONE,
             peak: 0,
             allocs: 0,
             collections: 0,
@@ -332,6 +421,16 @@ impl Heap {
             swept: 0,
             live_last: 0,
             search_words_max: 0,
+            sweep_blocks_max: 0,
+            alloc_clock: None,
+            alloc_max_ticks: 0,
+            alloc_sweep_max_ticks: 0,
+            sweep_ptr: n,
+            sweep_freed: 0,
+            chunk_freed: 0,
+            lists: [0; FREE_LISTS],
+            #[cfg(test)]
+            lists_off: false,
             roots: Vec::with_capacity(DEFAULT_ROOT_CAPACITY),
             root_cap: DEFAULT_ROOT_CAPACITY,
             root_soft: DEFAULT_ROOT_CAPACITY - crate::roots::ROOT_RESERVE,
@@ -342,11 +441,7 @@ impl Heap {
             overflows: 0,
             rescan_blocks: 0,
             emergency: 0,
-            hooks: if cfg!(feature = "stress") {
-                HOOK_STRESS
-            } else {
-                0
-            },
+            stress: cfg!(feature = "stress"),
 
             marking: false,
         }
@@ -378,6 +473,23 @@ impl Heap {
         // aligned `u32`s; every bit pattern is a valid `u32`, and the slice
         // borrows `self` mutably, so nothing else aliases it.
         unsafe { core::slice::from_raw_parts_mut(p.cast::<u32>(), len) }
+    }
+
+    /// Allocation-table word `wi` (blocks `16 * wi..`), low blocks in the
+    /// low bits.
+    #[inline]
+    pub(crate) fn atb_word(&self, wi: usize) -> u32 {
+        u32::from_le(self.atb_words_ref()[wi])
+    }
+
+    /// The allocation table as words, read-only (see `atb_words`).
+    #[inline]
+    pub(crate) fn atb_words_ref(&self) -> &[u32] {
+        let len = self.atb.len() / 4;
+        let p = self.atb.as_ptr();
+        // SAFETY: as in `atb_words`: 16-aligned start, a multiple of 4
+        // bytes long, every bit pattern a valid `u32`; borrows `self`.
+        unsafe { core::slice::from_raw_parts(p.cast::<u32>(), len) }
     }
 
     /// Blocks in the object whose head is block `b` (1 + following TAILs).
@@ -422,6 +534,13 @@ impl Heap {
         b != 0 && b < self.n_blocks && matches!(self.atb_get(b), HEAD | MARK)
     }
 
+    /// `is_head`, minus garbage a pending lazy sweep has not freed yet
+    /// (HEAD at or above `sweep_ptr`). Outside a collection.
+    #[inline]
+    pub(crate) fn is_live(&self, b: usize) -> bool {
+        self.is_head(b) && (b < self.sweep_ptr || self.atb_get(b) == MARK)
+    }
+
     /// Number of payload words the collector traces in the object at `b`.
     #[inline]
     pub(crate) fn traced_words(&self, b: usize) -> usize {
@@ -448,132 +567,420 @@ impl Heap {
     /// Never collects: the VM collects with its roots and retries on error.
     /// Payload words start as `0` (`EMPTY`), so a fresh object is always safe
     /// to trace whatever its `scan`.
+    ///
+    /// Requests of up to 16 blocks take the run at the free hint when it
+    /// fits (the lowest free block: first fit at once); else those of up to
+    /// [`FREE_LISTS`] blocks pop their size's free list, which
+    /// [`free`](Self::free) feeds (O(1) either way); the rest, and an empty
+    /// list, take the first fit in the
+    /// swept part of the heap, a word of the allocation table at a time,
+    /// sweeping the next chunks of a pending lazy sweep when that finds
+    /// nothing (ADR 0015 D4).
     pub fn alloc(&mut self, header: Header, payload_bytes: usize) -> Result<Ref, AllocError> {
         let n = match blocks_for(payload_bytes) {
             Some(n) if n < self.n_blocks => n,
             _ => return Err(AllocError::NoSpace),
         };
-        if self.used + n * BLOCK_BYTES > self.limit {
-            return Err(AllocError::Limit);
-        }
-        let start = self.find_free(n).ok_or(AllocError::NoSpace)?;
+        let fast = if self.used + n * BLOCK_BYTES <= self.alloc_limit {
+            // The lowest free block, if its run fits: first fit at once
+            // (the common case in a heap that is not fragmented).
+            let h = self.hint;
+            if n <= WORD_BLOCKS && h + n <= self.sweep_ptr && self.run_free(h, n) {
+                Some(h)
+            } else if self.alloc_clock.is_none() {
+                self.alloc_search(n)
+            } else {
+                // Timed: the whole search goes through `alloc_slow`.
+                None
+            }
+        } else {
+            None
+        };
+        let start = match fast {
+            Some(b) => b,
+            None => self.alloc_slow(header.kind(), n)?,
+        };
         self.claim(start, start, n);
         self.mem[start * 4] = header.bits();
         self.allocs += 1;
         Ok(Ref::from_block(start))
     }
 
-    /// First fit (the lowest run of `n` free blocks) from the hint; updates
-    /// the hint. Requests of at least `fit_len` blocks skip `hint..fit_hint`,
-    /// which is known to hold no such run, so a small unusable hole at the
-    /// hint does not make every allocation rescan the live heap.
-    fn find_free(&mut self, n: usize) -> Option<usize> {
-        let mut start = self.hint;
-        if n >= self.fit_len && self.fit_hint > self.hint {
-            // Back up over a free run ending at `fit_hint`: it may continue
-            // past it into a run that fits.
-            start = self.fit_hint.min(self.n_blocks);
-            while start > self.hint && self.atb_get(start - 1) == FREE {
-                start -= 1;
-            }
+    /// The search of an allocation that has room, untimed: a free list,
+    /// then first fit in the swept region. `None` leaves it to
+    /// `alloc_slow` (which sweeps).
+    #[inline(never)]
+    fn alloc_search(&mut self, n: usize) -> Option<usize> {
+        if let Some(b) = self.pop_list(n) {
+            return Some(b);
         }
-        let skipped = start != self.hint;
-        let mut first_free = 0;
-        let mut run = 0;
-        let mut b = start;
-        while b < self.n_blocks {
-            if run == 0 && b & 3 == 0 {
-                // Skip ATB bytes (4 blocks), and words (16) where aligned,
-                // with no FREE (0) field.
-                let i = b >> 2;
-                if b & 15 == 0 && i + 4 <= self.atb.len() {
-                    let w = u32::from_le_bytes([
-                        self.atb[i],
-                        self.atb[i + 1],
-                        self.atb[i + 2],
-                        self.atb[i + 3],
-                    ]);
-                    if (w | (w >> 1)) & 0x5555_5555 == 0x5555_5555 {
-                        b += 16;
-                        continue;
-                    }
-                }
-                let x = self.atb[i];
-                if (x | (x >> 1)) & 0x55 == 0x55 {
-                    b += 4;
-                    continue;
-                }
-            }
-            if self.atb_get(b) == FREE {
-                if first_free == 0 {
-                    first_free = b;
-                }
-                run += 1;
-                if run == n {
-                    let found = b + 1 - n;
-                    // Blocks below `first_free` are all allocated; `claim`
-                    // moves the hint past the new object if it starts there.
-                    if !skipped {
-                        self.hint = first_free;
-                    }
-                    // No run of `n` blocks lies below `found` (from `hint`).
-                    self.fit_hint = found;
-                    self.fit_len = if skipped { n.max(self.fit_len) } else { n };
-
-                    return Some(found);
-                }
-            } else {
-                run = 0;
-            }
-            b += 1;
-        }
-        if !skipped {
-            self.hint = if first_free == 0 {
-                self.n_blocks
-            } else {
-                first_free
-            };
-        }
-        self.fit_hint = self.n_blocks;
-        self.fit_len = if skipped { n.max(self.fit_len) } else { n };
-
-        None
-    }
-
-    /// [`alloc`](Self::alloc), recording how far its search went
-    /// ([`HeapStats::alloc_search_words_max`]): from the free hint to the
-    /// end of the object found, or to the end of the heap when nothing fits
-    /// (an upper bound: the search may skip a run known to be full). The
-    /// VM calls it only while it watches allocations
-    /// ([`set_alloc_watch`](Self::set_alloc_watch)), so ordinary
-    /// allocations pay nothing for the counter (measured: +0.6% on tier
-    /// 1's gc-churn when `find_free` kept it, ADR 0015 M7 status notes).
-    pub fn alloc_watched(
-        &mut self,
-        header: Header,
-        payload_bytes: usize,
-    ) -> Result<Ref, AllocError> {
-        let from = self.hint;
-        let r = self.alloc(header, payload_bytes);
-        let end = match r {
-            Ok(obj) => obj.block() + blocks_for(payload_bytes).unwrap_or(1),
-            Err(AllocError::NoSpace) => self.n_blocks,
-            Err(AllocError::Limit) => return r,
-        };
-        let words = end.saturating_sub(from).div_ceil(16) as u32;
-        if words > self.search_words_max {
-            self.search_words_max = words;
+        let mut work = AllocWork::default();
+        let r = self.find_free(n, self.sweep_ptr.min(self.n_blocks), &mut work);
+        if work.search_words > self.search_words_max {
+            self.search_words_max = work.search_words;
         }
         r
     }
 
+    /// Pops a run of `n` blocks off its free list, validating the entry
+    /// first (R3): in range and FREE for all `n` blocks. A valid entry is
+    /// safe whatever its link says (the table is the truth); at the first
+    /// invalid one the list is dropped, since its link may be object data.
+    #[inline]
+    pub(crate) fn pop_list(&mut self, n: usize) -> Option<usize> {
+        if n > FREE_LISTS {
+            return None;
+        }
+        let e = self.lists[n - 1] as usize;
+        if e == 0 {
+            return None;
+        }
+        if e + n <= self.n_blocks && self.run_free(e, n) {
+            self.lists[n - 1] = self.mem[e * 4];
+            Some(e)
+        } else {
+            self.lists[n - 1] = 0;
+            None
+        }
+    }
+
+    /// Blocks `b..b + n` (inside the arena, `n` ≤ 16) are all FREE: one or
+    /// two table words.
+    #[inline]
+    fn run_free(&self, b: usize, n: usize) -> bool {
+        let mask = |k: usize| {
+            if k >= 16 {
+                !0u32
+            } else {
+                (1u32 << (2 * k)) - 1
+            }
+        };
+        let words = self.atb_words_ref();
+        let (wi, j) = (b / WORD_BLOCKS, b % WORD_BLOCKS);
+        let lo = mask(n) << (2 * j);
+        if u32::from_le(words[wi]) & lo != 0 {
+            return false;
+        }
+        let spill = (j + n).saturating_sub(WORD_BLOCKS);
+        spill == 0
+            || words
+                .get(wi + 1)
+                .is_some_and(|&w| u32::from_le(w) & mask(spill) == 0)
+    }
+
+    /// Pushes the free run `b..b + n` on its list (`n` ≤ [`FREE_LISTS`]).
+    #[inline]
+    pub(crate) fn push_list(&mut self, b: usize, n: usize) {
+        self.mem[b * 4] = self.lists[n - 1];
+        self.lists[n - 1] = b as u32;
+    }
+
+    /// The rest of [`alloc`](Self::alloc): over `alloc_limit` (the limit,
+    /// the threshold, the lock), or no list entry. Timed when the heap has
+    /// an allocation clock.
+    #[inline(never)]
+    fn alloc_slow(&mut self, kind: u8, n: usize) -> Result<usize, AllocError> {
+        let clock = self.alloc_clock;
+        let t0 = clock.map_or(0, |f| f());
+        let mut work = AllocWork::default();
+        let r = match self.room_for(kind, n * BLOCK_BYTES, &mut work) {
+            Err(e) => Err(e),
+            Ok(()) => self.find_or_sweep(n, &mut work),
+        };
+        if work.search_words > self.search_words_max {
+            self.search_words_max = work.search_words;
+        }
+        if work.sweep_blocks > self.sweep_blocks_max {
+            self.sweep_blocks_max = work.sweep_blocks;
+        }
+        if let Some(f) = clock {
+            // The search (lists, first fit, claim) and the sweep inside the
+            // allocation, kept apart (ADR 0015 D9).
+            let dt = f().saturating_sub(t0).min(u64::from(u32::MAX)) as u32;
+            let search = dt.saturating_sub(work.sweep_ticks);
+            self.alloc_max_ticks = self.alloc_max_ticks.max(search);
+            self.alloc_sweep_max_ticks = self.alloc_sweep_max_ticks.max(work.sweep_ticks);
+        }
+        r
+    }
+
+    /// Whether `bytes` more may be allocated: the lock (unless `kind` is
+    /// exempt), the limit (sweeping a pending lazy sweep first, since
+    /// `used` still counts its garbage), the threshold.
+    fn room_for(&mut self, kind: u8, bytes: usize, work: &mut AllocWork) -> Result<(), AllocError> {
+        if self.used + bytes <= self.alloc_limit {
+            return Ok(());
+        }
+        if self.locked && self.lock_allow != u16::from(kind) {
+            return Err(AllocError::Locked);
+        }
+        while self.used + bytes > self.limit && self.sweep_pending() {
+            self.sweep_chunk_timed(work);
+        }
+        if self.used + bytes > self.limit {
+            return Err(AllocError::Limit);
+        }
+        if !self.locked && self.threshold_reached(bytes) {
+            return Err(AllocError::Threshold);
+        }
+        Ok(())
+    }
+
+    /// The threshold is set, something was allocated since the last
+    /// collection, and `bytes` more would pass it.
+    fn threshold_reached(&self, bytes: usize) -> bool {
+        if self.threshold == NO_THRESHOLD {
+            return false;
+        }
+        let net = self.net_since_gc();
+        net > 0 && net + bytes as u64 > self.threshold as u64
+    }
+
+    /// Net bytes allocated since the last collection's marking ended.
+    #[inline]
+    fn net_since_gc(&self) -> u64 {
+        (self.used as u64 + self.swept).saturating_sub(self.gc_base)
+    }
+
+    /// Recomputes `alloc_limit` (after the limit, the threshold, the lock,
+    /// a collection or a sweep chunk changed what it depends on).
+    pub(crate) fn update_alloc_limit(&mut self) {
+        self.alloc_limit = if self.locked {
+            0
+        } else if self.threshold == NO_THRESHOLD {
+            self.limit
+        } else {
+            // net > threshold  <=>  used > gc_base + threshold - swept.
+            let t = (self.gc_base + self.threshold as u64).saturating_sub(self.swept);
+            self.limit.min(t.min(usize::MAX as u64) as usize)
+        };
+    }
+
+    /// A run of `n` blocks for an allocation that has room: another free
+    /// list split, else first fit in the swept region, else the next sweep
+    /// chunks until one of those succeeds or the sweep is done.
+    fn find_or_sweep(&mut self, n: usize, work: &mut AllocWork) -> Result<usize, AllocError> {
+        if let Some(b) = self.pop_split(n) {
+            return Ok(b);
+        }
+        // After the first search, only what the chunks added is searched
+        // (from `n - 1` blocks below the old end: a run may straddle it).
+        let mut from = None;
+        loop {
+            let end = self.sweep_ptr.min(self.n_blocks);
+            let found = match from {
+                None => self.find_free(n, end, work),
+                Some(f) if f < end => {
+                    let (r, _, words) = self.find_run(n, f, end);
+                    work.search_words = work.search_words.saturating_add(words);
+                    r
+                }
+                Some(_) => None,
+            };
+            if let Some(b) = found {
+                return Ok(b);
+            }
+            if !self.sweep_pending() {
+                return Err(AllocError::NoSpace);
+            }
+            from = Some((end + 1).saturating_sub(n).max(1));
+            // Sweep until the chunks have freed `n` blocks: before that a
+            // run of `n` cannot have appeared (except next to blocks that
+            // were free already, which the search after the last chunk
+            // still finds).
+            let mut freed = 0;
+            loop {
+                self.sweep_chunk_timed(work);
+                freed += self.chunk_freed;
+                if freed >= n || !self.sweep_pending() {
+                    break;
+                }
+            }
+            if let Some(b) = self.pop_split(n) {
+                return Ok(b);
+            }
+        }
+    }
+
+    /// A run of `n` ≤ [`FREE_LISTS`] blocks from its own list or a larger
+    /// one; the rest of a larger run goes on its own list.
+    fn pop_split(&mut self, n: usize) -> Option<usize> {
+        for k in n..=FREE_LISTS {
+            if let Some(b) = self.pop_list(k) {
+                if k > n {
+                    self.push_list(b + n, k - n);
+                }
+                return Some(b);
+            }
+        }
+        None
+    }
+
+    /// One lazy-sweep chunk inside an allocation, counted (and timed with
+    /// the allocation clock) as that allocation's sweep work.
+    fn sweep_chunk_timed(&mut self, work: &mut AllocWork) {
+        let t0 = self.alloc_clock.map_or(0, |f| f());
+        let blocks = self.sweep_chunk();
+        work.sweep_blocks = work.sweep_blocks.saturating_add(blocks as u32);
+        if let Some(f) = self.alloc_clock {
+            let dt = f().saturating_sub(t0).min(u64::from(u32::MAX)) as u32;
+            work.sweep_ticks = work.sweep_ticks.saturating_add(dt);
+        }
+    }
+
+    /// First fit (the lowest run of `n` free blocks) in `hint..end`;
+    /// updates the hints. Requests of at least `fit[c].1` blocks skip
+    /// `hint..fit[c].0`, which is known to hold no such run, so a small
+    /// unusable hole at the hint does not make every allocation rescan the
+    /// live heap.
+    fn find_free(&mut self, n: usize, end: usize, work: &mut AllocWork) -> Option<usize> {
+        let c = usize::from(n > FREE_LISTS);
+        let (fit_hint, fit_len) = self.fit[c];
+        let mut start = self.hint;
+        if n >= fit_len && fit_hint > self.hint {
+            // Back up over a free run ending at `fit_hint`: it may continue
+            // past it into a run that fits.
+            start = fit_hint.min(end);
+            while start > self.hint && self.atb_get(start - 1) == FREE {
+                start -= 1;
+            }
+        }
+        if start >= end {
+            return None;
+        }
+        let skipped = start != self.hint;
+        let (found, first_free, words) = self.find_run(n, start, end);
+        work.search_words = work.search_words.saturating_add(words);
+        // Blocks below `first_free` (or `end`) are all allocated; `claim`
+        // moves the hint past the new object if it starts there.
+        if !skipped {
+            self.hint = if first_free == 0 { end } else { first_free };
+        }
+        // No run of `n` blocks lies below the result (or `end`).
+        self.fit[c] = (
+            found.unwrap_or(end),
+            if skipped { n.max(fit_len) } else { n },
+        );
+        found
+    }
+
+    /// The lowest run of `n` free blocks in `start..end` (`start` ≥ 1),
+    /// a table word (16 blocks) at a time: a word without a FREE field is
+    /// one test, a word of FREE fields extends the run, and a mixed word
+    /// finds a run inside it with shifted masks. Returns the run, the
+    /// first free block seen (0: none) and the words visited.
+    fn find_run(&self, n: usize, start: usize, end: usize) -> (Option<usize>, usize, u32) {
+        const EVEN: u32 = 0x5555_5555;
+        let mut first_free = 0;
+        let mut run = 0;
+        let mut run_start = 0;
+        let w_first = start / WORD_BLOCKS;
+        let w_last = (end - 1) / WORD_BLOCKS;
+        let words = &self.atb_words_ref()[..=w_last];
+        let mut wi = w_first;
+        while wi <= w_last {
+            if run == 0 {
+                // Skip the words without a FREE field in one tight loop
+                // (the masks below only ever clear fields).
+                match words[wi..]
+                    .iter()
+                    .position(|&w| (u32::from_le(w) | (u32::from_le(w) >> 1)) & EVEN != EVEN)
+                {
+                    Some(k) => wi += k,
+                    None => {
+                        wi = w_last + 1;
+                        break;
+                    }
+                }
+            }
+            let w = u32::from_le(words[wi]);
+            // Bit 2j: block j of this word is FREE.
+            let mut f = !(w | (w >> 1)) & EVEN;
+            if wi == w_first {
+                f &= EVEN << (2 * (start % WORD_BLOCKS));
+            }
+            if wi == w_last {
+                let k = end - wi * WORD_BLOCKS;
+                if k < WORD_BLOCKS {
+                    f &= (1u32 << (2 * k)) - 1;
+                }
+            }
+            let base = wi * WORD_BLOCKS;
+            wi += 1;
+            if f == 0 {
+                run = 0;
+                continue;
+            }
+            if first_free == 0 {
+                first_free = base + (f.trailing_zeros() / 2) as usize;
+            }
+            if f == EVEN {
+                if run == 0 {
+                    run_start = base;
+                }
+                run += WORD_BLOCKS;
+                if run >= n {
+                    return (Some(run_start), first_free, (wi - w_first) as u32);
+                }
+                // Whole words of FREE blocks (0) in one tight loop, as many
+                // as the run still needs (the last word's mask is applied
+                // when the loop stops there).
+                let upto = (wi + (n - run).div_ceil(WORD_BLOCKS)).min(w_last);
+                let more = if wi < upto {
+                    words[wi..upto]
+                        .iter()
+                        .position(|&w| w != 0)
+                        .unwrap_or(upto - wi)
+                } else {
+                    0
+                };
+                if run + more * WORD_BLOCKS >= n {
+                    return (Some(run_start), first_free, (wi + more - w_first) as u32);
+                }
+                run += more * WORD_BLOCKS;
+                wi += more;
+                continue;
+            }
+            // Both bits of every FREE field, for counting runs of ones.
+            let both = f | (f << 1);
+            if run > 0 && run + (both.trailing_ones() / 2) as usize >= n {
+                return (Some(run_start), first_free, (wi - w_first) as u32);
+            }
+            if n < WORD_BLOCKS {
+                // Bit 2j survives iff blocks j..j+n are all FREE.
+                let mut m = f;
+                let mut len = 1;
+                while len < n && m != 0 {
+                    let s = len.min(n - len);
+                    m &= m >> (2 * s);
+                    len += s;
+                }
+                if m != 0 {
+                    let at = base + (m.trailing_zeros() / 2) as usize;
+                    return (Some(at), first_free, (wi - w_first) as u32);
+                }
+            }
+            // A run reaching the top of the word continues in the next.
+            run = (both.leading_ones() / 2) as usize;
+            run_start = base + WORD_BLOCKS - run;
+        }
+        (None, first_free, (wi - w_first) as u32)
+    }
+
     /// Marks blocks `from..head + n` allocated (HEAD at `head`, TAIL after),
     /// zero-fills them and updates accounting. `from` is `head` for a fresh
-    /// object or the old end for an in-place grow.
+    /// object or the old end for an in-place grow. A head at or above the
+    /// lazy sweep's position is written MARK (R1, allocate black): the
+    /// sweep turns it into HEAD instead of freeing it.
     fn claim(&mut self, head: usize, from: usize, n: usize) {
         let end = head + n;
-        for b in from..end {
-            self.atb_set(b, if b == head { HEAD } else { TAIL });
+        let mut tails = from;
+        if from == head {
+            self.atb_set(head, if head >= self.sweep_ptr { MARK } else { HEAD });
+            tails += 1;
+        }
+        for b in tails..end {
+            self.atb_set(b, TAIL);
         }
         self.mem[from * 4..end * 4].fill(0);
         if self.hint == from {
@@ -596,13 +1003,23 @@ impl Heap {
         if from < self.hint {
             self.hint = from;
         }
-        if from < self.fit_hint {
-            self.fit_hint = from;
+        self.lower_fit(from);
+    }
+
+    /// A free block appeared at `b`: no fit hint may lie above it.
+    #[inline]
+    pub(crate) fn lower_fit(&mut self, b: usize) {
+        for f in &mut self.fit {
+            if b < f.0 {
+                f.0 = b;
+            }
         }
     }
 
     /// Frees `r` immediately. Returns `false` (and does nothing) if `r` is
-    /// not a live object.
+    /// not a live object. An object of up to [`FREE_LISTS`] blocks goes on
+    /// its free list, so the next request of its size reuses it at once
+    /// (the interpreter frees frames this way on return).
     ///
     /// Only for objects the caller knows are unreferenced (for example an
     /// array's old storage after [`grow`](Self::grow) relocated it); anything
@@ -618,6 +1035,13 @@ impl Heap {
         self.release(b, b + n);
         if self.emergency == r.offset() {
             self.emergency = 0;
+        }
+        #[cfg(test)]
+        if self.lists_off {
+            return true;
+        }
+        if n <= FREE_LISTS {
+            self.push_list(b, n);
         }
         true
     }
@@ -646,15 +1070,17 @@ impl Heap {
             self.release(b + need, b + old);
             return Ok(r);
         }
-        if self.used + (need - old) * BLOCK_BYTES > self.limit {
-            return Err(AllocError::Limit);
-        }
+        let header = Header::from_bits(self.mem[b * 4]);
+        let mut work = AllocWork::default();
+        self.room_for(header.kind(), (need - old) * BLOCK_BYTES, &mut work)?;
         let end = b + need;
+        // Unswept garbage is HEAD/TAIL, not FREE: growing over it fails
+        // here and relocates.
         if end <= self.n_blocks && (b + old..end).all(|i| self.atb_get(i) == FREE) {
             self.claim(b, b + old, need);
             return Ok(r);
         }
-        let new = self.alloc(Header::from_bits(self.mem[b * 4]), new_payload_bytes)?;
+        let new = self.alloc(header, new_payload_bytes)?;
         let src = b * 4 + 1..(b + old) * 4;
         self.mem.copy_within(src, new.word_index() + 1);
         self.release(b, b + old);
@@ -663,6 +1089,58 @@ impl Heap {
             self.emergency = new.offset();
         }
         Ok(new)
+    }
+
+    // ---- lock, threshold, allocation timing ----------------------------------
+
+    /// Locks the heap: every allocation and growth fails with
+    /// [`AllocError::Locked`], except objects of kind `allow` (the opcode
+    /// test of ADR 0015 D6 lets frames through). Freeing still works.
+    pub fn lock(&mut self, allow: Option<u8>) {
+        self.locked = true;
+        self.lock_allow = allow.map_or(LOCK_ALLOW_NONE, u16::from);
+        self.update_alloc_limit();
+    }
+
+    /// Undoes [`lock`](Self::lock).
+    pub fn unlock(&mut self) {
+        self.locked = false;
+        self.lock_allow = LOCK_ALLOW_NONE;
+        self.update_alloc_limit();
+    }
+
+    /// Whether the heap is locked.
+    #[inline]
+    pub fn is_locked(&self) -> bool {
+        self.locked
+    }
+
+    /// Sets the collection threshold: once more than `bytes` (net: claimed
+    /// minus freed eagerly) have been allocated since the last collection,
+    /// allocation fails with [`AllocError::Threshold`] so that the VM
+    /// collects. [`NO_THRESHOLD`] turns it off (the default).
+    pub fn set_threshold(&mut self, bytes: usize) {
+        self.threshold = bytes;
+        self.update_alloc_limit();
+    }
+
+    /// The threshold ([`NO_THRESHOLD`]: off).
+    #[inline]
+    pub fn threshold(&self) -> usize {
+        self.threshold
+    }
+
+    /// Times every allocation that misses its free list with `clock` (any
+    /// tick counter; `None` stops it) and resets the maxima
+    /// ([`HeapStats::alloc_max_ticks`], `alloc_sweep_max_ticks`, and the
+    /// search and sweep counters). Two clock reads per such allocation, and
+    /// two per sweep chunk inside one; the free-list path is not timed.
+    pub fn set_alloc_clock(&mut self, clock: Option<fn() -> u64>) {
+        self.alloc_clock = clock;
+        self.alloc_max_ticks = 0;
+        self.alloc_sweep_max_ticks = 0;
+        self.search_words_max = 0;
+        self.sweep_blocks_max = 0;
     }
 
     // ---- object access ---------------------------------------------------
@@ -884,6 +1362,7 @@ impl Heap {
     /// just makes further allocations fail with [`AllocError::Limit`].
     pub fn set_limit(&mut self, bytes: usize) {
         self.limit = bytes.min(self.capacity());
+        self.update_alloc_limit();
     }
 
     /// Records a collection pause measured by the caller's clock; keeps the
@@ -908,18 +1387,24 @@ impl Heap {
             region_bytes: self.region_bytes,
             bytes_claimed: self.claimed,
             bytes_released_eager: self.claimed - self.swept - self.used as u64,
-            // `used` was `live_last` when the last collection ended; since
-            // then only claims raised it and eager releases lowered it.
-            allocated_since_gc: self.used.saturating_sub(self.live_last) as u64,
+            // Claims raise `used`; eager releases and the sweep lower it,
+            // the sweep raising `swept` by as much.
+            allocated_since_gc: self.net_since_gc(),
             live_last: self.live_last,
             alloc_search_words_max: self.search_words_max,
-            alloc_sweep_blocks_max: 0,
+            alloc_sweep_blocks_max: self.sweep_blocks_max,
+            alloc_max_ticks: self.alloc_max_ticks,
+            alloc_sweep_max_ticks: self.alloc_sweep_max_ticks,
+            sweep_pending: self.sweep_pending(),
+            threshold: self.threshold,
         }
     }
 
     /// Size in bytes of the largest run of free blocks (fragmentation
-    /// diagnostics; not limited by [`limit`](Self::limit)).
-    pub fn largest_free_bytes(&self) -> usize {
+    /// diagnostics; not limited by [`limit`](Self::limit)). Finishes a
+    /// pending lazy sweep first.
+    pub fn largest_free_bytes(&mut self) -> usize {
+        self.finish_sweep();
         let (mut best, mut run) = (0, 0);
         for b in 1..self.n_blocks {
             if self.atb_get(b) == FREE {
@@ -937,39 +1422,12 @@ impl Heap {
     /// collects.
     #[inline]
     pub fn stress(&self) -> bool {
-        self.hooks & HOOK_STRESS != 0
+        self.stress
     }
 
     /// Turns gc-stress mode on or off at run time.
     pub fn set_stress(&mut self, on: bool) {
-        self.set_hook(HOOK_STRESS, on);
-    }
-
-    /// Whether the VM watches every allocation (it times them while a GC
-    /// trace asks for it, ADR 0015 D9). The heap itself only keeps the flag.
-    #[inline]
-    pub fn alloc_watch(&self) -> bool {
-        self.hooks & HOOK_WATCH != 0
-    }
-
-    /// Sets [`alloc_watch`](Self::alloc_watch).
-    pub fn set_alloc_watch(&mut self, on: bool) {
-        self.set_hook(HOOK_WATCH, on);
-    }
-
-    /// Stress mode or the allocation watch is on: the VM's allocation
-    /// takes its slow path. One test for both.
-    #[inline]
-    pub fn alloc_hooked(&self) -> bool {
-        self.hooks != 0
-    }
-
-    fn set_hook(&mut self, bit: u8, on: bool) {
-        if on {
-            self.hooks |= bit;
-        } else {
-            self.hooks &= !bit;
-        }
+        self.stress = on;
     }
 
     // ---- emergency reserve -----------------------------------------------
@@ -1002,7 +1460,8 @@ impl Heap {
     // ---- debugging -------------------------------------------------------
 
     /// Iterates over live objects in address order. Offsets are relative to
-    /// the heap base, so dumps are position-independent.
+    /// the heap base, so dumps are position-independent. Garbage a pending
+    /// lazy sweep has not freed yet is not yielded.
     pub fn objects(&self) -> Objects<'_> {
         Objects {
             heap: self,
@@ -1011,10 +1470,13 @@ impl Heap {
     }
 
     /// Checks every heap invariant: block 0 free, no MARK outside a
-    /// collection, no orphan TAIL, hint and `used` consistent with the ATB,
-    /// the emergency reserve live, and every traced payload word and
-    /// root-stack slot that looks like a heap reference naming a live
-    /// object. O(heap); meant for tests and gc-stress mode.
+    /// collection (except live objects above a pending lazy sweep), no
+    /// orphan TAIL, hint and `used` consistent with the ATB, the emergency
+    /// reserve live, and every traced payload
+    /// word and root-stack slot that looks like a heap reference naming a
+    /// live object (above a pending sweep: a MARK one; unswept garbage is
+    /// not checked). O(heap); meant for tests and gc-stress mode. Works in
+    /// the middle of a lazy sweep, so tests can check after every chunk.
     pub fn verify(&self) -> Result<(), VerifyError> {
         if self.atb_get(0) != FREE {
             return Err(VerifyError::Block0Used);
@@ -1033,7 +1495,9 @@ impl Heap {
                     in_object = false;
                     continue;
                 }
-                MARK if !self.marking => return Err(VerifyError::StrayMark(b as u32)),
+                MARK if !self.marking && b < self.sweep_ptr => {
+                    return Err(VerifyError::StrayMark(b as u32))
+                }
                 TAIL if !in_object => return Err(VerifyError::OrphanTail(b as u32)),
                 _ => {}
             }
@@ -1054,7 +1518,7 @@ impl Heap {
         {
             return Err(VerifyError::BadEmergency);
         }
-        let live = |w: u32| !crate::is_heap_ref(w) || self.is_head(crate::ref_of(w).block());
+        let live = |w: u32| !crate::is_heap_ref(w) || self.is_live(crate::ref_of(w).block());
         for obj in self.objects() {
             let base = obj.r.word_index() + 1;
             for i in 0..self.traced_words(obj.r.block()) {
@@ -1107,7 +1571,7 @@ impl Iterator for Objects<'_> {
         let h = self.heap;
         while self.next < h.n_blocks {
             let b = self.next;
-            if h.is_head(b) {
+            if h.is_head(b) && (h.marking || h.is_live(b)) {
                 let n = h.object_blocks(b);
                 self.next = b + n;
                 return Some(ObjectInfo {

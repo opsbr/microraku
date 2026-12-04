@@ -236,6 +236,20 @@ impl<P: Platform> Evaluator for BoardEval<'_, '_, '_, P> {
             match st {
                 Status::Yielded => {}
                 Status::NeedsEvent => {
+                    // Idle-time GC work first (ADR 0015 D5).
+                    let runnable = {
+                        let mut h = RtHal {
+                            plat: &mut *self.plat,
+                            hal: &mut *self.hal,
+                            transport: &mut *self.transport,
+                            con: &mut *self.con,
+                            no_mmio: true,
+                        };
+                        s.vm().idle(&mut h)
+                    };
+                    if runnable {
+                        continue;
+                    }
                     let deadline = s.vm().next_deadline();
                     let w = self
                         .plat

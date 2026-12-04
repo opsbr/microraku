@@ -531,8 +531,10 @@ impl Vm {
         let buf = self.field(l, 0).heap_ref();
         let grown = match self.heap.grow(buf, new_cap * 4) {
             Ok(r) => r,
-            Err(_) => {
-                self.collect_as(crate::GcKind::Alloc);
+            Err(e) => {
+                if let Some(c) = self.gc_failure(e) {
+                    return Err(c);
+                }
                 match self.heap.grow(self.field(l, 0).heap_ref(), new_cap * 4) {
                     Ok(r) => r,
                     Err(_) => return Err(self.oom()),

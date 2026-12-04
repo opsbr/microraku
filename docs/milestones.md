@@ -219,3 +219,12 @@ was not included in the exported draft; this list is the working version.)
   `.rising` event, 48 per `.edges` event, 0 per tick); tier 1's
   react-blink pause 1.92M -> 0.57M instructions (v6m 0.36x), the Pico 2's
   19.5 -> 4.6 ms, `.edges` under GC max 24 -> 4.9-7.9 ms.
+  ADR 0015's "Step 2" (D4-D6, 2026-12-03) landed: lazy sweep (R1-R3),
+  per-size free lists fed by eager frees and a word-at-a-time first fit,
+  `Vm::idle` in every wait loop (idle sweep; idle collection, off by
+  default after the board A/B), `GC::threshold`, `GC::idle`,
+  `--print-allocs` and the locked-heap opcode test; tier 1's react-blink
+  pause 0.57M -> 0.54M (mark only), MMU(1M) 44%, gc-idle 100% of its
+  collections at idle; the Pico 2's pause 4.3 ms, MMU(10 ms) 51%. Not met:
+  the allocation search ESTIMATE on gc-churn (38k, target 20k) and the
+  Pico 2's alloc max (279-376 us, target 300); see ADR 0015's notes.

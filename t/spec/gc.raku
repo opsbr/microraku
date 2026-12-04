@@ -4,7 +4,7 @@
 # under QEMU and on the boards, so no test depends on a time or a heap size.
 use Test;
 use GC;
-plan 21;
+plan 30;
 
 is VM.request-garbage-collection, Nil, 'VM.request-garbage-collection returns Nil';
 my $runs = GC::info()<gc-runs>;
@@ -14,7 +14,8 @@ ok GC::info()<gc-runs> > $runs, 'GC::collect ran a collection';
 my %i = GC::info();
 for <heap-bytes heap-capacity heap-used heap-peak heap-free heap-live largest-free
      gc-runs gc-max-pause-us gc-last-pause-us gc-max-mark-us gc-max-sweep-us
-     allocated-since-gc alloc-max-us> -> $k {
+     allocated-since-gc alloc-max-us alloc-sweep-max-us gc-idle-runs
+     gc-idle-overruns> -> $k {
     die "GC::info has no $k" unless %i{$k} ~~ Int;
 }
 pass 'GC::info has every key, as Ints';
@@ -58,3 +59,41 @@ try { GC::trace(1025); CATCH { default { $refused = .message } } }
 ok $refused.contains('at most 1024'), 'GC::trace refuses more than 1024 entries';
 GC::trace(0);
 nok GC::info()<gc-tracing>, 'GC::trace(0) stops the log';
+
+# The threshold counts net allocation since the last collection.
+is GC::threshold(), Inf, 'no threshold by default';
+is GC::threshold(8_192), 8_192, 'GC::threshold sets it';
+GC::collect();
+my $before = GC::info()<gc-runs>;
+my @hold;
+@hold.push([$_ xx 8]) for ^300;
+ok GC::info()<gc-runs> > $before, 'allocating past the threshold collects';
+is GC::threshold(Inf), Inf, 'Inf turns it off';
+@hold = ();
+
+# Idle collection: near full, every task waiting, a timer far enough away.
+my $was = GC::idle();
+isa-ok $was, Bool, 'GC::idle is a Bool';
+ok GC::idle(True), 'GC::idle(True) turns it on';
+GC::collect();
+my %i = GC::info();
+my $want = (%i<heap-capacity> - %i<heap-live>) * 3 div 4;
+my $runs = %i<gc-runs>;
+loop {
+    my @garbage = (^200).map({ [$_] });
+    my %f = GC::info();
+    last if %f<allocated-since-gc> >= $want || %f<gc-runs> != $runs;
+}
+# Under MICRORAKU_GC_STRESS every allocation collects: never near full.
+my $filled = GC::info()<gc-runs> == $runs;
+my $idle = GC::info()<gc-idle-runs>;
+sleep 1;
+if $filled {
+    ok GC::info()<gc-idle-runs> > $idle, 'a collection at idle when near full';
+}
+else {
+    skip 'collections while filling (GC stress)';
+}
+is GC::info()<gc-idle-overruns>, 0, 'no idle collection outlasted its slack';
+GC::idle($was);
+nok GC::idle() && !$was, 'GC::idle($was) restores it';

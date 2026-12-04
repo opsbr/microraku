@@ -7,7 +7,8 @@ Status: accepted (2026-12-02)
 **Heap.** One contiguous region of 16-byte blocks. Block 0 is reserved so that
 offset 0 never names an object (it backs `Value::EMPTY`). Allocation state is a
 side bitmap with 2 bits per block (MicroPython's ATB): FREE, HEAD, TAIL, MARK.
-The collector is non-moving mark-and-sweep, stop-the-world.
+The collector is non-moving mark-and-sweep, stop-the-world (since ADR
+0015 step 2 the marking; the sweep is lazy, below).
 
 **Object header.** The first 32-bit word of every object:
 
@@ -64,6 +65,31 @@ allocation-table word (16 blocks) per step, skipping words of FREE blocks
 and of TAILs (kept or freed whole), four 256-entry table lookups per
 other word. The `gc` crate builds at opt-level 3 in every firmware
 profile.
+
+Amended by ADR 0015 D4-D6 (2026-12-03, M7 step 2): **marking is
+stop-the-world; sweeping is lazy.** `Collection::finish_lazy` ends the
+pause after marking; a sweep pointer separates the swept region, above
+which MARK is a live object and HEAD garbage. Allocation sweeps the next
+chunk (16 table words, 256 blocks) when the free lists and the swept
+region cannot serve it, idle time (`Vm::idle`) sweeps on, and the next
+collection finishes the rest first; `finish` (explicit collections,
+`Heap::collect`) still sweeps at once. Three rules keep it safe: a new
+object whose head is at or above the sweep pointer is written MARK
+(allocate black, R1); a chunk runs on to the end of an object being freed
+across its end, so a chunk never starts inside garbage (R2; the sweep
+pointer is a block number, the next chunk's first word swept field by
+field); free-list entries are validated against the table before use and
+the rest of a list is dropped at an invalid one (R3). Allocation: a
+request of up to 4 blocks takes the run at the free hint (the lowest free
+block) when it fits, else pops its size's free list (fed by `free`, so a
+frame freed on return is reused at once; links in the run's first word),
+else first fit in the swept region a table word at a time, with separate
+fit hints for small and large requests. `used` counts unswept garbage
+until it is swept; `allocated_since_gc` is net allocation since the last
+marking (`used + swept` against its value then). `Heap::set_threshold`
+asks for a collection after so many net bytes (`AllocError::Threshold`),
+`Heap::lock` makes allocation fail (`AllocError::Locked`, the `--print-allocs`
+opcode test); both and the limit share the fast path's one compare.
 
 ## Consequences
 

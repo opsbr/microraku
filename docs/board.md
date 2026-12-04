@@ -482,7 +482,8 @@ collector's figures as a Hash, with the meanings `--info` gives the keys
 it shares (`heap-bytes`, `heap-used`, `heap-peak`, `gc-runs`,
 `gc-max-pause-us`), plus `heap-capacity`, `heap-free`, `heap-live`,
 `largest-free`, `gc-last-pause-us`, `gc-max-mark-us`, `gc-max-sweep-us`,
-`allocated-since-gc` and `alloc-max-us` (ADR 0015 D5, D9). `GC::trace(N)`
+`allocated-since-gc`, `alloc-max-us`, `alloc-sweep-max-us`,
+`gc-idle-runs` and `gc-idle-overruns` (ADR 0015 D5, D9). `GC::trace(N)`
 keeps a log of the next N collections (at most 1,024, in the Rust heap,
 so it never changes when collections happen) and `GC::trace-log()`
 returns it as `[start-us, end-us, kind]` entries; a program that prints
@@ -499,6 +500,24 @@ say "# gc-interval $_[0] $_[1] $_[2]" for GC::trace-log();
 `--info` also shows the longest mark (`gc-max-mark-us`: roots, drain and
 overflow rescan), the longest sweep (`gc-max-sweep-us`) and the last
 pause (`gc-last-pause-us`).
+
+Collections made by allocation leave their sweep to later allocations
+and to idle time (lazy sweep, ADR 0015 D4), so `heap-used` counts
+garbage until it is swept; `GC::collect()` sweeps before it returns.
+While every task waits (a `react` between events, `sleep`), the board
+finishes a pending sweep in chunks of a few tens of microseconds, and
+stops as soon as an edge or a timer makes a task runnable.
+
+`GC::threshold(32_768)` makes the VM collect once 32 KiB more (net:
+allocated minus freed on return) has been allocated since the last
+collection; `GC::threshold(Inf)` turns it off again (the default), and
+`GC::threshold()` reads it. `GC::idle(True)` lets the board collect at
+idle when the heap is near full (3/4 of the last free space allocated)
+and the next timer is at least 10 ms (and twice the expected pause)
+away, so the collection that would otherwise interrupt a `whenever` body
+runs while nothing waits; an edge that arrives meanwhile waits for it.
+It is off by default; `GC::idle()` reads it (ADR 0015 D5 and its status
+notes for the measurements).
 
 ## The standalone REPL (no computer-side compiler)
 

@@ -1,8 +1,8 @@
 # ADR 0015: GC pauses and real-time behaviour
 
 Status: Accepted (2026-12-03); the implementation plan's step 1, "metrics
-first", and step 2, D10's "Step 1" (D2, D3), landed 2026-12-03 ("M7
-status notes" at the end). Plans the GC half of milestone M7
+first", step 2, D10's "Step 1" (D2, D3), and step 3, D10's "Step 2"
+(D4-D6), landed 2026-12-03 ("M7 status notes" at the end). Plans the GC half of milestone M7
 "Real-time runtime"; the other half, constant tables in the image, is ADR
 0016. When implemented it amends ADR 0003 (lazy sweep, an immortal boot
 prefix with a remembered set, the mark-stack entry, the store rule,
@@ -1346,3 +1346,152 @@ RP2040's silicon values are UNVERIFIED):
 
   The v6m lane's MMU(1M): react-blink 22.1%, gc-churn 0 (its longest
   pause, 1.28M instructions, is longer than the window).
+
+**Step 2, lazy sweep, bounded allocation, GC control and idle work (D4,
+D5, D6)** (implementation plan step 3, 2026-12-03; tier 1 on both QEMU
+lanes, `just test-hw` three times and an idle-collection A/B of eight
+runs per program on a Pico 2; no Pico 1, so its column is the thumbv6m
+lane and the RP2040's silicon values are UNVERIFIED):
+
+* Landed as decided: `Collection::finish_lazy` ends the pause after
+  marking (`finish` still sweeps at once, for explicit collections and
+  `Heap::collect`); a sweep pointer; R1 (`claim` writes MARK for a head
+  at or above it), R2 (a chunk runs on to the end of an object being
+  freed across its end), R3 (list entries validated against the table,
+  the rest of a list dropped at an invalid one); allocation sweeps the
+  next chunks when the lists and the swept region cannot serve it, an
+  allocation over the limit sweeps before failing, and the next
+  collection finishes the rest first (timed as that pause's sweep phase);
+  `verify`, `objects` and `largest_free_bytes` handle a pending sweep
+  (`verify` checks mid-sweep states, so the tests verify after every
+  chunk); the tier-0 tests D4 lists (`crates/gc/src/tests.rs`, the lazy
+  section, plus a lazy variant of the per-block sweep model and a
+  randomized lazy run under the stress flag with eager frees and chunks
+  at random points). Per-size free lists (1-4 blocks) with links in the
+  run's first word; first fit a table word at a time (words without a
+  FREE field and words of FREE blocks in tight loops, a run inside a word
+  found with shifted masks; ARMv6-M has no CLZ/CTZ and uses the
+  compiler's routines). `Vm::idle(hal)` in every wait loop that runs
+  programs (`port-host`, the tier-1 suite, the board runtime, which is
+  the rp2 firmware's, the QEMU tether board's and the simulated board's,
+  and its compile-time code loop): it polls the HAL before each step and
+  stops when a task is runnable, finishes a pending sweep in chunks
+  (logged as one `sweep` interval per idle call), and collects (kind
+  `idle`) only with `GC::idle` on, no sweep pending, net allocation >= 3/4
+  of what the last completed sweep left free, and slack >=
+  max(10 ms, 2 x the predicted pause) to the earlier of `next_deadline`
+  and the HAL timers' new `DUE` words (`Vm::next_hal_due`; `EVSUB` words
+  32-34, still 9 blocks); the prediction is the longest of the last four
+  pauses, else bytes in use x `Vm::gc_mark_ns_per_byte` (25 by default,
+  the Pico 2's ~23; 380 virtual ns on QEMU); overruns counted.
+  `GC::threshold` and `GC::idle` (natives `&__gc-threshold`,
+  `&__gc-idle`), `GC::info`'s `gc-idle-runs`, `gc-idle-overruns`,
+  `alloc-sweep-max-us`; the `allocates` column (`bytecode::op::Allocates`:
+  Never, Frame, Maybe, Always, an exhaustive `const fn`), `Heap::lock`,
+  `--print-allocs[=all]` with a golden file (`t/print-allocs/`) and a run
+  over every `t/spec` file, and the opcode test with the heap locked
+  (`vm-core` `never_opcodes_run_with_the_heap_locked`: every `Never`
+  opcode on Int, Num, Str, Bool, Nil, a box, an Array, a Hash, an
+  instance and a type object, stepped one instruction at a time; the
+  argument opcodes inside a routine with an argument object, the upvalue
+  and state ones inside a closure). `t/qemu/gc-idle.raku`,
+  `t/hw/gc-idle.raku`, `t/hw/gc-idle-40k.raku` (`chip rp2040`), MMU(10 ms)
+  and the longest search added to both latency-gc programs, `xtask
+  budgets`' `gc-idle-idle-share[-v6m]_min`.
+* **Changed by measurement** (the decisions stand unless said):
+  * **The sweep does not feed the free lists.** Built as decided first,
+    the lists from the sweep cost a third more sweep work inside an
+    allocation (tier 1: gc-churn's `alloc-sweep-max` 166k against 105k
+    without them) and changed neither the programs' totals nor the
+    longest search. `Heap::free` feeds them (frames freed on return):
+    measured without that, subs-closures +10% (43.29M) while classes
+    -0.4% and gc-churn -1.3%, so those pushes stay. The lists survive a
+    collection (marking never changes a FREE block), so they are not
+    cleared.
+  * **A fast path before the lists:** a request of up to 16 blocks takes
+    the run at the free hint (the lowest free block) when it fits, as the
+    old first fit did at once; without it vm-boot rose 10% and every
+    request over 4 blocks (most frames) took the out-of-line path.
+  * **Two fit hints** (requests of up to 4 blocks, and larger ones):
+    with one, small requests reset it and every growth of a list buffer
+    (52-78 blocks in gc-churn) searched the fragmented heap from the
+    lowest hole (420 words, traced on the host).
+  * **Inside an allocation, sweep until the chunks freed `n` blocks**
+    before searching them again, and search only what they added.
+  * **The sweep pointer is a block number:** with a word-granular
+    pointer R2 could not end a chunk in a heap of 2-block garbage at odd
+    blocks (every word boundary straddled); the extra word frees only the
+    straddling object's TAILs, and the next chunk sweeps its first word
+    field by field.
+  * **Threshold collections are armed while a sweep is pending** (D4
+    said only when none is): otherwise, in a busy program, a threshold
+    lags by up to the previous cycle's garbage. Such a collection
+    finishes the rest of the sweep inside its pause (at most a full table
+    sweep, ~30-60k instructions). The threshold, the lock and the limit
+    share the fast path's one compare (`alloc_limit`); a threshold never
+    fires on the first allocation after a collection.
+  * **`alloc-max` is the search alone** (free lists, first fit; the lazy
+    sweep inside the allocation left out, as D9 separates them), timed by
+    the heap with the pause clock on the out-of-line path only (no
+    clock read on the fast path); the tier-1 suite turns it on for
+    react-blink and gc-churn, whose totals include its two clock reads
+    per such allocation. The step-1 `Heap::alloc_watched` is gone.
+  * **No column in `--print-allocs`:** the line table has lines only
+    (`FILE:LINE: MNEMONIC CLASS`); a column would change the image
+    format. The `allocates` column is an exhaustive `const fn` beside the
+    `opcodes!` table, not a column inside it, so ADR 0016's format 1.3
+    work merges without touching each opcode line.
+  * A locked heap's allocation throws the preallocated out-of-memory
+    exception (building a message would allocate).
+  * **The idle-collection default is off** (D5's A/B). Eight runs per
+    program, GC::idle on and off, on the Pico 2: latency-gc,
+    latency-gc-40k and mmio-edges' PWM phase made the same collections
+    (11, 7, 4) and **no idle collection** with it on: their 4.7 ms churn
+    timer never leaves the 10 ms of slack. The code that ran was the same;
+    the worst medians with it on were 3-32 us higher (noise), the maxima
+    of either mode within each other's spread. Not "not worse" as D5
+    asks, and the Pico 1 half cannot be run, so idle collection ships off
+    (`vm_core::idle::IDLE_COLLECT_DEFAULT`); `t/hw/gc-idle.raku` shows the
+    case it is for (100% of its collections at idle, no overrun, ticks
+    late by at most 448 us against `timer_jitter_max_us`' 585-605).
+  * vm-capi has no C interface yet (a stub crate), so it has no entry
+    for `vm.idle`; it comes with the first C entries.
+  * The latency-gc programs measure MMU and the longest search in a
+    second, traced phase of the same load, so the latency phase runs
+    without the trace's clock reads.
+* **D10 row 2, measured** (tier 1 exact; the Pico 2 three runs):
+
+| Target | Measured |
+| --- | --- |
+| react-blink <= 0.65M (mark only) | 540,530 (mark 540,465; was 569,386) |
+| gc-churn <= step 1's `gc-churn-gc-max-mark` + 5% (876k) | 834,909 |
+| alloc search max <= 20k (ESTIMATE) | react-blink 17,317; **gc-churn 38,362, not met**: a 77-block list buffer that grows while the allocation sweeps 9,493 blocks for it, the search of what each chunk freed |
+| alloc sweep max recorded | react-blink 29,834, gc-churn 41,952 (9,493 blocks: the first allocation after a collection sweeps the live prefix before it finds garbage) |
+| react-blink MMU(1M) >= 30% (ESTIMATE 37%) | 44.2% (gc-churn 16.5%) |
+| `gc-idle` idle share >= 900 permille | 1000 (3 of 3) |
+| gc-churn's total not above its budget (199,264,229) | 197,170,399, with the allocation timing on (194.7-196.6M without it) |
+| Pico 2 pause <= 7 ms (ESTIMATE 6.3) | 4,309 us (mark 4,300, sweep 9); 40 KB live 3,236-3,237 |
+| `.edges` under GC max <= 12 ms | 4,997-7,948 (bimodal, below) |
+| MMU(10 ms) >= 25% (ESTIMATE 35%) | 51-52% (40 KB live 58-63%) |
+| alloc max <= 300 us | **279-376 us, not met in two of three runs** (40 KB live 291-349) |
+| >= 90% of gc-idle's collections at idle, zero overruns, no timer later than `timer_jitter_max_us` | 100%, 0, 340-448 us (timer jitter 585-605) |
+| the A/B fixes the default | off (above) |
+| Pico 1: pause <= 0.45x M6's value (ESTIMATE 0.35x) | v6m lane: react-blink 739,201 = 0.34x, gc-churn 1,190,948 = 0.34x the "metrics first" values (RP2040 silicon UNVERIFIED) |
+| Pico 1: RAM +16 B | GC heap -32 B (`heap-free-boot-v6m` 78,224), Rust heap +20 B (`RUST_HEAP_IDLE` 11,981, the RP2040's contract slack 4,403 B), thread-stack peaks +320 and +320 (`repl-stack-peak-v6m`, `stack-peak-v6m`: the `Vm` in the boards' frames) |
+| Pico 1: `gc-idle-40k`, `latency-gc-40k` idle share, MMU, edge keys | not run (no Pico 1); on the v6m lane gc-idle's share is 1000 permille, react-blink's MMU(1M) 26.0% |
+
+* **Found, not fixed:**
+  * `.edges` under GC max on the Pico 2 is bimodal: 4,997-5,032 or
+    7,789-7,948 us over ten runs of the final firmware, with idle
+    collection on and off, traced and untraced (step 1 read
+    3,796-4,890). The lower mode is step 1's plus ~0.1 ms; what puts a
+    run in the upper one, ~3 ms higher, is open (budget raised, worst +
+    25%).
+  * The programs that only allocate and free frames got slower: classes
+    +2.2%, exceptions +2.5% (v6m +2.5%, +2.3%): the free-list push and the
+    two fit hints on each eager free, the allocate-black test in `claim`.
+    vm-boot -0.6%, subs-closures -2.4%, gc-churn -1.1% (budgets raised and
+    ratcheted).
+  * Flash: the tier-1 VM +6,856 B, the Pico 2 firmware +6,488 B, the
+    Pico's +7,064 B (lazy sweep, allocator, idle work).
+

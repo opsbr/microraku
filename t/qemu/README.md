@@ -45,7 +45,12 @@ collection, in instructions since the program started) from which `xtask
 budgets` computes `NAME-mmu-1m_min` (MMU at 1M instructions, permille)
 and `xtask mmu` the whole curve (ADR 0015 D9); `gc-boot.raku` collects
 once before anything else, so `gc-boot-gc-max-mark` is the mark of the
-boot set alone. One that polled events
+boot set alone. `react-blink` and `gc-churn` also time their
+allocations off the free lists (two clock reads each, in their counts):
+`# icount NAME-alloc-max N` (the longest search) and `NAME-alloc-sweep-max`
+(the most lazy sweeping inside one allocation). `gc-idle.raku` turns
+`GC::idle` on; `xtask budgets` turns its log into `gc-idle-idle-share_min`,
+the permille of its collections made at idle (ADR 0015 D5, D9). One that polled events
 `# icount NAME-event-poll-max N` (alarm interrupt to the scheduler's
 drain, on an idle board) and, if they led to pin writes,
 `# icount NAME-event-latency-max N` (on to the first pin write of the

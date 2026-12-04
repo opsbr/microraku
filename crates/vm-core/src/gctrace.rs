@@ -30,7 +30,15 @@ pub enum GcKind {
     /// GC stress mode: before every allocation.
     Stress,
     /// Asked for: `GC::collect`, `VM.request-garbage-collection`, a port.
+    /// The only kind that sweeps before it returns.
     Explicit,
+    /// The threshold (`GC::threshold`) was passed.
+    Threshold,
+    /// At idle, near exhaustion, with slack before the next timer
+    /// (`GC::idle`, ADR 0015 D5).
+    Idle,
+    /// A chunk of a lazy sweep, run at idle (not a collection).
+    Sweep,
 }
 
 impl GcKind {
@@ -40,6 +48,9 @@ impl GcKind {
             GcKind::Alloc => "alloc",
             GcKind::Stress => "stress",
             GcKind::Explicit => "explicit",
+            GcKind::Threshold => "threshold",
+            GcKind::Idle => "idle",
+            GcKind::Sweep => "sweep",
         }
     }
 
@@ -49,9 +60,21 @@ impl GcKind {
 
     /// The kind of a stored code.
     pub fn from_code(c: u32) -> Option<GcKind> {
-        [GcKind::Alloc, GcKind::Stress, GcKind::Explicit]
-            .into_iter()
-            .find(|k| k.code() == c)
+        [
+            GcKind::Alloc,
+            GcKind::Stress,
+            GcKind::Explicit,
+            GcKind::Threshold,
+            GcKind::Idle,
+            GcKind::Sweep,
+        ]
+        .into_iter()
+        .find(|k| k.code() == c)
+    }
+
+    /// A collection (every kind but [`GcKind::Sweep`]).
+    pub const fn is_collection(self) -> bool {
+        !matches!(self, GcKind::Sweep)
     }
 }
 
@@ -63,7 +86,8 @@ pub struct GcPhases {
     pub mark_ticks: u32,
     /// The overflow rescan (objects marked while the mark stack was full).
     pub rescan_ticks: u32,
-    /// The sweep.
+    /// Sweeping inside the pause: the rest of the previous collection's
+    /// lazy sweep, and the whole sweep of an explicit collection.
     pub sweep_ticks: u32,
     /// Objects marked while the mark stack was full.
     pub overflows: u32,
@@ -90,10 +114,38 @@ pub struct GcTimes {
     pub worst: GcPhases,
     /// The last collection's pause, in ticks.
     pub last_pause_ticks: u32,
-    /// The longest single heap allocation (search and claim, no
-    /// collection) timed while a trace with allocation timing was on, in
-    /// ticks; reset when such a trace starts.
-    pub alloc_max_ticks: u32,
+}
+
+/// Idle-time GC (ADR 0015 D5): the switch `GC::idle` sets and what
+/// [`Vm::idle`] did. Small, like [`GcTimes`].
+#[derive(Clone, Copy)]
+pub struct GcIdle {
+    /// Idle collection is on (`GC::idle(True)`); the idle sweep runs
+    /// either way.
+    pub on: bool,
+    /// Where the next pause goes in `recent`.
+    pub(crate) next: u8,
+    /// The last four pauses, in ticks (the prediction is the longest).
+    pub(crate) recent: [u32; 4],
+    /// Collections made at idle.
+    pub runs: u32,
+    /// Idle collections whose pause outlasted the slack they were given.
+    pub overruns: u32,
+    /// Lazy-sweep chunks run at idle.
+    pub sweep_chunks: u32,
+}
+
+impl Default for GcIdle {
+    fn default() -> Self {
+        GcIdle {
+            on: crate::idle::IDLE_COLLECT_DEFAULT,
+            next: 0,
+            recent: [0; 4],
+            runs: 0,
+            overruns: 0,
+            sweep_chunks: 0,
+        }
+    }
 }
 
 /// One stretch of GC work in the interval log: ticks since the trace
@@ -206,9 +258,10 @@ impl<'a> GcTraceView<'a> {
 impl Vm {
     /// Starts the GC interval log with room for `n` entries (dropping any
     /// earlier log), or stops it when `n` is 0. With `time_allocs`, every
-    /// heap allocation is timed too ([`GcTimes::alloc_max_ticks`], reset
-    /// here), at two clock reads each; ports that measure instruction
-    /// counts leave it off.
+    /// heap allocation that misses its free list is timed too
+    /// ([`gc::HeapStats::alloc_max_ticks`] and `alloc_sweep_max_ticks`,
+    /// reset here), at two clock reads each and two per lazy-sweep chunk
+    /// inside one.
     /// A refused request (too long, no clock) leaves the current log as it
     /// is; one that runs out of memory has dropped it.
     pub fn gc_trace_start(&mut self, n: usize, time_allocs: bool) -> Result<(), TraceError> {
@@ -222,7 +275,7 @@ impl Vm {
         };
         // Free the old ring before reserving the new one.
         self.gc_trace = None;
-        self.heap.set_alloc_watch(false);
+        self.heap.set_alloc_clock(None);
         if n == 0 {
             return Ok(());
         }
@@ -247,8 +300,7 @@ impl Vm {
             .map_err(|_| TraceError::NoMemory)?;
         self.gc_trace = Some(boxed);
         if time_allocs {
-            self.heap.set_alloc_watch(true);
-            self.gc_times.alloc_max_ticks = 0;
+            self.heap.set_alloc_clock(Some(clock.now));
         }
         Ok(())
     }
@@ -276,18 +328,22 @@ impl Vm {
     pub(crate) fn note_collection(
         &mut self,
         kind: GcKind,
-        t: [u64; 4],
+        t: [u64; 5],
         overflows: u32,
         rescan_blocks: u32,
     ) {
+        // t: start, the old sweep finished, roots marked, rescan done, end.
         let p = GcPhases {
-            mark_ticks: tick32(t[1].saturating_sub(t[0])),
-            rescan_ticks: tick32(t[2].saturating_sub(t[1])),
-            sweep_ticks: tick32(t[3].saturating_sub(t[2])),
+            mark_ticks: tick32(t[2].saturating_sub(t[1])),
+            rescan_ticks: tick32(t[3].saturating_sub(t[2])),
+            sweep_ticks: tick32(t[1].saturating_sub(t[0]) + t[4].saturating_sub(t[3])),
             overflows,
             rescan_blocks,
         };
-        let pause = t[3].saturating_sub(t[0]);
+        let pause = t[4].saturating_sub(t[0]);
+        let gi = &mut self.gc_idle;
+        gi.recent[usize::from(gi.next) % 4] = tick32(pause);
+        gi.next = (gi.next + 1) % 4;
         self.max_pause_ticks = self.max_pause_ticks.max(pause);
         let us = self.ticks_to_us(pause);
         self.heap.record_pause(us);
@@ -301,8 +357,14 @@ impl Vm {
             .max(p.mark_ticks.saturating_add(p.rescan_ticks));
         g.max_sweep_ticks = g.max_sweep_ticks.max(p.sweep_ticks);
         g.last_pause_ticks = tick32(pause);
+        self.log_interval(t[0], t[4], kind);
+    }
+
+    /// Logs a stretch of GC work (clock readings) if tracing.
+    #[inline]
+    pub(crate) fn log_interval(&mut self, start: u64, end: u64, kind: GcKind) {
         if let Some(tr) = &mut self.gc_trace {
-            tr[0].push(t[0], t[3], kind);
+            tr[0].push(start, end, kind);
         }
     }
 
@@ -312,23 +374,5 @@ impl Vm {
             Some(c) => (ticks / u64::from(c.ticks_per_us.max(1))).min(u32::MAX as u64) as u32,
             None => 0,
         }
-    }
-
-    /// One heap allocation, timed (only while a trace times allocations).
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn timed_heap_alloc(
-        &mut self,
-        header: gc::Header,
-        payload_bytes: usize,
-    ) -> Result<gc::Ref, gc::AllocError> {
-        let now = self.pause_clock.map(|c| c.now);
-        let t0 = now.map_or(0, |f| f());
-        let r = self.heap.alloc_watched(header, payload_bytes);
-        let dt = tick32(now.map_or(0, |f| f()).saturating_sub(t0));
-        if dt > self.gc_times.alloc_max_ticks {
-            self.gc_times.alloc_max_ticks = dt;
-        }
-        r
     }
 }
