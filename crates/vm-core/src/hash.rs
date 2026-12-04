@@ -13,7 +13,7 @@
 
 use gc::Header;
 
-use crate::object::kind;
+use crate::object::{kind, HF_MAP};
 use crate::value::Value;
 use crate::vm::{Vm, VmResult};
 
@@ -51,6 +51,19 @@ impl Vm {
     #[inline]
     pub fn is_hash(&self, v: Value) -> bool {
         self.kind_of(v) == kind::HASH
+    }
+
+    /// True for an immutable Map (a Hash with [`HF_MAP`]).
+    #[inline]
+    pub fn is_map(&self, v: Value) -> bool {
+        self.kind_of(v) == kind::HASH && self.heap.header(v.heap_ref()).flags() & HF_MAP != 0
+    }
+
+    /// Makes the Hash `h` an immutable Map.
+    pub fn set_map(&mut self, h: Value) {
+        let r = h.heap_ref();
+        let f = self.heap.header(r).flags();
+        self.heap.set_flags(r, f | HF_MAP);
     }
 
     /// Number of live entries.
@@ -110,12 +123,16 @@ impl Vm {
     }
 
     /// Stores `value` under the Str `key` (all three rooted by the caller or
-    /// non-heap). Returns the entry slot.
+    /// non-heap). Returns the entry slot. A Map refuses (Rakudo's
+    /// messages).
     pub fn hash_set(&mut self, h: Value, key: Value, value: Value) -> VmResult<usize> {
         let kb_found = {
             let kb = self.str_bytes(key);
             self.hash_find(h, kb)
         };
+        if self.heap.header(h.heap_ref()).flags() & HF_MAP != 0 {
+            return Err(self.map_write_error(key, kb_found.is_some()));
+        }
         if let Some(i) = kb_found {
             let e = self.field(h, 0);
             self.set_field(e, 2 * i + 1, value);
@@ -150,6 +167,25 @@ impl Vm {
             r?;
         }
         Ok(used)
+    }
+
+    /// "Cannot add key 'k' to an immutable Map" (or change, for a key that
+    /// exists).
+    #[cold]
+    #[inline(never)]
+    fn map_write_error(&mut self, key: Value, exists: bool) -> crate::native::Ctl {
+        let mut m = alloc::string::String::from(if exists {
+            "Cannot change key '"
+        } else {
+            "Cannot add key '"
+        });
+        m.push_str(core::str::from_utf8(self.str_bytes(key)).unwrap_or(""));
+        m.push_str(if exists {
+            "' in an immutable Map"
+        } else {
+            "' to an immutable Map"
+        });
+        self.die_str(&m)
     }
 
     /// Removes `key`; returns its value.

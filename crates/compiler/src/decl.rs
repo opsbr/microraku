@@ -165,6 +165,24 @@ fn hidden_name(what: &str, name: &str, key: u32) -> String {
     s
 }
 
+/// The initialiser of constant `name` wrapped in its sigil's coercion
+/// (ADR 0016 D4): `&__const-positional` for `@`, `&__const-associative`
+/// for `%`; `None` for `$` and sigilless constants (no coercion).
+fn coerced_init(name: &str, init: &Expr) -> Option<Expr> {
+    let sub = match name.as_bytes().first() {
+        Some(b'@') => "__const-positional",
+        Some(b'%') => "__const-associative",
+        _ => return None,
+    };
+    Some(Expr {
+        kind: ExprKind::Call {
+            name: sub.into(),
+            args: alloc::vec![Arg::Pos(init.clone())],
+        },
+        span: init.span,
+    })
+}
+
 /// Narrowness score of a multi candidate (higher is tried first).
 fn narrowness(sig: Option<&Signature>) -> i32 {
     let Some(sig) = sig else { return 0 };
@@ -430,10 +448,8 @@ impl Compiler<'_> {
                     // Top-level constants are declared before any hoisted
                     // sub body is compiled, so subs can use them.
                     self.predeclare_constant(vd, &name, key, tags.as_deref(), span)?;
-                } else {
-                    let r = self.alloc(span)?;
-                    self.f().prealloc.insert(key, r);
                 }
+                // Others are declared where they are (`constant`).
                 continue;
             }
             match vd.scope {
@@ -966,21 +982,34 @@ impl Compiler<'_> {
         Ok(dst)
     }
 
-    /// The compile-time value of a constant's initialiser (folded, a
-    /// literal, or run through the evaluator), if it has one.
-    fn constant_value(&mut self, init: &Expr, span: Span) -> CResult<Option<ConstVal>> {
-        let mut val = self.fold(init).or_else(|| self.const_literal(init));
+    /// The compile-time value of the initialiser of constant `name`
+    /// (folded, a literal, or run through the evaluator), if it has one.
+    /// An `@` or `%` constant's value is coerced (ADR 0016 D4) and is
+    /// never a scalar: it has no value here until images can hold
+    /// containers.
+    #[inline(never)]
+    fn constant_value(
+        &mut self,
+        name: &str,
+        init: &Expr,
+        span: Span,
+    ) -> CResult<Option<ConstVal>> {
+        let coerced = coerced_init(name, init);
+        let mut val = match &coerced {
+            Some(_) => None,
+            None => self.fold(init).or_else(|| self.const_literal(init)),
+        };
         if val.is_none() && self.eval.is_some() {
             val = self.evaluate(
                 &[Stmt {
-                    kind: StmtKind::Expr(init.clone()),
+                    kind: StmtKind::Expr(coerced.unwrap_or_else(|| init.clone())),
                     labels: Vec::new(),
                     span,
                 }],
                 span,
             )?;
         }
-        if val == Some(ConstVal::Runtime) {
+        if val == Some(ConstVal::Runtime) || (val.is_some() && name.starts_with(['@', '%'])) {
             val = None;
         }
         Ok(val)
@@ -993,7 +1022,7 @@ impl Compiler<'_> {
             return Ok(false);
         };
         let k = self.kconst(w, span)?;
-        self.declare(name, Loc::Const(k));
+        self.declare_constant(name, Loc::Const(k));
         self.consts.insert(String::from(name), c.clone());
         if let Some(bare) = name.strip_prefix('$') {
             self.consts.insert(String::from(bare), c.clone());
@@ -1015,36 +1044,37 @@ impl Compiler<'_> {
             return Ok(());
         };
         let our = d.scope == Scope::Our;
-        if let Some(c) = self.constant_value(x, span)? {
+        if let Some(c) = self.constant_value(name, x, span)? {
             if self.declare_constval(name, &c, span)? {
-                // A module's `our` or exported constant also gets its
-                // globals (qualified access, importers, the board).
+                // A module's `our` or exported constant, or a REPL line's,
+                // also gets its globals (qualified access, importers, later
+                // lines, the board).
                 self.constant_globals(name, &c, our, tags, span)?;
                 self.early_consts.insert(key, Some(c));
                 return Ok(());
             }
         }
-        let (g, _) = match self.sym_globals(name, our, false, tags, false, span)? {
+        let (g, names) = match self.sym_globals(name, our, false, tags, false, span)? {
             Some(x) => x,
-            None => {
-                let r = self.alloc(span)?;
-                self.f().prealloc.insert(key, r);
-                return Ok(());
-            }
+            None => return Ok(()),
         };
-        self.declare(name, Loc::Global(g));
+        if self.kind == UnitKind::Repl {
+            // Later lines know the name is a constant (never itemized).
+            self.record_info(&names, crate::SymInfo::Const(ConstVal::Runtime));
+        }
+        self.declare_constant(name, Loc::Global(g));
         self.early_consts.insert(key, None);
         Ok(())
     }
 
-    /// Evaluates a constant's initialiser at run time into `dst`; a
-    /// `%`-sigilled constant becomes a Hash (`constant %h = a => 1`).
+    /// Evaluates a constant's initialiser at run time into `dst`, coerced
+    /// for its sigil (ADR 0016 D4).
+    #[inline(never)]
     fn constant_init(&mut self, name: &str, init: &Expr, dst: Reg) -> CResult<()> {
-        self.expr_to(init, dst)?;
-        if name.starts_with('%') {
-            self.emit_abc(Op::NewHash, dst, dst, 1);
+        match coerced_init(name, init) {
+            Some(e) => self.expr_to(&e, dst),
+            None => self.expr_to(init, dst),
         }
-        Ok(())
     }
 
     /// `constant NAME = expr` (also `my constant`).
@@ -1058,7 +1088,8 @@ impl Compiler<'_> {
             _ => return Err(CompileError::at(span, "constant needs an initializer")),
         };
         let dst = self.target(dest, span)?;
-        match self.early_consts.get(&v.span.start).cloned() {
+        let key = v.span.start;
+        match self.early_consts.get(&key).cloned() {
             Some(Some(c)) => {
                 // Declared by the pre-pass.
                 self.load_constval(&c, Some(dst), span)?;
@@ -1074,7 +1105,7 @@ impl Compiler<'_> {
             }
             None => {}
         }
-        let val = self.constant_value(init, span)?;
+        let val = self.constant_value(&name, init, span)?;
         if let Some(c) = &val {
             if self.declare_constval(&name, c, span)? {
                 self.load_constval(c, Some(dst), span)?;
@@ -1082,20 +1113,31 @@ impl Compiler<'_> {
             }
         }
         // Evaluated at run time, in program order.
-        let loc = if self.at_top() {
+        if self.at_top() {
             let (g, _) = self
                 .sym_globals(&name, d.scope == Scope::Our, false, None, false, span)?
                 .expect("a top-level constant is a global");
-            Loc::Global(g)
-        } else {
-            match self.fr().prealloc.get(&v.span.start) {
-                Some(&r) => Loc::Reg(r),
-                None => Loc::Reg(self.alloc(span)?),
-            }
-        };
+            self.constant_init(&name, init, dst)?;
+            self.store_loc(Loc::Global(g), dst, span)?;
+            self.declare_constant(&name, Loc::Global(g));
+            return Ok(dst);
+        }
+        // Inside a block, a loop or a routine: once per run (F10), in a
+        // hidden global behind a once-guard (a constant may be Nil, so the
+        // guard is a flag of its own, set when the initialiser finished).
+        let g = self.define_global(&hidden_name("const", &name, key), false, span)?;
+        let guard = self.define_global(&hidden_name("const-init", &name, key), false, span)?;
+        let t = self.alloc(span)?;
+        self.emit_abx(Op::GetGlobal, t, guard);
+        let done = self.jump(Op::JmpTrue, t);
         self.constant_init(&name, init, dst)?;
-        self.store_loc(loc, dst, span)?;
-        self.declare(&name, loc);
+        self.emit_abx(Op::SetGlobal, dst, g);
+        self.load_bool(t, true);
+        self.emit_abx(Op::SetGlobal, t, guard);
+        self.patch_here(done)?;
+        self.emit_abx(Op::GetGlobal, dst, g);
+        self.release(t as u16);
+        self.declare_constant(&name, Loc::Global(g));
         Ok(dst)
     }
 

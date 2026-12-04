@@ -23,7 +23,7 @@ use core::cell::RefCell;
 
 use bytecode::image::global;
 use bytecode::Image;
-use compiler::{CompileOptions, ConstVal, Evaluator, Globals, UnitKind};
+use compiler::{CompileOptions, ConstVal, Evaluator, Globals, SymInfo, UnitKind};
 use hal::Wake;
 use parser::ast::{Span, UseKind, UseStmt};
 use parser::{ErrorKind, ParseOptions, ReplParse, UseDecls, UseHook};
@@ -157,6 +157,15 @@ impl Globals for View<'_, '_> {
             .global_slot(name)
             .is_some_and(|slot| slot >= s.repl.base_slots)
             && !s.repl.hidden.iter().any(|h| h == name)
+    }
+
+    fn info(&self, name: &str) -> Option<SymInfo> {
+        let s = self.cell.borrow();
+        s.repl
+            .constants
+            .iter()
+            .any(|c| c == name)
+            .then_some(SymInfo::Const(ConstVal::Runtime))
     }
 }
 
@@ -457,7 +466,7 @@ impl<P: Platform> Runtime<P> {
                 };
                 self.repl_error(&m);
             }
-            Compiled::Image(img, uses) => self.start_line(img, uses),
+            Compiled::Image(img, uses, consts) => self.start_line(img, uses, consts),
         }
     }
 
@@ -557,11 +566,19 @@ impl<P: Platform> Runtime<P> {
                 slice,
                 eval_stack,
             };
-            compiler::compile(&unit, &view, &opts, Some(&mut ev))
+            compiler::compile_with_info(&unit, &view, &opts, Some(&mut ev))
         };
         drop(unit);
         match r {
-            Ok(img) => Compiled::Image(img, uses),
+            Ok(linked) => {
+                // Which of the line's globals are constants (D9).
+                let consts = linked
+                    .info
+                    .into_iter()
+                    .map(|(n, i)| (n, matches!(i, SymInfo::Const(_))))
+                    .collect();
+                Compiled::Image(linked.image, uses, consts)
+            }
             Err(e) => {
                 let mut m = String::from("===SORRY!=== Error while compiling ");
                 m.push_str(&name);
@@ -578,7 +595,7 @@ impl<P: Platform> Runtime<P> {
     }
 
     /// Loads a compiled line and runs it.
-    fn start_line(&mut self, img: Vec<u8>, uses: Vec<String>) {
+    fn start_line(&mut self, img: Vec<u8>, uses: Vec<String>, consts: Vec<(String, bool)>) {
         let Some(s) = self.session.as_mut() else {
             return;
         };
@@ -603,6 +620,12 @@ impl<P: Platform> Runtime<P> {
         match s.load_owned(image) {
             Ok(idx) => {
                 s.repl.hidden.retain(|h| !defined.contains(h));
+                for (n, is_const) in consts {
+                    s.repl.constants.retain(|c| *c != n);
+                    if is_const {
+                        s.repl.constants.push(n);
+                    }
+                }
                 for m in uses {
                     if !s.repl.uses.contains(&m) {
                         s.repl.uses.push(m);
@@ -803,8 +826,9 @@ enum Compiled {
     /// The message to print (ends with a newline), and the input's
     /// `<repl-N>` when it got that far (else it is the next one).
     Error(String, Option<String>),
-    /// The image and the modules the input `use`d.
-    Image(Vec<u8>, Vec<String>),
+    /// The image, the modules the input `use`d, and the globals it
+    /// declared as constants (true) or redeclared as something else.
+    Image(Vec<u8>, Vec<String>, Vec<(String, bool)>),
 }
 
 fn repl_name(n: u32) -> String {

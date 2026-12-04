@@ -1137,3 +1137,52 @@ string-dedup time for large tables; the evaluation-image retention on
 the board REPL; the ≈ 82 KB free-heap figure for the Pico 1 (ADR 0014);
 `ConstVal`'s 16 B per element; that the F6 fix is only the register
 release (code reading, confirmed by arithmetic, not by a fix).
+
+## M7 status notes
+
+**2026-12-03, steps 1 and 2 landed** (branch `m7-constants`):
+
+* **F6 (step 1).** The fix is more than the register release the ADR
+  expected (UNVERIFIED above): releasing the registers alone makes a
+  long list compile, but as one `__push-slip` method call per element
+  (6 words of code and one inline-cache slot each). Lists of more than
+  200 elements are built in chunks of 64 instead: one `NEWLIST` per
+  chunk, appended as a Slip. Word lists and hash literals (`{...}`,
+  `%(...)`) take the same path. The 1,000-element tests are in
+  `t/spec/long-literals.raku` and `long-literals-bare.raku`, not
+  `constants.raku`: four such lists make a 24 KB image, over the Pico's
+  16 KiB `max_ram_image`, and the v6m tether lane runs every spec file
+  with `--board`.
+* **Run-time constants in blocks (F10, step 2).** The once-guard is a
+  hidden flag global (`!const-init:NAME:offset`) next to the value's
+  (`!const:...`), set after the initialiser finished: a constant may be
+  Nil, so the value global cannot serve as the guard.
+* **Mutation messages.** D3's table says `for @W { $_ *= 2 }` and `for
+  @W -> $x is rw` keep "what MicroRaku says today"; measured, MicroRaku
+  said "Cannot modify an immutable List" for both (the write-back of an
+  aliased loop is an element assignment). The aliased loop now checks
+  once whether it iterates an Array: over a List the topic's write-back
+  dies with "Cannot assign to an immutable value" and an `is rw`
+  parameter with Rakudo's writable-container error, before the body.
+  `.splice` on a List and `.push`/`.append` on a Map say "Cannot call
+  'splice' on an immutable 'List'", where Rakudo 2026.09 reports a failed
+  dispatch; recorded with the other constant entries in
+  `known-divergences.txt`.
+* **REPL constants on the board (D9).** The board's compile environment
+  had no `SymInfo`; it now keeps the names of earlier lines' constants
+  (`ReplState::constants`, from the new `compiler::compile_with_info`), so
+  a `$` constant of an earlier line is not itemized there either. It
+  keeps no values: the board reads the global, the host and the tether
+  fold scalars. A redeclaration records `SymInfo::Plain`, so a stale
+  constant value is never folded.
+* **`.cache`** returns a List for an eager Seq; a pending lazy Seq is
+  still returned as it is (marked cached), so its class stays Seq.
+* **Costs measured for steps 1-2** (`just budgets`, 2026-12-03): VM
+  flash +2,728 B (v6m +3,152), the tether firmware with the compiler
+  +7,608 B (v6m +7,728), the Pico 2 firmware +6,136 B, the Pico's
+  +6,212 B (tethered +2,944; built, not run on a Pico 1), the prelude
+  +768 B; vm-boot +0.70%; the Rust heap at boot +36 B on both lanes
+  (`RUST_HEAP_IDLE` 11,913 -> 11,949); GC heap free at boot on the
+  Pico's split unchanged (79,264 B). The board REPL's deepest compile
+  went down by 160 B and the v6m run path's stack peak by 2.4 KB (the
+  formatter's Map arm out of line).

@@ -42,6 +42,9 @@ pub(crate) struct Scope {
     pub(crate) types: Vec<(String, String)>,
     /// Read-only `$` parameters of this scope (not `is rw`/`is copy`).
     pub(crate) readonly: Vec<String>,
+    /// Constants of this scope: a `$` constant is never itemized (ADR
+    /// 0016 D4).
+    pub(crate) constants: Vec<String>,
     /// First register of the scope.
     pub(crate) base: u16,
     /// Names imported into this scope by its own `use`/`import`
@@ -126,6 +129,7 @@ impl Func {
                 vars: Vec::new(),
                 types: Vec::new(),
                 readonly: Vec::new(),
+                constants: Vec::new(),
                 base: 0,
                 imported: Vec::new(),
                 loaded: Vec::new(),
@@ -299,6 +303,15 @@ impl<'a> Compiler<'a> {
         self.compile_stmts(&unit.stmts, unit.span)
     }
 
+    /// [`compile_unit`](Self::compile_unit) with the globals' [`SymInfo`].
+    ///
+    /// [`SymInfo`]: crate::SymInfo
+    pub(crate) fn compile_unit_linked(mut self, unit: &CompUnit) -> CResult<crate::Linked> {
+        let opts = self.opts;
+        self.b.set_source(&opts.source_name);
+        self.finish_main(&unit.stmts, unit.span, &[])
+    }
+
     /// Compiles statements as a whole unit (spanning `span`).
     pub(crate) fn compile_stmts(mut self, stmts: &[parser::ast::Stmt], span: Span) -> CResult<Vec<u8>> {
         let opts = self.opts;
@@ -402,6 +415,7 @@ impl<'a> Compiler<'a> {
             vars: Vec::new(),
             types: Vec::new(),
             readonly: Vec::new(),
+            constants: Vec::new(),
             base,
             imported: Vec::new(),
             loaded: Vec::new(),
@@ -490,6 +504,26 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    /// Declares the constant `name` in the innermost scope.
+    pub(crate) fn declare_constant(&mut self, name: &str, loc: Loc) {
+        self.declare(name, loc);
+        let s = self.f().scopes.last_mut().expect("scope");
+        s.constants.push(String::from(name));
+    }
+
+    /// True if `name` resolves to a constant: of this unit, or a global
+    /// of an earlier REPL line or a module the compiler knows as one.
+    pub(crate) fn is_constant(&self, name: &str) -> bool {
+        for f in self.funcs.iter().rev() {
+            for s in f.scopes.iter().rev() {
+                if s.vars.iter().any(|(n, _)| n == name) {
+                    return s.constants.iter().any(|n| n == name);
+                }
+            }
+        }
+        matches!(self.sym_info(name), Some(crate::SymInfo::Const(_)))
+    }
+
     /// True if `name` resolves to a read-only parameter.
     pub(crate) fn is_readonly(&self, name: &str) -> bool {
         for f in self.funcs.iter().rev() {
@@ -519,7 +553,7 @@ impl<'a> Compiler<'a> {
         None
     }
 
-    fn find_in(&self, fi: usize, name: &str) -> Option<Loc> {
+    pub(crate) fn find_in(&self, fi: usize, name: &str) -> Option<Loc> {
         for s in self.funcs[fi].scopes.iter().rev() {
             if let Some((_, l)) = s.vars.iter().rev().find(|(n, _)| n == name) {
                 return Some(*l);
@@ -703,6 +737,10 @@ impl<'a> Compiler<'a> {
                 .copied()
                 .or_else(|| self.import(name))
             {
+                // What earlier lines knew about the name (a constant's
+                // value) no longer holds; a constant records its own.
+                self.info.retain(|(n, _)| n != name);
+                self.info.push((String::from(name), crate::SymInfo::Plain));
                 return Ok(i);
             }
         }

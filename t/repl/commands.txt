@@ -20,10 +20,7 @@ at <repl-1>:1
 > constant help = 5
 5
 > help
-===SORRY!=== Error while compiling <repl-3>
-Undeclared name:
-    help
-at <repl-3>:1
+5
 > class reset { }
 (reset)
 > reset

@@ -37,6 +37,30 @@ impl Vm {
         }
     }
 
+    /// Rakudo's `X::Assignment::RO` message for a write to the immutable
+    /// value `v` (a List, a Map): "Cannot modify an immutable List ((1 2
+    /// 3))", the gist cut after 20 characters with `...` (ADR 0016 D3).
+    /// The exception stays `X::AdHoc`.
+    #[cold]
+    #[inline(never)]
+    pub fn immutable_error(&mut self, v: Value) -> Ctl {
+        let mut m = String::from("Cannot modify an immutable ");
+        m.push_str(self.class_name(self.class_of(v)));
+        // A gist that needs Raku code (a user object inside) is left out.
+        if let Ok(g) = self.format(v, crate::fmt::Mode::Gist) {
+            m.push_str(" (");
+            match g.char_indices().nth(20) {
+                Some((i, _)) => {
+                    m.push_str(&g[..i]);
+                    m.push_str("...");
+                }
+                None => m.push_str(&g),
+            }
+            m.push(')');
+        }
+        self.die_str(&m)
+    }
+
     /// A throw of a builtin exception class.
     #[inline(never)]
     pub fn throw_bt(&mut self, bt: Bt, msg: &str) -> Ctl {

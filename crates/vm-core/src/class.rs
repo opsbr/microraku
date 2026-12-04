@@ -215,7 +215,13 @@ impl Vm {
                         Bt::List
                     }
                 }
-                kind::HASH => Bt::Hash,
+                kind::HASH => {
+                    if self.heap.header(v.heap_ref()).flags() & crate::object::HF_MAP != 0 {
+                        Bt::Map
+                    } else {
+                        Bt::Hash
+                    }
+                }
                 kind::PAIR => Bt::Pair,
                 kind::RANGE => Bt::Range,
                 kind::CLOSURE => return self.code_class(self.field(v, 0)),

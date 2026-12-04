@@ -2922,6 +2922,7 @@ impl Vm {
                 }
                 Ok(())
             }
+            kind::HASH if self.is_map(target) => Err(self.immutable_error(target)),
             kind::HASH => {
                 self.hash_clear(target);
                 self.hash_store_items(target, items)
@@ -3142,7 +3143,7 @@ impl Vm {
         };
         if !self.is_array(t) {
             if self.is_list(t) {
-                return Err(self.die_str("Cannot modify an immutable List"));
+                return Err(self.immutable_error(t));
             }
             let mut m = String::from("Cannot assign to an element of a ");
             m.push_str(self.class_name(self.class_of(t)));

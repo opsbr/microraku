@@ -56,6 +56,9 @@ fn env() -> Env {
         "Num",
         "&__mmio-class",
         "&__mmio-register",
+        "Array",
+        "&__const-positional",
+        "&__const-associative",
     ] {
         e.add(n);
     }

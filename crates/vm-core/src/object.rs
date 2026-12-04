@@ -11,7 +11,7 @@
 //! | `NUM` | `lo, hi` | scan 0; `f64` bits |
 //! | `LIST` | `buf, len, cap` | scan 1; flags: [`LF_ARRAY`], [`LF_SEQ`], [`LF_LAZY`], [`LF_ISLAZY`], [`LF_CACHED`], [`LF_STREAM`], [`LF_SINK`]; a pending lazy list holds its generator in word 2 (scan 3) |
 //! | `BUF` | `v0..` | element storage of a list or hash |
-//! | `HASH` | `entries, index, count, used, cap` | see [`crate::hash`] |
+//! | `HASH` | `entries, index, count, used, cap` | see [`crate::hash`]; flag [`HF_MAP`] |
 //! | `RAW` | raw `u32`s | scan 0 (hash index) |
 //! | `PAIR` | `key, value` | |
 //! | `RANGE` | `min, max, flags` | flags: [`RF_EXMIN`], [`RF_EXMAX`] |
@@ -68,6 +68,10 @@ pub mod kind {
     pub const INSTANT: u8 = 24;
     pub const INT: u8 = 25;
 }
+
+/// HASH flag: an immutable `Map` (`.Map`, a `%` constant; ADR 0016 D4):
+/// every write is refused (else a mutable `Hash`).
+pub const HF_MAP: u8 = 1;
 
 /// INSTANT flag: a `Duration` (else an `Instant`).
 pub const TF_DURATION: u8 = 1;

@@ -41,7 +41,7 @@ The supported scope is pinned as the "Pico profile" in `PROFILE.md`, and only te
 | In | class, attributes, methods, roles | Roles flattened at compile time |
 | In | multi dispatch | Resolved at compile time where types are known |
 | In | Native types (int8–uint32, num32/num64) | The main tool for MCU code; wraparound semantics |
-| In | Array, Hash, Pair, Range, given/when, junctions, hyper operators | Simplified smartmatch |
+| In | Array, Hash, Map, Pair, Range, given/when, junctions, hyper operators | Simplified smartmatch; a Map is an immutable Hash (ADR 0016) |
 | In | try/CATCH, string interpolation | — |
 | In | Failure (soft failures such as `"abc".Int`), X:: exceptions | Failures throw when sunk, as in Raku; only the exception classes the profile needs |
 | In | gather/take, start/await, react/whenever | All built on one coroutine mechanism |
@@ -50,7 +50,7 @@ The supported scope is pinned as the "Pico profile" in `PROFILE.md`, and only te
 | Simplified | Num | double on every board; there is no float32 build (`vm-core`'s `num32` feature only refuses mismatching images). On the RP2040 the boot ROM does double add/sub/mul/div and flushes subnormals to zero (ADR 0014; f32 would make a Num op only 1-4% faster, an ESTIMATE, and save no GC heap) |
 | Simplified | Str | UTF-8, codepoint-level (no NFG); `.chars` counts codepoints |
 | Simplified | Regexes, grammars | Compiled to matcher bytecode by the compiler crate, the same on the host and on the board (ADR 0012: no board-only dialect; regexes estimated at +10-20 KB of board flash, grammars not estimated yet); the VM carries only a small matcher. Not implemented yet: a regex literal is a compile error on both |
-| Simplified | BEGIN, constant | Evaluated at compile time through the compiler's `Evaluator` trait (see VM and runtime); constant-foldable expressions only until the evaluator lands |
+| Simplified | BEGIN, constant | Evaluated at compile time through the compiler's `Evaluator` trait (see VM and runtime); values the image cannot hold yet are computed once more at run time; Rakudo's sigil coercions (ADR 0016) |
 | Simplified | Unicode properties | ASCII and Latin-1 only |
 | Simplified | Module loading | Mainlines run when the program starts; `use lib` takes literals and maps names to files; on the board's REPL `use` finds only linked modules (ADR 0013) |
 | Later | Rat, FatRat | Optional module |
@@ -138,7 +138,8 @@ class SIO is repr('MMIO') is address(0xD000_0000) {
 
 **Compile-time evaluation**
 
-- The `compiler` crate defines an `Evaluator` trait and never depends on `vm-core`. `port-host` (and later the on-device port) injects the VM as the evaluator for `BEGIN` and `constant`.
+- The `compiler` crate defines an `Evaluator` trait and never depends on `vm-core`. `port-host` and the board's standalone REPL inject their VM as the evaluator for `BEGIN` and `constant`.
+- A constant whose value the image cannot hold is evaluated at run time, once per run: at the top level in program order, inside a block or routine behind a once-guard on a hidden global. Its sigil coerces the value as in Rakudo through the prelude's `&__const-positional` and `&__const-associative` (ADR 0016 D4). A REPL line's constants are also globals that later lines see (D9).
 
 **Builtins (prelude)**
 

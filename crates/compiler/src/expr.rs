@@ -72,11 +72,22 @@ pub(crate) fn binop_code(op: BinOp) -> Option<Op> {
     })
 }
 
-fn is_dollar_var(e: &Expr) -> bool {
-    matches!(&e.kind, ExprKind::Var(v) if v.sigil == Sigil::Scalar && v.twigil != Twigil::Attr)
-}
-
 impl Compiler<'_> {
+    /// True for a `$` variable, which a list or a `for` loop takes as one
+    /// item; a `$` constant is never itemized (ADR 0016 D4: `constant $l =
+    /// (1, 2, 3); for $l { }` runs three times). Not inlined: it is on
+    /// the recursive expression path, whose frames bound a board's
+    /// compile depth.
+    #[inline(never)]
+    fn is_dollar_var(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Var(v) if v.sigil == Sigil::Scalar && v.twigil != Twigil::Attr => {
+                !self.is_constant(&lex_name(v))
+            }
+            _ => false,
+        }
+    }
+
     /// `dest` or a fresh temporary.
     pub(crate) fn target(&mut self, dest: Option<Reg>, span: Span) -> CResult<Reg> {
         match dest {
@@ -105,7 +116,7 @@ impl Compiler<'_> {
     /// variable is itemized (it does not flatten).
     pub(crate) fn list_elem(&mut self, e: &Expr, dest: Reg) -> CResult<()> {
         self.expr_to(e, dest)?;
-        if is_dollar_var(e) {
+        if self.is_dollar_var(e) {
             self.emit_abc(Op::Item, dest, dest, 0);
         }
         Ok(())
@@ -113,7 +124,7 @@ impl Compiler<'_> {
 
     /// Compiles the list of a `for` loop or a reduction.
     pub(crate) fn list_expr(&mut self, e: &Expr, dest: Option<Reg>) -> CResult<Reg> {
-        if is_dollar_var(e) {
+        if self.is_dollar_var(e) {
             let d = self.target(dest, e.span)?;
             self.expr_to(e, d)?;
             self.emit_abc(Op::Item, d, d, 0);

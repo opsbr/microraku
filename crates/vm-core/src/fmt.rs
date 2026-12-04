@@ -197,6 +197,7 @@ impl Vm {
                 }
                 self.fmt_list_as(l, mode, out, depth, false)
             }
+            kind::HASH if mode != Mode::Str && self.is_map(v) => self.fmt_map(v, mode, out, depth),
             kind::HASH => self.fmt_hash(v, mode, out, depth),
             kind::PAIR => {
                 let (k, val) = (self.field(v, 0), self.field(v, 1));
@@ -544,6 +545,38 @@ impl Vm {
                 out.push('}');
             }
         }
+        Ok(())
+    }
+
+    /// A Map (ADR 0016 D4), as Rakudo prints it: `Map.new((a => 1, b =>
+    /// 2))`, `.raku` `Map.new((:a(1),:b(2)))` (`Map.new` when empty);
+    /// `.Str` as a Hash. Out of line, so a Hash's frame on the formatter's
+    /// recursion stays as it was.
+    #[cold]
+    #[inline(never)]
+    fn fmt_map(&mut self, h: Value, mode: Mode, out: &mut String, depth: u32) -> Result<(), FmtErr> {
+        let entries = self.hash_sorted_entries(h);
+        if mode == Mode::Raku && entries.is_empty() {
+            out.push_str("Map.new");
+            return Ok(());
+        }
+        out.push_str("Map.new((");
+        for (i, (k, v)) in entries.iter().enumerate() {
+            if mode == Mode::Raku {
+                if i > 0 {
+                    out.push(',');
+                }
+                self.fmt_pair_raku(*k, *v, out, depth)?;
+            } else {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                self.fmt_into(*k, Mode::Gist, out, depth + 1)?;
+                out.push_str(" => ");
+                self.fmt_into(*v, Mode::Gist, out, depth + 1)?;
+            }
+        }
+        out.push_str("))");
         Ok(())
     }
 

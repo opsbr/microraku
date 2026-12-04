@@ -31,7 +31,7 @@ pub(crate) fn install(vm: &mut Vm) {
 
     static ANY: &[Native] = &[
         Native::lazy("list", list),
-        Native::lazy("cache", list),
+        Native::lazy("cache", cache),
         Native::lazy("Seq", seq),
         Native::lazy("iterator", list),
         Native::lazy("__lazy-list", lazy_list),
@@ -117,6 +117,23 @@ fn list(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
         return Ok(v.decont());
     }
     as_list(vm, v)
+}
+
+/// `.cache`: as `.list`, but a Seq becomes a List (Rakudo); a pending
+/// lazy list keeps its elements from now on and is returned as it is.
+fn cache(vm: &mut Vm, h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
+    let l = list(vm, h, a)?;
+    if vm.kind_of(l) == kind::LIST
+        && !vm.lazy_pending(l)
+        && vm.heap.header(l.heap_ref()).flags() & vm_core::object::LF_SEQ != 0
+    {
+        let mark = vm.heap.save();
+        vm.root(l.0)?;
+        let r = copy_list(vm, l, 0);
+        vm.heap.restore(mark);
+        return r;
+    }
+    Ok(l)
 }
 
 /// `.Seq`: a lazy list is returned as it is; others are copied into a Seq.

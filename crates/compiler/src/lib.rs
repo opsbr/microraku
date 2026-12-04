@@ -199,6 +199,9 @@ pub enum SymInfo {
     Const(ConstVal),
     /// A class (with its register map when it is `repr('MMIO')`).
     Class(ClassInfo),
+    /// Nothing to know: a REPL line redeclared the global (what an
+    /// earlier line recorded about it, a constant's value, is stale).
+    Plain,
 }
 
 /// A class's compile-time facts ([`SymInfo::Class`]).
@@ -308,6 +311,14 @@ pub enum ConstVal {
     Runtime,
 }
 
+impl ConstVal {
+    /// True for a value with a constant-table word of its own (not a List,
+    /// not `Runtime`).
+    pub fn is_scalar(&self) -> bool {
+        !matches!(self, ConstVal::List(_) | ConstVal::Runtime)
+    }
+}
+
 /// Runs code at compile time (`BEGIN`, `constant`).
 pub trait Evaluator {
     /// Loads and runs an image compiled in the same [`Env`]; returns the
@@ -360,6 +371,21 @@ pub fn compile<'a>(
     eval: Option<&'a mut dyn Evaluator>,
 ) -> Result<Vec<u8>, CompileError> {
     Compiler::new(env, opts, eval).compile_unit(unit)
+}
+
+/// Like [`compile`], also returning what the compiler knows about the
+/// globals the image defines ([`Linked::info`]): a REPL keeps it for later
+/// lines (a constant's value or that the name is a constant, ADR 0016 D9).
+/// Not inlined: the compiler's state stays in this frame, not in the
+/// caller's (a board's REPL loop).
+#[inline(never)]
+pub fn compile_with_info<'a>(
+    unit: &CompUnit,
+    env: &'a dyn Globals,
+    opts: &'a CompileOptions,
+    eval: Option<&'a mut dyn Evaluator>,
+) -> Result<Linked, CompileError> {
+    Compiler::new(env, opts, eval).compile_unit_linked(unit)
 }
 
 /// The modules a unit `use`s, `need`s or `import`s at its top level, in

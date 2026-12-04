@@ -338,9 +338,14 @@ sub __fmt-slow($v, $mode) {
             ?? __fmt1($v.key, 0) ~ "\t" ~ __fmt1($v.value, 0)
             !! __fmt1($v.key, $mode) ~ ' => ' ~ __fmt1($v.value, $mode);
     }
-    if $v ~~ Hash {
-        my @parts = $v.keys.sort.map(-> $k { __fmt-slow($k => $v{$k}, $mode) });
-        return $mode == 0 ?? @parts.join("\n") !! '{' ~ @parts.join(', ') ~ '}';
+    if $v ~~ Map {
+        # A Map: `Map.new((a => 1, b => 2))`, `.raku` without spaces.
+        my $hash = $v ~~ Hash;
+        my $body = $v.keys.sort.map(-> $k { __fmt-slow($k => $v{$k}, $mode) })
+            .join($mode == 0 ?? "\n" !! $mode == 2 && !$hash ?? ',' !! ', ');
+        return $body if $mode == 0;
+        return '{' ~ $body ~ '}' if $hash;
+        return $mode == 2 && !$body ?? 'Map.new' !! 'Map.new((' ~ $body ~ '))';
     }
     my @parts = $v.list.map(-> $x { __fmt1($x, $mode) });
     my $body = @parts.join($mode == 2 ?? ', ' !! ' ');
@@ -1105,6 +1110,16 @@ sub __done($r) {
     CX::Done.new.throw;
 }
 
+# ---- constants (ADR 0016 D4) --------------------------------------------------------
+
+# `constant @x = ...`: a Positional (List, Array, Range) is kept, anything
+# else is `.cache`d (a Seq becomes a List, `5` becomes `(5)`).
+sub __const-positional(\v) { v ~~ Positional ?? v !! v.cache }
+
+# `constant %x = ...`: an Associative (Hash, Map, Pair) is kept, anything
+# else becomes a Map.
+sub __const-associative(\v) { v ~~ Associative ?? v !! v.Map }
+
 # `[<] 1, 2, 3`: chaining operators compare neighbours.
 sub __reduce-chain(&op, $list) {
     my @l = $list.list;
@@ -1121,6 +1136,7 @@ sub __reduce-chain(&op, $list) {
 class Array { method new(**@items) { my @a = @items; @a } }
 class List { method new(**@items) { @items.List } }
 class Hash { method new(*@items) { my %h = @items; %h } }
+class Map { method new(*@items) { @items.Map } }
 class Int { method new($v = 0) { $v.Int } }
 class Num { method new($v = 0) { $v.Num } }
 class Str { method new(:$value = '') { $value.Str } }
