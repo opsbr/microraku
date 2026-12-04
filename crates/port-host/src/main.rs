@@ -390,6 +390,7 @@ fn prelude_blob_to_file(out: &str) -> u8 {
 }
 
 /// `--board PORT ...`: compile here, run on a board (crate `tether`).
+#[allow(clippy::too_many_arguments)]
 fn board_main(
     port: &str,
     action: Option<Action>,

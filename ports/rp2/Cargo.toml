@@ -2,7 +2,7 @@
 name = "microraku-rp2"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.95"
 license = "Artistic-2.0"
 description = "MicroRaku tier-2 firmware for the rp2 boards: Raspberry Pi Pico (RP2040) and Pico 2 (RP2350) on Embassy"
 publish = false

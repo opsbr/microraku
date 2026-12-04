@@ -1802,3 +1802,52 @@ with stable `asm!` (D9).
   sentence, so the board stays reachable.
 * D14: the XIAO and DevKitC v1.0 definitions are built in M9a but do not
   gate M9b.
+
+## M9 status notes
+
+**Step 0** (2026-12-04, Rust 1.95.0; Pico 2 only, no ESP board and no
+Pico 1 attached):
+
+* Landed as decided: `rust-toolchain.toml` `channel = "1.95.0"` and
+  `rust-version = "1.95"` in every workspace (root, `ports/common`,
+  `ports/common/runtime`, `ports/qemu` with its `prelude` and `suite`,
+  `ports/rp2` with `logic`, `ports/wasm`); the lock files are unchanged.
+  `just gate`, `just test-qemu`, `just test-wasm` and `just test-hw` on
+  the Pico 2 pass; 112 budget keys re-based, each with a dated comment.
+* **Differs from "The repo on Rust 1.95.0" above** (that row checked
+  `cargo check --workspace --all-targets` only): `just check` warned in
+  feature-gated builds, `for_each_root`'s re-export without the
+  `incremental` feature and `ReplStats::evaluated` without
+  `standalone-repl` (both now `cfg`-gated). Clippy (not in the gate)
+  had five new findings against 1.90's, all fixed (among them the
+  deny-by-default `non_octal_unix_permissions` in a `tether` test).
+* **Found and fixed: the RAM-placement check.** Rust 1.95's prebuilt
+  `core` and `alloc` are v0-mangled (`_R…`), which the awk demangler in
+  `tools/lib/runner.bash` did not decode, so `tools/run-qemu` failed on
+  `panic_bounds_check` and the new `slice_index_fail`. It now decodes v0
+  (paths, impls, generic arguments, backrefs, the common types) as
+  `c++filt` prints it without crate disambiguators; `tools/test-run-qemu`
+  compares both manglings with `c++filt` (1,161 legacy and 99 v0 symbols
+  of the tier-1 firmware; 319 of 320 v0 symbols of the three firmwares
+  checked decode, the rest is a `dyn` type). The allow-lists follow 1.95:
+  `slice_index_fail` replaces `slice_end_index_len_fail` and
+  `slice_index_order_fail`; `__aeabi_memcpy` and the rp2 list's other
+  panic names are no longer called by any build (both boards, both size
+  profiles, `defmt`); in the rp2 default builds rustc's function merging
+  folds `object::not_heap` into `core::panicking::assert_failed_inner`.
+* **Budgets moved** (same source, LLVM 22 instead of 20): flash mostly
+  smaller (tier-1 VM -5,296 B, v6m -6,712 B, tether -9,352 B, Pico
+  -6,788 B; wasm -51,357 B), but the Pico 2 firmware +196 B and its
+  tethered profile +1,640 B; the Pico 2's RAM-placed loop +70 B (statics
+  +48 B, thread stack -48 B). Tier-1 icounts mostly fell (vm-boot -2.4%,
+  gc-churn -2.7%, repl-compile -3.8%), with rises in the constant tables
+  (+1.2%, v6m +4.8%), `int64` (v6m +2.3%), `gc-boot` (+5.9%, its pause
+  +8.9%) and the v6m event-poll maxima (+6%, about 200 instructions).
+  Tier 2's Pico 2 figures all came in below their (hand-set) budgets,
+  most well below (e.g. `num_add_us` 11.98 against 35.60), and stay as
+  they were: board timings are never ratcheted automatically.
+* Tier 2 on the Pico 2: three full runs; the first failed only the
+  `[ram]` check (before the re-base), the second only
+  `t/hw/latency-idle.raku` on timing (`edge_idle_lag_max_us` 806 against
+  750; 700 and 697 in the other two runs), the third passed all 117
+  (8 expected skips).

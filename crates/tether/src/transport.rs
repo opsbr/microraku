@@ -337,7 +337,7 @@ mod tests {
         let f = std::env::temp_dir().join(format!("tether-noperm-{}", std::process::id()));
         std::fs::write(&f, "").unwrap();
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o000)).unwrap();
         if std::fs::File::open(&f).is_err() {
             let e = open(f.to_str().unwrap()).err().unwrap();
             assert!(e.contains("permission denied (add the udev rule"), "{e}");

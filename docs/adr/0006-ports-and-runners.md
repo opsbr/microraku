@@ -66,8 +66,9 @@ tools/lib/qemu-tether.bash  build, flash and boot the QEMU tether board
   the ELF only. Exception: the tier-1 firmware crate itself is built at
   `opt-level = "s"` (see "RAM placement").
 - Workspaces use `resolver = "3"`: the lock files only contain versions whose
-  `rust-version` admits the pinned toolchain (1.90). Example: `fixed` 1.31
-  needs 1.93, so embassy-rp resolves to 1.30.
+  `rust-version` admits the pinned toolchain (1.90 then; 1.95 since ADR
+  0018, and the lock files keep their versions until a `cargo update`).
+  Example: `fixed` 1.31 needs 1.93, so embassy-rp resolved to 1.30.
 - Linker arguments (`-Tlink.x`, `--nmagic`, `-Tdefmt.x`, `-Tsuite.x`) come
   from `build.rs`, not from `rustflags`, because the root justfile exports a
   `RUSTFLAGS` for mold that would otherwise replace them. The runners also
@@ -323,7 +324,10 @@ Tier 1 follows the RP2350 flash plan of tier 2:
   builds. The demangler for Rust's legacy mangling is a few lines of awk in
   `tools/lib/runner.bash` (it equals `c++filt` on all ~930 function symbols
   of the firmware); it used to be `c++filt`, and without binutils the check
-  was silently skipped. A name it cannot decode now fails the run. Indirect calls (natives through `fn` pointers) are
+  was silently skipped. A name it cannot decode now fails the run. Since
+  Rust 1.95 the prebuilt `core` and `alloc` use v0 mangling (`_R…`), which
+  the awk decodes too, as `c++filt` prints it without the crate
+  disambiguators (ADR 0018 step 0; `tools/test-run-qemu` compares both). Indirect calls (natives through `fn` pointers) are
   not counted.
 - `tools/run-qemu` fails when a target is not in
   `ports/qemu/ram-func-allow.txt` (grouped: hot, calls, allocation,

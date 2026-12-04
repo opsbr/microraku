@@ -95,6 +95,7 @@ pub(crate) struct ReplStats {
     /// one table line does not hide the ordinary compiles' figure.
     pub(crate) const_compile_us_max: u32,
     /// The current compile ran compile-time code (set by the evaluator).
+    #[cfg(feature = "standalone-repl")]
     pub(crate) evaluated: bool,
     /// Time of every compile so far, in nanoseconds (from the pause
     /// clock's ticks; under QEMU's `-icount shift=0` one instruction).

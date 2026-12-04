@@ -333,8 +333,15 @@ elf_report() {
 # `_ZN` + length-prefixed path components + `E`, with `$LT$`-style escapes)
 # itself, in awk, so the check needs no c++filt; its output equals
 # `c++filt` + hash stripping (checked on every function symbol of the
-# firmware by tools/test-run-qemu). A symbol it cannot decode (v0 mangling,
-# `_R…`) passes unchanged, and tools/run-qemu fails on any such name left.
+# firmware by tools/test-run-qemu). Rust 1.95's prebuilt `core` and `alloc`
+# use v0 mangling (`_R…`), which it decodes too, as c++filt prints it
+# without the crate disambiguators (`_RNvNtCs…_4core9panicking18panic_bounds_check`
+# becomes `core::panicking::panic_bounds_check`, an inherent impl
+# `<alloc::vec::Vec<_, _>>::remove::assert_failed`): paths, impls, generic
+# arguments, backrefs and the common types, but not lifetimes, consts,
+# closures, `dyn` or `fn` types (also checked against c++filt there). A
+# symbol it cannot decode passes unchanged, and tools/run-qemu fails on any
+# such name left.
 # With the argument `all`, every input line is a symbol to demangle.
 demangle_report() {
     awk '
@@ -371,9 +378,134 @@ demangle_report() {
             }
             return out
         }
-        # A legacy-mangled symbol as a path without its hash; anything else
-        # unchanged.
+        # Rust v0 mangling (`_R…`; the prebuilt core and alloc of Rust 1.95 use
+        # it), read at V[P] with P advancing. Each v0_* function returns ""
+        # for what it does not decode (lifetimes, consts, closures and other
+        # special namespaces, `dyn`, `fn` types, punycode identifiers).
+        # A base-62 number ending in `_` ("_" is 0, else the value of the digits
+        # + 1); -1 when malformed.
+        function v0_b62(   c, n, d) {
+            if (substr(V, P, 1) == "_") { P++; return 0 }
+            n = 0
+            while ((c = substr(V, P, 1)) != "_") {
+                d = index(B62, c) - 1
+                if (c == "" || d < 0) return -1
+                n = n * 62 + d
+                P++
+            }
+            P++
+            return n + 1
+        }
+        # An optional disambiguator (`s` + base-62), which the output omits.
+        function v0_dis() {
+            if (substr(V, P, 1) != "s") return 1
+            P++
+            return v0_b62() >= 0
+        }
+        # An identifier: disambiguator, decimal length, the `_` rustc writes
+        # when the bytes start with `_` or a digit, the bytes.
+        function v0_ident(   len, id) {
+            if (!v0_dis()) return ""
+            if (!match(substr(V, P), /^[0-9]+/)) return ""
+            len = substr(V, P, RLENGTH) + 0
+            P += RLENGTH
+            if (substr(V, P, 1) == "_") P++
+            if (len == 0 || P + len - 1 > length(V)) return ""
+            id = substr(V, P, len)
+            P += len
+            return id
+        }
+        # `B` + base-62: the path or type encoded at that earlier offset.
+        function v0_backref(want_type, in_value,   n, save, out) {
+            P++
+            n = v0_b62()
+            if (n < 0 || n + 1 >= P - 1) return ""
+            save = P
+            P = n + 1
+            out = want_type ? v0_type() : v0_path(in_value)
+            P = save
+            return out
+        }
+        # A path. In value position (the symbol itself) generic arguments
+        # print as `::<…>`, in a type as `<…>`.
+        function v0_path(in_value,   c, inner, id, t, tr, args, a) {
+            c = substr(V, P, 1)
+            if (c == "C") { P++; return v0_ident() }
+            if (c == "N") {
+                if (substr(V, P + 1, 1) !~ /^[a-z]$/) return ""
+                P += 2
+                if ((inner = v0_path(in_value)) == "") return ""
+                if ((id = v0_ident()) == "") return ""
+                return inner "::" id
+            }
+            # Inherent impl `<T>`, trait impl `<T as Trait>` (the impl path
+            # is skipped), `<T as Trait>` without an impl.
+            if (c == "M" || c == "X") {
+                P++
+                if (!v0_dis() || v0_path(0) == "") return ""
+            } else if (c == "Y") {
+                P++
+            }
+            if (c == "M" || c == "X" || c == "Y") {
+                if ((t = v0_type()) == "") return ""
+                if (c == "M") return "<" t ">"
+                if ((tr = v0_path(0)) == "") return ""
+                return "<" t " as " tr ">"
+            }
+            if (c == "I") {
+                P++
+                if ((inner = v0_path(in_value)) == "") return ""
+                args = ""
+                while (substr(V, P, 1) != "E") {
+                    if (substr(V, P, 1) ~ /^[LK]?$/) return ""
+                    if ((a = v0_type()) == "") return ""
+                    args = args (args == "" ? "" : ", ") a
+                }
+                P++
+                return inner (in_value ? "::" : "") "<" args ">"
+            }
+            if (c == "B") return v0_backref(0, in_value)
+            return ""
+        }
+        function v0_type(   c, t, n, out) {
+            c = substr(V, P, 1)
+            if (c in V0BASIC) { P++; return V0BASIC[c] }
+            if (c == "R" || c == "Q" || c == "P" || c == "O" || c == "S") {
+                P++
+                if (substr(V, P, 1) == "L" || (t = v0_type()) == "") return ""
+                if (c == "S") return "[" t "]"
+                return (c == "R" ? "&" : c == "Q" ? "&mut " : c == "P" ? "*const " : "*mut ") t
+            }
+            if (c == "T") {
+                P++
+                out = ""
+                n = 0
+                while (substr(V, P, 1) != "E") {
+                    if (substr(V, P, 1) == "" || (t = v0_type()) == "") return ""
+                    out = out (n++ ? ", " : "") t
+                }
+                P++
+                return "(" out (n == 1 ? "," : "") ")"
+            }
+            if (c == "B") return v0_backref(1, 0)
+            return v0_path(0)
+        }
+        # A v0-mangled symbol as c++filt prints it, without the crate
+        # disambiguators (`core[7228c75251ed0bdb]`); anything it cannot
+        # decode unchanged.
+        function demangle_v0(sym,   name) {
+            V = substr(sym, 3)
+            P = 1
+            if (substr(V, 1, 1) ~ /[0-9]/ || (name = v0_path(1)) == "") return sym
+            # An optional instantiating crate, then an optional LLVM suffix.
+            if (substr(V, P, 1) ~ /^[CNMXYIB]$/ && v0_path(0) == "") return sym
+            if (substr(V, P) !~ /^(\.[0-9A-Za-z_.$]+)?$/) return sym
+            return name
+        }
+        # A legacy-mangled symbol as a path without its hash; a v0 one
+        # (demangle_v0); anything else unchanged.
         function demangle(sym,   rest, n, len, comp, parts, k, d, name) {
+            if (substr(sym, 1, 2) == "_R") return demangle_v0(sym)
             if (substr(sym, 1, 3) != "_ZN") return sym
             rest = substr(sym, 4)
             n = 0
@@ -398,6 +530,9 @@ demangle_report() {
         BEGIN {
             esc["SP"] = "@"; esc["BP"] = "*"; esc["RF"] = "&"; esc["LT"] = "<"
             esc["GT"] = ">"; esc["LP"] = "("; esc["RP"] = ")"; esc["C"] = ","
+            B62 = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+            split("a i8 b bool c char d f64 e str f f32 h u8 i isize j usize l i32 m u32 n i128 o u128 s i16 t u16 u () x i64 y u64 z ! p _", bt, " ")
+            for (k = 1; k < 44; k += 2) V0BASIC[bt[k]] = bt[k + 1]
             prefix = "# ram-func-flash-call: "
         }
         index($0, prefix) == 1 {

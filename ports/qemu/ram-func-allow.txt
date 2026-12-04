@@ -57,7 +57,6 @@ vm_core::object::<impl vm_core::vm::Vm>::new_pair
 vm_core::object::<impl vm_core::vm::Vm>::new_range
 vm_core::object::<impl vm_core::vm::Vm>::new_slip
 vm_core::hash::<impl vm_core::vm::Vm>::new_hash
-__aeabi_memcpy
 
 # ---- Containers --------------------------------------------------------------
 vm_core::interp::<impl vm_core::vm::Vm>::index_value
@@ -130,5 +129,6 @@ core::result::Result<T,E>::map
 
 # ---- Panics (unreachable for verified images; they end in `Bail out!`) -------
 core::panicking::panic_bounds_check
-core::slice::index::slice_end_index_len_fail
-core::slice::index::slice_index_order_fail
+# One function for every slice range failure since Rust 1.95 (it replaced
+# `slice_end_index_len_fail` and `slice_index_order_fail`).
+core::slice::index::slice_index_fail

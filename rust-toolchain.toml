@@ -1,5 +1,5 @@
 [toolchain]
-channel = "1.90.0"
+channel = "1.95.0"
 components = ["rustfmt", "clippy", "llvm-tools"]
 targets = [
   "thumbv8m.main-none-eabihf",

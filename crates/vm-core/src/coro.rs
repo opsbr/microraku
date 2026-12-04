@@ -363,15 +363,9 @@ impl Vm {
             self.timers = self.field(t, 0);
             let target = self.field(t, 1);
             match self.kind_of(target) {
-                kind::CORO => {
-                    if self.coro_state(target) == state::PARKED {
-                        self.enqueue(target);
-                    }
-                }
-                kind::PROMISE => {
-                    if self.promise_status(target) == PLANNED {
-                        self.promise_settle(target, KEPT, Value::TRUE);
-                    }
+                kind::CORO if self.coro_state(target) == state::PARKED => self.enqueue(target),
+                kind::PROMISE if self.promise_status(target) == PLANNED => {
+                    self.promise_settle(target, KEPT, Value::TRUE)
                 }
                 _ => {}
             }

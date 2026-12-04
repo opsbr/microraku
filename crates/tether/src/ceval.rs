@@ -162,7 +162,7 @@ impl CompileVm {
             root_capacity: 4096,
             builtin_names: Some(builtins::NAMES),
         })
-        .map_err(|e| String::from(e.message()))?;
+        .map_err(|e| e.message())?;
         builtins::install(&mut vm);
         let mut r = Running {
             vm,

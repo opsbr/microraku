@@ -2,7 +2,7 @@
 name = "microraku-qemu-prelude"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.95"
 license = "Artistic-2.0"
 description = "MicroRaku tether firmware's prelude: the prelude blob at the emulated flash's prelude region, as a data-only ELF"
 publish = false

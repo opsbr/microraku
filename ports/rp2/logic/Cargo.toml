@@ -2,7 +2,7 @@
 name = "rp2-logic"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.95"
 license = "Artistic-2.0"
 description = "The host-tested logic of the MicroRaku rp2 firmware (HAL semantics, timers, both chips' MMIO allow-lists and tables, board definitions, safe boot, byte rings)"
 publish = false

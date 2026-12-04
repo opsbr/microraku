@@ -162,7 +162,8 @@ passing_min = 0            # never decreases
 # `Vm::image_index` call instead of three). The flash budgets below are
 # re-based the same way, each within 0.3% of that sum.
 # Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check: 369788 -> 371052 (+1264).
-vm_bytes_max = 371052  # [293716]
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 371,052 -> 365,756 (-5296).
+vm_bytes_max = 365756  # [293716]
 # The same firmware built for thumbv6m-none-eabi (the tier-1 v6m lane,
 # ADR 0014 D8: ARMv6-M code, the RP2040's instruction set), first
 # recorded 2026-12-03 (M6 step 3) from `just budgets`: +14,460 B (+4.5%)
@@ -187,7 +188,8 @@ vm_bytes_max = 371052  # [293716]
 # Re-based on 2026-12-04 at the M7 tracks' merge: 385,984 B, 36 B above the
 # sum of both tracks' raises (see vm_bytes_max).
 # Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check: 385984 -> 387244 (+1260).
-vm_bytes_v6m_max = 387244
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 387,244 -> 380,532 (-6712).
+vm_bytes_v6m_max = 380532
 # VM + builtins + board runtime + parser + compiler: the QEMU tether
 # firmware (`microraku-qemu-tether`), which carries the on-board compiler
 # since M4 (ADR 0012). Measured by `xtask budgets` from tools/test-qemu-tether's
@@ -328,7 +330,8 @@ vm_bytes_v6m_max = 387244
 # the sum of both tracks' raises (see vm_bytes_max).
 # Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check: 695648 -> 696296 (+648).
 # Lowered on 2026-12-04 by M8 step 2 (ADR 0017 D1): the install commit shared by `LOAD_END` and `install_source` (`commit_install`, out of line), `busy()` counting a pending REPL input, the last program's outcome for `take_outcome`; `run_source` and `install_source` themselves are not linked into a firmware (nothing calls them there): 696296 -> 696152 (-144).
-vm_compiler_bytes_max = 696152  # [307200 provisional]
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 696,152 -> 686,800 (-9352).
+vm_compiler_bytes_max = 686800  # [307200 provisional]
 # The tether firmware built for thumbv6m-none-eabi with the Pico's RAM
 # split (ADR 0014 D8), first recorded 2026-12-03 (M6 step 3): +26,656 B
 # (+4.3%) over the M33 build; besides Thumb-1 code, the v6m build adds
@@ -361,7 +364,8 @@ vm_compiler_bytes_max = 696152  # [307200 provisional]
 # the sum of both tracks' raises (see vm_bytes_max).
 # Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check: 725052 -> 725808 (+756).
 # Raised on 2026-12-04 by M8 step 2 (ADR 0017 D1): the install commit shared by `LOAD_END` and `install_source` (`commit_install`, out of line), `busy()` counting a pending REPL input, the last program's outcome for `take_outcome`; `run_source` and `install_source` themselves are not linked into a firmware (nothing calls them there); the ARMv6-M code grows where the Armv8-M code shrinks: 725808 -> 725888 (+80).
-vm_compiler_bytes_v6m_max = 725888
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 725,888 -> 710,132 (-15756).
+vm_compiler_bytes_v6m_max = 710132
 # Per-ELF flash, first recorded 2026-12-03 (M2). pico2 (was rp2350) and
 # tether are the board firmwares (VM + board runtime + tether server + chip
 # HAL); pico2 includes the 60,048-byte prelude blob linked at the prelude partition,
@@ -510,7 +514,8 @@ microraku_qemu_prelude_bytes = 66320  # [60048]
 # Re-based on 2026-12-04 at the M7 tracks' merge: as vm_compiler_bytes_max.
 # Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check: 695648 -> 696296 (+648).
 # Lowered on 2026-12-04 by M8 step 2 (ADR 0017 D1): the install commit shared by `LOAD_END` and `install_source` (`commit_install`, out of line), `busy()` counting a pending REPL input, the last program's outcome for `take_outcome`; `run_source` and `install_source` themselves are not linked into a firmware (nothing calls them there): 696296 -> 696152 (-144).
-microraku_qemu_tether_bytes = 696152  # [310616]
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 696,152 -> 686,800 (-9352).
+microraku_qemu_tether_bytes = 686800  # [310616]
 # Raised on 2026-12-03 to 359,856 (M3 hw-events): HEAD 578d4a4 measured
 # 358,384 (+1,384 over the M2 value); M3 adds +1,472: `Pin.pull`
 # (prelude +400 B), the edge task's lost-edge check, the faster XIP setup
@@ -595,7 +600,8 @@ microraku_qemu_tether_bytes = 696152  # [310616]
 # Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check: 727064 -> 727644 (+580).
 # Lowered on 2026-12-04 by M8 step 2 (ADR 0017 D1): the install commit shared by `LOAD_END` and `install_source` (`commit_install`, out of line), `busy()` counting a pending REPL input, the last program's outcome for `take_outcome`; `run_source` and `install_source` themselves are not linked into a firmware (nothing calls them there): 727644 -> 727388 (-256).
 # Raised on 2026-12-04 by the reset fix (the `--reset` failures of tier 2, ADR 0017's M8 status notes): the USB transmit task confirms its last packet with a zero-length one before a reset (`usb::flushed`, `usb::drain`), and the runtime's `drain_tx` waits for `Transport::flushed`: 727388 -> 727668 (+280).
-microraku_pico2_bytes = 727668  # [357000]
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 727,668 -> 727,864 (+196).
+microraku_pico2_bytes = 727864  # [357000]
 # The Pico (RP2040, ADR 0014 D5: a 768 KiB firmware region), first
 # recorded 2026-12-03 (M6 step 7) from the main checkout's `tools/build-rp2
 # pico` and `tools/build-rp2 pico tethered` (release, thumbv6m): firmware
@@ -627,7 +633,8 @@ microraku_pico2_bytes = 727668  # [357000]
 # Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check; the 768 KiB slot still holds it. Built, not run on a Pico 1: 758696 -> 759032 (+336).
 # Raised on 2026-12-04 by M8 step 2 (ADR 0017 D1): the install commit shared by `LOAD_END` and `install_source` (`commit_install`, out of line), `busy()` counting a pending REPL input, the last program's outcome for `take_outcome`; `run_source` and `install_source` themselves are not linked into a firmware (nothing calls them there); the ARMv6-M code grows where the Armv8-M code shrinks. Built, not run on a Pico 1: 759032 -> 759096 (+64).
 # Raised on 2026-12-04 by the reset fix (the `--reset` failures of tier 2, ADR 0017's M8 status notes): the USB transmit task confirms its last packet with a zero-length one before a reset (`usb::flushed`, `usb::drain`), and the runtime's `drain_tx` waits for `Transport::flushed`; the 768 KiB slot (786,432 B) still holds it, 27,008 B to spare. Built, not run on a Pico 1: 759096 -> 759424 (+328).
-microraku_pico_bytes = 759424
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 759,424 -> 752,636 (-6788).
+microraku_pico_bytes = 752636
 # Raised on 2026-12-03 by ADR 0015 step 2: +7,268 B to 435,172: as vm_bytes_max.
 # Raised on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark): +14,192 B to 449,364: as
 # vm_bytes_max.
@@ -640,12 +647,14 @@ microraku_pico_bytes = 759424
 # Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check. Built, not run on a Pico 1: 464032 -> 465140 (+1108).
 # Raised on 2026-12-04 by M8 step 2 (ADR 0017 D1): the install commit shared by `LOAD_END` and `install_source` (`commit_install`, out of line), `busy()` counting a pending REPL input, the last program's outcome for `take_outcome`; `run_source` and `install_source` themselves are not linked into a firmware (nothing calls them there) (with `standalone-repl` only: the outcome). Built, not run on a Pico 1: 465140 -> 465188 (+48).
 # Raised on 2026-12-04 by the reset fix (the `--reset` failures of tier 2, ADR 0017's M8 status notes): the USB transmit task confirms its last packet with a zero-length one before a reset (`usb::flushed`, `usb::drain`), and the runtime's `drain_tx` waits for `Transport::flushed`. Built, not run on a Pico 1: 465188 -> 465516 (+328).
-microraku_pico_tethered_bytes = 465516
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 465,516 -> 463,228 (-2288).
+microraku_pico_tethered_bytes = 463228
 # The Pico 2's tethered-only profile (`tools/build-rp2 pico2 tethered`,
 # ADR 0014 D3), first recorded 2026-12-04 (the M7 review: measured, never
 # budgeted); exact. tools/run-hw runs the full profile only.
 # Raised on 2026-12-04 by the reset fix, as microraku_pico2_bytes (`tools/build-rp2 pico2 tethered` at HEAD and with the fix: .text +272): 444684 -> 444956 (+272).
-microraku_pico2_tethered_bytes = 444956
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 444,956 -> 446,596 (+1640).
+microraku_pico2_tethered_bytes = 446596
 
 [heap]
 peak_bytes_max = 0         # 0 = not measured yet
@@ -1286,8 +1295,10 @@ repl_const_tables_rust_heap_bytes = 0
 # stack -16 to 49,808 with it): the reset fix's two flags in the rp2
 # port's USB module (`UNCONFIRMED`, `FLUSH`, ADR 0017's M8 status notes);
 # the Pico's statics unchanged (its .bss padding holds them).
-pico2_static_bytes = 23908
-pico2_thread_stack_min = 49808
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): Rust 1.95.0's code generation; the RAM-placed loop (`.data.ram_func`) grew, see pico2_ram_code_bytes: 23,908 -> 23,956 (+48).
+pico2_static_bytes = 23956
+# Lowered on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): the thread stack is what the statics leave, and they grew (pico2_static_bytes): 49,808 -> 49,760 (-48).
+pico2_thread_stack_min = 49760
 # Raised on 2026-12-03 by ADR 0015 step 2: lowered by 32 to 261,552: the two new
 # subs of GC.raku in the boot heap.
 # Lowered on 2026-12-04 by 32 to 261,520 at the M7 tracks' merge (four
@@ -1306,7 +1317,8 @@ pico2_rust_heap_idle_bytes = 12232
 # .data, ARMv6-M code (the Pico 2's statics did not move).
 # Raised on 2026-12-03 by ADR 0015 step 2: +8 B (the RAM-placed loop on ARMv6-M:
 # the allocation fast path it inlines grew).
-pico_static_bytes = 25900
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 25,900 -> 25,784 (-116).
+pico_static_bytes = 25784
 pico_thread_stack_min = 32768
 # The Pico's tethered size profile (ADR 0014 D3's fallback), its own split:
 # first recorded 2026-12-03 (M6 review) from `tools/build-rp2 pico
@@ -1314,7 +1326,8 @@ pico_thread_stack_min = 32768
 # thread stack 0x2000_0000-0x2000_5000). Its `--info` figures need a
 # Pico 1, as the full profile's.
 # Raised on 2026-12-03 by ADR 0015 step 2: +8 B, as pico_static_bytes.
-pico_tethered_static_bytes = 25880
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 25,880 -> 25,764 (-116).
+pico_tethered_static_bytes = 25764
 pico_tethered_thread_stack_min = 20480
 # The RAM-placed interpreter loop (`<board>_ram_code_bytes`: the functions
 # between `__sdata` and `__edata`, `vm::run_slice` with what is inlined
@@ -1325,17 +1338,23 @@ pico_tethered_thread_stack_min = 20480
 # Step 9's `INDEX` path for image tables (one cold call) took 84 B out of
 # the loop as v6m code (tier 1's v6m lane: 16,108 -> 16,024 B) and added 8 B
 # as v8m (14,296 -> 14,304).
-pico2_ram_code_bytes = 14002
-pico_ram_code_bytes = 15996
-pico_tethered_ram_code_bytes = 15996
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): Rust 1.95.0 (LLVM 22) inlines differently into `run_slice`; its flash calls are the same set except that core's slice failures are one function now, `slice_index_fail`, and `not_heap` is merged into `assert_failed_inner` (ports/rp2/ram-func-allow.txt): 14,002 -> 14,072 (+70).
+pico2_ram_code_bytes = 14072
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 15,996 -> 15,880 (-116).
+pico_ram_code_bytes = 15880
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 15,996 -> 15,880 (-116).
+pico_tethered_ram_code_bytes = 15880
 # The Pico 2's tethered-only profile, first recorded 2026-12-04 (the M7
 # review: measured by `xtask budgets`, never budgeted); from the ELF,
 # exact. Not run on the board (tools/run-hw runs the full profile).
 # Raised on 2026-12-04 by +8 B to 23,888 (the thread stack -16 to
 # 49,824): the reset fix's two USB flags, as pico2_static_bytes.
-pico2_tethered_static_bytes = 23888
-pico2_tethered_thread_stack_min = 49824
-pico2_tethered_ram_code_bytes = 14002
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): Rust 1.95.0's code generation; the RAM-placed loop (`.data.ram_func`) grew, see pico2_tethered_ram_code_bytes: 23,888 -> 23,936 (+48).
+pico2_tethered_static_bytes = 23936
+# Lowered on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): the thread stack is what the statics leave, and they grew (pico2_tethered_static_bytes): 49,824 -> 49,792 (-32).
+pico2_tethered_thread_stack_min = 49792
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): as pico2_ram_code_bytes: 14,002 -> 14,072 (+70).
+pico2_tethered_ram_code_bytes = 14072
 # Not measured: needs a Pico 1 (rp2040js, an emulator, read 79,616 and
 # 11,176 on M6 step 7's firmware; not a budget).
 pico_gc_free_after_boot_min = 0
@@ -1597,11 +1616,14 @@ pico_rust_heap_idle_bytes = 0
 # instructions on this lane, a heap read 187 (with three cold calls, before
 # step 9: 438 and 196); the loop around it 1,526.
 # Tightened on 2026-12-04 (M7 review fixes, measured): 5972838 -> 5972686.
-vm-boot = 5972686  # [5498039]
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 5,972,686 -> 5,828,084 (-144602).
+vm-boot = 5828084  # [5498039]
 # Tightened on 2026-12-04 (M7 review fixes, measured): 795945 -> 795862.
-arith-strings = 795862  # [791074]
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 795,862 -> 772,192 (-23670).
+arith-strings = 772192  # [791074]
 # Tightened on 2026-12-04 (M7 review fixes, measured): 517051 -> 516945.
-blink = 516945  # [528377]
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 516,945 -> 503,401 (-13544).
+blink = 503401  # [528377]
 # Raised on 2026-12-03 by ADR 0015 step 2: the programs that allocate and free
 # frames without collecting: classes +2.2% (6,732,322 -> 6,882,702),
 # exceptions +2.5%, collections +0.02%, hello and exit-status +53/+163;
@@ -1625,39 +1647,54 @@ blink = 516945  # [528377]
 # +20: `GC::threshold` and `GC::idle`. repl-compile-v6m 19,865,150, the
 # worst + 0.1%.
 # Tightened on 2026-12-04 (M7 review fixes, measured): 6831305 -> 6829503.
-classes = 6829503  # [6977557]
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 6,829,503 -> 6,803,628 (-25875).
+classes = 6803628  # [6977557]
 # Tightened on 2026-12-04 (M7 review fixes, measured): 1295746 -> 1295446.
-collections = 1295446  # [1348420]
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 1,295,446 -> 1,261,395 (-34051).
+collections = 1261395  # [1348420]
 # Tightened on 2026-12-04 (M7 review fixes, measured): 557337 -> 556738.
-exceptions = 556738  # [566375]
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 556,738 -> 545,379 (-11359).
+exceptions = 545379  # [566375]
 # Tightened on 2026-12-04 (M7 review fixes, measured): 31481 -> 31472.
-exit-status = 31472  # [28278]
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 31,472 -> 30,773 (-699).
+exit-status = 30773  # [28278]
 # Tightened on 2026-12-04 (M7 review fixes, measured): 187589278 -> 187578274.
-gc-churn = 187578274  # [245108210]
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 187,578,274 -> 182,587,948 (-4990326).
+gc-churn = 182587948  # [245108210]
 # Tightened on 2026-12-04 (M7 review fixes, measured): 31342 -> 31338.
-hello = 31338  # [27536]
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 31,338 -> 30,634 (-704).
+hello = 30634  # [27536]
 # Tightened on 2026-12-04 (M7 review fixes, measured): 38575999 -> 38573886.
-subs-closures = 38573886  # [45612873]
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 38,573,886 -> 38,418,380 (-155506).
+subs-closures = 38418380  # [45612873]
 # Tightened on 2026-12-04 (M7 review fixes, measured): 766695 -> 766574.
-test-module = 766574  # [835158]
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 766,574 -> 748,796 (-17778).
+test-module = 748796  # [835158]
 # Tightened on 2026-12-04 (M7 review fixes, measured): 43791 -> 43731.
-uncaught = 43731  # [43222]
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 43,731 -> 42,946 (-785).
+uncaught = 42946  # [43222]
 # Tightened on 2026-12-04 (M7 review fixes, measured): 3093916 -> 3093895.
-int64 = 3093895
-const-table = 18004535
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 3,093,895 -> 3,104,713 (+10818).
+int64 = 3104713
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 18,004,535 -> 18,213,351 (+208816).
+const-table = 18213351
 const-table-heap-added = 0
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 17350532 -> 17350534 (+2).
-const-table-heap = 17350534
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 17,350,534 -> 17,599,570 (+249036).
+const-table-heap = 17599570
 const-table-heap-heap-added = 2112
 # mmio-sio +7 (to 1,604,685) and gc-churn-v6m +2 (to 282,487,415) between
 # two runs of M6 step 6 that differ only in t/spec/board-names.raku: the
 # suite's image layout.
 # Tightened on 2026-12-04 (M7 review fixes, measured): 1553595 -> 1552805.
-mmio-sio = 1552805
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 1,552,805 -> 1,518,618 (-34187).
+mmio-sio = 1518618
 # Tightened on 2026-12-04 (M7 review fixes, measured): 3939507 -> 3938270.
-natives = 3938270
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 3,938,270 -> 3,938,600 (+330).
+natives = 3938600
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 223175 -> 223230 (+55).
-modules = 223230
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 223,230 -> 218,288 (-4942).
+modules = 218288
 
 # The tier-1 event path (ports/qemu/src/board.rs; ADR 0006, "The board's
 # event path"), first measured 2026-12-02 and recorded as ratchets:
@@ -1684,8 +1721,10 @@ modules = 223230
 
 # A program that polls events has no total here: where its interrupts land
 # depends on the clock phase left by the programs before it (+-64 of 22.6M).
-react-blink-event-poll-max = 1788
-react-idle-event-poll-max = 1788
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 1,788 -> 1,766 (-22).
+react-blink-event-poll-max = 1766
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 1,788 -> 1,766 (-22).
+react-idle-event-poll-max = 1766
 # Raised on 2026-12-03 by ADR 0011 (see above): event latencies +84 and
 # +11 instructions, GC pauses +0.4% and +0.07% (more boot objects to mark).
 # Raised on 2026-12-03 by M6 step 6 (see vm-boot): +42 and +3
@@ -1701,11 +1740,15 @@ react-idle-event-poll-max = 1788
 # instructions, GC pauses +138 and +138 (the prelude's new subs and
 # method to mark).
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 15857 -> 15879 (+22).
-react-idle-event-latency-max = 15879  # [19044]
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 15,879 -> 15,685 (-194).
+react-idle-event-latency-max = 15685  # [19044]
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 18814 -> 18829 (+15).
-react-blink-event-latency-max = 18829  # [24567]
-react-blink-gc-max-pause = 328403  # [2237052]
-gc-churn-gc-max-pause = 647220  # [3575732]
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 18,829 -> 18,478 (-351).
+react-blink-event-latency-max = 18478  # [24567]
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 328,403 -> 323,895 (-4508).
+react-blink-gc-max-pause = 323895  # [2237052]
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 647,220 -> 610,216 (-37004).
+gc-churn-gc-max-pause = 610216  # [3575732]
 
 # The standalone REPL (ADR 0012), first measured 2026-12-03 by the `repl`
 # group of tools/test-qemu-tether on the QEMU tether board under
@@ -1839,9 +1882,11 @@ gc-churn-gc-max-pause = 647220  # [3575732]
 # docs/adr/0016-constant-tables.md's status notes) and the GC track's
 # cheaper allocations. repl-stack-peak -160 (measured, exact).
 # Tightened on 2026-12-04 (M7 review fixes): 24,898,650 and 24,898,850 measured, the worst + 0.1%.
-repl-compile = 24923750
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 23,976,150, 23,976,350 and 23,976,600 measured, the worst + 0.1% (was 24,923,750).
+repl-compile = 24000600
 # Raised on 2026-12-04 by the board REPL's evaluator carries the compile-time flag for `repl-const-compile-us-max`: 35509 -> 35517 (+8).
-repl-stack-peak = 35517
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 35,517 -> 35,333 (-184).
+repl-stack-peak = 35333
 
 # The thumbv6m lane (ADR 0014 D8), first recorded 2026-12-03 (M6 step 3)
 # by `just budgets`: the same programs as ARMv6-M code on the same
@@ -1909,49 +1954,73 @@ repl-stack-peak = 35517
 # against the sum of both tracks' changes. const-table-v6m: a read of the
 # image table 365 instructions, of the heap copy 249 (before step 9's
 # `INDEX` path: 570 and 254).
-vm-boot-v6m = 7056255
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 7,056,255 -> 6,944,803 (-111452).
+vm-boot-v6m = 6944803
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 1287539 -> 1287541 (+2).
-arith-strings-v6m = 1287541
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 1,287,541 -> 1,252,122 (-35419).
+arith-strings-v6m = 1252122
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 633959 -> 633983 (+24).
-blink-v6m = 633983
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 633,983 -> 622,276 (-11707).
+blink-v6m = 622276
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 9149841 -> 9150524 (+683).
-classes-v6m = 9150524
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 9,150,524 -> 9,169,484 (+18960).
+classes-v6m = 9169484
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 1604651 -> 1604700 (+49).
-collections-v6m = 1604700
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 1,604,700 -> 1,581,562 (-23138).
+collections-v6m = 1581562
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 677410 -> 677420 (+10).
-exceptions-v6m = 677420
-exit-status-v6m = 38188
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 677,420 -> 673,085 (-4335).
+exceptions-v6m = 673085
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 38,188 -> 37,851 (-337).
+exit-status-v6m = 37851
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 229561570 -> 229777642 (+216072).
-gc-churn-v6m = 229777642
-hello-v6m = 38600
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 229,777,642 -> 224,530,102 (-5247540).
+gc-churn-v6m = 224530102
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 38,600 -> 38,197 (-403).
+hello-v6m = 38197
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 49732625 -> 49754546 (+21921).
-subs-closures-v6m = 49754546
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 49,754,546 -> 50,103,319 (+348773).
+subs-closures-v6m = 50103319
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 930486 -> 930508 (+22).
-test-module-v6m = 930508
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 930,508 -> 924,651 (-5857).
+test-module-v6m = 924651
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 53541 -> 53542 (+1).
-uncaught-v6m = 53542
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 53,542 -> 53,408 (-134).
+uncaught-v6m = 53408
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 4282788 -> 4282789 (+1).
-int64-v6m = 4282789
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 4,282,789 -> 4,382,783 (+99994).
+int64-v6m = 4382783
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 2004151 -> 2004221 (+70).
-mmio-sio-v6m = 2004221
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 2,004,221 -> 1,986,159 (-18062).
+mmio-sio-v6m = 1986159
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 5572400 -> 5572401 (+1).
-natives-v6m = 5572401
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 5,572,401 -> 5,637,561 (+65160).
+natives-v6m = 5637561
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 272024 -> 272083 (+59).
-modules-v6m = 272083
-const-table-v6m = 25349167
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 272,083 -> 269,499 (-2584).
+modules-v6m = 269499
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 25,349,167 -> 26,553,601 (+1204434).
+const-table-v6m = 26553601
 const-table-heap-added-v6m = 0
-const-table-heap-v6m = 24368576
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 24,368,576 -> 25,582,713 (+1214137).
+const-table-heap-v6m = 25582713
 const-table-heap-heap-added-v6m = 2112
 # Tightened on 2026-12-04 (M7 review fixes, measured): 3367 -> 3364.
-react-blink-event-poll-max-v6m = 3364
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 3,364 -> 3,566 (+202).
+react-blink-event-poll-max-v6m = 3566
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 3352 -> 3353 (+1).
-react-idle-event-poll-max-v6m = 3353
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 3,353 -> 3,556 (+203).
+react-idle-event-poll-max-v6m = 3556
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 21091 -> 21099 (+8).
-react-idle-event-latency-max-v6m = 21099
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 21,099 -> 21,116 (+17).
+react-idle-event-latency-max-v6m = 21116
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 25867 -> 25917 (+50).
-react-blink-event-latency-max-v6m = 25917
-react-blink-gc-max-pause-v6m = 429552
-gc-churn-gc-max-pause-v6m = 883773
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 25,917 -> 25,931 (+14).
+react-blink-event-latency-max-v6m = 25931
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 429,552 -> 427,254 (-2298).
+react-blink-gc-max-pause-v6m = 427254
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 883,773 -> 881,162 (-2611).
+gc-churn-gc-max-pause-v6m = 881162
 # The v6m tether board, with the Pico's RAM split and settings
 # (`max_depth` 20, a 32 KiB thread stack):
 # - repl-compile-v6m: as repl-compile (the transcripts that apply at
@@ -2041,7 +2110,8 @@ gc-churn-gc-max-pause-v6m = 883773
 # Raised on 2026-12-04 at the M7 tracks' merge to 25,101,400 (worst of
 # 25,076,300 and 25,064,550 + 0.1%), as repl-compile.
 # Tightened on 2026-12-04 (M7 review fixes): 24,925,350 and 24,924,950 measured, the worst + 0.1%.
-repl-compile-v6m = 24950300
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 24,262,250, 24,262,400 and 24,262,400 measured, the worst + 0.1% (was 24,950,300).
+repl-compile-v6m = 24286700
 # Re-measured on 2026-12-03 by ADR 0015 step 3 (D7): repl-stack-peak-v6m
 # +16 and stack-peak-v6m 24,764 + 36 (the `Vm` grew, as repl-stack-peak);
 # heap-free-boot-v6m_min -512 to 77,712: the GC heap region of the Pico
@@ -2062,10 +2132,13 @@ repl-compile-v6m = 24950300
 # v6m loop), rust-heap-idle-v6m 12,973 (+40: the constants track's prelude
 # subs and `HELLO` field, as `RUST_HEAP_IDLE`).
 # Raised on 2026-12-04 by as repl-stack-peak: 27536 -> 27560 (+24).
-repl-stack-peak-v6m = 27560
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 27,560 -> 27,112 (-448).
+repl-stack-peak-v6m = 27112
 # Tightened on 2026-12-04 (M7 review fixes, measured): 22344 -> 22316.
-stack-peak-v6m = 22316
-heap-free-boot-v6m_min = 77440
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 22,316 -> 22,052 (-264).
+stack-peak-v6m = 22052
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 77,440 -> 77,472 (+32).
+heap-free-boot-v6m_min = 77472
 rust-heap-idle-v6m = 12973
 
 # ADR 0015 D9 (the GC's metrics, step "metrics first"), first recorded
@@ -2105,26 +2178,39 @@ rust-heap-idle-v6m = 12973
 # The overflow keys' 0 is a ceiling: `xtask budgets` reads a maximum of 0
 # as "not measured yet" except for `*-gc-overflows`.
 # Tightened on 2026-12-04 (M7 review fixes, measured): 87648 -> 87646.
-gc-boot = 87646
-gc-boot-gc-max-pause = 65008
-gc-boot-gc-max-mark = 32673
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 87,646 -> 92,843 (+5197).
+gc-boot = 92843
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 65,008 -> 70,777 (+5769).
+gc-boot-gc-max-pause = 70777
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 32,673 -> 32,668 (-5).
+gc-boot-gc-max-mark = 32668
 gc-boot-gc-overflows = 0
-gc-churn-gc-max-mark = 647153
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 647,153 -> 610,146 (-37007).
+gc-churn-gc-max-mark = 610146
 gc-churn-gc-overflows = 0
-react-blink-gc-max-mark = 328336
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 328,336 -> 323,825 (-4511).
+react-blink-gc-max-mark = 323825
 react-blink-gc-overflows = 0
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 109639 -> 109640 (+1).
-gc-boot-v6m = 109640
-gc-boot-gc-max-pause-v6m = 81488
-gc-boot-gc-max-mark-v6m = 30545
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 109,640 -> 111,687 (+2047).
+gc-boot-v6m = 111687
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 81,488 -> 83,892 (+2404).
+gc-boot-gc-max-pause-v6m = 83892
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 30,545 -> 30,305 (-240).
+gc-boot-gc-max-mark-v6m = 30305
 gc-boot-gc-overflows-v6m = 0
-gc-churn-gc-max-mark-v6m = 883683
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 883,683 -> 881,068 (-2615).
+gc-churn-gc-max-mark-v6m = 881068
 gc-churn-gc-overflows-v6m = 0
-react-blink-gc-max-mark-v6m = 429462
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 429,462 -> 427,160 (-2302).
+react-blink-gc-max-mark-v6m = 427160
 react-blink-gc-overflows-v6m = 0
-gc-churn-mmu-1m_min = 352
-react-blink-mmu-1m_min = 654
-gc-churn-mmu-1m-v6m_min = 116
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 352 -> 389 (+37).
+gc-churn-mmu-1m_min = 389
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 654 -> 658 (+4).
+react-blink-mmu-1m_min = 658
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 116 -> 118 (+2).
+gc-churn-mmu-1m-v6m_min = 118
 # ADR 0015 step 2 (lazy sweep, free lists, idle work; 2026-12-03, both
 # lanes): the pause is the mark (sweep phase 65-72 instructions: the
 # rest of a pending sweep and the `ts` reading). New keys:
@@ -2142,28 +2228,43 @@ gc-churn-mmu-1m-v6m_min = 116
 #   gc-idle-idle-share_min, the permille of its collections made at idle
 #   (`xtask budgets` from its GC log; D10 asked >= 900): 3 of 3 on both
 #   lanes. Its event-poll key as react-blink's.
-react-blink-mmu-1m-v6m_min = 547
-gc-churn-alloc-max = 34679
-gc-churn-alloc-sweep-max = 42205
-gc-idle-event-poll-max = 1788
-gc-idle-gc-max-pause = 325764
-gc-idle-gc-max-mark = 325697
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 547 -> 549 (+2).
+react-blink-mmu-1m-v6m_min = 549
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 34,679 -> 31,916 (-2763).
+gc-churn-alloc-max = 31916
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 42,205 -> 42,872 (+667).
+gc-churn-alloc-sweep-max = 42872
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 1,788 -> 1,766 (-22).
+gc-idle-event-poll-max = 1766
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 325,764 -> 321,395 (-4369).
+gc-idle-gc-max-pause = 321395
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 325,697 -> 321,325 (-4372).
+gc-idle-gc-max-mark = 321325
 gc-idle-gc-overflows = 0
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 17309 -> 17311 (+2).
-react-blink-alloc-max = 17311
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 17,311 -> 16,207 (-1104).
+react-blink-alloc-max = 16207
 # Tightened on 2026-12-04 (M7 review fixes, measured): 36361 -> 36360.
-react-blink-alloc-sweep-max = 36360
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 36,360 -> 37,772 (+1412).
+react-blink-alloc-sweep-max = 37772
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 73797 -> 73798 (+1).
-gc-churn-alloc-max-v6m = 73798
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 73,798 -> 75,633 (+1835).
+gc-churn-alloc-max-v6m = 75633
 # Tightened on 2026-12-04 (M7 review fixes, measured): 69199 -> 69198.
-gc-churn-alloc-sweep-max-v6m = 69198
-gc-idle-event-poll-max-v6m = 3370
-gc-idle-gc-max-pause-v6m = 426113
-gc-idle-gc-max-mark-v6m = 426023
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 69,198 -> 67,564 (-1634).
+gc-churn-alloc-sweep-max-v6m = 67564
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 3,370 -> 3,575 (+205).
+gc-idle-event-poll-max-v6m = 3575
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 426,113 -> 423,832 (-2281).
+gc-idle-gc-max-pause-v6m = 423832
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 426,023 -> 423,738 (-2285).
+gc-idle-gc-max-mark-v6m = 423738
 gc-idle-gc-overflows-v6m = 0
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 29818 -> 29819 (+1).
-react-blink-alloc-max-v6m = 29819
-react-blink-alloc-sweep-max-v6m = 54768
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 29,819 -> 30,221 (+402).
+react-blink-alloc-max-v6m = 30221
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 54,768 -> 55,774 (+1006).
+react-blink-alloc-sweep-max-v6m = 55774
 gc-idle-idle-share_min = 1000
 gc-idle-idle-share-v6m_min = 1000
 # ADR 0015 step 3 (D7, boot objects out of the mark; 2026-12-03, both
@@ -2186,19 +2287,27 @@ gc-idle-idle-share-v6m_min = 1000
 # Raised on 2026-12-04 at the M7 tracks' merge: gc-boot-seal +644 (v6m
 # +768): the seal also marks the constants track's two natives and its
 # prelude subs; gc-boot +583, its pause and mark +132 likewise.
-gc-boot-seal = 434104
-gc-boot-seal-v6m = 560843
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 434,104 -> 430,847 (-3257).
+gc-boot-seal = 430847
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 560,843 -> 550,128 (-10715).
+gc-boot-seal-v6m = 550128
 # New on 2026-12-04 (the M7 review's GC finding): t/qemu/freelist-link-wrap.raku,
 # lists of -1 (0xFFFFFFFF) churned next to a ballast string, which made a
 # free list's link wrap the 32-bit range check and panic the firmware
 # before the fix (ADR 0015 D4 R3); measured, exact; zero overflows.
-freelist-link-wrap = 204672309
-freelist-link-wrap-gc-max-pause = 121500
-freelist-link-wrap-gc-max-mark = 50472
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 204,672,309 -> 193,169,957 (-11502352).
+freelist-link-wrap = 193169957
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 121,500 -> 124,146 (+2646).
+freelist-link-wrap-gc-max-pause = 124146
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 50,472 -> 49,597 (-875).
+freelist-link-wrap-gc-max-mark = 49597
 freelist-link-wrap-gc-overflows = 0
-freelist-link-wrap-v6m = 251840793
-freelist-link-wrap-gc-max-pause-v6m = 165930
-freelist-link-wrap-gc-max-mark-v6m = 54372
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 251,840,793 -> 240,125,222 (-11715571).
+freelist-link-wrap-v6m = 240125222
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 165,930 -> 170,638 (+4708).
+freelist-link-wrap-gc-max-pause-v6m = 170638
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 54,372 -> 54,075 (-297).
+freelist-link-wrap-gc-max-mark-v6m = 54075
 freelist-link-wrap-gc-overflows-v6m = 0
 
 [wasm]
@@ -2229,8 +2338,10 @@ freelist-link-wrap-gc-overflows-v6m = 0
 # (1.125 MiB, 460 KiB; ADR 0017's M8 status notes): the growth is the
 # core's (M6-M7), not the playground's. These budgets stay ratchets at
 # the measured values.
-playground_wasm_bytes = 1087936
-playground_wasm_gzip_bytes = 438429
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 1,087,936 -> 1,036,579 (-51357).
+playground_wasm_bytes = 1036579
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 438,429 -> 426,245 (-12184).
+playground_wasm_gzip_bytes = 426245
 
 [cycle]
 incremental_test_seconds_max = 10

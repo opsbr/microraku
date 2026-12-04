@@ -2,7 +2,7 @@
 name = "microraku-qemu-suite"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.95"
 license = "Artistic-2.0"
 description = "MicroRaku tier-1 program partition: bytecode images and expected outputs as a data-only ELF"
 publish = false

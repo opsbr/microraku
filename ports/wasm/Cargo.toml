@@ -2,7 +2,7 @@
 name = "microraku-wasm"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.95"
 license = "Artistic-2.0"
 description = "MicroRaku in the browser (ADR 0017): the shared board runtime with hal-fake as its HAL, as a wasm32 module with a hand-written C ABI"
 publish = false

@@ -66,7 +66,6 @@ vm_core::object::<impl vm_core::vm::Vm>::new_pair
 vm_core::object::<impl vm_core::vm::Vm>::new_range
 vm_core::object::<impl vm_core::vm::Vm>::new_slip
 vm_core::hash::<impl vm_core::vm::Vm>::new_hash
-__aeabi_memcpy
 
 # ---- Containers --------------------------------------------------------------
 vm_core::interp::<impl vm_core::vm::Vm>::index_value
@@ -141,18 +140,15 @@ core::result::Result<T,E>::map
 
 # ---- Panics (unreachable for verified images; a panic resets the board) ------
 core::panicking::panic_bounds_check
+# One function for every slice range failure since Rust 1.95 (it replaced
+# `slice_end_index_len_fail` and `slice_index_order_fail`).
+core::slice::index::slice_index_fail
 # The panic paths differ between the default and the `defmt` build (defmt's
-# formatting is linked in). Each of these is called by only one of them, so
-# they are optional (`?`): neither build reports the other's as stale, and
-# both pass the check (a defmt ELF too: `tools/run-hw ELF`).
-# Default build only:
-?core::panicking::panic_nounwind_fmt
-?core::slice::<impl [T]>::copy_from_slice::len_mismatch_fail
-# The Pico's tethered profile only (since the merge of ADR 0015's and 0016's
-# tracks, 2026-12-04): `Vec::remove`'s index check, inlined with its caller
-# into the loop by LTO in that build alone.
-?alloc::vec::Vec<T,A>::remove::assert_failed
-# `defmt` build only:
-?core::panicking::panic_fmt
-?core::slice::index::slice_end_index_len_fail
-?core::slice::index::slice_index_order_fail
+# formatting is linked in), so these are optional (`?`): neither build
+# reports the other's as stale, and both pass the check (a defmt ELF too:
+# `tools/run-hw ELF`). On Rust 1.95 (2026-12-04; checked on both boards in
+# both size profiles and the `defmt` build): in the default builds the
+# panic handler ignores the message, so `vm_core::object::not_heap` (above)
+# has the same body as this core panic stub and rustc's function merging
+# folds it in, under core's name; the `defmt` build calls `not_heap`.
+?core::panicking::assert_failed_inner

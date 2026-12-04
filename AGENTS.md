@@ -9,8 +9,8 @@ language scope lives in `PROFILE.md`.
 - Reference environment: `nix develop` (flake at the repo root). Everything also
   works with rustup + tools on PATH. Never hard-code `/nix/store` paths.
 - If `cargo` is not on PATH, prefix commands with `nix develop --command`.
-- Rust toolchain is pinned in `rust-toolchain.toml` (stable, no nightly features
-  in the root workspace).
+- Rust toolchain is pinned in `rust-toolchain.toml` (stable Rust 1.95.0, ADR
+  0018 D1; no nightly features in the root workspace).
 
 ## Entry commands
 

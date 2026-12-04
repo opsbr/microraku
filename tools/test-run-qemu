@@ -14,8 +14,10 @@
 #  4. `# icount` lines do not depend on which programs ran before;
 #  5. a verifier rejection names the entry, the image and the reason;
 #  6. the spec selection list: globs, `!` exclusions, unmatched patterns;
-#  7. the awk demangler agrees with c++filt on every function symbol of the
-#     firmware (skipped without c++filt);
+#  7. the awk demangler agrees with c++filt on every legacy-mangled function
+#     symbol of the firmware, and on every v0 one it decodes (plain paths;
+#     c++filt's `[<hash>]` crate disambiguators dropped) (skipped without
+#     c++filt);
 #  8. the event path: pin writes that differ from the host's fail a program
 #     whose output matches; alarms that fire late fail a program whose
 #     output matches (the board's punctuality check); a wait nothing can
@@ -210,10 +212,20 @@ if command -v c++filt >/dev/null && command -v readelf >/dev/null && [[ -f $fw ]
     sed -E 's/(E)\.[0-9]+$/\1/' "$work/syms" | c++filt |
         sed -E 's/::h[0-9a-f]{16}$//' >"$work/cxxfilt"
     demangle_report all <"$work/syms" >"$work/awk"
-    if diff -q "$work/cxxfilt" "$work/awk" >/dev/null; then
-        ok 0 "demangler agrees with c++filt on $(wc -l <"$work/syms") symbols"
+    # v0 (Rust 1.95's prebuilt core and alloc): only the symbols it decodes.
+    readelf -sW "$fw" | awk '$4 == "FUNC" && $8 ~ /^_R/ { print $8 }' | sort -u >"$work/v0syms"
+    demangle_report all <"$work/v0syms" >"$work/v0awk"
+    c++filt <"$work/v0syms" | sed -E 's/\[[0-9a-f]+\]//g' >"$work/v0cxx"
+    paste -d '\t' "$work/v0syms" "$work/v0awk" "$work/v0cxx" >"$work/v0all"
+    awk -F '\t' '$1 != $2 { print $2 }' "$work/v0all" >"$work/v0awk-decoded"
+    awk -F '\t' '$1 != $2 { print $3 }' "$work/v0all" >"$work/v0cxx-decoded"
+    v0n="$(wc -l <"$work/v0awk-decoded")"
+    if diff -q "$work/cxxfilt" "$work/awk" >/dev/null &&
+        diff -q "$work/v0cxx-decoded" "$work/v0awk-decoded" >/dev/null; then
+        ok 0 "demangler agrees with c++filt on $(wc -l <"$work/syms") legacy and $v0n v0 symbols"
     else
         diff "$work/cxxfilt" "$work/awk" | head -6 | sed 's/^/#   /'
+        diff "$work/v0cxx-decoded" "$work/v0awk-decoded" | head -6 | sed 's/^/#   /'
         ok 1 "demangler agrees with c++filt"
     fi
 else

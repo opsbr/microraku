@@ -444,6 +444,9 @@ macro_rules! for_each_root {
         }
     }};
 }
+// Only incgc.rs names the macro by path; the stop-the-world collector
+// above uses it as a textual macro.
+#[cfg(feature = "incremental")]
 pub(crate) use for_each_root;
 
 /// A GC-stress run found a broken heap invariant: report it and stop.
