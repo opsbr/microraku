@@ -567,6 +567,7 @@ impl Compiler<'_> {
             }
         }
         self.funcs.push(Func::new(FuncKind::Main, None));
+        self.declare_seeds(span)?;
         scan::analyse_main(&mut self, stmts);
         let dest = self.alloc(span)?;
         let opts = self.opts;

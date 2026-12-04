@@ -119,3 +119,29 @@ say @la;
 sub tally { constant @c = [0]; @c[0]++; @c[0] }
 tally();
 say tally();
+
+# Compile-time code sees the unit's earlier constants and subs (ADR 0016
+# D6): each initialiser runs once; a table built from a table is built from
+# the same object (identity, and `rand` agrees); an Array constant is used
+# in place (`BEGIN @AB.push`, `constant @AR2 = @AR`).
+sub tw($x) { note "tw"; $x * 2 }
+constant @D1 = (1, 2, 3).map({ tw($_) });
+constant @D2 = @D1.map(* + 1);
+constant @D3 = @D2.map(* + 1);
+say @D3;
+constant @AR = [1];
+constant @AR2 = @AR;
+@AR2.push(2);
+say @AR, ' ', @AR =:= @AR2;
+constant @LL = (1, 2);
+constant @MM = @LL;
+say @LL === @MM;
+constant @RA = (^3).map({ rand });
+constant @RB = @RA.map(* * 10);
+say @RB[0] == @RA[0] * 10;
+constant @AB = [1];
+BEGIN @AB.push(2);
+say @AB;
+constant N7 = 7;
+constant @NN = (^N7).map(* * N7);
+say @NN[6], ' ', @NN.WHAT;

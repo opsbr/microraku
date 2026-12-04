@@ -71,6 +71,12 @@ fn event_timer(vm: &mut Vm, h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 }
 
 fn pin_number(vm: &mut Vm, v: Value) -> VmResult<u16> {
+    if vm.compile_time {
+        // Every pin native comes here (ADR 0016 D6).
+        return Err(vm.die_str(
+            "compile-time code cannot use pins: BEGIN and constant run while the program is compiled",
+        ));
+    }
     let n = int_arg(vm, v)?;
     if !(0..=SourceId::MAX_INDEX as i64).contains(&n) {
         return Err(vm.hal_error("pin", hal::HalError::InvalidPin));

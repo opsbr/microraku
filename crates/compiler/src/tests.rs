@@ -364,6 +364,39 @@ fn container_constants_are_image_words() {
     assert!(d.contains("&__const-copy") && d.contains("JT r"), "{d}");
 }
 
+/// An evaluator that cannot load anything, keeping the notes it gets.
+#[derive(Default)]
+struct NoLoad {
+    notes: Vec<alloc::string::String>,
+}
+
+impl Evaluator for NoLoad {
+    fn eval(
+        &mut self,
+        _image: Vec<u8>,
+        _out: &mut bytecode::image::ImageBuilder,
+        _mirror: &[(u32, u32)],
+    ) -> Result<ConstVal, crate::EvalError> {
+        Err(crate::EvalError::Unavailable("no such global".into()))
+    }
+
+    fn note(&mut self, note: &str) {
+        self.notes.push(note.into());
+    }
+}
+
+#[test]
+fn an_unavailable_evaluator_leaves_the_constant_to_run_time() {
+    // ADR 0016 D8's backstop: never a compile error.
+    let mut ev = NoLoad::default();
+    let d = disasm_with("constant @T = 1; say @T", &mut ev).expect("compiles");
+    assert!(d.contains("&__const-positional"), "{d}");
+    assert_eq!(
+        ev.notes,
+        ["constant @T at run time: evaluator unavailable: no such global"]
+    );
+}
+
 #[test]
 fn a_container_of_another_builder_is_refused() {
     let mut ev = ListEval {

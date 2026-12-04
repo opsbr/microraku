@@ -1259,6 +1259,20 @@ impl ImageBuilder {
     /// `other`, so shared sub-containers stay shared and every reference
     /// still points forward; strings and numbers are deduplicated.
     pub fn copy_from(&mut self, other: &ImageBuilder, word: u32) -> Result<u32, BuildError> {
+        self.copy_from_mirrored(other, word, None)
+    }
+
+    /// [`copy_from`](Self::copy_from), recording in `mirror`, for every
+    /// container copied, `(its offset here, its word in other)`, in
+    /// increasing offset order (ADR 0016 D6's mirror: the evaluation image
+    /// holds copies of the image being compiled, which the writer maps
+    /// back).
+    pub fn copy_from_mirrored(
+        &mut self,
+        other: &ImageBuilder,
+        word: u32,
+        mut mirror: Option<&mut Vec<(u32, u32)>>,
+    ) -> Result<u32, BuildError> {
         if !is_container_ref(word) {
             return self.copy_leaf(other, word);
         }
@@ -1305,6 +1319,10 @@ impl ImageBuilder {
                 _ => self.add_pair(imm::NIL, imm::NIL)?,
             };
             copies.push(r);
+            if let Some(m) = mirror.as_deref_mut() {
+                m.try_reserve(1).map_err(|_| BuildError::OutOfMemory)?;
+                m.push((image_ref_offset(r) as u32, container_ref(off as u32)));
+            }
         }
         let map = |w: u32| -> u32 {
             let i = seen
@@ -1361,6 +1379,24 @@ impl ImageBuilder {
             }
         }
         Ok(())
+    }
+
+    /// The kind and flags word of the container `word` of this builder
+    /// (`LIST`: `list::*`; `MAP`: `map::*`; `PAIR`: 0).
+    pub fn container_flags(&self, word: u32) -> Option<(u8, u32)> {
+        let k = self.kind_of_word(word)?;
+        let off = image_ref_offset(word);
+        match k {
+            kind::LIST => Some((k, self.obj_word(off, 1))),
+            kind::MAP => Some((k, self.obj_word(off, 1) >> 24)),
+            kind::PAIR => Some((k, 0)),
+            _ => None,
+        }
+    }
+
+    /// The constant word at index `k` (0 if there is none).
+    pub fn constant(&self, k: u16) -> u32 {
+        self.consts.get(k as usize).copied().unwrap_or(0)
     }
 
     /// Adds (or finds) a constant value word; returns its index.

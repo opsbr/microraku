@@ -1408,7 +1408,7 @@ fn write_const_copies_image_containers() {
         let v = vm.image_const(idx, i);
         let mut b = ImageBuilder::new();
         let w = match vm.write_const(v, &mut b, None, usize::MAX) {
-            Ok(Some(w)) => w,
+            Ok(w) => w,
             _ => panic!("constant {i} not written"),
         };
         // Only the Array-flagged list (constant 4) is mutable.
@@ -1436,7 +1436,7 @@ fn write_const_copies_image_containers() {
         map: &map,
     };
     let w = vm.write_const(v, &mut b, Some(mirror), usize::MAX);
-    assert!(matches!(w, Ok(Some(w)) if w.word == mine && !w.mutable));
+    assert!(matches!(w, Ok(w) if w.word == mine && !w.mutable));
 }
 
 #[test]
@@ -1482,7 +1482,7 @@ fn write_const_writes_heap_values() {
         .unwrap();
     vm.req_roots.push(top);
     let mut b = ImageBuilder::new();
-    let w = vm.write_const(top, &mut b, None, usize::MAX).ok().flatten().unwrap();
+    let w = vm.write_const(top, &mut b, None, usize::MAX).ok().unwrap();
     assert!(w.mutable, "holds an Array and a Hash");
     let c = load_written(&mut vm, b, w.word);
     // Read in place, the Array and the Hash are a List and a Map (their
@@ -1510,8 +1510,14 @@ fn write_const_writes_heap_values() {
     for e in [r, any, Value::EMPTY] {
         let l = vm.new_list_from(0, &[Value::int(1), e]).ok().unwrap();
         let mut b = ImageBuilder::new();
-        assert!(matches!(vm.write_const(l, &mut b, None, usize::MAX), Ok(None)));
-        assert!(matches!(vm.write_const(r, &mut b, None, usize::MAX), Ok(None)));
+        assert!(matches!(
+            vm.write_const(l, &mut b, None, usize::MAX),
+            Err(ConstError::Unstorable(x)) if x == e || e.is_empty()
+        ));
+        assert!(matches!(
+            vm.write_const(r, &mut b, None, usize::MAX),
+            Err(ConstError::Unstorable(x)) if x == r
+        ));
     }
     // Too deep: 17 nested lists, and an Array holding itself.
     let mut l = vm.new_list_from(0, &[]).ok().unwrap();
@@ -1526,7 +1532,7 @@ fn write_const_writes_heap_values() {
     ));
     let mut b = ImageBuilder::new();
     let inner = vm.list_get(l, 0);
-    assert!(matches!(vm.write_const(inner, &mut b, None, usize::MAX), Ok(Some(_))));
+    assert!(vm.write_const(inner, &mut b, None, usize::MAX).is_ok());
     let cyc = vm.new_list_from(LF_ARRAY, &[Value::int(0)]).ok().unwrap();
     vm.list_set_raw(cyc, 0, cyc.itemized());
     let mut b = ImageBuilder::new();

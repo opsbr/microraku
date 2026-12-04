@@ -82,6 +82,11 @@ pub struct Host {
     pub track_line_start: bool,
     /// The last byte written to standard output ended a line.
     pub at_line_start: bool,
+    /// Why constants of the last compile run at run time (ADR 0016 D6),
+    /// for `--disasm`.
+    pub notes: Vec<String>,
+    /// Why the last evaluation's value could not be stored.
+    unstorable: Option<String>,
 }
 
 /// The result of running code to completion.
@@ -138,6 +143,8 @@ impl Host {
             written: 0,
             track_line_start: false,
             at_line_start: true,
+            notes: Vec::new(),
+            unstorable: None,
         };
         if !host.opts.no_prelude {
             host.load_prelude()?;
@@ -477,6 +484,7 @@ impl Host {
         };
         let env = self.env.clone();
         let cfg = self.search_config(Some(name));
+        self.notes.clear();
         let mut ev = HostEval { host: self };
         modules::compile_program(cfg, name, src, &env, opts, Some(&mut ev)).map(|l| l.image)
     }
@@ -518,6 +526,9 @@ impl Host {
             }
         };
         if self.opts.disasm {
+            for n in &self.notes {
+                eprintln!("; {n}");
+            }
             if let Ok(view) = Image::from_bytes(&img) {
                 eprint!("{}", bytecode::disasm::disassemble(&view));
             }
@@ -712,13 +723,54 @@ impl Evaluator for HostEval<'_> {
         out: &mut ImageBuilder,
         mirror: &[(u32, u32)],
     ) -> Result<ConstVal, EvalError> {
-        // Compile-time code never reaches MMIO: a register value read here
-        // would be baked into the program (ADR 0011).
+        // Compile-time code never reaches MMIO or any device: a register
+        // value or a pin read here would be baked into the program (ADR
+        // 0011, ADR 0016 D6). `Board::chip()` and `name()` answer for the
+        // target (`--compile --chip`), else the simulated board.
         self.host.hal.set_mmio_enabled(false);
+        self.host.vm.compile_time = true;
+        let board = self.host.vm.board;
+        self.host.vm.board = target_board(self.host.opts.chip.as_deref());
+        self.host.unstorable = None;
         let r = self.eval_inner(image, out, mirror);
+        self.host.vm.board = board;
+        self.host.vm.compile_time = false;
         self.host.hal.set_mmio_enabled(true);
         r
     }
+
+    fn unstorable(&mut self) -> Option<String> {
+        self.host.unstorable.take()
+    }
+
+    fn note(&mut self, note: &str) {
+        self.host.notes.push(String::from(note));
+    }
+}
+
+/// The board compile-time code sees (ADR 0016 D6): a chip named by
+/// `--compile --chip` (no board name, no named pins: devices are refused
+/// anyway), else the simulated board.
+fn target_board(chip: Option<&str>) -> &'static BoardIdentity {
+    use std::sync::OnceLock;
+    static TARGETS: OnceLock<Vec<BoardIdentity>> = OnceLock::new();
+    fn no_pin(_: &str) -> Option<hal::PinId> {
+        None
+    }
+    let Some(chip) = chip.filter(|c| *c != SIM_BOARD.chip) else {
+        return &SIM_BOARD;
+    };
+    let targets = TARGETS.get_or_init(|| {
+        rp2_logic::chip::Chip::ALL
+            .iter()
+            .map(|c| BoardIdentity {
+                name: "",
+                chip: c.name(),
+                pin: no_pin,
+            })
+            .collect()
+    });
+    targets.iter().find(|t| t.chip == chip).unwrap_or(&SIM_BOARD)
 }
 
 impl HostEval<'_> {
@@ -749,7 +801,14 @@ impl HostEval<'_> {
                 }
                 Status::Done(v) => {
                     let mirror = Mirror { image: idx, map: mirror };
-                    return const_of(&h.vm, v, out, mirror).map_err(EvalError::Died);
+                    return match const_of(&h.vm, v, out, mirror) {
+                        Ok(Err(why)) => {
+                            h.unstorable = Some(why);
+                            Ok(ConstVal::Runtime)
+                        }
+                        Ok(Ok(c)) => Ok(c),
+                        Err(m) => Err(EvalError::Died(m)),
+                    };
                 }
                 Status::Error(e) => {
                     let m = h.exception_message(e);
@@ -761,36 +820,54 @@ impl HostEval<'_> {
     }
 }
 
-/// The compile-time value of what compile-time code returned: a scalar, a
-/// container written into `out` ([`Vm::write_const`]), or `Runtime`.
-fn const_of(vm: &Vm, v: Value, out: &mut ImageBuilder, mirror: Mirror<'_>) -> Result<ConstVal, String> {
+/// The compile-time value of what compile-time code returned: a scalar or
+/// a container written into `out` ([`Vm::write_const`]); `Ok(Err(why))`
+/// when it cannot be stored (it is evaluated again at run time).
+fn const_of(
+    vm: &Vm,
+    v: Value,
+    out: &mut ImageBuilder,
+    mirror: Mirror<'_>,
+) -> Result<Result<ConstVal, String>, String> {
     if let Some(i) = vm.int_of(v) {
-        return Ok(ConstVal::Int(i));
+        return Ok(Ok(ConstVal::Int(i)));
     }
     if let Some(f) = vm.num_of(v) {
-        return Ok(ConstVal::Num(f));
+        return Ok(Ok(ConstVal::Num(f)));
     }
     if vm.is_str(v) {
-        return Ok(ConstVal::Str(String::from(vm.str_of(v))));
+        return Ok(Ok(ConstVal::Str(String::from(vm.str_of(v)))));
     }
     match v {
-        Value::TRUE => return Ok(ConstVal::Bool(true)),
-        Value::FALSE => return Ok(ConstVal::Bool(false)),
-        Value::NIL => return Ok(ConstVal::Nil),
+        Value::TRUE => return Ok(Ok(ConstVal::Bool(true))),
+        Value::FALSE => return Ok(Ok(ConstVal::Bool(false))),
+        Value::NIL => return Ok(Ok(ConstVal::Nil)),
         _ => {}
     }
     match vm.write_const(v, out, Some(mirror), usize::MAX) {
-        Ok(Some(w)) => Ok(ConstVal::Word {
+        Ok(w) => Ok(Ok(ConstVal::Word {
             word: w.word,
             mutable: w.mutable,
             builder: out.id(),
-        }),
+        })),
         // Objects, Ranges, lazy lists ...: evaluated again at run time.
-        Ok(None) => Ok(ConstVal::Runtime),
+        Err(ConstError::Unstorable(x)) => Ok(Err(unstorable_why(vm, x))),
         Err(ConstError::TooDeep) => Err(String::from("constant nested too deeply")),
         Err(ConstError::TooLarge(n)) => Err(format!("constant too large ({n} bytes)")),
         Err(ConstError::Build(e)) => Err(String::from(e.as_str())),
     }
+}
+
+/// `value is a Point (unstorable)`, for `--disasm` (ADR 0016 D6).
+fn unstorable_why(vm: &Vm, x: Value) -> String {
+    if x.is_empty() {
+        return String::from("value has a hole outside an Array (unstorable)");
+    }
+    if x.is_itemized() {
+        return String::from("value is an item, `$(...)` (unstorable)");
+    }
+    let class = vm.class_name(vm.class_of(x));
+    compiler::unstorable_reason(class, vm.is_lazy_list(x))
 }
 
 /// `MICRORAKU_IMAGE_LISTS=1`: compile programs in the image-object stress

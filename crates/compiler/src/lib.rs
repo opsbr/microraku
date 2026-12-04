@@ -37,6 +37,7 @@ extern crate std;
 
 mod call;
 mod decl;
+mod deps;
 mod expr;
 mod fold;
 mod func;
@@ -374,7 +375,20 @@ pub trait Evaluator {
         out: &mut bytecode::image::ImageBuilder,
         mirror: &[(u32, u32)],
     ) -> Result<ConstVal, EvalError>;
+
+    /// Why the last [`eval`](Self::eval) returned [`ConstVal::Runtime`]
+    /// (`value is a Point (unstorable)`), if the evaluator knows.
+    fn unstorable(&mut self) -> Option<String> {
+        None
+    }
+
+    /// A note for `microraku --disasm`: why a constant runs at run time
+    /// (`constant @T at run time: uses $v`, ADR 0016 D6). Dropped by
+    /// default.
+    fn note(&mut self, _note: &str) {}
 }
+
+pub use deps::unstorable_reason;
 
 /// A compile error with its location.
 #[derive(Clone)]

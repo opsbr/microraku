@@ -7,7 +7,7 @@
 # same results.
 use Test;
 
-plan 46;
+plan 53;
 
 sub msg(&code) {
     my $m = 'lived';
@@ -105,3 +105,24 @@ is @bt[3], 9, 'a BEGIN value';
 my $bh = BEGIN [1, 2];
 $bh.push(3);
 is $bh.elems, 3, 'a BEGIN Array is mutable';
+
+# ---- what compile-time code sees (D6) ------------------------------------------------
+sub sq($x) { $x * $x }
+constant SIDE = 4;
+constant @SQ = (^SIDE).map({ sq($_) });
+is @SQ.join(','), '0,1,4,9', 'an earlier sub and scalar constant';
+constant @SQ1 = @SQ.map(* + 1);
+is @SQ1.join(','), '1,2,5,10', 'a table from an earlier table';
+constant @SAME = @SQ;
+ok @SAME === @SQ, '... the same object';
+constant @RND = (^4).map({ rand });
+constant @RND10 = @RND.map(* * 10);
+ok @RND10[3] == @RND[3] * 10, 'built from the same values';
+constant @MUT = [1];
+BEGIN @MUT.push(2);
+is @MUT.join(','), '1,2', 'BEGIN on an Array constant acts on the one Array';
+constant @MUT2 = @MUT;
+ok @MUT2 =:= @MUT, 'a constant naming an Array constant is that Array';
+constant LATER = later-sub(3);
+sub later-sub($x) { $x + 1 }
+is LATER, 4, 'a later sub: computed at run time (recorded)';

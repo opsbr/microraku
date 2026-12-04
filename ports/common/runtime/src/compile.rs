@@ -195,7 +195,12 @@ impl<P: Platform> Evaluator for BoardEval<'_, '_, '_, P> {
         out: &mut ImageBuilder,
         mirror: &[(u32, u32)],
     ) -> Result<ConstVal, EvalError> {
-        self.eval_inner(image, out, mirror).map_err(EvalError::Died)
+        // Compile-time code uses no device (ADR 0016 D6); MMIO is refused
+        // by the HAL (`no_mmio`).
+        self.cell.borrow_mut().vm().compile_time = true;
+        let r = self.eval_inner(image, out, mirror).map_err(EvalError::Died);
+        self.cell.borrow_mut().vm().compile_time = false;
+        r
     }
 }
 
@@ -405,12 +410,12 @@ fn const_of(vm: &Vm, v: Value, out: &mut ImageBuilder, mirror: Mirror<'_>) -> Re
         _ => {}
     }
     match vm.write_const(v, out, Some(mirror), const_budget(CONST_COPIES)) {
-        Ok(Some(w)) => Ok(ConstVal::Word {
+        Ok(w) => Ok(ConstVal::Word {
             word: w.word,
             mutable: w.mutable,
             builder: out.id(),
         }),
-        Ok(None) => Ok(ConstVal::Runtime),
+        Err(ConstError::Unstorable(_)) => Ok(ConstVal::Runtime),
         Err(ConstError::TooDeep) => Err(String::from("constant nested too deeply")),
         Err(ConstError::TooLarge(n)) => Err(const_too_large(n)),
         Err(ConstError::Build(BuildError::OutOfMemory)) => Err(const_too_large(0)),

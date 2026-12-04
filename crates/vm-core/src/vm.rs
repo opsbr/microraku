@@ -305,6 +305,10 @@ pub struct Vm {
     /// `Pin.new('LED')`, and the chip `?mmio` images are checked against
     /// ([`BoardIdentity`]; unknown by default).
     pub board: &'static BoardIdentity,
+    /// Compile-time code is running (`BEGIN`, `constant`; set by the
+    /// evaluators): devices are refused, as the code runs while the
+    /// program is compiled, maybe on another machine (ADR 0016 D6).
+    pub compile_time: bool,
     /// Longest collection pause so far, in `pause_clock` ticks.
     max_pause_ticks: u64,
     /// Random-number state (xorshift64*), seeded by the port or `srand`.
@@ -433,6 +437,7 @@ impl Vm {
             stderr_max: usize::MAX,
             stack_check: None,
             board: &BoardIdentity::UNKNOWN,
+            compile_time: false,
             stderr_cut: false,
             wk: WellKnown {
                 less: Value::EMPTY,

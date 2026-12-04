@@ -117,10 +117,19 @@
 #   (objects, enum values, type objects, code, Ranges, lazy lists, an
 #   itemized List such as `constant x = $(1, 2)`) is computed at compile
 #   time and once more at run time, so its initialiser's side effects
-#   happen twice (Rakudo: once). An initialiser that names a later sub or constant (`constant Q =
-#   sq(4); sub sq ...`, `constant A = B + 1; constant B = 2`), a unit
-#   variable or a sub closing over one runs at run time (Rakudo: an
-#   "Undeclared" compile error, or the uninitialised value); a constant
+#   happen twice (Rakudo: once). Compile-time code sees the unit's
+#   textually earlier constants and top-level subs: a sub it calls runs in
+#   the evaluation image with its own `state` (`sub g { state $n = 0; ++$n
+#   }; constant @A = (^3).map({ g() }); say g()` prints 1; Rakudo 4). An
+#   initialiser that names a later sub or constant (`constant Q = sq(4);
+#   sub sq ...`, `constant A = B + 1; constant B = 2`), a unit variable, a
+#   sub closing over one, a module's sub, or a constant holding an Array
+#   or Hash runs at run time (Rakudo: an "Undeclared" compile error, or the
+#   uninitialised value; for the Array, the same object either way); a
+#   constant built from a constant of an earlier REPL line or of a module
+#   is a copy (Rakudo: the same object). Compile-time code cannot use pins
+#   (it dies: it may run on another machine than the board) and sees
+#   `Board::chip()` of the target (`--compile --chip`). A constant
 #   inside a block or routine that depends on a run-time value keeps its
 #   first one (`sub f($x) { constant C = $x * 2; C }` returns 2 for f(1)
 #   and f(5); Rakudo 0 with a warning). Constants are `my`-scoped by

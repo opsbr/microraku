@@ -233,6 +233,9 @@ impl Compiler<'_> {
     pub(crate) fn declare_block_decls(&mut self, stmts: &[Stmt]) -> CResult<()> {
         self.block_uses(stmts)?;
         let decls = scan::block_decls(stmts);
+        if self.eval.is_some() && self.at_top() {
+            self.note_top_decls(stmts, &decls);
+        }
         // Multi candidates (and protos) are grouped per name.
         let mut multis: Vec<(String, Vec<&RoutineDecl>)> = Vec::new();
         let mut protos: Vec<&RoutineDecl> = Vec::new();
@@ -1006,26 +1009,36 @@ impl Compiler<'_> {
         &mut self,
         name: &str,
         init: &Expr,
+        site: u32,
         span: Span,
     ) -> CResult<Option<ConstVal>> {
-        let mut val = match name.starts_with(['@', '%']) {
-            true => None,
-            false => self.fold(init).or_else(|| self.const_literal(init)),
+        if !name.starts_with(['@', '%']) {
+            if let Some(v) = self.fold(init).or_else(|| self.const_literal(init)) {
+                return Ok(Some(v));
+            }
+        }
+        if self.eval.is_none() {
+            return Ok(None);
+        }
+        let stmt = Stmt {
+            kind: StmtKind::Expr(evaluated_init(name, init)),
+            labels: Vec::new(),
+            span,
         };
-        if val.is_none() && self.eval.is_some() {
-            val = self.evaluate(
-                &[Stmt {
-                    kind: StmtKind::Expr(evaluated_init(name, init)),
-                    labels: Vec::new(),
-                    span,
-                }],
-                span,
-            )?;
+        match self.evaluate(core::slice::from_ref(&stmt), site, span)? {
+            Ok(v) => Ok(Some(v)),
+            Err(why) => {
+                // `--disasm` says why (ADR 0016 D6).
+                let mut note = String::from("constant ");
+                note.push_str(name);
+                note.push_str(" at run time: ");
+                note.push_str(&why);
+                if let Some(ev) = self.eval.as_deref_mut() {
+                    ev.note(&note);
+                }
+                Ok(None)
+            }
         }
-        if val == Some(ConstVal::Runtime) {
-            val = None;
-        }
-        Ok(val)
     }
 
     /// Declares a compile-time constant `name` with value `c`; `false` if
@@ -1085,6 +1098,8 @@ impl Compiler<'_> {
         span: Span,
     ) -> CResult<u16> {
         let word = self.const_word_checked(c, span)?.unwrap_or(0);
+        let what = self.mutable_kind(c);
+        self.mutable_consts.push((String::from(name), what));
         let t = self.alloc(span)?;
         let g = match top {
             Some((our, tags)) => {
@@ -1135,7 +1150,7 @@ impl Compiler<'_> {
             return Ok(());
         };
         let our = d.scope == Scope::Our;
-        if let Some(c) = self.constant_value(name, x, span)? {
+        if let Some(c) = self.constant_value(name, x, key, span)? {
             if c.is_mutable() {
                 self.mutable_constant(name, &c, key, Some((our, tags)), span)?;
                 self.early_consts.insert(key, Some(c));
@@ -1208,7 +1223,7 @@ impl Compiler<'_> {
             }
             None => {}
         }
-        let val = self.constant_value(&name, init, span)?;
+        let val = self.constant_value(&name, init, key, span)?;
         if let Some(c) = &val {
             if c.is_mutable() {
                 let g = self.mutable_constant(&name, c, key, None, span)?;
@@ -1290,12 +1305,28 @@ impl Compiler<'_> {
         Ok(self.const_word(c))
     }
 
-    /// Runs statements through the evaluator; `None` when they cannot be
-    /// compiled standalone (they then run in place). `span` is the
-    /// declaration's (`constant`, `BEGIN`): its errors are reported there
-    /// (a top-level `constant` is evaluated by the pre-pass, before any
-    /// statement set the compiler's current position).
-    fn evaluate(&mut self, stmts: &[Stmt], span: Span) -> CResult<Option<ConstVal>> {
+    /// Runs compile-time code (at source offset `site`) through the
+    /// evaluator, with the unit's earlier constants and subs it names (ADR
+    /// 0016 D6). `Err` with the reason when it runs in place instead: it
+    /// names something compile-time code cannot see, cannot be compiled
+    /// alone, the evaluator cannot load it, or its value cannot be stored
+    /// (never `Ok(Runtime)`). `span` is the declaration's (`constant`,
+    /// `BEGIN`): its errors are reported there (a top-level `constant` is
+    /// evaluated by the pre-pass, before any statement set the compiler's
+    /// current position).
+    fn evaluate(
+        &mut self,
+        stmts: &[Stmt],
+        site: u32,
+        span: Span,
+    ) -> CResult<Result<ConstVal, String>> {
+        if self.eval.is_none() {
+            return Ok(Err(String::from("no evaluator")));
+        }
+        let deps = match self.eval_deps(stmts, site) {
+            Ok(d) => d,
+            Err(why) => return Ok(Err(why)),
+        };
         let opts = CompileOptions {
             source_name: self.opts.source_name.clone(),
             kind: UnitKind::Program,
@@ -1309,29 +1340,67 @@ impl Compiler<'_> {
             chip: None,
             image_lists: self.opts.image_lists,
         };
-        let image = match Compiler::new(self.env, &opts, None).compile_stmts(stmts, span) {
+        let mut child = Compiler::new(self.env, &opts, None);
+        child.seed_loaded = self.known_loaded();
+        child.seed_imports = deps.imports;
+        // The earlier constants it names: scalars and mirrored containers.
+        let mut mirror: Vec<(u32, u32)> = Vec::new();
+        for (name, k) in &deps.consts {
+            let w = self.b.constant(*k);
+            let w2 = child
+                .b
+                .copy_from_mirrored(&self.b, w, Some(&mut mirror))
+                .map_err(|e| CompileError::at(span, e.as_str()))?;
+            let scalar = self.consts.get(name).filter(|c| c.is_scalar()).cloned();
+            child.seeds.push((name.clone(), w2, scalar));
+        }
+        let wrapped;
+        let body: &[Stmt] = if deps.subs.is_empty() {
+            stmts
+        } else {
+            wrapped = self.with_subs(&deps.subs, stmts, span);
+            core::slice::from_ref(&wrapped)
+        };
+        let image = match child.compile_stmts(body, span) {
             Ok(i) => i,
-            Err(_) => {
+            Err(e) => {
                 // Out of memory or stopped by the embedder: that is the
                 // compile's error. Anything else runs in place.
                 self.check(span)?;
-                return Ok(None);
+                let mut why = String::from("cannot be compiled alone: ");
+                // One line (`Undeclared routine:\n    m`).
+                for (i, w) in e.message.split_whitespace().enumerate() {
+                    if i > 0 {
+                        why.push(' ');
+                    }
+                    why.push_str(w);
+                }
+                return Ok(Err(why));
             }
         };
-
         let Some(ev) = self.eval.take() else {
-            return Ok(None);
+            return Ok(Err(String::from("no evaluator")));
         };
-        let r = ev.eval(image, &mut self.b, &[]);
+        let r = ev.eval(image, &mut self.b, &mirror);
+        let unstorable = match r {
+            Ok(ConstVal::Runtime) => ev.unstorable(),
+            _ => None,
+        };
         self.eval = Some(ev);
         match r {
+            Ok(ConstVal::Runtime) => Ok(Err(
+                unstorable.unwrap_or_else(|| String::from("value cannot be stored"))
+            )),
             Ok(v) => {
                 // A container must be of this image (ADR 0016 D7).
                 self.const_word_checked(&v, span)?;
-                Ok(Some(v))
+                Ok(Ok(v))
             }
-            // The evaluator cannot run this image: it runs in place.
-            Err(EvalError::Unavailable(_)) => Ok(None),
+            Err(EvalError::Unavailable(m)) => {
+                let mut why = String::from("evaluator unavailable: ");
+                why.push_str(&m);
+                Ok(Err(why))
+            }
             Err(EvalError::Died(m)) => {
                 let mut msg =
                     String::from("An exception occurred while evaluating a constant or BEGIN: ");
@@ -1346,7 +1415,7 @@ impl Compiler<'_> {
     pub(crate) fn begin_block(&mut self, body: &Block, span: Span) -> CResult<Reg> {
         let d = self.alloc(span)?;
         if self.eval.is_some() {
-            match self.evaluate(&body.stmts, span)? {
+            match self.evaluate(&body.stmts, span.start, span)?.ok() {
                 Some(ConstVal::Runtime) | None => {}
                 Some(v) if v.is_mutable() => {
                     // One heap copy per run, as one object in Rakudo.

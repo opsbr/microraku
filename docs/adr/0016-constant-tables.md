@@ -1370,3 +1370,62 @@ step 3):
   +0.13%; GC heap free at boot on the Pico split -32 B (78,736: the two
   natives); `.data` +4 B (the builder-id counter); RUST_HEAP_IDLE
   unchanged. The Pico 1 silicon figures are UNVERIFIED.
+
+**2026-12-03, step 7 landed** (dependencies):
+
+* `compiler/src/deps.rs`: the free names of the initialiser (and of the
+  subs it calls, transitively) come from the AST walker (`scan.rs`, a new
+  `param` event so parameters and placeholders count as the code's own),
+  and are looked up in the unit's scopes. The pre-pass of the unit's
+  top-level block records its top-level names and subs with their source
+  offsets (only with an evaluator), so "declared later" is a reason.
+  Scalars and containers are given to the evaluation image as constants
+  of its main scope; containers through
+  `ImageBuilder::copy_from_mirrored`, which records each copied container
+  with its word in `out` (the mirror). Subs are compiled as lexical subs
+  inside a `do` block around the code (export traits dropped).
+* **Deviation, prelude modules.** Names imported from a module the
+  evaluating VM has (`use Board`, `use Test`: `?mod NAME` is one of its
+  globals) are visible to compile-time code, with the module's qualified
+  names, so `constant C = Board::chip()` runs at compile time as D6's
+  target rule needs. A file module's names (linked into the image, not
+  loaded at compile time) stay a reason (`uses &f (from a module)`).
+* **Reasons** (`microraku --disasm` prints `; constant NAME at run time:
+  ...` before the listing, through a new defaulted
+  `Evaluator::note`): `uses $v`, `uses &sq (declared later)`, `uses B
+  (declared later)`, `uses @a (an Array constant)` / `(a Hash constant)`,
+  `uses X (computed at run time)`, `uses &m (a multi sub)`, `uses &f (from
+  a module)`, `uses Point` (a unit class), `value is a Range
+  (unstorable)` (the part that cannot be stored, through the new
+  `ConstError::Unstorable` and `Evaluator::unstorable`), `value is a lazy
+  Seq`, `value is an item`, `cannot be compiled alone: ...`, `evaluator
+  unavailable: ...`. A CLI test per reason (`crates/port-host/tests/cli.rs`;
+  the unavailable one is a compiler unit test, nothing on the host
+  produces it).
+* **Devices.** `Vm::compile_time`, set by both evaluators: every pin native
+  dies with "compile-time code cannot use pins: BEGIN and constant run
+  while the program is compiled" (one check in `builtins`'s
+  `pin_number`). MMIO stays refused by the HAL. `Board::chip()` answers
+  for the target: `--compile --chip rp2040` evaluates with a board
+  identity of that chip (no name, no named pins); the host's run and REPL
+  keep the simulated board (`sim`, `rp2350`), the board's REPL itself;
+  the tethered compile's `HELLO` values are step 8. The CLI test of M6
+  that recorded the old answer (`Board::chip()` in a constant was the run
+  board's) now expects the target's.
+* **Exits.** `cc0/x1`, `v2`, `p4`, `o5` print as Rakudo (added to
+  `t/diff/constants.raku`, and the spec in `t/spec/constant-tables.raku`);
+  `o6` prints `1` for `g()` (Rakudo 4), `o2` 6 (Rakudo 0 with a warning),
+  `o1` 16 and `s2` 3 (Rakudo: compile errors), as recorded in
+  `known-divergences.txt` and checked by a CLI test.
+* **Costs** (`just budgets`): VM flash +120 B (the pin check); with the
+  compiler +10,352 B (v6m +10,776), the Pico 2's firmware +9,424 B, the
+  Pico's +9,960 B, tethered +128 B. Together with step 6 the writer and
+  the dependency walk cost about 21 KB with the compiler (ADR ESTIMATE
+  +3-5 KB): `Compiler::evaluate` with the walk inlined (+4.5 KB), cloning
+  the unit's subs into the evaluation unit (AST `Clone` code, ~2 KB),
+  `copy_from_mirrored`, the writer (step 6). The board REPL's compile
+  count +1.7% (`t/repl/constants.txt`'s constants now walk for their
+  names; a line without a `constant` or `BEGIN` collects nothing).
+  Stack peaks, the GC heap free at boot and the Rust heap at boot are
+  unchanged on both QEMU lanes. The Pico 1 silicon figures are
+  UNVERIFIED.

@@ -70,6 +70,12 @@ pub enum ConstError {
     TooLarge(usize),
     /// The builder refused (out of memory, a format limit).
     Build(BuildError),
+    /// The value cannot be stored (ADR 0016 D1): this part of it is not a
+    /// scalar or a container (an object, a type object, a Range, code), is
+    /// a lazy list, a hole outside an Array, a key that is not a Str, or
+    /// an item at the top (`constant x = $(1, 2)`). The code runs once more
+    /// at run time.
+    Unstorable(Value),
 }
 
 impl From<BuildError> for ConstError {
@@ -194,10 +200,8 @@ struct Measure {
 impl Vm {
     /// Writes the container `v` (a List, Seq, Array, Hash, Map or Pair, heap
     /// or image, with storable elements: ADR 0016 D1) into `out` and
-    /// returns its word there; `Ok(None)` when the value is not storable
-    /// (something that is not a scalar or a container, a lazy list, a hole
-    /// outside an Array, a key that is not a Str, an itemized container
-    /// at the top). `budget` bounds the
+    /// returns its word there; [`ConstError::Unstorable`] when it cannot be
+    /// stored. `budget` bounds the
     /// bytes it may take (objects and bookkeeping, an upper bound measured
     /// before anything is written); `mirror` names the evaluation image's
     /// containers that stand for words of `out`.
@@ -207,32 +211,30 @@ impl Vm {
         out: &mut ImageBuilder,
         mirror: Option<Mirror<'_>>,
         budget: usize,
-    ) -> Result<Option<ConstWord>, ConstError> {
+    ) -> Result<ConstWord, ConstError> {
         if v.is_itemized() {
             // `constant x = $(1, 2)`: an item, which a constant-table word
             // cannot be (I is refused there); computed at run time.
-            return Ok(None);
+            return Err(ConstError::Unstorable(v));
         }
         let top = match self.node(v, false, mirror) {
             Node::Cont(c) => c,
             Node::Mirror(w) => {
-                return Ok(Some(ConstWord {
+                return Ok(ConstWord {
                     word: w & !REF_I,
                     mutable: false,
-                }))
+                })
             }
-            _ => return Ok(None),
+            _ => return Err(ConstError::Unstorable(v)),
         };
         let cap = budget.min(NO_BUDGET_CAP);
-        let Some(m) = self.measure(top, mirror, cap)? else {
-            return Ok(None);
-        };
+        let m = self.measure(top, mirror, cap)?;
         out.reserve(m.words, m.strs, m.nums, m.ints, m.maps)?;
         let word = self.write(top, m.containers, out, mirror)?;
-        Ok(Some(ConstWord {
+        Ok(ConstWord {
             word,
             mutable: m.mutable,
-        }))
+        })
     }
 
     /// Classifies `v` (an element word, I possibly set). `hole` allows
@@ -352,13 +354,13 @@ impl Vm {
         })
     }
 
-    /// The measure pass: `None` if the value is not storable.
+    /// The measure pass.
     fn measure(
         &self,
         top: Cont,
         mirror: Option<Mirror<'_>>,
         cap: usize,
-    ) -> Result<Option<Measure>, ConstError> {
+    ) -> Result<Measure, ConstError> {
         let mut m = Measure::default();
         let mut st = Stack::new();
         self.count(&mut m, top);
@@ -372,7 +374,7 @@ impl Vm {
             };
             let n = self.node(e, holes, mirror);
             if is_map && slot % 2 == 0 && !matches!(n, Node::Str(_)) {
-                return Ok(None);
+                return Err(ConstError::Unstorable(e));
             }
             match n {
                 Node::Word(_) | Node::Mirror(_) => {}
@@ -394,7 +396,7 @@ impl Vm {
                     self.count(&mut m, c);
                     st.push(c)?;
                 }
-                Node::No => return Ok(None),
+                Node::No => return Err(ConstError::Unstorable(e)),
             }
             if m.bytes > cap {
                 return Err(ConstError::TooLarge(m.bytes));
@@ -403,7 +405,7 @@ impl Vm {
         if m.bytes > cap {
             return Err(ConstError::TooLarge(m.bytes));
         }
-        Ok(Some(m))
+        Ok(m)
     }
 
     /// Adds a container's own cost to `m`.

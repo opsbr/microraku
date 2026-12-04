@@ -221,6 +221,22 @@ pub struct Compiler<'a> {
     /// Top-level constants handled by the declaration pre-pass, by source
     /// offset: their value, or `None` when only known at run time.
     pub(crate) early_consts: BTreeMap<u32, Option<crate::ConstVal>>,
+    /// The unit's top-level constants and variables with their source
+    /// offsets, and its top-level subs: what compile-time code may name
+    /// (ADR 0016 D6; recorded only with an evaluator).
+    pub(crate) top_names: Vec<(String, u32)>,
+    pub(crate) top_subs: Vec<crate::deps::TopSub>,
+    /// Constants holding an Array or Hash (ADR 0016 D5), with what they
+    /// are (`an Array constant`): compile-time code naming one runs in
+    /// place.
+    pub(crate) mutable_consts: Vec<(String, &'static str)>,
+    /// Constants an evaluation image is given (name, word in its builder,
+    /// a scalar's value for folding), declared in its main scope.
+    pub(crate) seeds: Vec<(String, u32, Option<crate::ConstVal>)>,
+    /// Modules loaded, and names imported, where an evaluation image's
+    /// code was written (prelude modules only), declared with `seeds`.
+    pub(crate) seed_loaded: Vec<String>,
+    pub(crate) seed_imports: Vec<(String, String)>,
     /// The next `for` loop is the body of `do for` and collects values.
     pub(crate) collect_for: bool,
     /// Extra code-object flags for the next routine compiled
@@ -289,6 +305,12 @@ impl<'a> Compiler<'a> {
             class_stack: Vec::new(),
             consts: BTreeMap::new(),
             early_consts: BTreeMap::new(),
+            top_names: Vec::new(),
+            top_subs: Vec::new(),
+            mutable_consts: Vec::new(),
+            seeds: Vec::new(),
+            seed_loaded: Vec::new(),
+            seed_imports: Vec::new(),
             collect_for: false,
             next_code_flags: 0,
             next_body_mode: 0,
