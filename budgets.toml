@@ -327,7 +327,8 @@ vm_bytes_v6m_max = 387244
 # Re-based on 2026-12-04 at the M7 tracks' merge: 695,648 B, 1,972 B below
 # the sum of both tracks' raises (see vm_bytes_max).
 # Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check: 695648 -> 696296 (+648).
-vm_compiler_bytes_max = 696296  # [307200 provisional]
+# Lowered on 2026-12-04 by M8 step 2 (ADR 0017 D1): the install commit shared by `LOAD_END` and `install_source` (`commit_install`, out of line), `busy()` counting a pending REPL input, the last program's outcome for `take_outcome`; `run_source` and `install_source` themselves are not linked into a firmware (nothing calls them there): 696296 -> 696152 (-144).
+vm_compiler_bytes_max = 696152  # [307200 provisional]
 # The tether firmware built for thumbv6m-none-eabi with the Pico's RAM
 # split (ADR 0014 D8), first recorded 2026-12-03 (M6 step 3): +26,656 B
 # (+4.3%) over the M33 build; besides Thumb-1 code, the v6m build adds
@@ -359,7 +360,8 @@ vm_compiler_bytes_max = 696296  # [307200 provisional]
 # Re-based on 2026-12-04 at the M7 tracks' merge: 725,052 B, 2,016 B below
 # the sum of both tracks' raises (see vm_bytes_max).
 # Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check: 725052 -> 725808 (+756).
-vm_compiler_bytes_v6m_max = 725808
+# Raised on 2026-12-04 by M8 step 2 (ADR 0017 D1): the install commit shared by `LOAD_END` and `install_source` (`commit_install`, out of line), `busy()` counting a pending REPL input, the last program's outcome for `take_outcome`; `run_source` and `install_source` themselves are not linked into a firmware (nothing calls them there); the ARMv6-M code grows where the Armv8-M code shrinks: 725808 -> 725888 (+80).
+vm_compiler_bytes_v6m_max = 725888
 # Per-ELF flash, first recorded 2026-12-03 (M2). pico2 (was rp2350) and
 # tether are the board firmwares (VM + board runtime + tether server + chip
 # HAL); pico2 includes the 60,048-byte prelude blob linked at the prelude partition,
@@ -504,7 +506,8 @@ microraku_qemu_prelude_bytes = 66320  # [60048]
 # vm_compiler_bytes_max.
 # Re-based on 2026-12-04 at the M7 tracks' merge: as vm_compiler_bytes_max.
 # Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check: 695648 -> 696296 (+648).
-microraku_qemu_tether_bytes = 696296  # [310616]
+# Lowered on 2026-12-04 by M8 step 2 (ADR 0017 D1): the install commit shared by `LOAD_END` and `install_source` (`commit_install`, out of line), `busy()` counting a pending REPL input, the last program's outcome for `take_outcome`; `run_source` and `install_source` themselves are not linked into a firmware (nothing calls them there): 696296 -> 696152 (-144).
+microraku_qemu_tether_bytes = 696152  # [310616]
 # Raised on 2026-12-03 to 359,856 (M3 hw-events): HEAD 578d4a4 measured
 # 358,384 (+1,384 over the M2 value); M3 adds +1,472: `Pin.pull`
 # (prelude +400 B), the edge task's lost-edge check, the faster XIP setup
@@ -587,7 +590,8 @@ microraku_qemu_tether_bytes = 696296  # [310616]
 # Re-based on 2026-12-04 at the M7 tracks' merge: 727,064 B, 296 B below the
 # sum of both tracks' raises (see vm_bytes_max).
 # Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check: 727064 -> 727644 (+580).
-microraku_pico2_bytes = 727644  # [357000]
+# Lowered on 2026-12-04 by M8 step 2 (ADR 0017 D1): the install commit shared by `LOAD_END` and `install_source` (`commit_install`, out of line), `busy()` counting a pending REPL input, the last program's outcome for `take_outcome`; `run_source` and `install_source` themselves are not linked into a firmware (nothing calls them there): 727644 -> 727388 (-256).
+microraku_pico2_bytes = 727388  # [357000]
 # The Pico (RP2040, ADR 0014 D5: a 768 KiB firmware region), first
 # recorded 2026-12-03 (M6 step 7) from the main checkout's `tools/build-rp2
 # pico` and `tools/build-rp2 pico tethered` (release, thumbv6m): firmware
@@ -617,7 +621,8 @@ microraku_pico2_bytes = 727644  # [357000]
 # sum of both tracks' raises (see vm_bytes_max); the 768 KiB slot
 # (786,432 B) still holds it, 27,736 B to spare. Built, not run on a Pico 1.
 # Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check; the 768 KiB slot still holds it. Built, not run on a Pico 1: 758696 -> 759032 (+336).
-microraku_pico_bytes = 759032
+# Raised on 2026-12-04 by M8 step 2 (ADR 0017 D1): the install commit shared by `LOAD_END` and `install_source` (`commit_install`, out of line), `busy()` counting a pending REPL input, the last program's outcome for `take_outcome`; `run_source` and `install_source` themselves are not linked into a firmware (nothing calls them there); the ARMv6-M code grows where the Armv8-M code shrinks. Built, not run on a Pico 1: 759032 -> 759096 (+64).
+microraku_pico_bytes = 759096
 # Raised on 2026-12-03 by ADR 0015 step 2: +7,268 B to 435,172: as vm_bytes_max.
 # Raised on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark): +14,192 B to 449,364: as
 # vm_bytes_max.
@@ -628,7 +633,8 @@ microraku_pico_bytes = 759032
 # sum of both tracks' raises. Its RAM-placed loop now calls
 # `Vec::remove`'s index-check panic (ports/rp2/ram-func-allow.txt).
 # Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check. Built, not run on a Pico 1: 464032 -> 465140 (+1108).
-microraku_pico_tethered_bytes = 465140
+# Raised on 2026-12-04 by M8 step 2 (ADR 0017 D1): the install commit shared by `LOAD_END` and `install_source` (`commit_install`, out of line), `busy()` counting a pending REPL input, the last program's outcome for `take_outcome`; `run_source` and `install_source` themselves are not linked into a firmware (nothing calls them there) (with `standalone-repl` only: the outcome). Built, not run on a Pico 1: 465140 -> 465188 (+48).
+microraku_pico_tethered_bytes = 465188
 # The Pico 2's tethered-only profile (`tools/build-rp2 pico2 tethered`,
 # ADR 0014 D3), first recorded 2026-12-04 (the M7 review: measured, never
 # budgeted); exact. tools/run-hw runs the full profile only.

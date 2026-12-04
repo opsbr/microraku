@@ -1,6 +1,9 @@
 # ADR 0005: HAL traits, event queue and the host fake
 
-Status: accepted (2026-12-02)
+Status: accepted (2026-12-02). Amended by ADR 0017 D6 (M8 step 2,
+2026-12-04): `hal-fake` counts output writes per pin
+(`take_pin_activity`) and its pin-write log can be turned off
+(`FakeConfig::pin_log`, on by default).
 
 ## Context
 

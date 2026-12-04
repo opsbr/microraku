@@ -418,11 +418,16 @@ pub fn flash_with_prelude(prelude: Option<&[u8]>) -> SimFlash {
     f
 }
 
+/// Code to run on the board's thread between two runtime steps
+/// ([`SimBoard::with_runtime`]).
+type Call = Box<dyn FnOnce(&mut Runtime<SimPlatform>) + Send>;
+
 /// A simulated board running in its own thread.
 pub struct SimBoard {
     thread: Option<JoinHandle<(SimFlash, FakeHal)>>,
     stop: Arc<AtomicBool>,
     boots: Arc<AtomicU32>,
+    calls: Arc<Mutex<VecDeque<Call>>>,
 }
 
 impl SimBoard {
@@ -444,7 +449,8 @@ impl SimBoard {
     ) -> SimBoard {
         let stop = Arc::new(AtomicBool::new(false));
         let boots = Arc::new(AtomicU32::new(1));
-        let (s, b) = (stop.clone(), boots.clone());
+        let calls: Arc<Mutex<VecDeque<Call>>> = Arc::default();
+        let (s, b, c) = (stop.clone(), boots.clone(), calls.clone());
         let thread = std::thread::Builder::new()
             .name(std::string::String::from("sim-board"))
             .stack_size(SIM_STACK)
@@ -470,6 +476,10 @@ impl SimBoard {
                             let p = rt.into_parts();
                             return (p.flash, p.hal);
                         }
+                        let call = c.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+                        if let Some(f) = call {
+                            f(&mut rt);
+                        }
                         if rt.step() == Step::Reset {
                             break;
                         }
@@ -484,7 +494,31 @@ impl SimBoard {
             thread: Some(thread),
             stop,
             boots,
+            calls,
         }
+    }
+
+    /// Runs `f` on the board's thread between two runtime steps (as a
+    /// port calls the runtime's entry points between steps: ADR 0017's
+    /// `mr_run`) and returns its result. Waits at most one idle step
+    /// (20 ms) for the board to get to it.
+    ///
+    /// # Panics
+    ///
+    /// If the board's thread panicked or was stopped first.
+    pub fn with_runtime<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Runtime<SimPlatform>) -> R + Send + 'static,
+    ) -> R {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let call: Call = Box::new(move |rt| {
+            let _ = tx.send(f(rt));
+        });
+        self.calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(call);
+        rx.recv().expect("the simulated board ran the call")
     }
 
     /// How many times the board has booted.

@@ -507,7 +507,7 @@ on the host with the real VM; no board is needed
 | Where | Command | What |
 | --- | --- | --- |
 | `ports/common` (`port-common`, `board-runtime`) | `cargo test` in `ports/common` | COBS, CRC-32, frames (every single-bit flip rejected), `HELLO`/`POLL`/`INFO` payloads, flash plans, the NOR flash simulator, the prelude blob (format 2, with its name table), the console state machine (plain lines, frame capture, reply cache, NAKs, idle return to plain text, `POLL` packing) and the **power-loss tests** of the program store |
-| `crates/tether` | `cargo test -p tether` | end to end: the host client drives the runtime on a simulated board (`board-runtime` feature `sim`: `hal-fake`, simulated flash, in-process loopback) |
+| `crates/tether` | `cargo test -p tether` | end to end: the host client drives the runtime on a simulated board (`board-runtime` feature `sim`: `hal-fake`, simulated flash, in-process loopback); `tests/source.rs`: programs compiled on the board (`run_source`, `install_source`, ADR 0017 D1) print, exit and fail as the host-compiled image run with `EXEC` does for every `t/qemu` program (`modules.raku` aside: no module files on a board), survive the install power cuts, and refuse oversized RAM programs and a second run while one runs |
 | `crates/port-host` | `cargo test -p port-host --test board` | the `microraku --board` CLI against a simulated board on a TCP or Unix socket |
 
 All three run in `just unit`: the last two in `cargo test --workspace`,

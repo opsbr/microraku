@@ -913,3 +913,64 @@ input, background-tab freezing); the real port's size (≈ 906 KB /
 of whole-program compiles; the `wasm-opt` flags on binaryen older than
 133; the run time of the full `test-wasm` suite in virtual time; the
 Cloudflare free tier; picoperl's figures.
+
+## M8 status notes
+
+**2026-12-04, steps 1 and 2.**
+
+* Step 1: the flake's nodejs is 24.22.3 and binaryen 133 (`wasm-opt
+  version 133`); the wasm32 rust-std came with the pinned 1.90.0. The
+  core crates check for `wasm32-unknown-unknown` with no change, as
+  measured.
+* Step 2, the Pico 2 flash cost of the entry points (D1's ESTIMATE < 2
+  KB): `just budgets` shows `flash.microraku_pico2_bytes` **727,644 →
+  727,388 B (−256)**, because no firmware calls `run_source` or
+  `install_source` and LTO drops them; what the firmwares do link is
+  the install commit factored out of `LOAD_END` (`commit_install`, now
+  shared with `install_source`), `busy()` and the outcome record. Linked
+  for real (a throwaway Pico 2 build whose main loop calls `run_source`,
+  `install_source` and `take_outcome` behind `black_box`, not kept):
+  **730,892 B, +3,504 B**: above the ESTIMATE, below the 4 KB threshold,
+  so there is **no `source-programs` feature**; M10 pays ~3.5 KB when it
+  calls them. The ARMv6-M builds grew where the Armv8-M ones shrank
+  (`microraku_pico_bytes` +64, `microraku_pico_tethered_bytes` +48,
+  `vm_compiler_bytes_v6m_max` +80; raised with dated comments in
+  `budgets.toml`).
+* Decisions made while implementing D1's entry points:
+  * `take_outcome` records programs only (a run, `EXEC` of a program,
+    the installed program, and a `run_source` that fails: status 1,
+    outcome `DIED`), not REPL lines, so the page's "exit N" is the
+    program's; it is behind `standalone-repl` like the compile entry
+    points (built in, the tethered Pico recorded it for nothing).
+  * `busy()` is also true while a typed REPL input waits for the next
+    step's compile (D1: "a job or a REPL compile is in progress"; a
+    compile itself never spans two steps).
+  * `run_source` and `install_source` refuse without printing while the
+    board is busy and while a host tool is attached (framed mode: the
+    page never is; a host tool did not start the job and would not
+    follow it); every other failure (no prelude, a compile error, an
+    image over `max_ram_image`, a store error) is printed on the console,
+    then the prompt. Both discard half-typed console input, as Ctrl-C at
+    the prompt does. A successful install says `installed NAME (N
+    bytes): it runs at power-up; :run runs it now` on the console.
+  * A compile error is word for word the host's (`===SORRY!=== Error
+    while compiling NAME` / message / `at NAME:LINE`), checked against
+    `FrontEnd::compile_program` for a parse and a compile error; a `use`
+    of a module the board does not have says the board's message.
+  * The program is compiled in the fresh session it then runs in, so
+    `BEGIN` and constants run in that VM; the image carries `?abi` (it
+    may be installed).
+* Tests (`crates/tether/tests/source.rs`, tier 0): every `t/qemu`
+  program but `modules.raku` (it needs `use lib` and `t/qemu/lib`, which
+  a board does not have) prints the same lines, interleaved, and ends
+  with the same exit status and outcome through `run_source` as the
+  host-compiled image through `EXEC` (21 programs); the install
+  power-cut test of `e2e.rs` through `install_source`; compile errors;
+  an image over `max_ram_image` refused for a run but installed and
+  autorun; a second run refused while one runs, Ctrl-C, then accepted.
+  `SimBoard::with_runtime` runs a closure on the simulated board's
+  thread between two steps, as a port calls the entry points.
+* Verified: `just gate`, `just test-qemu` (251 ok in both lanes), `just
+  test-hw` on the Pico 2 (117 ok, 5 skipped for the RP2040) with `xtask
+  budgets --hw-log`: no `[gc.pico2]`/`[hw.pico2]` regression (66 rows
+  measured better than their budgets in this one run; not tightened).

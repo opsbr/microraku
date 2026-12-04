@@ -255,6 +255,10 @@ pub struct Runtime<P: Platform> {
     /// A prompt waits for the console to finish discarding the rest of a
     /// paste ([`Console::discarding`]).
     prompt_pending: bool,
+    /// (exit status, `proto::outcome`) of the last program that ended, for
+    /// [`Runtime::take_outcome`].
+    #[cfg(feature = "standalone-repl")]
+    last_outcome: Option<(u8, u8)>,
 }
 
 /// How long after a host opens the port the banner waits. Until the host
@@ -317,6 +321,8 @@ impl<P: Platform> Runtime<P> {
             repl_stats: repl::ReplStats::default(),
             hint_shown: false,
             prompt_pending: false,
+            #[cfg(feature = "standalone-repl")]
+            last_outcome: None,
         };
         rt.boot_prelude();
         rt.update_hello();
@@ -420,9 +426,24 @@ impl<P: Platform> Runtime<P> {
         &mut self.plat
     }
 
-    /// True while a job runs.
+    /// True while a job runs or a standalone REPL input waits to be
+    /// compiled by the next [`step`](Self::step): the board will not take
+    /// a program now (`run_source` refuses), and a Ctrl-C has something
+    /// to stop (ADR 0017 D5).
     pub fn busy(&self) -> bool {
-        self.job.is_some()
+        self.job.is_some() || self.input_ready
+    }
+
+    /// The exit status and `proto::outcome` code of the last program that
+    /// ended since the last call (a run, `EXEC` of a program, the installed
+    /// program; a [`run_source`](Self::run_source) that did not compile
+    /// counts, with status 1), as `microraku --board` gets them in framed
+    /// mode. REPL lines are not programs and leave it alone. With
+    /// `standalone-repl` only, as the entry points that compile on the
+    /// board (ADR 0017 D1).
+    #[cfg(feature = "standalone-repl")]
+    pub fn take_outcome(&mut self) -> Option<(u8, u8)> {
+        self.last_outcome.take()
     }
 
     /// The name of the installed program, if any.
@@ -826,6 +847,13 @@ impl<P: Platform> Runtime<P> {
         self.con.job.exit = exit;
         if quiesce {
             self.quiesce();
+        }
+        #[cfg(feature = "standalone-repl")]
+        if job
+            .as_ref()
+            .is_some_and(|j| matches!(j.kind, Kind::Program | Kind::Installed))
+        {
+            self.last_outcome = Some((exit, out));
         }
         if let Some(Job {
             kind: Kind::Ending(code),
@@ -1647,50 +1675,15 @@ impl<P: Platform> Runtime<P> {
     fn load_end(&mut self, seq: u8) {
         match core::mem::replace(&mut self.transfer, Transfer::None) {
             Transfer::None => self.con.error(seq, "no transfer in progress"),
-            Transfer::Install => {
-                // Load the program into a booted VM before committing: the
-                // Rust heap is then as full as when the program starts at
-                // power-up, so a program too large for this board is
-                // refused here instead of failing at every boot.
-                let trial = self.vm_ok() && self.new_session().is_ok();
-                self.fresh = false;
-                let headroom = self.config.install_headroom;
-                let ours = self.abi();
-                let session = &mut self.session;
-                let r = self.store.commit(&mut self.flash, |b| {
-                    Image::from_bytes(b).map_err(|e| e.render())?;
-                    if let (true, Some(s)) = (trial, session.as_mut()) {
-                        s.load_static(b).map_err(|e| e.render_for(ours, FIRMWARE))?;
-                        let mut probe: Vec<u8> = Vec::new();
-                        if probe.try_reserve_exact(headroom).is_err() {
-                            let mut m = String::from("the program loads, but leaves less than ");
-                            push_num(&mut m, headroom as u64);
-                            m.push_str(" bytes of RAM to run it: it is too large for this board");
-                            return Err(m);
-                        }
-                    }
-                    Ok(())
-                });
-                // The trial VM linked the image; the next job gets a new one.
-                self.close_session();
-                match r {
-                    Ok(p) => {
-                        let mut w = Writer::new();
-                        w.u32(self.store.seq()).u32(p.len).u32(p.crc);
-                        let body = w.finish();
-                        self.con.ok(seq, &body);
-                    }
-                    Err(StoreError::Rejected(m)) => {
-                        let mut s = String::from("the board refused the image: ");
-                        s.push_str(&m);
-                        self.con.error(seq, &s);
-                    }
-                    Err(e) => {
-                        let m = store_message(&e, 0);
-                        self.con.error(seq, &m);
-                    }
+            Transfer::Install => match self.commit_install() {
+                Ok(p) => {
+                    let mut w = Writer::new();
+                    w.u32(self.store.seq()).u32(p.len).u32(p.crc);
+                    let body = w.finish();
+                    self.con.ok(seq, &body);
                 }
-            }
+                Err(m) => self.con.error(seq, &m),
+            },
             Transfer::Ram {
                 target,
                 buf,
@@ -1715,6 +1708,44 @@ impl<P: Platform> Runtime<P> {
                 }
             }
         }
+    }
+
+    /// Commits the install whose image is in the spare slot (`LOAD_END`
+    /// with the install target, [`Runtime::install_source`]).
+    fn commit_install(&mut self) -> Result<port_common::store::Program, String> {
+        // Load the program into a booted VM before committing: the Rust
+        // heap is then as full as when the program starts at power-up, so
+        // a program too large for this board is refused here instead of
+        // failing at every boot.
+        let trial = self.vm_ok() && self.new_session().is_ok();
+        self.fresh = false;
+        let headroom = self.config.install_headroom;
+        let ours = self.abi();
+        let session = &mut self.session;
+        let r = self.store.commit(&mut self.flash, |b| {
+            Image::from_bytes(b).map_err(|e| e.render())?;
+            if let (true, Some(s)) = (trial, session.as_mut()) {
+                s.load_static(b).map_err(|e| e.render_for(ours, FIRMWARE))?;
+                let mut probe: Vec<u8> = Vec::new();
+                if probe.try_reserve_exact(headroom).is_err() {
+                    let mut m = String::from("the program loads, but leaves less than ");
+                    push_num(&mut m, headroom as u64);
+                    m.push_str(" bytes of RAM to run it: it is too large for this board");
+                    return Err(m);
+                }
+            }
+            Ok(())
+        });
+        // The trial VM linked the image; the next job gets a new one.
+        self.close_session();
+        r.map_err(|e| match e {
+            StoreError::Rejected(m) => {
+                let mut s = String::from("the board refused the image: ");
+                s.push_str(&m);
+                s
+            }
+            e => store_message(&e, 0),
+        })
     }
 
     /// Verifies, loads and starts a RAM image.

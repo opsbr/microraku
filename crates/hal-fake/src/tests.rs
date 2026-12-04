@@ -5,7 +5,7 @@ use hal::{
     Pins, Pull, SourceId, Timers, Uart, Wake,
 };
 
-use crate::{sio, Access, Action, ConsoleMode, FakeConfig, FakeHal, Script};
+use crate::{sio, Access, Action, ConsoleMode, FakeConfig, FakeHal, PinActivity, Script};
 
 const MS: u64 = 1_000;
 const S: u64 = 1_000_000;
@@ -904,4 +904,50 @@ fn named_pins_are_a_pico_2s() {
     for bad in ["GP29", "GP", "GP01", "gp1", "LED2", "25", "GP100", "GP+5", "GP-1", "GP 5", "GP+"] {
         assert_eq!(crate::pin_named(bad), None, "{bad}");
     }
+}
+
+#[test]
+fn pin_activity_counts_writes_with_or_without_the_log() {
+    for log in [true, false] {
+        let mut fake = FakeHal::with_config(FakeConfig {
+            pin_log: log,
+            ..FakeConfig::default()
+        });
+        fake.pin_configure(25, PinMode::Output, Pull::None).unwrap();
+        fake.pin_configure(3, PinMode::Output, Pull::None).unwrap();
+        for _ in 0..1000 {
+            fake.pin_set(25, true).unwrap();
+            fake.pin_set(25, false).unwrap();
+        }
+        fake.pin_toggle(3).unwrap();
+        // A write of the level the pin has counts as a write.
+        fake.pin_set(3, true).unwrap();
+        // MMIO writes reach the same counters (`examples/mmio-blink.raku`).
+        fake.mmio_write32(sio::GPIO_OUT_XOR, 1 << 25).unwrap();
+        let a = fake.take_pin_activity();
+        assert_eq!(a.len(), 30);
+        assert_eq!(
+            a[25],
+            PinActivity {
+                writes: 2001,
+                high_writes: 1001
+            }
+        );
+        assert_eq!(
+            a[3],
+            PinActivity {
+                writes: 2,
+                high_writes: 2
+            }
+        );
+        assert_eq!(a[4], PinActivity::default());
+        // Taking them starts the counts again.
+        assert!(fake.take_pin_activity().iter().all(|p| *p == PinActivity::default()));
+        fake.pin_set(25, false).unwrap();
+        assert_eq!(fake.take_pin_activity()[25].writes, 1);
+        // The log: kept only when on (the host's `--trace-pins`).
+        assert_eq!(fake.pin_writes().len(), if log { 2004 } else { 0 });
+        assert_eq!(fake.pin_output(25), Some(false));
+    }
+    assert!(FakeConfig::default().pin_log, "the host keeps its log by default");
 }

@@ -43,6 +43,12 @@ pub struct FakeConfig {
     pub sio: bool,
     /// Record the trace log (default on).
     pub trace: bool,
+    /// Keep the pin-write log ([`FakeHal::pin_writes`], 16 bytes per
+    /// write; default on: the host's `--trace-pins` reads it). Off, writes
+    /// are only counted ([`FakeHal::take_pin_activity`]): a page that
+    /// toggles a pin millions of times a second (ADR 0017 D6) allocates
+    /// nothing per write.
+    pub pin_log: bool,
 }
 
 impl Default for FakeConfig {
@@ -55,8 +61,22 @@ impl Default for FakeConfig {
             console: ConsoleMode::Capture,
             sio: true,
             trace: true,
+            pin_log: true,
         }
     }
+}
+
+/// Output writes to one pin since the last
+/// [`FakeHal::take_pin_activity`] (ADR 0017 D6): what a panel needs to show a
+/// pin's duty without a log. Kept whether or not the log is on; the counts
+/// saturate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PinActivity {
+    /// Writes of either level (a write of the level the pin already has
+    /// counts too).
+    pub writes: u32,
+    /// Of those, writes of the high level.
+    pub high_writes: u32,
 }
 
 /// One entry of the pin-write log.
@@ -119,7 +139,9 @@ struct SimUart {
 ///   [`console_listen`](Console::console_listen) is on it also queues a
 ///   `ConsoleRx` event, which wakes `wait_for_event`.
 /// * **Pins** are simulated; every output write is logged with its time
-///   ([`pin_writes`](Self::pin_writes)).
+///   ([`pin_writes`](Self::pin_writes))
+///   unless [`FakeConfig::pin_log`] is off, and counted per pin
+///   ([`take_pin_activity`](Self::take_pin_activity)).
 /// * **MMIO** is a [`MmioMap`] plus the simulated SIO block ([`sio`]).
 /// * **Trace**: every call and stimulus is recorded ([`trace_text`](Self::trace_text),
 ///   [`trace_jsonl`](Self::trace_jsonl)).
@@ -156,6 +178,8 @@ pub struct FakeHal {
     now_us: u64,
     pins: Vec<SimPin>,
     pin_writes: Vec<PinWrite>,
+    /// Per-pin output writes since the last `take_pin_activity`.
+    activity: Vec<PinActivity>,
     timers: Vec<Option<SimTimer>>,
     uarts: Vec<SimUart>,
     /// `PADS_BANK0` `GPIOn` of the bank-0 pins.
@@ -210,6 +234,7 @@ impl FakeHal {
         let bank0 = usize::from(config.pins).min(crate::mmio::BANK0_PINS);
         FakeHal {
             pins: vec![idle; config.pins.into()],
+            activity: vec![PinActivity::default(); config.pins.into()],
             timers: vec![None; config.timers.into()],
             uarts: vec![SimUart::default(); config.uarts.into()],
             config,
@@ -498,9 +523,18 @@ impl FakeHal {
         self.queue.len()
     }
 
-    /// Every output-pin write so far, in order.
+    /// Every output-pin write so far, in order (empty while
+    /// [`FakeConfig::pin_log`] is off).
     pub fn pin_writes(&self) -> &[PinWrite] {
         &self.pin_writes
+    }
+
+    /// The output writes per pin (indexed by pin number) since the last
+    /// call, and the counts start again from zero. O(pins): a panel reads
+    /// it after every slice instead of a log (ADR 0017 D6).
+    pub fn take_pin_activity(&mut self) -> Vec<PinActivity> {
+        let fresh = vec![PinActivity::default(); self.activity.len()];
+        std::mem::replace(&mut self.activity, fresh)
     }
 
     /// `(time, level)` of every write to `pin`.
@@ -661,11 +695,16 @@ impl FakeHal {
     fn write_output(&mut self, idx: usize, high: bool) {
         self.pins[idx].output = high;
         let pin = PinId::try_from(idx).expect("pin count fits in u16");
-        self.pin_writes.push(PinWrite {
-            t_us: self.now_us,
-            pin,
-            high,
-        });
+        let a = &mut self.activity[idx];
+        a.writes = a.writes.saturating_add(1);
+        a.high_writes = a.high_writes.saturating_add(u32::from(high));
+        if self.config.pin_log {
+            self.pin_writes.push(PinWrite {
+                t_us: self.now_us,
+                pin,
+                high,
+            });
+        }
         self.record(TraceOp::PinSet { pin, high });
     }
 

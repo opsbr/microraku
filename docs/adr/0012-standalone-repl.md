@@ -10,6 +10,9 @@ Pico 2" at the end, and a third review's fixes in "Second review".
 Amended by ADR 0016 D7 and D8 (M7, 2026-12-04): compile-time values are
 written into the line's image (no `ConstVal` copy, R21's `to_const` is
 gone), and the tethered REPL evaluates constants on the computer.
+Amended by ADR 0017 D1 (M8 step 2, 2026-12-04): the runtime also compiles
+whole programs from source (`Runtime::run_source`, `install_source`), with
+this ADR's compile path, for the browser playground's editor.
 
 ## Context
 

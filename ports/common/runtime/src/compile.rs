@@ -28,12 +28,12 @@ use compiler::{CompileOptions, ConstVal, EvalError, Evaluator, Globals, SymInfo,
 use vm_core::constw::{ConstError, Mirror};
 use hal::Wake;
 use parser::ast::{Span, UseKind, UseStmt};
-use parser::{ErrorKind, ParseOptions, ReplParse, UseDecls, UseHook};
+use parser::{ErrorKind, ParseContext, ParseOptions, ReplParse, UseDecls, UseHook};
 use port_common::proto::stream;
 use vm_core::{Status, Value, Vm};
 
 use super::{push_num, Kind, Runtime};
-use crate::console::Console;
+use crate::console::{Console, Mode};
 use crate::heap;
 use crate::platform::Platform;
 use crate::rthal::RtHal;
@@ -699,6 +699,227 @@ impl<P: Platform> Runtime<P> {
             }
         }
     }
+}
+
+
+/// A whole program compiled on the board (ADR 0017 D1, amending ADR 0012):
+/// the editor of the browser playground runs and installs programs this
+/// way, and a board that takes a `main.raku` without a computer will (M10).
+impl<P: Platform> Runtime<P> {
+    /// Compiles `src` as the program `name` on the board and starts it, as
+    /// `EXEC` of a program image does: in a fresh session (its own VM with
+    /// the prelude), so the REPL's definitions are gone afterwards. The
+    /// compile is the standalone REPL's (the board's `max_depth`, heap
+    /// guard and stack floor, `use` finding the session's modules only),
+    /// with `BEGIN` and `constant` evaluated in that VM with MMIO refused.
+    /// A program image larger than [`Config::max_ram_image`](crate::Config)
+    /// is refused as `EXEC` refuses it.
+    ///
+    /// Every failure is printed on the console, as the host prints it
+    /// (`===SORRY!===` for a compile error), counts as a program that
+    /// ended with status 1 ([`take_outcome`](Self::take_outcome)) and is
+    /// returned. Refused without a word while the board is
+    /// [`busy`](Self::busy) or a host tool is attached (framed mode).
+    pub fn run_source(&mut self, name: &str, src: &str) -> Result<(), String> {
+        let image = self.source_image(name, src)?;
+        if image.len() > self.config.max_ram_image {
+            let mut m = String::from("the image is ");
+            push_num(&mut m, image.len() as u64);
+            m.push_str(" bytes; the board accepts at most ");
+            push_num(&mut m, self.config.max_ram_image as u64);
+            return Err(self.source_failed(m));
+        }
+        let ours = self.abi();
+        let Some(s) = self.session.as_mut() else {
+            return Err(self.source_failed(super::self_msg("no VM")));
+        };
+        let r = s
+            .load_owned(image.into_boxed_slice())
+            .map_err(|e| e.render_for(ours, super::FIRMWARE))
+            .and_then(|idx| self.start_job(Kind::Program, idx));
+        match r {
+            Ok(_) => Ok(()),
+            Err(m) => Err(self.source_failed(m)),
+        }
+    }
+
+    /// Compiles `src` as [`run_source`](Self::run_source) does, then
+    /// installs the image as `LOAD_BEGIN` with the install target does
+    /// (the spare slot, verified, the header flip, loaded into a booted VM
+    /// with [`Config::install_headroom`](crate::Config) left), so `:run`
+    /// and the next boot's autorun run it. Says so on the console. Fails
+    /// as `run_source` does; a failed install leaves the old program.
+    pub fn install_source(&mut self, name: &str, src: &str) -> Result<(), String> {
+        let image = self.source_image(name, src)?;
+        // Installing erases the other slot, which the VM may be running.
+        self.close_session();
+        let size = image.len() as u32;
+        let crc = port_common::crc32::crc32(&image);
+        let r = match self.store.begin::<()>(size, crc, name) {
+            Ok(()) => self.store.write::<_, ()>(&mut self.flash, 0, &image),
+            Err(e) => Err(e),
+        };
+        drop(image);
+        if let Err(e) = r {
+            return Err(self.source_failed(super::store_message(&e, size)));
+        }
+        match self.commit_install() {
+            Ok(p) => {
+                let mut m = String::from("installed ");
+                m.push_str(name);
+                m.push_str(" (");
+                push_num(&mut m, u64::from(p.len));
+                m.push_str(" bytes): it runs at power-up; :run runs it now\n");
+                self.con.say(&m);
+                self.prompt();
+                Ok(())
+            }
+            Err(m) => Err(self.source_failed(m)),
+        }
+    }
+
+    /// The common start of [`run_source`](Self::run_source) and
+    /// [`install_source`](Self::install_source): checks, a fresh session,
+    /// the compile.
+    fn source_image(&mut self, name: &str, src: &str) -> Result<Vec<u8>, String> {
+        if self.busy() {
+            return Err(String::from("the board is busy: stop the running program first"));
+        }
+        if self.con.mode() != Mode::Plain {
+            return Err(String::from("a host tool is attached to the board"));
+        }
+        // Half-typed input goes, as a Ctrl-C at the prompt discards it.
+        self.con.discard_input();
+        self.input.clear();
+        self.con.end_line();
+        if !self.vm_ok() {
+            let m = self.prelude_message();
+            return Err(self.source_failed(m));
+        }
+        if !self.fresh {
+            // As `EXEC` of a program: a new VM, and the finished one's
+            // images and tables gone from the Rust heap first.
+            self.close_session();
+        }
+        if let Err(m) = self.new_session() {
+            return Err(self.source_failed(m));
+        }
+        self.fresh = false;
+        self.compile_program(name, src)
+            .map_err(|m| self.source_failed(m))
+    }
+
+    /// A program from source did not start: the message on the console,
+    /// status 1, the prompt. Returns the message (without a final newline).
+    fn source_failed(&mut self, mut m: String) -> String {
+        if !m.ends_with('\n') {
+            m.push('\n');
+        }
+        self.con.end_line();
+        self.con.write_out(stream::STDERR, m.as_bytes());
+        m.pop();
+        self.last_outcome = Some((1, port_common::proto::outcome::DIED));
+        self.prompt();
+        m
+    }
+
+    /// Compiles a whole program in the current session (`UnitKind::Program`,
+    /// with its `?abi`: the image may outlive the session), the REPL's
+    /// guards armed. Not inlined, so the compiler's state stays out of the
+    /// caller's frame.
+    #[inline(never)]
+    fn compile_program(&mut self, name: &str, src: &str) -> Result<Vec<u8>, String> {
+        let h = heap::usage();
+        let free = h.size.saturating_sub(h.used);
+        heap::arm(heap::COMPILE_RESERVE);
+        stack_guard::set_tripped(false);
+        stack_guard::set_low(usize::MAX);
+        let floor = crate::stackfloor::floor_of(&self.plat, self.config.stack_margin);
+        stack_guard::set_floor(floor);
+        let r = self.compile_program_inner(name, src);
+        stack_guard::set_floor(0);
+        let (heap_tripped, _) = heap::disarm();
+        let stack_tripped = stack_guard::tripped();
+        stack_guard::set_tripped(false);
+        r.map_err(|m| {
+            if heap_tripped {
+                oom_message(name, free)
+            } else if stack_tripped {
+                stack_message(name)
+            } else {
+                m
+            }
+        })
+    }
+
+    fn compile_program_inner(&mut self, name: &str, src: &str) -> Result<Vec<u8>, String> {
+        let max_depth = self.config.max_depth;
+        let abi = self.abi();
+        let chip = Some(self.plat.info().identity.chip).filter(|c| !c.is_empty());
+        let Some(s) = self.session.as_mut() else {
+            return Err(super::self_msg("no VM"));
+        };
+        let mut ctx = ParseContext::with_options(ParseOptions {
+            max_depth,
+            abort: Some(compile_abort),
+        });
+        let parsed = ctx.parse_with_hook(src, &mut BoardHook { vm: s.vm_ref() });
+        drop(ctx);
+        let unit = match parsed {
+            Ok(u) => u,
+            Err(e) => {
+                let mut m = sorry(name, &e.message, e.span.line);
+                if e.kind == ErrorKind::Syntax && e.message == "Nesting too deep" {
+                    m.push_str("\n(the board compiles at most ");
+                    push_num(&mut m, u64::from(max_depth));
+                    m.push_str(" levels of nesting; `microraku --board` compiles up to 48)");
+                }
+                return Err(m);
+            }
+        };
+        let opts = CompileOptions {
+            source_name: String::from(name),
+            kind: UnitKind::Program,
+            imports: Vec::new(),
+            module: None,
+            abort: Some(compile_abort),
+            abi,
+            chip,
+            image_lists: false,
+        };
+        let slice = self.config.slice;
+        let eval_stack = self.config.eval_stack;
+        let mut evaluated = false;
+        let cell = RefCell::new(s);
+        let r = {
+            let view = View { cell: &cell };
+            let mut ev = BoardEval {
+                cell: &cell,
+                plat: &mut self.plat,
+                hal: &mut self.hal,
+                transport: &mut self.transport,
+                con: &mut self.con,
+                slice,
+                eval_stack,
+                evaluated: &mut evaluated,
+            };
+            compiler::compile(&unit, &view, &opts, Some(&mut ev))
+        };
+        r.map_err(|e| sorry(name, &e.message, e.line))
+    }
+}
+
+/// A compile error as `microraku` reports it for a program file.
+fn sorry(name: &str, message: &str, line: u32) -> String {
+    let mut m = String::from("===SORRY!=== Error while compiling ");
+    m.push_str(name);
+    m.push('\n');
+    m.push_str(message);
+    m.push_str("\nat ");
+    m.push_str(name);
+    m.push(':');
+    push_num(&mut m, u64::from(line));
+    m
 }
 
 /// The standalone REPL's [`UseHook`]: the board has no module files, so a

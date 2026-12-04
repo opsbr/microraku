@@ -21,7 +21,7 @@ pub mod trace;
 
 mod fake;
 
-pub use fake::{ConsoleMode, FakeConfig, FakeHal, PinWrite};
+pub use fake::{ConsoleMode, FakeConfig, FakeHal, PinActivity, PinWrite};
 pub use mmio::{io_bank0, pads_bank0, sio, timer0, Access, MmioMap};
 pub use script::{Action, Script, ScriptEntry, ScriptError};
 pub use trace::{TraceEntry, TraceOp};
