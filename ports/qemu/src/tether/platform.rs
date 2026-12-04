@@ -195,7 +195,7 @@ impl Platform for Qemu {
     }
 
     fn reset(&mut self) {
-        crate::safeboot::reset_with(rp2_logic::safeboot::Cause::Requested);
+        crate::safeboot::reset_with(port_common::safeboot::Cause::Requested);
     }
 
     fn info(&self) -> BoardInfo {
@@ -203,6 +203,7 @@ impl Platform for Qemu {
             name: self.name,
             firmware: env!("CARGO_PKG_VERSION"),
             identity: &crate::board::IDENTITY,
+            bootsel: BoardInfo::NO_BOOTLOADER,
         }
     }
 

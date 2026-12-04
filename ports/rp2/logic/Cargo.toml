@@ -30,3 +30,4 @@ unsafe_code = "forbid"
 # Host tests compare HAL values with `assert_eq!`, which needs `Debug`.
 [dev-dependencies]
 hal = { path = "../../../crates/hal", features = ["debug"] }
+port-common = { path = "../../common", features = ["debug"] }

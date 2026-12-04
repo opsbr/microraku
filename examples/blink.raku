@@ -1,9 +1,11 @@
-# Blink: toggle the Pico 2's LED (GPIO 25) every half second, five times.
+# Blink: toggle the board's LED every half second, five times. `'LED'` is
+# the board's own name for it (GPIO 25 on a Pico 2 and a Pico, and on the
+# host's simulated board), so the same program runs on every board.
 #
 #   microraku examples/blink.raku
 #   microraku --trace-pins examples/blink.raku   # + the LED's timeline
 #
-# On a Pico 2 (docs/board.md) the real LED blinks, in real time:
+# On a board (docs/board.md) the real LED blinks, in real time:
 #
 #   microraku --board auto examples/blink.raku
 #   microraku --board auto --install examples/blink.raku   # at every power-up
@@ -12,7 +14,7 @@
 # program finishes at once, and the pin log shows the virtual times).
 use Board;
 
-my $led = Pin.new(25, :out);
+my $led = Pin.new('LED', :out);
 
 react {
     whenever Supply.interval(0.5) -> $n {

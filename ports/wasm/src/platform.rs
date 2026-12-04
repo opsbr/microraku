@@ -366,6 +366,7 @@ impl Platform for WebPlatform {
             name: "playground",
             firmware: env!("CARGO_PKG_VERSION"),
             identity: &PLAYGROUND,
+            bootsel: BoardInfo::NO_BOOTLOADER,
         }
     }
 

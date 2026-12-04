@@ -68,12 +68,12 @@ bind_interrupts!(struct Irqs {
 /// USB vendor/product ID: the pid.codes test pair (VID 0x1209, PID 0x0001),
 /// valid for private development only. Allocate a real PID before boards
 /// are distributed. Tools find the board by the strings below, not by ID.
-const USB_VID: u16 = BOARD.run.usb.vid;
-const USB_PID: u16 = BOARD.run.usb.pid;
+const USB_VID: u16 = BOARD.usb.vid;
+const USB_PID: u16 = BOARD.usb.pid;
 /// Must match `usb_prefix` in `tools/run-hw`; `microraku --board auto`
 /// looks for `microraku` in the by-id name.
-const USB_MANUFACTURER: &str = BOARD.run.usb.manufacturer;
-const USB_PRODUCT: &str = BOARD.run.usb.product;
+const USB_MANUFACTURER: &str = BOARD.usb.manufacturer;
+const USB_PRODUCT: &str = BOARD.usb.product;
 
 /// Full-speed bulk packet size.
 const MAX_PACKET: usize = 64;

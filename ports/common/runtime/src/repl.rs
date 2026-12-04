@@ -208,11 +208,12 @@ impl<P: Platform> Runtime<P> {
                 return;
             }
             Command::Bootsel => {
-                self.con
-                    .say("rebooting into the USB bootloader: flash with picotool or copy a UF2\n");
+                // The board's sentence (ADR 0018 D3): what happens next, or
+                // how to reach its bootloader when the firmware cannot.
+                self.con.say(self.plat.info().bootsel);
+                self.con.say("\n");
                 self.con.flush(&mut self.transport);
                 self.plat.reboot_to_bootloader();
-                self.con.say("this board has no USB bootloader\n");
             }
             Command::Reset => {
                 self.con.say("resetting\n");

@@ -1,8 +1,8 @@
 # Tier 2: how long a real pin edge takes to reach its `whenever` body on
-# an idle board. GPIO 2 must be unconnected (see edges.raku): a timer body
-# flips its pull, the pad changes, and the IO_BANK0 interrupt's edge task
-# stamps the edge (`Edge.at`) and queues it. Measured, in microseconds of
-# the board's clock:
+# an idle board. Its test pin `TEST0` must be unconnected (see
+# edges.raku): a timer body flips its pull, the pad changes, and the GPIO
+# interrupt's edge task stamps the edge (`Edge.at`) and queues it.
+# Measured, in microseconds of the board's clock:
 #
 #   lag      `now` before the pull call -> Edge.at (the native call and
 #            the interrupt path to the stamp)
@@ -20,7 +20,7 @@ use Board;
 plan 2;
 
 my $EDGES = 200;
-my $p = Pin.new(2, :in, :pull-down);
+my $p = Pin.new('TEST0', :in, :pull-down);
 
 sub us($d) { ($d * 1e6).round }
 sub median(@xs) { my @s = @xs.sort; @s[@s.elems div 2] }
@@ -51,4 +51,4 @@ say "# metric hw.edge_idle_latency_max_us {@lat.max}";
 say "# metric hw.edge_idle_lag_max_us {@lag.max}";
 say "# idle: latency min {@lat.min} median {median(@lat)} max {@lat.max} us; "
     ~ "lag min {@lag.min} median {median(@lag)} max {@lag.max} us";
-$p = Pin.new(2, :in, :pull-down);
+$p = Pin.new('TEST0', :in, :pull-down);

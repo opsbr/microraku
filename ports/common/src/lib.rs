@@ -34,6 +34,15 @@
 //! - [`store`]: the power-loss-safe program store (two slots, two headers).
 //! - [`prelude`]: the prelude blob baked into the program partition.
 //!
+//! Board definitions and boot policy shared by the firmware ports (ADR
+//! 0018 D3):
+//!
+//! - [`board`]: the run-time half of a board definition (REPL and image
+//!   limits, the LED, named pins with `TEST0`/`TEST1`, the clock, the
+//!   `:bootsel` sentence) and the Rust-heap contract check.
+//! - [`safeboot`]: the crash record and the safe-boot decision over a
+//!   port-neutral [`safeboot::ResetKind`].
+//!
 //! Ports bridge the `hal` crate's `Console` to [`tap::Sink`] with a small
 //! adapter. This crate has no dependencies, so its host unit tests run with
 //! a plain `cargo test` and the suite crate's build script can use it.
@@ -45,6 +54,7 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+pub mod board;
 pub mod cobs;
 pub mod crc32;
 pub mod expect;
@@ -53,6 +63,7 @@ pub mod layout;
 pub mod line;
 pub mod prelude;
 pub mod proto;
+pub mod safeboot;
 pub mod smoke;
 pub mod stack;
 pub mod store;

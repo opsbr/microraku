@@ -61,6 +61,12 @@ run, plus what the RP2040 firmware decides without the chip: its MPU
 guard registers (`mpu`), which double operations its boot ROM may do and
 the ROM version check (`romfloat`), and how a stack paint turns a
 watchdog reset into a likely stack overflow (`stackpaint`, `safeboot`).
+What the ports share is tested in `ports/common` (ADR 0018 D3): the
+run-time half of a board definition (`port_common::board`: named pins
+with `TEST0`/`TEST1`, the Rust-heap contract), the safe-boot policy over
+a port-neutral reset kind (`port_common::safeboot`), and the console
+drop policy for transports that cannot sense the host
+(`board_runtime::txdrain`, on `hal-fake`'s virtual clock).
 `just check` also checks the browser playground's port (`ports/wasm`) for
 `wasm32-unknown-unknown`, and `just unit` runs its host tests (`cargo test`
 in `ports/wasm` with the host's prelude blob in `MICRORAKU_PRELUDE_BLOB`;
@@ -492,7 +498,7 @@ timing. Groups for `--skip`: `cycle roast heap flash qemu`.
 | `flash.vm_compiler_bytes_max` | the `# tether-flash-bytes` line of `tools/test-qemu-tether` (the tether firmware: VM, board runtime, parser, compiler); otherwise the newest `microraku-qemu-tether`, `vm-compiler` or `*-vm-compiler` ELF, as above |
 | `flash.vm_bytes_v6m_max`, `flash.vm_compiler_bytes_v6m_max` | the same two firmwares on the thumbv6m lane (ADR 0014 D8; see "Tier 1: two lanes" below): the lines of runs with `MICRORAKU_QEMU_TARGET=thumbv6m-none-eabi`, or the ELFs under a `thumbv6m-none-eabi` target directory |
 | `flash.<name>_bytes` | other firmware ELFs, reported without a budget |
-| `qemu.<bench>` | `# icount <bench> <n>` TAP comments printed by `tools/run-qemu` (or read from `--qemu-log`): exact instruction counts of the `t/qemu` programs and `vm-boot`, and of the tier-1 event path, `<program>-event-poll-max` (alarm interrupt to the scheduler's drain), `<program>-event-latency-max` (alarm interrupt to the first pin write of a `whenever` body) and `<program>-gc-max-pause` (ADR 0006, "The board's event path"), with `<program>-gc-max-mark` and `<program>-gc-overflows` (ADR 0015 D9), and `<program>-heap-added` for a program with `# qemu-flags: heap` (the GC heap it left in use above the booted VM's: `const-table`, a constant table in the image, ADR 0016; `const-table` and `const-table-heap` are D10's benchmark, 10,000 reads from the image table and from a heap copy); `repl-compile` and `repl-stack-peak` from the `repl` group of `tools/test-qemu-tether`. The thumbv6m lane's keys end in `-v6m`, plus `stack-peak-v6m` (the tethered run path of every t/qemu, t/spec and examples program on the Pico's split, the tether's `board` group), `heap-free-boot-v6m_min` (the GC heap free after boot on the Pico's split: D3's floor and the `gc-free` tags) and `rust-heap-idle-v6m` (the Rust heap in use after boot; tether check 1 also fails when it exceeds `rp2_logic::boards::RUST_HEAP_IDLE`, the figure the boards' Rust-heap contracts are validated with); `xtask budgets` runs both lanes |
+| `qemu.<bench>` | `# icount <bench> <n>` TAP comments printed by `tools/run-qemu` (or read from `--qemu-log`): exact instruction counts of the `t/qemu` programs and `vm-boot`, and of the tier-1 event path, `<program>-event-poll-max` (alarm interrupt to the scheduler's drain), `<program>-event-latency-max` (alarm interrupt to the first pin write of a `whenever` body) and `<program>-gc-max-pause` (ADR 0006, "The board's event path"), with `<program>-gc-max-mark` and `<program>-gc-overflows` (ADR 0015 D9), and `<program>-heap-added` for a program with `# qemu-flags: heap` (the GC heap it left in use above the booted VM's: `const-table`, a constant table in the image, ADR 0016; `const-table` and `const-table-heap` are D10's benchmark, 10,000 reads from the image table and from a heap copy); `repl-compile` and `repl-stack-peak` from the `repl` group of `tools/test-qemu-tether`. The thumbv6m lane's keys end in `-v6m`, plus `stack-peak-v6m` (the tethered run path of every t/qemu, t/spec and examples program on the Pico's split, the tether's `board` group), `heap-free-boot-v6m_min` (the GC heap free after boot on the Pico's split: D3's floor and the `gc-free` tags) and `rust-heap-idle-v6m` (the Rust heap in use after boot; tether check 1 also fails when it exceeds `port_common::board::RUST_HEAP_IDLE`, the figure the boards' Rust-heap contracts are validated with); `xtask budgets` runs both lanes |
 | `qemu.<bench>-mmu-1m_min` | MMU at 1M instructions of virtual time, permille (a minimum), computed by `xtask budgets` (`crates/xtask/src/mmu.rs`) from the `# gc-trace` and `# gc-interval` lines `tools/run-qemu` prints for every t/qemu program that collected (ADR 0015 D9); `-mmu-1m-v6m_min` on the thumbv6m lane. `xtask mmu FILE` prints the MMU and BMU curve of a log |
 | `qemu.<bench>-alloc-max`, `-alloc-sweep-max` | react-blink and gc-churn: the longest allocation search off the fast path and the most lazy sweeping inside one allocation, in instructions, timed by the heap while the suite traces them (ADR 0015 D9) |
 | `qemu.gc-idle-idle-share_min` | permille of `t/qemu/gc-idle.raku`'s collections made at idle (`GC::idle` on), from its GC log (`-idle-share-v6m_min` on the v6m lane) |
@@ -514,7 +520,8 @@ default set must be exactly the board's lines of `t/hw/expected-skips.txt`
 failed runner check. The programs that need an event script or arguments
 are left out of a board run, not skipped. It
 ends with the board-only programs
-in `t/hw/*.raku` (GPIO 2 and 3 must be unconnected). They have no host
+in `t/hw/*.raku` (the board's test pins `TEST0` and `TEST1`, GPIO 2 and 3
+on the Picos, must be unconnected). They have no host
 reference: each passes when it exits 0 with a complete, passing TAP plan
 and every metric it prints is within `budgets.toml` `[hw.<board>]`/
 `[gc.<board>]`, the board definition's tables (a `_min` key is a lower
@@ -664,7 +671,7 @@ on the host with the real VM; no board is needed
 
 | Where | Command | What |
 | --- | --- | --- |
-| `ports/common` (`port-common`, `board-runtime`) | `cargo test` in `ports/common` | COBS, CRC-32, frames (every single-bit flip rejected), `HELLO`/`POLL`/`INFO` payloads, flash plans, the NOR flash simulator, the prelude blob (format 2, with its name table), the console state machine (plain lines, frame capture, reply cache, NAKs, idle return to plain text, `POLL` packing) and the **power-loss tests** of the program store |
+| `ports/common` (`port-common`, `board-runtime`) | `cargo test` in `ports/common` | COBS, CRC-32, frames (every single-bit flip rejected), `HELLO`/`POLL`/`INFO` payloads, flash plans, the NOR flash simulator, the prelude blob (format 2, with its name table), the console state machine (plain lines, frame capture, reply cache, NAKs, idle return to plain text, `POLL` packing), the console drop policy (`txdrain`), board pin names and the Rust-heap contract (`board`), the safe-boot decision per reset kind (`safeboot`) and the **power-loss tests** of the program store |
 | `crates/tether` | `cargo test -p tether` | end to end: the host client drives the runtime on a simulated board (`board-runtime` feature `sim`: `hal-fake`, simulated flash, in-process loopback); `tests/source.rs`: programs compiled on the board (`run_source`, `install_source`, ADR 0017 D1) print, exit and fail as the host-compiled image run with `EXEC` does for every `t/qemu` program (`modules.raku` aside: no module files on a board), survive the install power cuts, and refuse oversized RAM programs and a second run while one runs |
 | `crates/port-host` | `cargo test -p port-host --test board` | the `microraku --board` CLI against a simulated board on a TCP or Unix socket |
 

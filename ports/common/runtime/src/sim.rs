@@ -451,6 +451,7 @@ impl Platform for SimPlatform {
             name: "sim",
             firmware: env!("CARGO_PKG_VERSION"),
             identity: &SIM_BOARD,
+            bootsel: BoardInfo::NO_BOOTLOADER,
         }
     }
 }

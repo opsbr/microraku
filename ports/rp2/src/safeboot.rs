@@ -80,7 +80,7 @@ pub fn boot(psm_reset: bool) -> Decision {
     let reason = wd.reason().read();
     let timer = safeboot::watchdog_fired(reason.timer(), psm_reset);
     let d = safeboot::decide(wd.scratch0().read(), timer);
-    wd.scratch0().write_value(d.scratch);
+    wd.scratch0().write_value(d.record);
     start_watchdog();
     d
 }
@@ -110,7 +110,13 @@ pub fn board_name(d: &Decision) -> &'static str {
         (true, LastReset::Watchdog) => {
             concat!(board_name!(), " (restarted after a hang: watchdog)")
         }
-        (true, LastReset::Clean) => board_name!(),
+        // Neither is recorded or reported on the RP2: no overflow
+        // backstop records `Cause::Overflow` (the RP2350's is a fault),
+        // and `rp2_logic::safeboot::reset_kind` never says brown-out.
+        (true, LastReset::Overflow) => {
+            concat!(board_name!(), " (restarted after a stack overflow)")
+        }
+        (true, LastReset::Clean | LastReset::BrownOut) => board_name!(),
     }
 }
 
@@ -120,6 +126,7 @@ pub fn board_info(d: &Decision) -> BoardInfo {
         name: board_name(d),
         firmware: env!("CARGO_PKG_VERSION"),
         identity: &crate::board::IDENTITY,
+        bootsel: crate::BOARD.run.bootsel,
     }
 }
 

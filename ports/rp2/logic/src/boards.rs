@@ -5,51 +5,45 @@
 //! values) and, through `xtask board`, by the shell tools.
 //!
 //! A definition has a **link-time** part ([`LinkTime`]: flash plan, boot
-//! block, RAM split per size profile), baked into a firmware build, and a
-//! **run-time** part ([`RunTime`]: REPL and image limits, pins, USB
-//! strings, clock), which the firmware reads as constants (releases keep
-//! per-board builds, ADR 0019 D1, so no board blob reads it at run time). Every board and the host keep the same global names:
-//! boards differ in values, never in names (D6), so one VM build id
-//! serves every board of a checkout.
+//! block, RAM split per size profile), baked into a firmware build, the
+//! USB identity ([`Usb`]), and a **run-time** part
+//! ([`port_common::board::RunTime`], shared with the other ports since ADR
+//! 0018 D3: REPL and image limits, the LED, named pins, clock, the
+//! `:bootsel` sentence), which the firmware reads as constants (releases
+//! keep per-board builds, ADR 0019 D1, so no board blob reads it at run
+//! time). Every board and the host keep the same global names: boards
+//! differ in values, never in names (D6), so one VM build id serves every
+//! board of a checkout.
 //!
 //! **The Rust-heap contract** (D3), checked by [`BoardDef::validate`] for
-//! every profile against the stated idle figure [`RUST_HEAP_IDLE`]: a
-//! program the host accepts may use [`RUST_HEAP_LIMIT`] of Rust heap for
-//! native temporaries while the board holds its RAM image in the same
-//! heap, so `Rust heap − idle − max_ram_image ≥ rust_heap_limit`; and the
-//! standalone REPL keeps its reserve, `Rust heap − idle ≥ heap_reserve`.
+//! every profile through [`port_common::board::RunTime::check_rust_heap`]
+//! against the stated idle figure [`RUST_HEAP_IDLE`].
 
 use port_common::layout::{self, FlashPlan};
 
+pub use port_common::board::{
+    ImageLimits, Led, PinName, Pins, ReplLimits, RunTime, RUST_HEAP_IDLE, RUST_HEAP_LIMIT,
+};
+
 use crate::chip::Chip;
 
-/// Rust heap in use once a VM has booted, the figure every definition's
-/// contract is checked against: the larger of the QEMU tether firmware's
-/// two lanes (`--info` `rust-heap-used` right after boot, with the
-/// prelude), measured 2026-12-03 (11,913 after M6, 11,885 at M6 step 4).
-/// `tools/test-qemu-tether` check 1 fails when a lane's booted firmware
-/// uses more, and `budgets.toml [qemu] rust-heap-idle-v6m` holds the v6m
-/// figure exactly, so growth shows before it eats the contract's margins.
-/// It was 47,129 B before the boot-RAM cuts of M6 step 4 (ADR 0014 D3: 256
-/// roots, the natives and global names as tables in flash). Raised on
-/// 2026-12-03 by +52 B to 11,965 (ADR 0015 step "metrics first"): the
-/// prelude's fourth image, the built-in `GC` module, and `class VM`.
-/// Raised on 2026-12-03 by +16 B to 11,981 (ADR 0015 step 2):
-/// `GC::threshold` and `GC::idle` (the M33 lane read 11,981, now the
-/// larger). Raised on 2026-12-03 by +952 B to 12,933 (ADR 0015 step 3,
-/// D7): the immortal and dirty bitmaps of the sealed boot prefix (1 bit
-/// each per block below `boot_top`, 3,790 blocks; the ADR's ESTIMATE was
-/// +~940). Raised on 2026-12-03 by the merge of ADR 0016's constants
-/// track: +36 B (step 2: the prelude's `&__const-positional`,
-/// `&__const-associative` and `Map.new`, their globals and inline-cache
-/// slots) and +4 B (step 8: the `HELLO` reply the runtime keeps encoded
-/// gained `max_ram_image`, D8).
-pub const RUST_HEAP_IDLE: u32 = 12_973;
+/// What the Picos' `:bootsel` prints before they reboot into the boot
+/// ROM's USB bootloader.
+pub const BOOTSEL: &str = "rebooting into the USB bootloader: flash with picotool or copy a UF2";
 
-/// Rust heap a program may use for native temporaries: what the host
-/// enforces (`MICRORAKU_RUST_HEAP_LIMIT`, the justfile's `spec`,
-/// `runners.toml [qemu] rust_heap_limit`).
-pub const RUST_HEAP_LIMIT: u32 = 32 * 1024;
+/// The Picos' named pins: `GP0` up to `GP28` (the header ends there), and
+/// GPIO 2 and 3 as `TEST0` and `TEST1` (unconnected on a bare board).
+pub const PICO_PINS: Pins = Pins {
+    prefix: "GP",
+    last: 28,
+    test: [2, 3],
+};
+
+/// The Picos' LED: GPIO 25, active high.
+pub const PICO_LED: Led = Led::Gpio {
+    gpio: 25,
+    active_low: false,
+};
 
 /// How the board's boot ROM finds the firmware.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -145,46 +139,6 @@ pub struct RamSplit {
     pub gc_heap: GcHeap,
 }
 
-/// The standalone REPL's limits (ADR 0012's constants, per board since
-/// ADR 0014 D3; `board_runtime::Config` fields).
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(test, derive(Debug))]
-pub struct ReplLimits {
-    /// Nesting the board's parser accepts (the language limit, with its
-    /// message; the host's is 48).
-    pub max_depth: u32,
-    /// Stack kept below the stack-check floor for what runs between two
-    /// polls, bytes.
-    pub stack_margin: u32,
-    /// Stack that must be free before compile-time code runs, bytes.
-    pub eval_stack: u32,
-    /// Rust heap the REPL keeps free for compiling, bytes.
-    pub heap_reserve: u32,
-}
-
-/// Program image limits (`board_runtime::Config` fields).
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(test, derive(Debug))]
-pub struct ImageLimits {
-    /// Largest program or REPL line accepted into RAM, bytes.
-    pub max_ram_image: u32,
-    /// RAM all REPL lines of one tethered session may use, bytes.
-    pub repl_budget: u32,
-    /// Rust heap that must stay free after an installed program loads.
-    pub install_headroom: u32,
-    /// Rust heap a program may use for native temporaries (also read by
-    /// the host tools).
-    pub rust_heap_limit: u32,
-}
-
-/// The board's LED.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(test, derive(Debug))]
-pub enum Led {
-    /// On a GPIO of the chip.
-    Gpio(u8),
-}
-
 /// Where the USB serial number comes from.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug))]
@@ -228,26 +182,6 @@ pub struct LinkTime {
     pub tethered: RamSplit,
 }
 
-/// The run-time part of a board definition: values the firmware reads
-/// (the schema of a later board blob).
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(test, derive(Debug))]
-pub struct RunTime {
-    /// The standalone REPL's limits.
-    pub repl: ReplLimits,
-    /// Program image limits.
-    pub images: ImageLimits,
-    /// The LED, if the board has one on a GPIO.
-    pub led: Option<Led>,
-    /// Named header pins `GP0` up to `GP<n>` (the Pico's header ends at
-    /// `GP28`).
-    pub last_gp: u8,
-    /// USB identity.
-    pub usb: Usb,
-    /// System clock, Hz.
-    pub clock_hz: u32,
-}
-
 /// A board.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct BoardDef {
@@ -265,6 +199,8 @@ pub struct BoardDef {
     pub default_profile: Profile,
     /// Link-time part.
     pub link: LinkTime,
+    /// USB identity.
+    pub usb: Usb,
     /// Run-time part.
     pub run: RunTime,
 }
@@ -304,16 +240,17 @@ pub const PICO2: BoardDef = BoardDef {
             install_headroom: 16 * 1024,
             rust_heap_limit: RUST_HEAP_LIMIT,
         },
-        led: Some(Led::Gpio(25)),
-        last_gp: 28,
-        usb: Usb {
-            vid: 0x1209,
-            pid: 0x0001,
-            manufacturer: "microraku",
-            product: "microraku-pico2",
-            serial: Serial::ChipId,
-        },
+        led: Some(PICO_LED),
+        pins: PICO_PINS,
         clock_hz: 150_000_000,
+        bootsel: BOOTSEL,
+    },
+    usb: Usb {
+        vid: 0x1209,
+        pid: 0x0001,
+        manufacturer: "microraku",
+        product: "microraku-pico2",
+        serial: Serial::ChipId,
     },
 };
 const _: () = PICO2.validate();
@@ -369,16 +306,17 @@ pub const PICO: BoardDef = BoardDef {
             install_headroom: 16 * 1024,
             rust_heap_limit: RUST_HEAP_LIMIT,
         },
-        led: Some(Led::Gpio(25)),
-        last_gp: 28,
-        usb: Usb {
-            vid: 0x1209,
-            pid: 0x0001,
-            manufacturer: "microraku",
-            product: "microraku-pico",
-            serial: Serial::FlashUniqueId,
-        },
+        led: Some(PICO_LED),
+        pins: PICO_PINS,
         clock_hz: 125_000_000,
+        bootsel: BOOTSEL,
+    },
+    usb: Usb {
+        vid: 0x1209,
+        pid: 0x0001,
+        manufacturer: "microraku",
+        product: "microraku-pico",
+        serial: Serial::FlashUniqueId,
     },
 };
 const _: () = PICO.validate();
@@ -487,27 +425,14 @@ impl BoardDef {
         }
     }
 
-    /// The pin a name means on this board: `LED` (when the LED is on a
-    /// GPIO) or `GP0` up to the last header pin.
+    /// The GPIO a name means on this board: `LED`, `TEST0`, `TEST1` or
+    /// `GP0` up to the last header pin ([`RunTime::pin`]; a Pico's LED is
+    /// a plain GPIO, [`BoardDef::validate`]).
     pub fn pin(&self, name: &str) -> Option<u8> {
-        if name == "LED" {
-            return match self.run.led {
-                Some(Led::Gpio(n)) => Some(n),
-                None => None,
-            };
+        match self.run.pin(name)? {
+            PinName::Gpio(n) => Some(n),
+            PinName::Led(_) => None,
         }
-        let digits = name.strip_prefix("GP")?;
-        if digits.is_empty() || digits.len() > 2 || (digits.len() > 1 && digits.starts_with('0')) {
-            return None;
-        }
-        let mut n: u8 = 0;
-        for b in digits.bytes() {
-            if !b.is_ascii_digit() {
-                return None;
-            }
-            n = n * 10 + (b - b'0');
-        }
-        (n <= self.run.last_gp).then_some(n)
     }
 
     /// The compile-time checks of a definition (call in a `const`):
@@ -524,17 +449,14 @@ impl BoardDef {
             _ => panic!("the boot block does not suit the chip"),
         }
         let r = &self.run;
-        assert!(
-            r.repl.max_depth >= 16 && r.repl.max_depth <= 48,
-            "max_depth out of range"
-        );
-        assert!(
-            r.images.rust_heap_limit == RUST_HEAP_LIMIT,
-            "the host enforces RUST_HEAP_LIMIT"
-        );
-        assert!(r.last_gp < 30, "bank 0 has 30 GPIOs");
+        r.validate();
+        assert!(r.pins.last < 30, "bank 0 has 30 GPIOs");
         match r.led {
-            Some(Led::Gpio(n)) => assert!(n < 30, "the LED is not on a bank 0 GPIO"),
+            Some(Led::Gpio {
+                gpio,
+                active_low: false,
+            }) => assert!(gpio < 30, "the LED is not on a bank 0 GPIO"),
+            Some(_) => panic!("a Pico's LED is a plain GPIO"),
             None => {}
         }
         self.validate_ram(Profile::Full);
@@ -545,23 +467,8 @@ impl BoardDef {
         let split = self.ram(profile);
         let (_, ram) = self.chip.ram();
         // The Rust-heap contract (ADR 0014 D3).
-        let free = match split
-            .rust_heap
-            .checked_sub(RUST_HEAP_IDLE + self.run.images.max_ram_image)
-        {
-            Some(f) => f,
-            None => panic!("Rust heap smaller than idle + max_ram_image"),
-        };
-        assert!(
-            free >= self.run.images.rust_heap_limit,
-            "Rust heap - idle - max_ram_image < rust_heap_limit"
-        );
-        if matches!(profile, Profile::Full) {
-            assert!(
-                split.rust_heap - RUST_HEAP_IDLE >= self.run.repl.heap_reserve,
-                "Rust heap - idle < the REPL's heap reserve"
-            );
-        }
+        self.run
+            .check_rust_heap(split.rust_heap, matches!(profile, Profile::Full));
         let fixed = match (split.stacks, split.gc_heap) {
             (Stacks::Single, GcHeap::Fixed(gc)) => {
                 // The stack (the rest) must hold the deepest compile at the
@@ -719,8 +626,9 @@ mod tests {
         assert_eq!(b.run.images.max_ram_image, 32 * 1024);
         assert_eq!(b.run.images.repl_budget, 16 * 1024);
         assert_eq!(b.run.images.install_headroom, 16 * 1024);
-        assert_eq!(b.run.usb.product, "microraku-pico2");
-        assert_eq!(b.run.usb.serial, Serial::ChipId);
+        assert_eq!(b.usb.product, "microraku-pico2");
+        assert_eq!(b.usb.serial, Serial::ChipId);
+        assert_eq!(b.run.bootsel, BOOTSEL);
     }
 
     #[test]
@@ -747,8 +655,8 @@ mod tests {
         assert_eq!(b.run.repl.eval_stack, 15 * 1024);
         assert_eq!(b.run.repl.heap_reserve, 40 * 1024);
         assert_eq!(b.run.images.max_ram_image, 16 * 1024);
-        assert_eq!(b.run.usb.product, "microraku-pico");
-        assert_eq!(b.run.usb.serial, Serial::FlashUniqueId);
+        assert_eq!(b.usb.product, "microraku-pico");
+        assert_eq!(b.usb.serial, Serial::FlashUniqueId);
         assert_eq!(b.run.clock_hz, 125_000_000);
     }
 
@@ -820,6 +728,8 @@ mod tests {
     fn named_pins() {
         for b in &BOARDS {
             assert_eq!(b.pin("LED"), Some(25));
+            assert_eq!(b.pin("TEST0"), Some(2));
+            assert_eq!(b.pin("TEST1"), Some(3));
             assert_eq!(b.pin("GP0"), Some(0));
             assert_eq!(b.pin("GP28"), Some(28));
             assert_eq!(b.pin("GP29"), None);

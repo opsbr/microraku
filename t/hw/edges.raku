@@ -1,8 +1,10 @@
-# Tier 2: real pin edges with no wiring. GPIO 2 and 3 must be unconnected
-# (they are on a bare Pico 2): a floating input follows its internal pull,
-# so `$pin.pull('up')` / `.pull('down')` drive the pad itself through the
-# pull resistor, and every level change goes through the whole event
-# path: the IO_BANK0 edge latch and interrupt, the firmware's edge task,
+# Tier 2: real pin edges with no wiring. The board's test pins `TEST0`
+# and `TEST1` must be unconnected (GPIO 2 and 3 on the Picos and in
+# hal-fake, free on a bare board; each board names its own, ADR 0018
+# D11): a floating input follows its internal pull, so `$pin.pull('up')`
+# / `.pull('down')` drive the pad itself through the pull resistor, and
+# every level change goes through the whole event path: the GPIO edge
+# latch and interrupt (IO_BANK0 on the Picos), the firmware's edge task,
 # the EventRing, the scheduler and the `whenever` body.
 #
 # tools/run-hw runs the programs in t/hw on the board only (real time,
@@ -12,7 +14,7 @@ use Test;
 use Board;
 plan 14;
 
-my $p = Pin.new(2, :in, :pull-down);
+my $p = Pin.new('TEST0', :in, :pull-down);
 nok $p.read, 'a floating input pulled down reads low';
 $p.pull('up');
 ok $p.read, 'and high right after pulling it up';
@@ -57,7 +59,7 @@ is $inside, 20, 'every edge is stamped inside the call that made it';
 my ($rises, $falls) = 0, 0;
 react {
     whenever $p.rising { $rises++ }
-    whenever Pin.new(3, :in, :pull-up).falling { $falls++ }
+    whenever Pin.new('TEST1', :in, :pull-up).falling { $falls++ }
     whenever Promise.in(0) { for ^5 { $p.pull('up'); $p.pull('down') } }
     whenever Promise.in(0.2) { done }
 }
@@ -102,7 +104,7 @@ is $p.dropped - $d0, 8, '.dropped counts the 8 the ring had no room for';
 # Reconfiguring stops listening: no stale edge from before reaches a new
 # react.
 my $stale = 0;
-$p = Pin.new(2, :in, :pull-down);
+$p = Pin.new('TEST0', :in, :pull-down);
 react {
     whenever $p.edges { $stale++ }
     whenever Promise.in(0.05) { done }

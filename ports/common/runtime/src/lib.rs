@@ -20,6 +20,9 @@
 //!   compiler run on the board, ADR 0012), framed tether protocol once a
 //!   host tool sends a frame (`port_common::proto`,
 //!   `docs/adr/0010-tethered-protocol-and-install.md`).
+//! * **Console drop policy** ([`txdrain`], ADR 0018 D5): a TX ring that
+//!   discards and counts output when a transport that cannot sense the
+//!   host finds nobody reading, so the VM never waits on it.
 //! * **REPL** (`runtime::repl`): line editing, commands, multi-line input,
 //!   compile in the session VM's environment with `BEGIN`/`constant`
 //!   evaluated on the board, out of memory and stack as errors
@@ -55,6 +58,7 @@ mod session;
 pub mod stackfloor;
 #[cfg(feature = "sim")]
 pub mod sim;
+pub mod txdrain;
 
 pub use platform::{BoardInfo, Platform, RustHeap, Transport};
 pub use rthal::RtHal;

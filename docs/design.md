@@ -138,7 +138,7 @@ class SIO is repr('MMIO') is address(0xD000_0000) {
 **Interpreter placement**
 
 - On the RP2350 the dispatch loop should run from SRAM, not through the flash cache, or cache misses dominate.
-- `vm-core` exposes the loop as a generic `#[inline]` function. Each port instantiates it inside its own RAM-placed function, so the core crates stay free of target-specific attributes.
+- `vm-core` exposes the loop as a generic `#[inline]` function. Each port instantiates it inside its own RAM-placed function, so the core crates stay free of target-specific attributes: a `.data.ram_func.*` section on the ARM ports, esp-hal's `#[ram]` (`.rwtext`) on the ESP32s, whose internal SRAM is not executable at its data-bus address (`board_runtime::Platform::run_slice`, ADR 0018 D3).
 
 **Compile-time evaluation**
 

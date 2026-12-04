@@ -22,6 +22,10 @@ default = []
 # The flash simulator (`flash::SimFlash`), for host tests and the host-side
 # board simulator. Never enabled in firmware.
 sim = []
+# `Debug` for the board definition and safe-boot types (`board`,
+# `safeboot`), for other crates' host tests (`rp2-logic`'s); never in
+# firmware.
+debug = []
 
 [dependencies]
 # No dependencies: this crate must build for every embedded target, and the

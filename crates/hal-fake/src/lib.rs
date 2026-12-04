@@ -38,10 +38,16 @@ pub const BOARD_NAME: &str = "sim";
 pub const BOARD_CHIP: &str = "rp2350";
 
 /// The pin a name means on the simulated board, as on a Pico 2: `LED` is
-/// GPIO 25, `GP0` up to `GP28` the header pins (`Pin.new('LED', :out)`).
+/// GPIO 25, `TEST0` and `TEST1` GPIO 2 and 3 (the unconnected pins `t/hw`
+/// drives through their pulls, ADR 0018 D11), `GP0` up to `GP28` the
+/// header pins (`Pin.new('LED', :out)`; the boards' table is
+/// `port_common::board::RunTime::pin`).
 pub fn pin_named(name: &str) -> Option<hal::PinId> {
-    if name == "LED" {
-        return Some(25);
+    match name {
+        "LED" => return Some(25),
+        "TEST0" => return Some(2),
+        "TEST1" => return Some(3),
+        _ => {}
     }
     let digits = name.strip_prefix("GP")?;
     if digits.is_empty() || digits.len() > 2 || (digits.len() > 1 && digits.starts_with('0')) {

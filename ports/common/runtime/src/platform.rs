@@ -45,6 +45,15 @@ pub trait Transport {
     fn flushed(&mut self) -> bool {
         true
     }
+    /// Output bytes the port has discarded because no host read them, if
+    /// it keeps such a count: `INFO`'s `console-dropped`. A transport
+    /// that cannot sense the host and must not block on it (the ESP32s'
+    /// USB-Serial-JTAG) discards output under [`crate::txdrain`]'s drop
+    /// policy; ports that drop nothing, or drop silently while no host is
+    /// connected (the Picos, by DTR), return `None`.
+    fn output_dropped(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// Fixed facts about the board, for the banner and `HELLO`.
@@ -58,6 +67,19 @@ pub struct BoardInfo {
     /// `Board::chip()` (also in `HELLO` and `INFO`), the named pins of
     /// `Pin.new('LED')`, and the chip `?mmio` images must match.
     pub identity: &'static vm_core::BoardIdentity,
+    /// What the REPL's `:bootsel` prints before it calls
+    /// [`Platform::reboot_to_bootloader`] (ADR 0018 D3, D5): on the Picos
+    /// "rebooting into the USB bootloader: ...", on a board whose
+    /// bootloader the firmware cannot enter the way there (an ESP board:
+    /// espflash's reset), elsewhere [`BoardInfo::NO_BOOTLOADER`]. The
+    /// board definition supplies it (`port_common::board::RunTime`).
+    pub bootsel: &'static str,
+}
+
+impl BoardInfo {
+    /// The `:bootsel` sentence of a board without a bootloader to reboot
+    /// into (QEMU, the host simulator, the browser playground).
+    pub const NO_BOOTLOADER: &'static str = "this board has no USB bootloader";
 }
 
 /// Rust-heap usage, if the port's allocator reports it.
@@ -88,7 +110,9 @@ pub trait Platform: Sized {
 
     /// Runs up to `budget` interpreter steps: the port's RAM-placed
     /// function that instantiates `vm_core::run_loop` for this HAL type
-    /// (`docs/design.md`, "Interpreter placement"):
+    /// (`docs/design.md`, "Interpreter placement"). How a function gets
+    /// into RAM is the port's: on the ARM ports a `.data.ram_func.*`
+    /// section that cortex-m-rt copies with `.data`,
     ///
     /// ```ignore
     /// #[inline(never)]
@@ -97,6 +121,12 @@ pub trait Platform: Sized {
     ///     vm_core::run_loop(vm, hal, budget)
     /// }
     /// ```
+    ///
+    /// and on the ESP32s esp-hal's `#[ram]`, which places it in `.rwtext`
+    /// (ADR 0018 D3): on the C3 and S3 the data-bus address of internal
+    /// SRAM is not executable, so RAM code must go through `.rwtext`, never
+    /// a `.data` section. Either way the RAM-placement check (`tools/run-qemu`,
+    /// ADR 0006) lists the calls it still makes into flash.
     fn run_slice(vm: &mut Vm, hal: &mut RtHal<'_, Self>, budget: u32) -> Status;
 
     /// Sleeps until a HAL event is queued, the HAL clock reaches

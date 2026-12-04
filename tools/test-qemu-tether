@@ -381,7 +381,7 @@ group_board() {
             note "no rust-heap figures"; r=1
         else
             # The contracts are validated against a stated idle figure
-            # (rp2_logic::boards::RUST_HEAP_IDLE): the firmware must not
+            # (port_common::board::RUST_HEAP_IDLE): the firmware must not
             # use more.
             ((idle <= def[rust_heap_idle])) ||
                 { note "Rust heap idle $idle > the stated RUST_HEAP_IDLE ${def[rust_heap_idle]}"; r=1; }

@@ -36,5 +36,10 @@ compiler = { path = "../../../crates/compiler", optional = true }
 
 hal-fake = { path = "../../../crates/hal-fake", optional = true }
 
+# Host tests only: the console drop policy on hal-fake's virtual clock
+# (`txdrain`, ADR 0018 D12).
+[dev-dependencies]
+hal-fake = { path = "../../../crates/hal-fake" }
+
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -9,8 +9,9 @@
 //!
 //! - [`boards`]: the board definitions ([`boards::PICO`],
 //!   [`boards::PICO2`]): flash plan, boot block, RAM split per size
-//!   profile, the REPL's and the images' limits, pins, USB identity; and
-//!   which board a firmware build's features select.
+//!   profile, USB identity, and the run-time half shared with the other
+//!   ports (`port_common::board`: the REPL's and the images' limits, pins);
+//!   and which board a firmware build's features select.
 //! - [`chip`]: what differs between the RP2040 and the RP2350 (target,
 //!   RAM, UF2 family, watchdog reset selection and load, pads).
 //! - [`timers`]: the HAL timers' absolute schedule (`hal::Timers`
@@ -22,8 +23,9 @@
 //!   signal on a listened pin cannot starve the VM.
 //! - [`mmio`]: the allow-lists `Mmio::mmio_read32`/`mmio_write32` check,
 //!   one table per chip.
-//! - [`safeboot`]: the crash counter in a watchdog scratch register that
-//!   skips autorun after repeated crashes.
+//! - [`safeboot`]: the RP2's reset reasons for the shared safe-boot
+//!   policy (`port_common::safeboot`), whose crash record lives in a
+//!   watchdog scratch register.
 //! - [`stackpaint`]: the painted stack bottoms that tell an RP2040 stack
 //!   overflow (a lockup the watchdog ends) from a hang.
 //! - [`mpu`]: the RP2040's stack guards as PMSAv6 MPU regions.

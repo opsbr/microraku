@@ -21,7 +21,7 @@ pub fn pairs(b: &BoardDef) -> Vec<(&'static str, String)> {
         ("chip_feature", b.chip.feature().to_string()),
         ("probe_chip", b.chip.probe_chip().to_string()),
         ("uf2_family", b.chip.uf2_family_name().to_string()),
-        ("usb_product", b.run.usb.product.to_string()),
+        ("usb_product", b.usb.product.to_string()),
         ("default_profile", b.default_profile.name().to_string()),
         ("elf", elf_name(b, Profile::Full)),
         ("elf_tethered", elf_name(b, Profile::Tethered)),
@@ -48,6 +48,12 @@ pub fn pairs(b: &BoardDef) -> Vec<(&'static str, String)> {
         // checks that the booted firmware stays within it.
         ("rust_heap_idle", boards::RUST_HEAP_IDLE.to_string()),
         ("clock_hz", b.run.clock_hz.to_string()),
+        // The unconnected pins t/hw's untagged edge and latency programs
+        // drive (`TEST0`, `TEST1`; ADR 0018 D11).
+        (
+            "test_pins",
+            format!("{} {}", b.run.pins.test[0], b.run.pins.test[1]),
+        ),
     ]
 }
 
@@ -115,6 +121,7 @@ mod tests {
         assert_eq!(get("gc_heap"), "327680\n");
         assert_eq!(get("rust_heap_limit"), "32768\n");
         assert_eq!(get("max_depth"), "32\n");
+        assert_eq!(get("test_pins"), "2 3\n");
     }
 
     #[test]

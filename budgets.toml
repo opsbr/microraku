@@ -163,7 +163,8 @@ passing_min = 0            # never decreases
 # re-based the same way, each within 0.3% of that sum.
 # Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check: 369788 -> 371052 (+1264).
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 371,052 -> 365,756 (-5296).
-vm_bytes_max = 365756  # [293716]
+# Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): the QEMU board's pin names now resolve through port_common::board::RunTime::pin (TEST0, TEST1, PinName; pin_named 118 -> 182 B), and the machine outliner re-partitions around it: 365,756 -> 365,836 (+80).
+vm_bytes_max = 365836  # [293716]
 # The same firmware built for thumbv6m-none-eabi (the tier-1 v6m lane,
 # ADR 0014 D8: ARMv6-M code, the RP2040's instruction set), first
 # recorded 2026-12-03 (M6 step 3) from `just budgets`: +14,460 B (+4.5%)
@@ -189,7 +190,8 @@ vm_bytes_max = 365756  # [293716]
 # sum of both tracks' raises (see vm_bytes_max).
 # Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check: 385984 -> 387244 (+1260).
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 387,244 -> 380,532 (-6712).
-vm_bytes_v6m_max = 380532
+# Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): as vm_bytes_max: the shared pin names (TEST0, TEST1): 380,532 -> 380,612 (+80).
+vm_bytes_v6m_max = 380612
 # VM + builtins + board runtime + parser + compiler: the QEMU tether
 # firmware (`microraku-qemu-tether`), which carries the on-board compiler
 # since M4 (ADR 0012). Measured by `xtask budgets` from tools/test-qemu-tether's
@@ -331,7 +333,8 @@ vm_bytes_v6m_max = 380532
 # Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check: 695648 -> 696296 (+648).
 # Lowered on 2026-12-04 by M8 step 2 (ADR 0017 D1): the install commit shared by `LOAD_END` and `install_source` (`commit_install`, out of line), `busy()` counting a pending REPL input, the last program's outcome for `take_outcome`; `run_source` and `install_source` themselves are not linked into a firmware (nothing calls them there): 696296 -> 696152 (-144).
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 696,152 -> 686,800 (-9352).
-vm_compiler_bytes_max = 686800  # [307200 provisional]
+# Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): the tether firmware: the shared pin names (TEST0, TEST1; pin_named +64 B), port_common::safeboot's decision over ResetKind (parse 40 -> 44 B, the Overflow and BrownOut arms), BoardInfo's `:bootsel` sentence and the INFO `console-dropped` hook: 686,800 -> 686,912 (+112).
+vm_compiler_bytes_max = 686912  # [307200 provisional]
 # The tether firmware built for thumbv6m-none-eabi with the Pico's RAM
 # split (ADR 0014 D8), first recorded 2026-12-03 (M6 step 3): +26,656 B
 # (+4.3%) over the M33 build; besides Thumb-1 code, the v6m build adds
@@ -365,7 +368,8 @@ vm_compiler_bytes_max = 686800  # [307200 provisional]
 # Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check: 725052 -> 725808 (+756).
 # Raised on 2026-12-04 by M8 step 2 (ADR 0017 D1): the install commit shared by `LOAD_END` and `install_source` (`commit_install`, out of line), `busy()` counting a pending REPL input, the last program's outcome for `take_outcome`; `run_source` and `install_source` themselves are not linked into a firmware (nothing calls them there); the ARMv6-M code grows where the Armv8-M code shrinks: 725808 -> 725888 (+80).
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 725,888 -> 710,132 (-15756).
-vm_compiler_bytes_v6m_max = 710132
+# Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): as vm_compiler_bytes_max: 710,132 -> 710,244 (+112).
+vm_compiler_bytes_v6m_max = 710244
 # Per-ELF flash, first recorded 2026-12-03 (M2). pico2 (was rp2350) and
 # tether are the board firmwares (VM + board runtime + tether server + chip
 # HAL); pico2 includes the 60,048-byte prelude blob linked at the prelude partition,
@@ -445,7 +449,8 @@ vm_compiler_bytes_v6m_max = 710132
 # Raised on 2026-12-04 by +48 B to 557,648 (M8 step 4, ADR 0017): t/spec/board-names.raku's
 # table of boards gained `playground => 'rp2350'` (the browser playground's
 # board name); measured by M8 step 6's first full `just budgets`.
-microraku_qemu_suite_bytes = 557648  # [66272]
+# Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): the suite firmware's pin names through port_common::board (TEST0, TEST1): 557,648 -> 557,664 (+16).
+microraku_qemu_suite_bytes = 557664  # [66272]
 # Raised on 2026-12-03 by +688 B (M5 phase 1, ADR 0013): the prelude's
 # Test and Board export their symbols as `&Test::EXPORT::DEFAULT::ok`,
 # `Board::EXPORT::DEFAULT::Pin` (+ `?mod Test`, `?mod Board`), and their
@@ -515,7 +520,8 @@ microraku_qemu_prelude_bytes = 66320  # [60048]
 # Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check: 695648 -> 696296 (+648).
 # Lowered on 2026-12-04 by M8 step 2 (ADR 0017 D1): the install commit shared by `LOAD_END` and `install_source` (`commit_install`, out of line), `busy()` counting a pending REPL input, the last program's outcome for `take_outcome`; `run_source` and `install_source` themselves are not linked into a firmware (nothing calls them there): 696296 -> 696152 (-144).
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 696,152 -> 686,800 (-9352).
-microraku_qemu_tether_bytes = 686800  # [310616]
+# Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): as vm_compiler_bytes_max: 686,800 -> 686,912 (+112).
+microraku_qemu_tether_bytes = 686912  # [310616]
 # Raised on 2026-12-03 to 359,856 (M3 hw-events): HEAD 578d4a4 measured
 # 358,384 (+1,384 over the M2 value); M3 adds +1,472: `Pin.pull`
 # (prelude +400 B), the edge task's lost-edge check, the faster XIP setup
@@ -601,7 +607,8 @@ microraku_qemu_tether_bytes = 686800  # [310616]
 # Lowered on 2026-12-04 by M8 step 2 (ADR 0017 D1): the install commit shared by `LOAD_END` and `install_source` (`commit_install`, out of line), `busy()` counting a pending REPL input, the last program's outcome for `take_outcome`; `run_source` and `install_source` themselves are not linked into a firmware (nothing calls them there): 727644 -> 727388 (-256).
 # Raised on 2026-12-04 by the reset fix (the `--reset` failures of tier 2, ADR 0017's M8 status notes): the USB transmit task confirms its last packet with a zero-length one before a reset (`usb::flushed`, `usb::drain`), and the runtime's `drain_tx` waits for `Transport::flushed`: 727388 -> 727668 (+280).
 # Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 727,668 -> 727,864 (+196).
-microraku_pico2_bytes = 727864  # [357000]
+# Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): the shared board schema (port_common::board: pin names with TEST0/TEST1, the `:bootsel` sentence from the board), port_common::safeboot over ResetKind (two more banner arms) and the INFO `console-dropped` hook: 727,864 -> 728,080 (+216).
+microraku_pico2_bytes = 728080  # [357000]
 # The Pico (RP2040, ADR 0014 D5: a 768 KiB firmware region), first
 # recorded 2026-12-03 (M6 step 7) from the main checkout's `tools/build-rp2
 # pico` and `tools/build-rp2 pico tethered` (release, thumbv6m): firmware
@@ -634,7 +641,8 @@ microraku_pico2_bytes = 727864  # [357000]
 # Raised on 2026-12-04 by M8 step 2 (ADR 0017 D1): the install commit shared by `LOAD_END` and `install_source` (`commit_install`, out of line), `busy()` counting a pending REPL input, the last program's outcome for `take_outcome`; `run_source` and `install_source` themselves are not linked into a firmware (nothing calls them there); the ARMv6-M code grows where the Armv8-M code shrinks. Built, not run on a Pico 1: 759032 -> 759096 (+64).
 # Raised on 2026-12-04 by the reset fix (the `--reset` failures of tier 2, ADR 0017's M8 status notes): the USB transmit task confirms its last packet with a zero-length one before a reset (`usb::flushed`, `usb::drain`), and the runtime's `drain_tx` waits for `Transport::flushed`; the 768 KiB slot (786,432 B) still holds it, 27,008 B to spare. Built, not run on a Pico 1: 759096 -> 759424 (+328).
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 759,424 -> 752,636 (-6788).
-microraku_pico_bytes = 752636
+# Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): as microraku_pico2_bytes: 752,636 -> 752,900 (+264).
+microraku_pico_bytes = 752900
 # Raised on 2026-12-03 by ADR 0015 step 2: +7,268 B to 435,172: as vm_bytes_max.
 # Raised on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark): +14,192 B to 449,364: as
 # vm_bytes_max.
@@ -648,7 +656,8 @@ microraku_pico_bytes = 752636
 # Raised on 2026-12-04 by M8 step 2 (ADR 0017 D1): the install commit shared by `LOAD_END` and `install_source` (`commit_install`, out of line), `busy()` counting a pending REPL input, the last program's outcome for `take_outcome`; `run_source` and `install_source` themselves are not linked into a firmware (nothing calls them there) (with `standalone-repl` only: the outcome). Built, not run on a Pico 1: 465140 -> 465188 (+48).
 # Raised on 2026-12-04 by the reset fix (the `--reset` failures of tier 2, ADR 0017's M8 status notes): the USB transmit task confirms its last packet with a zero-length one before a reset (`usb::flushed`, `usb::drain`), and the runtime's `drain_tx` waits for `Transport::flushed`. Built, not run on a Pico 1: 465188 -> 465516 (+328).
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 465,516 -> 463,228 (-2288).
-microraku_pico_tethered_bytes = 463228
+# Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): as microraku_pico2_bytes: 463,228 -> 463,460 (+232).
+microraku_pico_tethered_bytes = 463460
 # The Pico 2's tethered-only profile (`tools/build-rp2 pico2 tethered`,
 # ADR 0014 D3), first recorded 2026-12-04 (the M7 review: measured, never
 # budgeted); exact. tools/run-hw runs the full profile only.
@@ -1883,7 +1892,8 @@ gc-churn-gc-max-pause = 610216  # [3575732]
 # cheaper allocations. repl-stack-peak -160 (measured, exact).
 # Tightened on 2026-12-04 (M7 review fixes): 24,898,650 and 24,898,850 measured, the worst + 0.1%.
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 23,976,150, 23,976,350 and 23,976,600 measured, the worst + 0.1% (was 24,923,750).
-repl-compile = 24000600
+# Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): +0.54%, measured 24,105,550, 24,106,100, 24,106,350, 24,106,050 and 24,106,000 (HEAD before the step: 23,976,300 and 23,976,600), the worst + 0.1%. No compiler or parser code changed; bisecting the step's parts (the INFO hook, `:bootsel`, the pin names, board-runtime as a whole) moved none of it alone. The tether ELF's function sizes differ only in the new pin-name and safe-boot code, `vm_core::ops::parse_numeric` (+8 B), `exp_inline` (-8 B) and two more machine-outliner functions (+18 B): the outliner's choices, which the compile path runs through. The v6m lane did not move (24,262,350 and 24,263,050, within its band).
+repl-compile = 24130500
 # Raised on 2026-12-04 by the board REPL's evaluator carries the compile-time flag for `repl-const-compile-us-max`: 35509 -> 35517 (+8).
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 35,517 -> 35,333 (-184).
 repl-stack-peak = 35333
@@ -1975,7 +1985,8 @@ exceptions-v6m = 673085
 exit-status-v6m = 37851
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 229561570 -> 229777642 (+216072).
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 229,777,642 -> 224,530,102 (-5247540).
-gc-churn-v6m = 224530102
+# Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): the v6m VM firmware's code moved with the shared pin-name code (+80 B, the machine outliner's choices with it); two runs agree: 224,530,102 -> 224,530,108 (+6).
+gc-churn-v6m = 224530108
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 38,600 -> 38,197 (-403).
 hello-v6m = 38197
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 49732625 -> 49754546 (+21921).
@@ -2231,9 +2242,11 @@ gc-churn-mmu-1m-v6m_min = 118
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 547 -> 549 (+2).
 react-blink-mmu-1m-v6m_min = 549
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 34,679 -> 31,916 (-2763).
-gc-churn-alloc-max = 31916
+# Tightened on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): the VM firmware's code moved with the shared pin-name code (+80 B, the machine outliner's choices with it); two runs agree: 31,916 -> 31,913 (-3).
+gc-churn-alloc-max = 31913
 # Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 42,205 -> 42,872 (+667).
-gc-churn-alloc-sweep-max = 42872
+# Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): as gc-churn-alloc-max: 42,872 -> 42,875 (+3).
+gc-churn-alloc-sweep-max = 42875
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 1,788 -> 1,766 (-22).
 gc-idle-event-poll-max = 1766
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 325,764 -> 321,395 (-4369).
@@ -2243,7 +2256,8 @@ gc-idle-gc-max-mark = 321325
 gc-idle-gc-overflows = 0
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 17309 -> 17311 (+2).
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 17,311 -> 16,207 (-1104).
-react-blink-alloc-max = 16207
+# Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): as gc-churn-alloc-max: 16,207 -> 16,208 (+1).
+react-blink-alloc-max = 16208
 # Tightened on 2026-12-04 (M7 review fixes, measured): 36361 -> 36360.
 # Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 36,360 -> 37,772 (+1412).
 react-blink-alloc-sweep-max = 37772
@@ -2262,9 +2276,11 @@ gc-idle-gc-max-mark-v6m = 423738
 gc-idle-gc-overflows-v6m = 0
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 29818 -> 29819 (+1).
 # Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 29,819 -> 30,221 (+402).
-react-blink-alloc-max-v6m = 30221
+# Tightened on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): as gc-churn-v6m: 30,221 -> 30,218 (-3).
+react-blink-alloc-max-v6m = 30218
 # Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 54,768 -> 55,774 (+1006).
-react-blink-alloc-sweep-max-v6m = 55774
+# Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): as gc-churn-v6m: 55,774 -> 55,776 (+2).
+react-blink-alloc-sweep-max-v6m = 55776
 gc-idle-idle-share_min = 1000
 gc-idle-idle-share-v6m_min = 1000
 # ADR 0015 step 3 (D7, boot objects out of the mark; 2026-12-03, both
@@ -2303,7 +2319,8 @@ freelist-link-wrap-gc-max-pause = 124146
 freelist-link-wrap-gc-max-mark = 49597
 freelist-link-wrap-gc-overflows = 0
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 251,840,793 -> 240,125,222 (-11715571).
-freelist-link-wrap-v6m = 240125222
+# Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): as gc-churn-v6m: 240,125,222 -> 240,125,224 (+2).
+freelist-link-wrap-v6m = 240125224
 # Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 165,930 -> 170,638 (+4708).
 freelist-link-wrap-gc-max-pause-v6m = 170638
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 54,372 -> 54,075 (-297).
@@ -2339,7 +2356,8 @@ freelist-link-wrap-gc-overflows-v6m = 0
 # core's (M6-M7), not the playground's. These budgets stay ratchets at
 # the measured values.
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 1,087,936 -> 1,036,579 (-51357).
-playground_wasm_bytes = 1036579
+# Tightened on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): the Picos' `:bootsel` sentence moved out of board-runtime into their board definition (the playground's is the shorter BoardInfo::NO_BOOTLOADER): 1,036,579 -> 1,036,558 (-21).
+playground_wasm_bytes = 1036558
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 438,429 -> 426,245 (-12184).
 playground_wasm_gzip_bytes = 426245
 

@@ -102,7 +102,7 @@ pub const MAX_RAM_IMAGE: usize = CONFIG.max_ram_image;
 /// ends QEMU, so a test sees it at once.
 fn crashed(what: fault::Crash) -> ! {
     match what {
-        fault::Crash::Fault => safeboot::reset_with(rp2_logic::safeboot::Cause::Fault),
+        fault::Crash::Fault => safeboot::reset_with(port_common::safeboot::Cause::Fault),
         fault::Crash::Panic => console::exit(false),
     }
 }

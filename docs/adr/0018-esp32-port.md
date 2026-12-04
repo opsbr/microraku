@@ -1851,3 +1851,76 @@ Pico 1 attached):
   `t/hw/latency-idle.raku` on timing (`edge_idle_lag_max_us` 806 against
   750; 700 and 697 in the other two runs), the third passed all 117
   (8 expected skips).
+
+**Step 2** (2026-12-04, shared code; Pico 2 only, no ESP board and no
+Pico 1 attached):
+
+* Landed as decided:
+  * `port_common::board`: `RunTime` (`ReplLimits`, `ImageLimits`, `Led`,
+    `Pins` with the name prefix, the last named GPIO and `test:
+    [TEST0, TEST1]`, `clock_hz`, the `:bootsel` sentence),
+    `RUST_HEAP_IDLE`/`RUST_HEAP_LIMIT`, `RunTime::pin` (a `PinName`:
+    a GPIO, or the LED when it is not a plain active-high GPIO),
+    `validate` and the contract check `check_rust_heap`. `Led` already
+    has D11's kinds (`Gpio { gpio, active_low }`, `Ws2812 { gpio }`);
+    the Picos refuse any but a plain GPIO at compile time.
+    `rp2_logic::boards` keeps `Chip`, the link-time half and the USB
+    identity (now `BoardDef::usb`, beside `run`) and re-exports the rest.
+  * `port_common::safeboot` with `ResetKind` (`PowerOn`, `Software`,
+    `Host`, `Watchdog`, `BrownOut`, `Other`): `Software` and `Watchdog`
+    let the record decide (D10's "only if the record says
+    panic/fault/overflow"; a watchdog reset with our record and no cause
+    is a hang), the others are never crashes. `Cause::Overflow` and
+    `LastReset::{Overflow, BrownOut}` are new (D10's table needs them);
+    `Decision::scratch` is now `record`. The RP2 maps `REASON.TIMER`
+    (after a PSM reset) to `Watchdog` and everything else to `Software`
+    (`rp2_logic::safeboot::reset_kind`): the RP2 cannot tell a power-on
+    from a software reset, and a power-on clears the scratch register,
+    so the Picos decide exactly as before (their old tests run unchanged
+    through `rp2_logic::safeboot::decide`). The QEMU tether board passes
+    `Software`.
+  * The drop policy: `board_runtime::txdrain::TxDrain<N>` (the port picks
+    the ring size, 1 KiB on ESP), `STALL_US` = 50 ms counted from the
+    first refusal while bytes wait, the notice line as D5 words it, and a
+    running total that a transport reports through the new
+    `Transport::output_dropped` as `INFO`'s `console-dropped`, a key sent
+    only when the transport has the count: the Picos', QEMU's and the
+    playground's `INFO` are unchanged. No port uses `TxDrain` yet (step
+    5). Six tier-0 tests on `hal-fake`'s virtual clock.
+  * `BoardInfo::bootsel`: the Picos print their sentence as before; QEMU,
+    the host simulator and the playground print
+    `BoardInfo::NO_BOOTLOADER` ("this board has no USB bootloader") alone,
+    where they printed the Pico's sentence and then that line. The `t/repl`
+    help text is unchanged.
+  * `Platform::run_slice`'s documentation names both placements (ARM
+    `.data.ram_func.*`, esp-hal `#[ram]` in `.rwtext`); design.md's
+    "Interpreter placement" says the same.
+  * `TEST0`/`TEST1` are GPIO 2 and 3 in `hal-fake`, on both Picos and on
+    the QEMU boards (which name pins as a Pico 2); `xtask board <b>
+    test_pins` prints them. `examples/blink.raku` says `Pin.new('LED',
+    :out)`; `--trace-pins`, `t/qemu/blink.raku`, `react-blink.raku` and
+    `t/repl/run-blink.txt` are unchanged (`LED` is 25).
+* **Differs from the plan:** four `t/hw` files use the test pins, not
+  three: `latency-gc-40k.raku` is untagged by chip (`gc-free 74000`, so
+  it runs on every board) and used GPIO 2 as well. No new crate:
+  `board-runtime` has `hal-fake` (in-repo, already its optional `sim`
+  dependency) as a dev-dependency for the drop-policy tests, and
+  `port-common` gained a `debug` feature (`Debug` derives for other
+  crates' host tests; `rp2-logic` turns it on as a dev-dependency only).
+* **Budgets moved** (17 keys and `repl-compile`, each with a dated
+  comment): flash +16 B (QEMU suite) to +264 B (Pico) for the shared
+  pin names (`TEST0`/`TEST1` through `RunTime::pin`), the `ResetKind`
+  decision and the `:bootsel` field; the playground -21 B. Seven tier-1
+  GC maxima and totals moved by 1-6 instructions (two runs agree).
+  `repl-compile` (M33 lane) rose 0.54% (23,976,300 at the step's base,
+  24,105,550-24,106,350 after) although no compiler, parser or VM code
+  changed: bisecting the step (the `INFO` hook, `:bootsel`, the pin
+  names, board-runtime as a whole) moved none of it alone, and the
+  tether ELF's function sizes differ only in the new code,
+  `parse_numeric` (+8 B), `exp_inline` (-8 B) and two more
+  machine-outliner functions; the v6m lane did not move. Re-based to the
+  worst + 0.1% as the key's convention is.
+* Tier 2 on the Pico 2: one full run, 117 of 117 (8 expected skips), the
+  edge and latency programs on `TEST0`/`TEST1`; `xtask budgets --hw-log`
+  0 regressed. The board was left on this step's firmware with this
+  step's `blink.raku` installed.

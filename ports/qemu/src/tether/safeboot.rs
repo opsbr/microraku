@@ -1,5 +1,5 @@
-//! Safe boot on the QEMU tether board: the Pico's policy
-//! (`rp2_logic::safeboot`) over a scratch word in RAM.
+//! Safe boot on the QEMU tether board: the boards' policy
+//! (`port_common::safeboot`) over a scratch word in RAM.
 //!
 //! The Pico keeps its crash record in a watchdog scratch register, which
 //! survives every reset but power-on. Here the record is a word in
@@ -15,7 +15,7 @@
 use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
 
-use rp2_logic::safeboot::{self, Cause, Decision, LastReset};
+use port_common::safeboot::{self, Cause, Decision, LastReset, ResetKind};
 
 /// The scratch word (see the module docs).
 #[link_section = ".uninit.microraku.safeboot"]
@@ -35,8 +35,9 @@ fn write(v: u32) {
 
 /// Decides this boot (autorun or safe boot) and records it.
 pub fn boot() -> Decision {
-    let d = safeboot::decide(read(), false);
-    write(d.scratch);
+    // No watchdog here, and no reset reason to read: the record decides.
+    let d = safeboot::decide(read(), ResetKind::Software);
+    write(d.record);
     d
 }
 
@@ -51,7 +52,8 @@ pub fn board_name(d: &Decision) -> &'static str {
         (true, LastReset::Panic) => "qemu-an505 (restarted after a panic)",
         (true, LastReset::Fault) => "qemu-an505 (restarted after a fault)",
         (true, LastReset::Watchdog) => "qemu-an505 (restarted after a hang: watchdog)",
-        (true, LastReset::Clean) => crate::platform::BOARD_NAME,
+        (true, LastReset::Overflow) => "qemu-an505 (restarted after a stack overflow)",
+        (true, LastReset::Clean | LastReset::BrownOut) => crate::platform::BOARD_NAME,
     }
 }
 

@@ -233,7 +233,7 @@ a firmware update (if its bytecode format still fits the new VM).
 
 | Part | Pico 2 |
 | --- | --- |
-| Pins | GPIO 0-29 by number (`Pin.new(25, :out)` is the LED, also `Pin.new('LED', :out)`; `GP0` to `GP28` by name; `:in` with `:pull-up` / `:pull-down`); `.rising`, `.falling` and `.edges` come from the GPIO interrupt, stamped with the time it was handled; no debouncing, so a mechanical switch gives several edges per press. `$pin.pull('up'|'down'|'none')` changes an input's pull while it keeps listening (an unconnected pin follows it: a wire-free edge source). Prefer `:pull-up` with the switch to GND: by erratum RP2350-E9 a `:pull-down` input may float at about 2 V after something drove it high (use an external pull-down of a few kΩ if you need one); not seen on an A4 with nothing attached |
+| Pins | GPIO 0-29 by number (`Pin.new(25, :out)` is the LED, also `Pin.new('LED', :out)`; `GP0` to `GP28` by name; `TEST0` and `TEST1` are GPIO 2 and 3, the unconnected pins `t/hw` drives; `:in` with `:pull-up` / `:pull-down`); `.rising`, `.falling` and `.edges` come from the GPIO interrupt, stamped with the time it was handled; no debouncing, so a mechanical switch gives several edges per press. `$pin.pull('up'|'down'|'none')` changes an input's pull while it keeps listening (an unconnected pin follows it: a wire-free edge source). Prefer `:pull-up` with the switch to GND: by erratum RP2350-E9 a `:pull-down` input may float at about 2 V after something drove it high (use an external pull-down of a few kΩ if you need one); not seen on an A4 with nothing attached |
 | Timers | 16 HAL timers (`Supply.interval`, `Promise.in`) on the 1 MHz system timer, absolute schedule |
 | `now` | microseconds since the program started (as on the host) |
 | MMIO (`repr('MMIO')`) | an allow-list: SIO GPIO registers, `IO_BANK0` GPIO control and status, `PADS_BANK0` pads of GPIO 0-29, the timer's raw count and the PWM slices; anything else is an `X::MMIO`, never a fault (see below) |
@@ -771,7 +771,7 @@ First run on a new board, in order (each step narrows down what broke):
    interrupt and the firmware does not debounce, so contact bounce
    (1-10 ms) usually shows as extra lines: expected, not a bug. Debounce
    in Raku (ignore edges within 20 ms of the last) or with an RC filter.
-7. `MICRORAKU_HW_RUNNER=none tools/run-hw`: the whole suite. It ends with the board-only programs in `t/hw` (GPIO 2 and 3 must be unconnected), which measure the event path (see "Measured on a Pico 2").
+7. `MICRORAKU_HW_RUNNER=none tools/run-hw`: the whole suite. It ends with the board-only programs in `t/hw` (`TEST0` and `TEST1`, GPIO 2 and 3, must be unconnected), which measure the event path (see "Measured on a Pico 2").
 8. RAM: `--info` after step 7 shows `rust-heap-peak` well below
    `rust-heap-bytes` (90112); `--install` of a 3000-line program
    (`for i in $(seq 3000); do echo "say \"line $i\";"; done`) succeeds
@@ -812,7 +812,7 @@ an event it should not. Its test 2 checks the board's RAM against
 from the ELF, the GC heap free and the Rust heap in use after the VM
 booted from `--info` (`heap-free-boot`, `rust-heap-idle`).
 
-**Edges without wires** (`t/hw/edges.raku`, 14 tests). GPIO 2 floats;
+**Edges without wires** (`t/hw/edges.raku`, 14 tests). `TEST0` (GPIO 2) floats;
 `.pull('up')` and `('down')` move the pad, which raises the
 `IO_BANK0` edge interrupt like a button would. Every pull change is one
 edge, in order; each `Edge.at` lies between the `now` before and after

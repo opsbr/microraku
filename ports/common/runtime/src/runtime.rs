@@ -1425,6 +1425,11 @@ impl<P: Platform> Runtime<P> {
                 InfoValue::Num(ms.min(u64::from(u32::MAX)) as u32),
             ));
         }
+        // Output the console's drop policy discarded (ADR 0018 D5), on
+        // transports that keep the count.
+        if let Some(n) = self.transport.output_dropped() {
+            v.push(("console-dropped", InfoValue::Num(n)));
+        }
         self.repl_info(&mut v, false);
         v
     }

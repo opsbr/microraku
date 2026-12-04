@@ -1,9 +1,9 @@
 # requires: gc-free 140000
 # Tier 2: edge latency (as latency-idle.raku) while the collector runs.
-# GPIO 2 must be unconnected. A timer body flips its pull every 10 ms (200
-# edges); a second timer drops a 400-slot array (1.6 KB) every 4.7 ms next
-# to 100 KB of live data, so collections (~23 ms each) run during the
-# phase and delay whatever is queued behind them.
+# The test pin `TEST0` must be unconnected (see edges.raku). A timer
+# body flips its pull every 10 ms (200 edges); a second timer drops a
+# 400-slot array (1.6 KB) every 4.7 ms next to 100 KB of live data, so
+# collections (~23 ms each on a Pico 2) run during the phase and delay whatever is queued behind them.
 #
 # This phase runs in a VM of its own, first thing after the live data is
 # made: it measures how fast an edge reaches its body while collections
@@ -30,7 +30,7 @@ use GC;
 plan 3;
 
 my $EDGES = 200;
-my $p = Pin.new(2, :in, :pull-down);
+my $p = Pin.new('TEST0', :in, :pull-down);
 
 sub us($d) { ($d * 1e6).round }
 
@@ -101,7 +101,7 @@ say "# metric hw.edge_gc_latency_max_us {@lat.max}";
 say "# metric hw.edge_gc_lag_max_us {@lag.max}";
 say "# gc: latency min {@lat.min} median {median(@lat)} max {@lat.max} us; "
     ~ "lag min {@lag.min} median {median(@lag)} max {@lag.max} us; {$churned div 400} arrays dropped";
-$p = Pin.new(2, :in, :pull-down);
+$p = Pin.new('TEST0', :in, :pull-down);
 
 # The same load under a GC trace: MMU(10 ms) and the longest search.
 my $seen = 0;
@@ -122,4 +122,4 @@ say "# metric gc.mmu_10ms_pct_min {(mmu(@log, $span, 10_000) * 100).floor}"
     unless %gi<gc-trace-wrapped>;
 say "# metric gc.alloc_max_us {%gi<alloc-max-us>}";
 say "# gc trace: {@log.elems} intervals over $span us, $seen edges";
-$p = Pin.new(2, :in, :pull-down);
+$p = Pin.new('TEST0', :in, :pull-down);
