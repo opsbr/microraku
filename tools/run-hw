@@ -246,16 +246,18 @@ fi
 # ---- board definitions and pools (ADR 0014 D8) ---------------------------------
 
 require cargo
-# Every board definition (rp2_logic::boards), with its chip and the USB
-# product string its firmware enumerates as.
-board_list="$(cd "$root" && cargo run --quiet -p xtask -- board)" || die "xtask board failed"
+# Every board definition of the rp2 port (rp2_logic::boards), with its chip
+# and the USB product string its firmware enumerates as. The ESP boards
+# (`xtask board --port esp`, ADR 0018) join with the espflash runner in
+# M9 step 8.
+board_list="$(cd "$root" && cargo run --quiet -p xtask -- board --port rp2)" || die "xtask board failed"
 declare -A def_chip=() def_product=()
 defs=()
 while read -r d c; do
     [[ -n $d ]] || continue
     defs+=("$d")
     def_chip[$d]="$c"
-    def_product[$d]="$(cd "$root" && cargo run --quiet -p xtask -- board "$d" usb_product)" ||
+    def_product[$d]="$(cd "$root" && cargo run --quiet -p xtask -- board --port rp2 "$d" usb_product)" ||
         die "xtask board $d failed"
 done <<<"$board_list"
 [[ ${#defs[@]} -gt 0 ]] || die "xtask board lists no board definitions"
@@ -431,7 +433,7 @@ hw_board="$_MICRORAKU_HW_GROUP"
 is_def "$hw_board" || die "no board definition '$hw_board'" "the board definitions: ${defs[*]}"
 # The board definition (rp2_logic::boards): target, Cargo feature, USB
 # product string, firmware file name and probe-rs chip.
-board_info="$(cd "$root" && cargo run --quiet -p xtask -- board "$hw_board")" ||
+board_info="$(cd "$root" && cargo run --quiet -p xtask -- board --port rp2 "$hw_board")" ||
     die "xtask board $hw_board failed"
 board_value() {
     sed -n "s/^$1 //p" <<<"$board_info"

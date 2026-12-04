@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# `just check`'s Xtensa line (ADR 0018 D1). When the esp toolchain 1.97.0.0
+# resolves (tools/lib/esp-toolchain.bash: nix develop .#esp, or espup), it
+# checks for xtensa-esp32s3-none-elf, with -Zbuild-std=core,alloc, in the
+# ports/esp workspace (never the root one, so no nightly flag runs there):
+# the 8 core crates, port-common, and board-runtime in both profiles, as
+# the dependencies of the workspace member esp-core-check (cargo refuses
+# feature flags for -p of a package outside the workspace, and `prelude`
+# is in no firmware's graph). The S3 boards themselves join in step 6.
+#
+# Without that compiler, or with another version, it prints one skip line
+# and passes, so the gate never blocks on a 180 MB download from GitHub;
+# MICRORAKU_REQUIRE_ESP=1 (the M9 exit criteria, the Xtensa tier-1 lanes,
+# tools/run-hw for S3 boards) turns the skip into a failure.
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/esp-toolchain.bash source-path=SCRIPTDIR
+source "$here/lib/esp-toolchain.bash"
+
+if ! esp_resolve; then
+    if [[ ${MICRORAKU_REQUIRE_ESP:-} == 1 ]]; then
+        echo "error: xtensa-esp32s3: $esp_why, and MICRORAKU_REQUIRE_ESP=1 ($esp_hint)" >&2
+        exit 1
+    fi
+    esp_skip_line
+    exit 0
+fi
+
+xtensa=("-Zbuild-std=core,alloc" --target xtensa-esp32s3-none-elf --quiet -p esp-core-check)
+cd "$here/../ports/esp"
+"$here/esp-cargo" check "${xtensa[@]}"
+"$here/esp-cargo" check "${xtensa[@]}" --no-default-features

@@ -72,6 +72,35 @@ drop policy for transports that cannot sense the host
 in `ports/wasm` with the host's prelude blob in `MICRORAKU_PRELUDE_BLOB`;
 the JS imports are stubs there: a per-thread clock and output capture).
 
+The ESP port (ADR 0018, `ports/esp`; no ESP chip has run anything yet):
+`just unit` runs `cargo test -p esp-logic --target <host>` in `ports/esp`,
+which checks the three chips' tables (RAM and the reclaimed region, the
+mask-ROM windows that hold the measured ROM float routines, the MMU
+windows, GPIOs, USB and strapping pins, the `SocResetReason` codes mapped
+onto the safe-boot policy's `ResetKind`), the six board definitions (five
+boards and `esp32c3-qemu`: their `const` checks, ADR 0018 D3's values, the
+Rust-heap contract, the boot-time RAM carve with D7's splits, the board
+selection `build.rs` makes), the program partition's MMU map (entries
+16-34, the app below entry 16, PSRAM after it), the partition table
+generated from the flash plan (CSV and binary with its MD5 entry, round
+trips, ESP-IDF's own test bytes; the checked-in `ports/esp/partitions.csv`
+is the generated one, and `espflash partition-table --to-binary` turned it
+into the same bytes, measured once in step 3), and the esp-config keys
+`ports/esp/.cargo/config.toml` must set (D9: esp-rtos's and esp-hal's
+stack watchpoints off, forced) with no rustflags there. `just check`
+builds (links) the ESP firmware for the C6 (`riscv32imac`), the C3
+(`riscv32imc`, both size profiles) and `esp32c3-qemu` with the stable
+compiler, then runs `tools/check-xtensa`: with Espressif's esp toolchain
+1.97.0.0 (`nix develop .#esp`, or espup's `esp` toolchain at that
+version) it checks the 8 core crates, `port-common` and `board-runtime`
+(both profiles) for `xtensa-esp32s3-none-elf` with `-Zbuild-std` in the
+`ports/esp` workspace (as dependencies of its member `esp-core-check`);
+without it, or with another version, it prints `skipped: xtensa-esp32s3
+(no esp toolchain 1.97.0.0 (8ea53bcd7): nix develop .#esp, or espup install
+--toolchain-version 1.97.0.0)` and passes, unless
+`MICRORAKU_REQUIRE_ESP=1`. The default shell never fetches that toolchain
+(180 MB from GitHub), so the gate does not depend on it.
+
 `just firmware BOARD [full|tethered]` (`tools/build-rp2`) builds one rp2
 firmware without a board: the ELF as `microraku-<board>[-tethered].elf`
 (what `xtask budgets` measures as `flash.microraku_<board>_bytes`; its

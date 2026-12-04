@@ -1,0 +1,8 @@
+# MicroRaku's ESP flash plan (ADR 0018 D6), generated from port_common::layout by esp_logic::partitions: do not edit.
+# Name, Type, SubType, Offset, Size, Flags
+factory, app, factory, 0x10000, 0xF0000,
+mr_slot_a, 0x40, 0x00, 0x100000, 0x80000,
+mr_slot_b, 0x40, 0x01, 0x180000, 0x80000,
+mr_hdr, 0x40, 0x02, 0x200000, 0x2000,
+mr_prelude, 0x40, 0x03, 0x202000, 0x20000,
+littlefs, data, littlefs, 0x222000, 0x1DE000,

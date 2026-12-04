@@ -1,0 +1,110 @@
+[package]
+name = "microraku-esp"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+license = "Artistic-2.0"
+description = "MicroRaku firmware for the ESP boards: ESP32-C6, ESP32-C3 and ESP32-S3 on esp-hal (ADR 0018)"
+publish = false
+
+# One port for three chips (ADR 0018 D3): every build selects exactly one
+# board (`board-<name>`), which implies its chip, and passes the chip's
+# target (`.cargo/config.toml` has the aliases `cargo c6`, `cargo c3`,
+# `cargo c3-qemu`); `build.rs` refuses any other combination with one
+# sentence. No rust-toolchain.toml: the C6 and C3 build with the repo's
+# stable Rust, the S3 with Espressif's esp toolchain, which the justfile
+# selects by name (ADR 0018 D1). A standalone workspace, as ports/rp2.
+#
+# Step 3 of ADR 0018's plan: the skeleton. The firmware boots, sets the
+# clock, starts esp-rtos and prints a banner on its console; the board
+# runtime, flash, the carve, the guard, the watchdog and safe boot come in
+# step 5, the S3 (the `esp32s3` feature, its boards and `gc-psram`) in
+# step 6.
+[workspace]
+# `logic/`: the firmware's decisions, the three chips' tables and the board
+# definitions, unit-tested on the host (`cargo test -p esp-logic --target
+# <host triple>`). `core-check/`: the shared crates as one member, for
+# `just check`'s Xtensa line (tools/check-xtensa).
+members = ["logic", "core-check"]
+# MSRV-aware resolution: lock only versions that support `rust-version`.
+resolver = "3"
+
+# One binary name for every board; the tools copy each build to
+# `microraku-<board>[-tethered].elf`.
+[[bin]]
+name = "microraku-esp"
+test = false
+bench = false
+
+[features]
+# The standalone REPL (ADR 0012); the `tethered` profile is a build
+# without it (`--no-default-features` plus the board feature).
+default = ["standalone-repl"]
+standalone-repl = ["board-runtime/standalone-repl"]
+
+# Boards: exactly one per build. Each implies its chip.
+board-esp32c6-devkitc = ["esp32c6"]
+board-esp32c3-rust = ["esp32c3"]
+board-esp32c3-qemu = ["esp32c3"]
+
+# Chips: exactly one, implied by the board; each forwards to the Espressif
+# crates. Never portable-atomic/critical-section here: esp-hal's esp32c3
+# feature enables portable-atomic's unsafe-assume-single-core, and
+# portable-atomic refuses both at once.
+esp32c6 = ["esp-hal/esp32c6", "esp-rtos/esp32c6", "esp-storage/esp32c6", "esp-bootloader-esp-idf/esp32c6"]
+esp32c3 = ["esp-hal/esp32c3", "esp-rtos/esp32c3", "esp-storage/esp32c3", "esp-bootloader-esp-idf/esp32c3"]
+
+[dependencies]
+# The board runtime and the core crates it is built on, by path (step 5
+# runs it).
+port-common = { path = "../common" }
+board-runtime = { path = "../common/runtime", default-features = false }
+# This port's decisions, chip tables and board definitions (host-tested).
+esp-logic = { path = "logic" }
+
+# ADR 0018 D4: esp-hal 1.2.3 on all three chips, its `unstable` API (every
+# esp-hal bump is a port change of its own), the siblings at the versions
+# it resolves. esp-rtos is the Embassy integration and time driver;
+# esp-storage the ROM flash driver (default `critical-section` feature:
+# its ROM calls run with interrupts off); esp-bootloader-esp-idf the app
+# descriptor the ESP-IDF bootloader requires and the partition-table
+# reader. Not used: esp-alloc, esp-println, esp-backtrace,
+# esp-hal-smartled.
+esp-hal = { version = "=1.2.3", features = ["unstable"] }
+esp-rtos = { version = "=0.4.0", features = ["embassy"] }
+esp-storage = "=0.10.0"
+esp-bootloader-esp-idf = "=0.6.0"
+
+critical-section = "1.2.0"
+embedded-alloc = { version = "0.7.0", default-features = false, features = ["llff"] }
+
+# The partition table and the board selection, at build time.
+[build-dependencies]
+esp-logic = { path = "logic" }
+
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = "z"
+
+# As ports/rp2: LTO, size-optimised, abort on panic, debug info in the ELF
+# (it costs no flash).
+[profile.release]
+lto = true
+opt-level = "z"
+panic = "abort"
+codegen-units = 1
+debug = true
+
+# The firmware crate at "s" (the interpreter loop is instantiated here, as
+# on ports/rp2), the collector at 3 (ADR 0015 D2). The S3's opt-level
+# chain (ADR 0018 D1: "s", then -mtext-section-literals, then "z") is
+# decided by step 1's compile probe.
+[profile.release.package.microraku-esp]
+opt-level = "s"
+
+[profile.release.package.gc]
+opt-level = 3
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

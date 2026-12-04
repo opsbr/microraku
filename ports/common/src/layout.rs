@@ -244,6 +244,14 @@ pub const PICO: FlashPlan = FlashPlan::new(
 );
 const _: () = PICO.validate();
 
+/// Every ESP board (ADR 0018 D6): the RP2350's 4 MiB plan unchanged. The
+/// ESP boot chain (the ESP-IDF 2nd-stage bootloader at `0x0`, the
+/// partition table at `0x8000`, the factory app at `0x10000`, at most 960
+/// KiB) lies inside "firmware"; the other regions are partitions of an
+/// application-defined type (`esp_logic::partitions`). Boards with 8 or 16
+/// MB of flash use it too: the rest stays unused in M9.
+pub const ESP_4MB: FlashPlan = RP2350;
+
 /// The host simulator and the end-to-end tests: 1 MiB of simulated NOR
 /// flash with the Pico 2's geometry and small slots.
 pub const SIM: FlashPlan = FlashPlan::new(

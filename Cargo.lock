@@ -48,6 +48,13 @@ name = "dist"
 version = "0.1.0"
 
 [[package]]
+name = "esp-logic"
+version = "0.1.0"
+dependencies = [
+ "port-common",
+]
+
+[[package]]
 name = "gc"
 version = "0.1.0"
 
@@ -165,6 +172,7 @@ dependencies = [
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "esp-logic",
  "pkg",
  "rp2-logic",
 ]

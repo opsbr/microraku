@@ -11,11 +11,17 @@ language scope lives in `PROFILE.md`.
 - If `cargo` is not on PATH, prefix commands with `nix develop --command`.
 - Rust toolchain is pinned in `rust-toolchain.toml` (stable Rust 1.95.0, ADR
   0018 D1; no nightly features in the root workspace).
+- The ESP32-S3 needs Espressif's esp toolchain 1.97.0.0 (ADR 0018 D1): `nix
+  develop .#esp` is the default shell plus `MICRORAKU_ESP_TOOLCHAIN` and
+  `MICRORAKU_ESP_QEMU` (Espressif's QEMU), both by path, never on PATH
+  (`nix/esp.nix`); with rustup, espup's `esp` toolchain at that version.
+  `tools/esp-cargo` runs it; without it `just check` prints one skip line
+  for its Xtensa line (`MICRORAKU_REQUIRE_ESP=1` makes that a failure).
 
 ## Entry commands
 
 ```
-just check        # cargo check: host + every core crate for the embedded targets and wasm32 (+ ports/wasm)
+just check        # cargo check: host + every core crate for the embedded targets and wasm32 (+ ports/wasm, the RISC-V ESP firmware; the Xtensa line in the esp shell)
 just test-host    # tier 0: unit tests + spec tests + fudged roast subset + difftests (+ spec and difftests in the image-object stress mode) + the playground's spec/transcripts
 just test-qemu    # tier 1: VM core on Cortex-M33 (QEMU mps2-an505), size and icount; then as thumbv6m code with the Pico's split
 just test-hw      # tier 2: real boards, a Pico 2 and a Pico (per-board locks, runs serially)
@@ -50,12 +56,14 @@ before you stop.
 | `port-host` | Host CLI + REPL; injects the VM as the `Evaluator` (std) | all of the above, and `rp2-logic` (the chips `--compile --chip` knows) |
 | `tether` | Host client of the tethered protocol: `microraku --board`, the REPL transcripts (`t/repl`) and their board driver, the compile-time VM of tethered compiles (ADR 0016 D8) (std) | `bytecode`, `parser`, `compiler`, `vm-core`, `builtins`, `prelude`, `port-common`, `modules`, `hal`, `hal-fake` |
 | `vm-capi` | C ABI for C-based ports | `vm-core`, `builtins`, `hal` |
-| `xtask` | Dev tooling: fudge, difftest, budgets, UF2, the package fixture registry, the rp2 board definitions for the shell tools (`xtask board`), the playground's wasm build, `test-wasm` and site (`xtask playground`) (std) | anything (`rp2-logic` by path) |
-| `ports/*` | Separate workspaces (target config, linker scripts) | core crates by path; `ports/qemu` also `port-common`, `board-runtime` and `rp2-logic` (the Pico's split for its v6m lane), `ports/rp2` also `port-common`, `board-runtime` and `rp2-logic`, `ports/wasm` also `hal-fake`, `port-common` and `board-runtime` |
+| `xtask` | Dev tooling: fudge, difftest, budgets, UF2, the package fixture registry, the board definitions of both firmware ports for the shell tools (`xtask board [--port rp2\|esp]`), the playground's wasm build, `test-wasm` and site (`xtask playground`) (std) | anything (`rp2-logic`, `esp-logic` by path) |
+| `ports/*` | Separate workspaces (target config, linker scripts) | core crates by path; `ports/qemu` also `port-common`, `board-runtime` and `rp2-logic` (the Pico's split for its v6m lane), `ports/rp2` also `port-common`, `board-runtime` and `rp2-logic`, `ports/wasm` also `hal-fake`, `port-common` and `board-runtime`, `ports/esp` also `port-common`, `board-runtime` and `esp-logic` |
 | `port-common` (`ports/common`) | Shared board code: tether protocol, flash layout, program store, prelude blob, test runners, the run-time half of a board definition (`board`: limits, LED, named pins with `TEST0`/`TEST1`, the Rust-heap contract) and the safe-boot policy (`safeboot`, ADR 0018 D3) (`no_std`) | — |
 | `board-runtime` (`ports/common/runtime`) | The board runtime both firmware ports run: VM lifecycle, console (with the drop policy for transports that cannot sense the host, `txdrain`) and standalone REPL (compiles on the board, ADR 0012; the default-on feature `standalone-repl`, without which a board is tethered-only, ADR 0014), tether server, installs, whole programs compiled on the board (`run_source`, `install_source`: the browser playground's editor, ADR 0017 D1), the guarded Rust heap (`no_std` + `alloc`) | `port-common`, `bytecode`, `gc`, `hal`, `vm-core`, `builtins`, `parser` and `compiler` (with `standalone-repl`) |
 | `microraku-rp2` (`ports/rp2`) | The rp2 firmware (ADR 0014): one port for the Pico (RP2040; built since M6 step 5, not yet run on a Pico 1) and the Pico 2 (RP2350); a build selects one board (`board-pico2`, `board-pico`) and its chip's target, `--no-default-features` is the tethered profile | `board-runtime`, `port-common`, `rp2-logic`, Embassy |
 | `rp2-logic` (`ports/rp2/logic`) | The rp2 firmware's decisions, host-tested (`no_std`): HAL semantics, both chips' tables (MMIO allow-lists, watchdog), the board definitions (`boards::PICO`, `boards::PICO2`: link time and USB, over `port_common::board`), the RP2 reset reasons for `port_common::safeboot`, the RP2040's MPU guards, boot-ROM double operand checks and stack-paint classification | `hal`, `port-common` |
+| `microraku-esp` (`ports/esp`) | The ESP firmware (ADR 0018): one port for the ESP32-C6, the ESP32-C3 (both RISC-V, the repo's stable Rust) and the ESP32-S3 (Xtensa, Espressif's esp toolchain, step 6); a build selects one board (`board-esp32c6-devkitc`, `board-esp32c3-rust`, `board-esp32c3-qemu`) and its chip's target; no `rust-toolchain.toml`, no rustflags (`.cargo/config.toml` holds the esp-config keys). M9 step 3: a skeleton written to boot to a banner, built and sized, run on no chip yet. Its member `esp-core-check` (`ports/esp/core-check`, no code) puts the shared crates in one package for `just check`'s Xtensa line | `board-runtime`, `port-common`, `esp-logic`, esp-hal 1.2.3 and its siblings (ADR 0018 D4) |
+| `esp-logic` (`ports/esp/logic`) | The ESP firmware's decisions, host-tested (`no_std`): the three chips' tables (RAM, reclaimed region, mask-ROM and MMU windows, pins, reset reasons for `port_common::safeboot`), the board definitions (five boards and `esp32c3-qemu`, over `port_common::board`), the boot-time RAM carve, the program partition's MMU map, the ESP-IDF partition table of the flash plan, the esp-config keys | `hal`, `port-common` |
 | `microraku-wasm` (`ports/wasm`) | The browser playground's port (ADR 0017): the board runtime with `hal-fake` as its HAL in a `wasm32-unknown-unknown` module with a hand-written C ABI (`mr_*` exports, two JS imports), static GC and flash regions, the guarded Rust heap, the board panel's duty; host-tested (`cargo test` there, in `just unit`). Its page is `web/` (plain JS modules, no build step, no third-party code; `just playground` builds the site, `docs/playground.md`) | the core crates, `hal-fake`, `port-common`, `board-runtime`, `critical-section` (std) |
 
 Rules (enforced by `just check`):
@@ -68,7 +76,11 @@ Rules (enforced by `just check`):
   (the browser playground, ADR 0017). `port-common` and
   `board-runtime` also build for `thumbv6m-none-eabi`, `board-runtime` with
   and without its `standalone-repl` feature, `ports/rp2` for both boards
-  in both size profiles, and `ports/wasm` for `wasm32-unknown-unknown`.
+  in both size profiles, `ports/wasm` for `wasm32-unknown-unknown`, and
+  `ports/esp` for every RISC-V board (built and linked). In the esp shell
+  the core crates, `port-common` and `board-runtime` also build for
+  `xtensa-esp32s3-none-elf` (from `ports/esp`, with `-Zbuild-std`: nightly
+  flags only there, never in the root workspace).
 - No nightly features, no target-specific `cfg`/attributes, no Embassy, defmt or
   chip HAL in core crates. Synchronisation uses `critical-section` /
   `portable-atomic`, never CAS from `core::sync::atomic`.

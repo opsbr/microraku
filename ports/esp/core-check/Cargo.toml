@@ -1,0 +1,34 @@
+[package]
+name = "esp-core-check"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+license = "Artistic-2.0"
+description = "No code: the shared crates as one package of the ports/esp workspace, for just check's Xtensa line (ADR 0018 D1)"
+publish = false
+
+# `just check`'s Xtensa line (tools/check-xtensa) checks the 8 core crates,
+# port-common and board-runtime (both profiles) for xtensa-esp32s3-none-elf
+# from this workspace, never from the root one (-Zbuild-std is a nightly
+# flag). They are path dependencies here, so `-p` selects them; `prelude`
+# is in no firmware's graph, and cargo refuses feature flags for a
+# package outside the workspace, so this member carries both: `cargo
+# check -p esp-core-check` (and `--no-default-features`, the tethered
+# profile) checks all ten as its dependencies. Never linked into a
+# firmware.
+
+[features]
+default = ["standalone-repl"]
+standalone-repl = ["board-runtime/standalone-repl"]
+
+[dependencies]
+bytecode = { path = "../../../crates/bytecode" }
+parser = { path = "../../../crates/parser" }
+compiler = { path = "../../../crates/compiler" }
+gc = { path = "../../../crates/gc" }
+hal = { path = "../../../crates/hal" }
+vm-core = { path = "../../../crates/vm-core" }
+builtins = { path = "../../../crates/builtins" }
+prelude = { path = "../../../crates/prelude" }
+port-common = { path = "../../common" }
+board-runtime = { path = "../../common/runtime", default-features = false }

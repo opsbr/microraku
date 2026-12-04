@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# The esp toolchain's cargo for the ESP32-S3 builds (ADR 0018 D1): resolves
+# the compiler (tools/lib/esp-toolchain.bash), checks it is esp 1.97.0.0,
+# and runs `cargo ARGS...` with RUSTC and RUSTDOC set to it, RUSTFLAGS and
+# RUSTC_WRAPPER cleared (the justfile exports mold flags and sccache) and
+# its own target directory (target/xtensa: a different compiler must not
+# share the stable builds' artifacts). Always refuses a missing or
+# mismatched compiler with one sentence (exit 3); `just check`'s skip rule
+# is tools/check-xtensa's.
+#
+#   tools/esp-cargo check -Zbuild-std=core,alloc --target xtensa-esp32s3-none-elf ...
+set -euo pipefail
+# shellcheck source=lib/esp-toolchain.bash source-path=SCRIPTDIR
+source "$(dirname "${BASH_SOURCE[0]}")/lib/esp-toolchain.bash"
+
+if ! esp_resolve; then
+    echo "esp-cargo: $esp_why ($esp_hint)" >&2
+    exit 3
+fi
+export RUSTC="$esp_rustc"
+[[ -n $esp_rustdoc ]] && export RUSTDOC="$esp_rustdoc"
+export RUSTFLAGS="${MICRORAKU_ESP_RUSTFLAGS:-}"
+export RUSTC_WRAPPER=""
+export CARGO_TARGET_DIR="${MICRORAKU_ESP_TARGET_DIR:-target/xtensa}"
+exec "${esp_cargo[@]}" "$@"

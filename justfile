@@ -30,7 +30,14 @@ default:
 # checked on the host and as ARMv6-M code so it does not rot. The core crates
 # also build for wasm32-unknown-unknown, the browser playground's target,
 # and so does its port, ports/wasm, without a prelude (ADR 0017; RUSTFLAGS=
-# drops the exported mold link flags there too).
+# drops the exported mold link flags there too). Then the ESP firmware
+# (ADR 0018, ports/esp) for every RISC-V board on the stable compiler,
+# linked (a build, not a check: esp-hal's linker scripts are part of what
+# breaks), the C3 also in the tethered profile; and the Xtensa line
+# (tools/check-xtensa): the shared crates for the ESP32-S3 with Espressif's
+# esp toolchain from ports/esp, or one skip line when that compiler is
+# absent or another version (nix develop .#esp has it;
+# MICRORAKU_REQUIRE_ESP=1 makes the skip a failure).
 check:
     cargo check --workspace --all-targets --quiet
     cargo check -p port-host --features incremental --all-targets --quiet
@@ -45,6 +52,11 @@ check:
     cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv6m-none-eabi --features board-pico --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
     cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv6m-none-eabi --no-default-features --features board-pico --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
     cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv6m-none-eabi --features board-pico,test-commands --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
+    cd ports/esp && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo build --release --target riscv32imac-unknown-none-elf --features board-esp32c6-devkitc --quiet
+    cd ports/esp && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo build --release --target riscv32imc-unknown-none-elf --features board-esp32c3-rust --quiet
+    cd ports/esp && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo build --release --target riscv32imc-unknown-none-elf --no-default-features --features board-esp32c3-rust --quiet
+    cd ports/esp && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo build --release --target riscv32imc-unknown-none-elf --features board-esp32c3-qemu --quiet
+    tools/check-xtensa
 
 # Tier 0: unit tests + spec tests + fudged roast subset + differential tests,
 # then the spec tests and difftests again in the image-object stress mode
@@ -58,8 +70,10 @@ test-host: unit spec roast difftest image-lists wasm-spec
 # standalone REPL: the tethered-only console and the `console` transcripts
 # of t/repl, ADR 0014 D3; ports/rp2/logic: the firmware's decisions, both
 # chips' tables and the board definitions; ports/wasm: the browser
-# playground's port on the host, ADR 0017), which the root workspace builds
-# only as dependencies. With cargo-nextest on PATH
+# playground's port on the host, ADR 0017; ports/esp/logic: the ESP
+# firmware's decisions, the three chips' tables, the board definitions,
+# the partition table and the esp-config keys of ports/esp/.cargo, ADR
+# 0018), which the root workspace builds only as dependencies. With cargo-nextest on PATH
 # (the flake has it) the root workspace's tests run all in parallel (about
 # 4 s instead of 12 s), and its doctests run separately.
 unit:
@@ -73,6 +87,7 @@ unit:
     cd ports/common && ../../tools/summarize-cargo-test cargo test --quiet
     blob="$(mktemp)" && trap 'rm -f "$blob"' EXIT && cargo run --quiet -p port-host -- --compile-prelude --blob -o "$blob" && (cd ports/common && MICRORAKU_PRELUDE_BLOB="$blob" ../../tools/summarize-cargo-test cargo test --quiet -p board-runtime --no-default-features --features sim --test console) && cd ports/wasm && MICRORAKU_PRELUDE=none MICRORAKU_PRELUDE_BLOB="$blob" ../../tools/summarize-cargo-test cargo test --quiet
     cd ports/rp2 && ../../tools/summarize-cargo-test cargo test --quiet -p rp2-logic --target "$(rustc -vV | sed -n 's/^host: //p')"
+    cd ports/esp && ../../tools/summarize-cargo-test cargo test --quiet -p esp-logic --target "$(rustc -vV | sed -n 's/^host: //p')"
 
 # Spec tests in t/spec (all, or the given files). The Rust heap may grow by
 # at most 32 KiB while a program runs: what a booted VM leaves free of the

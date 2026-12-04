@@ -1924,3 +1924,145 @@ Pico 1 attached):
   edge and latency programs on `TEST0`/`TEST1`; `xtask budgets --hw-log`
   0 regressed. The board was left on this step's firmware with this
   step's `blink.raku` installed.
+
+**Step 1, the flake half** (2026-12-04; the user-run smoke test is still
+open, so the S3 steps 6 and 7 still wait):
+
+* Landed: espflash 4.7.0 (nixpkgs) in the default shell; `nix/esp.nix`
+  with the packages `esp-rust` (esp 1.97.0.0 and its `rust-src`, two
+  fixed-output fetches with the sha256s recorded above, autoPatchelfHook
+  with zlib and libstdc++) and `esp-qemu` (Espressif QEMU
+  `esp-develop-9.2.2-20261109`, the prebuilt `qemu-riscv32-softmmu` and
+  `qemu-xtensa-softmmu` tarballs of x86_64-linux, 17,544,120 and
+  16,006,136 B, sha256 `afa59465…64c0` and `fbc3bffa…a815`, measured
+  2026-12-04; autoPatchelfHook with pixman, libgcrypt, SDL2, zlib and
+  libslirp, the libraries their `NEEDED` entries name); `devShells.esp`
+  and the packages only for systems in the hash table
+  (`lib.optionalAttrs (hashes ? ${system})`: `nix flake show
+  --all-systems` evaluates on all four systems, `esp` only on
+  x86_64-linux). The justfile's resolution is `tools/lib/esp-toolchain.bash`
+  (D1's order: `MICRORAKU_ESP_TOOLCHAIN` with `RUSTC`/`RUSTDOC`, else
+  rustup's `esp` with `rustup run esp cargo`; then the commit check),
+  used by `tools/esp-cargo` (the S3 builds: always refuses a missing or
+  mismatched compiler, exit 3) and `tools/check-xtensa` (`just check`'s
+  line: the skip line, or a failure under `MICRORAKU_REQUIRE_ESP=1`). In
+  the default shell `just check` prints exactly D1's skip line and passes,
+  and fails with `MICRORAKU_REQUIRE_ESP=1` (measured).
+* `nix build .#esp-rust .#esp-qemu` succeeded ("0 dependencies could not
+  be satisfied" for both); the toolchain tarballs came from the session's
+  earlier download, added to the store after their sha256 matched,
+  Espressif's QEMU was fetched. **Nothing from either was executed**: no
+  esp `rustc`, `cargo` or QEMU binary ran, and `nix develop .#esp` was not
+  entered (its `just check` would run `rustc -vV`). No permission refusal
+  happened. Step 1's runs (`rustc -vV`, the scratch crate, #283, #289,
+  both QEMU machines) are still the user's.
+* **Differs from D1/D4:**
+  * The `esp-rust` derivation does not run the tarball's `install.sh`: it
+    copies each component's files by its `manifest.in` (`file:`/`dir:`
+    lines), which is what `install.sh` does, so no downloaded script runs
+    in the build. `rust-docs` and `rust-docs-json-preview` are left out.
+    The tree is 750 MB unpacked.
+  * Espressif's QEMU is not on the esp shell's `PATH` either: its
+    `qemu-system-riscv32` would shadow upstream's, which the `virt` lanes
+    run. The shell names it as `MICRORAKU_ESP_QEMU` (`bin/qemu-system-riscv32`,
+    `bin/qemu-system-xtensa`, `share/qemu` with the ROMs), as the toolchain
+    is named.
+  * espflash checks for updates over the network unless told not to: the
+    `ports/esp` runners pass `--skip-update-check`, and step 8's
+    `tools/run-hw` must too (or `ESPFLASH_SKIP_UPDATE_CHECK=true`; `1` is
+    refused).
+
+**Step 3** (2026-12-04, `ports/esp` skeleton and `esp-logic`; no ESP chip
+ran anything):
+
+* Landed: `ports/esp` (own workspace, resolver 3, no
+  `rust-toolchain.toml`), features `board-esp32c6-devkitc`,
+  `board-esp32c3-rust`, `board-esp32c3-qemu`, `esp32c6`, `esp32c3`,
+  `standalone-repl`; the S3's feature, boards and `gc-psram` come with its
+  firmware (step 6). `.cargo/config.toml` has no rustflags, no `[build]`
+  target and no `[unstable]` table; the aliases `cargo c6`, `c3`,
+  `c3-qemu`; espflash runners; `linker = "rust-lld"` for Xtensa; D9's
+  four esp-config keys in `[env]` with `force = true`. The selected
+  config esp-hal and esp-rtos wrote into their `OUT_DIR` shows
+  `HW_TASK_OVERFLOW_DETECTION` and `STACK_GUARD_MONITORING` `false`
+  (measured). `build.rs`: board selection with one-sentence errors (no
+  board, two boards, wrong target, another chip, `gc-psram` without
+  PSRAM), `-Tlinkall.x`, the partition table (CSV and binary into
+  `OUT_DIR`; the build fails if the checked-in `ports/esp/partitions.csv`
+  differs), the console as a `cfg`. `src/main.rs` is the skeleton:
+  `esp_hal::init` with `CpuClock::max()`, the Rust heap in
+  `#[ram(reclaimed)]`, `esp_rtos::start`, and a banner every 5 s on the
+  USJ (non-blocking, at most 50 ms per stalled byte) or UART0
+  (`esp32c3-qemu`). It links on the stable 1.95.0 for the C6 and both C3
+  boards; it has never run.
+* `esp-logic` (26 tier-0 tests in `just unit`): `chip` (RAM and reclaimed
+  regions as D7, stack tops, mask-ROM windows holding the measured ROM
+  float addresses, MMU windows and entry counts, GPIOs with the S3's
+  missing 22-25, USB, strapping and BOOT pins, GPIO45, maximum clocks,
+  D10's reset-reason table), `boards` (the six definitions with `const`
+  checks: pins, test pins not reserved or strapping, LED, console, BOOT,
+  clock, stack against `max_depth` with D7's factors, the Rust-heap
+  contract for both profiles and for `gc-psram`, the carve), `mmu`
+  (entries 16-34, the app ending at entry 14, PSRAM on 35-162, D6's
+  2 MiB fallback from entry 32), `partitions` (CSV, binary with its MD5
+  entry, both parsers, round trips; ESP-IDF's
+  `single_factory_no_ota.bin` reproduced byte for byte) and `config`
+  (the keys above, no rustflags). `xtask board` lists both ports
+  (`--port rp2|esp`), with per-port keys; `tools/run-hw` and
+  `tools/build-rp2` ask for `--port rp2` until step 8.
+* Measured on the skeleton: `espflash partition-table --to-binary` turns
+  `partitions.csv` into the same 3,072 bytes as `esp_logic::partitions`;
+  `espflash save-image` app images 85,040 B (C6), 80,544 B (C3-RUST),
+  82,064 B (`esp32c3-qemu`) of the 983,040 B app partition, and a 4 MiB
+  merged image of `esp32c3-qemu` builds (not run); statics
+  (`_stack_end_cpu0` − RAM base) 6,880 B (C6), 6,612 B (C3, of which
+  4,900 B `.rwdata_dummy`); the Rust heap at the reclaimed region's base;
+  `__adddf3` still the ROM's absolute `0x400009f4`/`0x4000076c` (D8's
+  `rom-functions.x` is step 5). `cargo tree -e normal,build` per chip
+  minus every other lockfile gives exactly D4's list (C6 `object` and
+  `esp32c6`, C3 `esp32c3`); the lockfile has esp-hal 1.2.3, esp-rtos
+  0.4.0, esp-storage 0.10.0, esp-bootloader-esp-idf 0.6.0, esp-sync
+  0.3.0, sha2 0.11.3, hybrid-array 0.4.15. Gate cost: `just check` 7.2 s
+  warm in all; the ESP builds cold 17.7 s (C6) and 9.7 s (C3).
+* **Differs from the plan:**
+  * The Xtensa line cannot use `-p` as D1 says: cargo refuses feature
+    flags for a `-p` package outside the workspace ("cannot specify
+    features for packages outside of workspace", so no tethered
+    `board-runtime`), and `-p prelude` as a dev-dependency panics cargo's
+    feature resolver (`prelude` is in no firmware's graph). So a member
+    crate without code, `ports/esp/core-check` (`esp-core-check`),
+    depends on the 8 core crates, `port-common` and `board-runtime`, and
+    `tools/check-xtensa` checks it with and without default features. The
+    same commands checked clean for `riscv32imc` on stable (measured);
+    for Xtensa they are UNVERIFIED until step 1's run.
+  * `just check` builds (links) the RISC-V boards rather than checking
+    them: esp-hal's linker scripts are part of what can break, and D8's
+    post-link check (step 5) needs the ELF. The tethered profile is built
+    for the C3-RUST only (the profiles differ in `board-runtime`'s
+    features alone, the same on both chips).
+  * The MMIO allow-lists (D11) are left to step 5, which lists them with
+    the firmware that uses them; the XIAO's `D0`-`D10` names to step 6
+    (they need aliases in `port_common::board::Pins`).
+  * D7's splits: the carve rounds the heap's start up to 16 bytes, so
+    with 31,240 B of statics the GC heaps are 353,776, 222,704 and
+    236,784 B, 8 B less than the table. With `RUST_HEAP_IDLE` now
+    12,973 B (11,885 when D7 was written) the contract's margins are
+    65,536 − 12,973 − 16,384 = 36,179 B (C6, C3) and 44,371 B (S3), still
+    above 32,768; the REPL reserve leaves 52,563 B ≥ 40,960.
+  * The board guides checked for `TEST0`/`TEST1`: the RUST-1's README
+    (GPIO3/4 free on the header) and the S3 DevKitC-1 v1.1 user guide
+    (GPIO4/5 on J1) confirm D3's choices; the C6 DevKitC's (GPIO2/3) and
+    the XIAO's (GPIO1/2) come from CircuitPython's board files only and
+    stay UNVERIFIED.
+  * `xtask budgets` measured cargo's `microraku-esp` ELF (whichever board
+    was built last) as a key without a budget, `flash.microraku_esp_bytes`;
+    it now skips that name as it skips `microraku-rp2`, until step 5's
+    per-board keys. No budget moved in this step: `just budgets` with
+    `--hw-log` of the step's Pico 2 run, 0 regressed.
+* Verified: `just gate`; `just test-qemu` (251 ok, the same as step 2);
+  `just test-hw` on the Pico 2 (117 of 117, the 8 expected skips, through
+  the `--port rp2` board list), left with `blink.raku` installed.
+  `tools/check-xtensa` with a fake toolchain directory (a script, not the
+  esp binaries) took each path: the skip line naming a wrong version, a
+  missing directory, and, with the pinned commit, the two `esp-cargo
+  check` calls with `RUSTC` set, `RUSTFLAGS` empty and `target/xtensa`.

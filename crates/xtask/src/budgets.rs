@@ -461,7 +461,12 @@ pub fn measure_flash_in(root: &Path, target_dir: Option<&Path>) -> Vec<Measureme
                     if (f.extension().is_some() && !elf_copy) || !f.is_file() {
                         continue;
                     }
-                    if f.file_name().is_some_and(|n| n == "microraku-rp2") {
+                    // Cargo's name for every board's build of a port; the
+                    // ESP boards' per-board keys and copies come with their
+                    // firmware (ADR 0018 D13, M9 step 5).
+                    if f.file_name()
+                        .is_some_and(|n| n == "microraku-rp2" || n == "microraku-esp")
+                    {
                         continue;
                     }
                     let Ok(bytes) = fs::read(&f) else { continue };
@@ -1174,6 +1179,15 @@ mod tests {
         let pico2 = m.iter().find(|m| m.key == "flash.microraku_pico2_bytes").unwrap();
         assert_eq!(pico2.value, Some(641.0));
         assert!(m.iter().all(|m| !m.key.contains("rp2_bytes")));
+        // The ESP port's cargo ELF is skipped too, until its per-board
+        // keys (ADR 0018 D13, M9 step 5).
+        let esp = t
+            .path()
+            .join("ports/esp/target/riscv32imc-unknown-none-elf/release");
+        fs::create_dir_all(&esp).unwrap();
+        fs::write(esp.join("microraku-esp"), elf_of(650)).unwrap();
+        let m = measure_flash_in(t.path(), None);
+        assert!(m.iter().all(|m| !m.key.contains("esp_bytes")));
     }
 
     #[test]

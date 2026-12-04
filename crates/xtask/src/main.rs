@@ -48,9 +48,10 @@ commands:
       the browser playground as a static site in target/playground/ (ADR
       0017 D10): the wasm (as test-wasm builds it), web/ with cache-busted
       relative URLs, examples.js, VERSION; prints the sizes
-  board [NAME [KEY]]
-      the rp2 board definitions (ports/rp2/logic): list the boards, print a
-      board's `KEY VALUE` lines, or one value (for the shell tools)
+  board [--port rp2|esp] [NAME [KEY]]
+      the board definitions of both ports (ports/rp2/logic, ports/esp/logic):
+      list the boards (or one port's), print a board's `KEY VALUE` lines, or
+      one value (for the shell tools)
 
 exit status: 0 ok (or SKIP), 1 failures, 2 usage or setup error";
 
@@ -82,8 +83,8 @@ fn run(args: &[String]) -> Result<i32, String> {
         "uf2" => cmd_uf2(rest),
         "mmu" => cmd_mmu(rest),
         "board" => {
-            let args = Args::parse(rest, &[], &[])?;
-            print!("{}", board::run(&args.positional)?);
+            let args = Args::parse(rest, &[], &["port"])?;
+            print!("{}", board::run(args.value("port"), &args.positional)?);
             Ok(0)
         }
         "pkg-fixtures" => cmd_pkg_fixtures(&root, rest),

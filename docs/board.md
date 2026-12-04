@@ -964,6 +964,52 @@ is too slow to hit a window of a few µs often enough to tell); idle
 current; safe boot after real crashes; behaviour with things attached to
 GPIO 2/3 (the t/hw programs then fail: they need those pins floating).
 
+## ESP32 boards (M9, in progress: nothing has run on an ESP chip)
+
+ADR 0018 adds an ESP port (`ports/esp`) for the ESP32-C6, the ESP32-S3
+and the ESP32-C3. **No ESP board has been tested**: the firmware is
+built, linked and sized only, and as of M9 step 3 it is a skeleton that
+sets the clock, starts esp-rtos and prints a banner (the board runtime
+comes in step 5, the S3 firmware in step 6). The boards are definitions
+in `ports/esp/logic/src/boards.rs`, printed by `cargo run -p xtask --
+board NAME` (`--port esp` lists them):
+
+| Board | Chip | Console | `LED` | `TEST0`, `TEST1` | BOOT | Flash, PSRAM |
+| --- | --- | --- | --- | --- | --- | --- |
+| `esp32c6-devkitc`: ESP32-C6-DevKitC-1-N8 v1.2 | ESP32-C6 (RV32IMAC, 160 MHz) | USB-Serial-JTAG (senses DTR) | WS2812 on GPIO8 | GPIO2, GPIO3 | GPIO9 | 8 MB |
+| `esp32s3-devkitc`: ESP32-S3-DevKitC-1-N16R8 v1.1 (step 6) | ESP32-S3 (Xtensa LX7, 240 MHz) | USB-Serial-JTAG | WS2812 on GPIO38 | GPIO4, GPIO5 | GPIO0 | 16 MB, 8 MB Octal |
+| `esp32s3-devkitc-v10`: the same board, v1.0 (step 6) | ESP32-S3 | USB-Serial-JTAG | WS2812 on GPIO48 | GPIO4, GPIO5 | GPIO0 | 16 MB, 8 MB Octal |
+| `esp32s3-xiao`: Seeed XIAO ESP32S3 (step 6) | ESP32-S3 | USB-Serial-JTAG | GPIO21, lit when low | GPIO1, GPIO2 (`D0`, `D1`) | GPIO0 | 8 MB, 8 MB Octal |
+| `esp32c3-rust`: ESP32-C3-DevKit-RUST-1 | ESP32-C3 (RV32IMC, 160 MHz) | USB-Serial-JTAG | GPIO7 | GPIO3, GPIO4 | GPIO9 | 4 MB |
+| `esp32c3-qemu`: Espressif QEMU's `esp32c3` machine | ESP32-C3 | UART0 (GPIO21 TX, GPIO20 RX) | none | GPIO3, GPIO4 | none | 4 MB image |
+
+Pins are named `GPIO<n>` (numbers work too). Each board refuses its USB
+pins, its module's flash pins (and on the S3 the Octal PSRAM's,
+GPIO33-37, and GPIO45 as an output), and warns once about a strapping pin
+used as an output (C6: 4, 5, 8, 9, 15; C3: 2, 8, 9; S3: 0, 3, 46). The
+`TEST0`/`TEST1` pins of the C6 DevKitC and the XIAO come from
+CircuitPython's board files, not schematics: UNVERIFIED until a board is
+on the bench. Every board uses one 4 MiB flash plan, the Pico 2's
+(`layout::ESP_4MB`, ADR 0018 D6), as ESP-IDF partitions:
+`ports/esp/partitions.csv` (generated from the plan; espflash reads it).
+
+Building one (the C6 and C3 with the repo's stable Rust):
+
+```sh
+cd ports/esp
+cargo c6          # target/riscv32imac-unknown-none-elf/release/microraku-esp
+cargo c3          # the ESP32-C3-DevKit-RUST-1
+cargo c3-qemu     # Espressif QEMU's esp32c3 machine
+```
+
+The S3 needs Espressif's esp toolchain 1.97.0.0 (`nix develop .#esp`,
+ADR 0018 D1); until the user's first run of it (ADR 0018 step 1) no S3
+firmware exists. Flashing (`cargo run` with these features: espflash over
+the board's USB-Serial-JTAG), the udev rule for `303a:1001`, recovery
+(`--hard-reset`, BOOT+RESET) and `tools/run-hw` for ESP boards come with
+steps 5 and 8. Octal-flash S3 boards (DevKitC-1-N32R8V, N32R16V,
+WROOM-2) are not supported: esp-storage has no Octal-flash code.
+
 ## Without a board
 
 Everything above runs against a simulated board in the test suite

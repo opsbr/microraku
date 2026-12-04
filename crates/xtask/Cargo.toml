@@ -9,9 +9,11 @@ publish = false
 [dependencies]
 # `pkg-fixtures`: the deterministic package registry (crate pkg).
 pkg = { workspace = true }
-# `board`: the rp2 board definitions (ADR 0014 D6), by path from the
-# ports/rp2 workspace (as crates/tether uses ports/common).
+# `board`: the board definitions (ADR 0014 D6, ADR 0018 D3), by path from
+# the ports/rp2 and ports/esp workspaces (as crates/tether uses
+# ports/common).
 rp2-logic = { path = "../../ports/rp2/logic" }
+esp-logic = { path = "../../ports/esp/logic" }
 
 [lints]
 workspace = true

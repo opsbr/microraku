@@ -1,0 +1,31 @@
+[package]
+name = "esp-logic"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+license = "Artistic-2.0"
+description = "The host-tested logic of the MicroRaku ESP firmware (ADR 0018): the ESP32-C6, -C3 and -S3 tables, board definitions, RAM carve, MMU map, partition table, reset reasons"
+publish = false
+
+# Part of the `ports/esp` workspace, but free of esp-hal and of any
+# target-specific code, so its unit tests run on the host:
+#
+#   cd ports/esp && cargo test -p esp-logic --target "$(rustc -vV | sed -n 's/^host: //p')"
+#
+# The firmware's build script reads the board definitions (board
+# selection, the partition table) as a build-dependency, and `xtask board`
+# (root workspace) by path.
+
+[dependencies]
+# The flash plan (`layout::ESP_4MB`), the run-time half of a board
+# definition (`board`) and the safe-boot policy's `ResetKind`. port-common
+# has no dependencies.
+port-common = { path = "../../common" }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unsafe_code = "forbid"
+
+# Host tests compare values with `assert_eq!`, which needs `Debug`.
+[dev-dependencies]
+port-common = { path = "../../common", features = ["debug"] }

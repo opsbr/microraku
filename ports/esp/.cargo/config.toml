@@ -1,0 +1,51 @@
+# Tier-2 firmware for the ESP boards (ADR 0018): one build per board and
+# size profile, each for its chip's target. There is no `[build] target`: a
+# build names the target and the board, as the aliases do.
+#
+#   cargo c6           # ESP32-C6-DevKitC-1 (riscv32imac), release
+#   cargo c3           # ESP32-C3-DevKit-RUST-1 (riscv32imc), release
+#   cargo c3-qemu      # Espressif QEMU's esp32c3 machine (UART0 console)
+#   cargo c6 --no-default-features   # the tethered profile
+#
+# The C6 and C3 build with the repo's stable Rust. The S3 needs Espressif's
+# esp toolchain with -Zbuild-std (ADR 0018 D1), which the justfile selects
+# by name (RUSTC/RUSTDOC); its aliases come with its firmware (step 6).
+#
+# `cargo run --release --target ... --features board-...` flashes over the
+# board's USB-Serial-JTAG with espflash and opens its monitor (the
+# partition table is the checked-in partitions.csv, generated from the
+# flash plan and checked by esp-logic's tests; --skip-update-check keeps
+# espflash off the network). Not run on a board yet. `tools/run-hw` is the
+# scripted runner (step 8); `just test-hw` calls that, never these runners
+# directly.
+#
+# No rustflags here (ADR 0018 D3): a RUSTFLAGS in the environment, which
+# the root justfile exports for mold, would replace them. Link arguments
+# come from build.rs (`cargo:rustc-link-arg`), as in ports/rp2.
+
+[alias]
+c6 = "build --release --target riscv32imac-unknown-none-elf --features board-esp32c6-devkitc"
+c3 = "build --release --target riscv32imc-unknown-none-elf --features board-esp32c3-rust"
+c3-qemu = "build --release --target riscv32imc-unknown-none-elf --features board-esp32c3-qemu"
+
+[target.riscv32imac-unknown-none-elf]
+runner = "espflash flash --skip-update-check --monitor --chip esp32c6 --partition-table partitions.csv --flash-mode dio"
+
+[target.riscv32imc-unknown-none-elf]
+runner = "espflash flash --skip-update-check --monitor --chip esp32c3 --partition-table partitions.csv --flash-mode dio"
+
+# The S3 links with the esp toolchain's rust-lld (ADR 0018 D1; esp-hal
+# 1.2.3's CI tests it): no Xtensa GCC in the flake.
+[target.xtensa-esp32s3-none-elf]
+linker = "rust-lld"
+runner = "espflash flash --skip-update-check --monitor --chip esp32s3 --partition-table partitions.csv --flash-mode dio"
+
+# esp-config (ADR 0018 D9): esp-rtos's and esp-hal's own stack watchpoint
+# lands inside the carved GC heap, so both are off, forced so that the
+# environment cannot turn them back on. esp-logic's `config` module lists
+# them and its tier-0 test checks this table.
+[env]
+ESP_RTOS_CONFIG_HW_TASK_OVERFLOW_DETECTION = { value = "false", force = true }
+ESP_HAL_CONFIG_STACK_GUARD_MONITORING = { value = "false", force = true }
+ESP_RTOS_CONFIG_SW_TASK_OVERFLOW_DETECTION = { value = "false", force = true }
+ESP_RTOS_CONFIG_STACK_POINTER_RANGE_CHECK = { value = "true", force = true }

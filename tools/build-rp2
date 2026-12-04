@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # tools/build-rp2 BOARD [full|tethered]: builds the rp2 firmware for one
-# board definition (ports/rp2/logic, `cargo run -p xtask -- board`) and
+# board definition (ports/rp2/logic, `cargo run -p xtask -- board --port rp2`) and
 # size profile (default: the board's), without a board attached:
 #
 #   tools/build-rp2 pico2              # Pico 2 (RP2350), standalone REPL
@@ -33,7 +33,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/runner.bash"
 [[ $# -ge 1 && $# -le 2 ]] || die "usage: tools/build-rp2 BOARD [full|tethered]"
 board="$1"
 require cargo
-board_info="$(cd "$root" && cargo run --quiet -p xtask -- board "$board")" ||
+board_info="$(cd "$root" && cargo run --quiet -p xtask -- board --port rp2 "$board")" ||
     die "xtask board $board failed"
 board_value() {
     sed -n "s/^$1 //p" <<<"$board_info"

@@ -1,40 +1,88 @@
-//! `xtask board [NAME [KEY]]`: the rp2 board definitions
-//! (`rp2_logic::boards`, ADR 0014 D6) for the shell tools, which cannot
-//! read Rust constants: `tools/run-hw` takes the target, the Cargo
-//! feature, the USB product string and the firmware's file name from here.
+//! `xtask board [--port PORT] [NAME [KEY]]`: the board definitions of both
+//! firmware ports for the shell tools, which cannot read Rust constants:
+//! the rp2 boards (`rp2_logic::boards`, ADR 0014 D6) and the ESP boards
+//! (`esp_logic::boards`, ADR 0018 D3). `tools/run-hw` and
+//! `tools/build-rp2` take the target, the Cargo feature, the USB product
+//! string and the firmware's file name from here.
 //!
-//! Without a name, lists the boards; with a name, prints `KEY VALUE` lines;
-//! with a key, prints that value alone.
+//! Without a name, lists the boards (`NAME CHIP`, the rp2 boards first),
+//! or one port's with `--port rp2|esp`; with a name, prints `KEY VALUE`
+//! lines; with a key, prints that value alone. Every board has the keys
+//! `port`, `name`, `chip`, `target`, `feature`, `chip_feature`,
+//! `default_profile`, `elf`, `elf_tethered`, the flash plan's, the RAM
+//! split's, the REPL's and the images' limits, `clock_hz` and
+//! `test_pins`; each port adds its own (rp2: the probe-rs chip, the UF2
+//! family, the USB product; esp: the console, espflash's chip, flash size
+//! and mode, the stack, guard, PSRAM, LED and BOOT button).
 
-use rp2_logic::boards::{self, BoardDef, GcHeap, Profile};
+use esp_logic::boards as esp;
+use rp2_logic::boards::{self as rp2, GcHeap, Led, Profile, RunTime, RUST_HEAP_IDLE};
+
+/// A board of either port.
+#[derive(Clone, Copy)]
+pub enum Board {
+    /// `ports/rp2`.
+    Rp2(&'static rp2::BoardDef),
+    /// `ports/esp`.
+    Esp(&'static esp::BoardDef),
+}
+
+/// The ports, by the name `--port` takes.
+pub const PORTS: [&str; 2] = ["rp2", "esp"];
+
+impl Board {
+    /// The board's name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Board::Rp2(b) => b.name,
+            Board::Esp(b) => b.name,
+        }
+    }
+
+    /// The board's chip's name.
+    pub fn chip(self) -> &'static str {
+        match self {
+            Board::Rp2(b) => b.chip.name(),
+            Board::Esp(b) => b.chip.name(),
+        }
+    }
+
+    /// The port's name (`rp2`, `esp`).
+    pub fn port(self) -> &'static str {
+        match self {
+            Board::Rp2(_) => "rp2",
+            Board::Esp(_) => "esp",
+        }
+    }
+}
+
+/// Every board, the rp2 port's first.
+pub fn all() -> Vec<Board> {
+    rp2::BOARDS
+        .iter()
+        .map(Board::Rp2)
+        .chain(esp::BOARDS.iter().map(Board::Esp))
+        .collect()
+}
+
+/// A board by name.
+pub fn by_name(name: &str) -> Option<Board> {
+    all().into_iter().find(|b| b.name() == name)
+}
 
 /// The keys and values of a board, in a stable order.
-pub fn pairs(b: &BoardDef) -> Vec<(&'static str, String)> {
-    let full = b.ram(Profile::Full);
-    let repl = b.run.repl;
-    let images = b.run.images;
-    vec![
-        ("name", b.name.to_string()),
-        ("chip", b.chip.name().to_string()),
-        ("target", b.chip.target().to_string()),
-        ("feature", b.feature.to_string()),
-        ("chip_feature", b.chip.feature().to_string()),
-        ("probe_chip", b.chip.probe_chip().to_string()),
-        ("uf2_family", b.chip.uf2_family_name().to_string()),
-        ("usb_product", b.usb.product.to_string()),
-        ("default_profile", b.default_profile.name().to_string()),
-        ("elf", elf_name(b, Profile::Full)),
-        ("elf_tethered", elf_name(b, Profile::Tethered)),
-        ("flash_bytes", b.link.flash.flash_size.to_string()),
-        ("firmware_bytes", b.link.flash.firmware.size.to_string()),
-        ("rust_heap", full.rust_heap.to_string()),
-        (
-            "gc_heap",
-            match full.gc_heap {
-                GcHeap::Fixed(n) => n.to_string(),
-                GcHeap::Rest => "rest".to_string(),
-            },
-        ),
+pub fn pairs(b: Board) -> Vec<(&'static str, String)> {
+    match b {
+        Board::Rp2(b) => rp2_pairs(b),
+        Board::Esp(b) => esp_pairs(b),
+    }
+}
+
+/// The keys both ports share, from the run-time half.
+fn run_pairs(run: &RunTime, out: &mut Vec<(&'static str, String)>) {
+    let repl = run.repl;
+    let images = run.images;
+    out.extend([
         ("max_depth", repl.max_depth.to_string()),
         ("stack_margin", repl.stack_margin.to_string()),
         ("eval_stack", repl.eval_stack.to_string()),
@@ -46,38 +94,150 @@ pub fn pairs(b: &BoardDef) -> Vec<(&'static str, String)> {
         // The idle figure every board's Rust-heap contract is checked
         // against (the same for every board); tools/test-qemu-tether
         // checks that the booted firmware stays within it.
-        ("rust_heap_idle", boards::RUST_HEAP_IDLE.to_string()),
-        ("clock_hz", b.run.clock_hz.to_string()),
+        ("rust_heap_idle", RUST_HEAP_IDLE.to_string()),
+        ("clock_hz", run.clock_hz.to_string()),
         // The unconnected pins t/hw's untagged edge and latency programs
         // drive (`TEST0`, `TEST1`; ADR 0018 D11).
         (
             "test_pins",
-            format!("{} {}", b.run.pins.test[0], b.run.pins.test[1]),
+            format!("{} {}", run.pins.test[0], run.pins.test[1]),
         ),
-    ]
+    ]);
+}
+
+fn rp2_pairs(b: &rp2::BoardDef) -> Vec<(&'static str, String)> {
+    let full = b.ram(Profile::Full);
+    let mut v = vec![
+        ("port", "rp2".to_string()),
+        ("name", b.name.to_string()),
+        ("chip", b.chip.name().to_string()),
+        ("target", b.chip.target().to_string()),
+        ("feature", b.feature.to_string()),
+        ("chip_feature", b.chip.feature().to_string()),
+        ("probe_chip", b.chip.probe_chip().to_string()),
+        ("uf2_family", b.chip.uf2_family_name().to_string()),
+        ("usb_product", b.usb.product.to_string()),
+        ("default_profile", b.default_profile.name().to_string()),
+        ("elf", elf_name(b.name, false)),
+        ("elf_tethered", elf_name(b.name, true)),
+        ("flash_bytes", b.link.flash.flash_size.to_string()),
+        ("firmware_bytes", b.link.flash.firmware.size.to_string()),
+        ("rust_heap", full.rust_heap.to_string()),
+        (
+            "gc_heap",
+            match full.gc_heap {
+                GcHeap::Fixed(n) => n.to_string(),
+                GcHeap::Rest => "rest".to_string(),
+            },
+        ),
+    ];
+    run_pairs(&b.run, &mut v);
+    v
+}
+
+fn esp_pairs(b: &esp::BoardDef) -> Vec<(&'static str, String)> {
+    let ram = b.link.ram;
+    let mut v = vec![
+        ("port", "esp".to_string()),
+        ("name", b.name.to_string()),
+        ("chip", b.chip.name().to_string()),
+        ("target", b.chip.target().to_string()),
+        ("feature", b.feature.to_string()),
+        ("chip_feature", b.chip.feature().to_string()),
+        // `esp` when the build needs Espressif's toolchain (tools/esp-cargo).
+        (
+            "toolchain",
+            if b.chip.needs_esp_toolchain() {
+                "esp"
+            } else {
+                "stable"
+            }
+            .to_string(),
+        ),
+        ("espflash_chip", b.chip.name().to_string()),
+        ("console", b.console.name().to_string()),
+        ("default_profile", b.default_profile.name().to_string()),
+        ("elf", elf_name(b.name, false)),
+        ("elf_tethered", elf_name(b.name, true)),
+        // The plan's size (4 MiB on every ESP board) and the board's flash
+        // chip (espflash --flash-size), mode (--flash-mode).
+        ("flash_bytes", b.link.flash.flash_size.to_string()),
+        ("flash_chip_bytes", b.link.flash_bytes.to_string()),
+        ("flash_mode", b.link.flash_mode.name().to_string()),
+        ("firmware_bytes", b.link.flash.firmware.size.to_string()),
+        (
+            "app_bytes",
+            esp_logic::mmu::app(&b.link.flash).size.to_string(),
+        ),
+        ("rust_heap", ram.rust_heap.to_string()),
+        // Carved at boot from what the statics leave (ADR 0018 D7).
+        ("gc_heap", "carved".to_string()),
+        ("stack", ram.stack.to_string()),
+        ("guard", ram.guard.to_string()),
+        (
+            "psram_bytes",
+            b.link.psram.map_or(0, |p| p.bytes).to_string(),
+        ),
+        (
+            "led",
+            match b.run.led {
+                None => "none".to_string(),
+                Some(Led::Gpio {
+                    gpio,
+                    active_low: false,
+                }) => format!("gpio {gpio}"),
+                Some(Led::Gpio {
+                    gpio,
+                    active_low: true,
+                }) => format!("gpio-active-low {gpio}"),
+                Some(Led::Ws2812 { gpio }) => format!("ws2812 {gpio}"),
+            },
+        ),
+        (
+            "boot_button",
+            b.boot_button.map_or("none".to_string(), |g| g.to_string()),
+        ),
+    ];
+    run_pairs(&b.run, &mut v);
+    v
 }
 
 /// The file the tools copy a build to: `microraku-<board>[-tethered].elf`
-/// (cargo names every build `microraku-rp2`).
-pub fn elf_name(b: &BoardDef, p: Profile) -> String {
-    match p {
-        Profile::Full => format!("microraku-{}.elf", b.name),
-        Profile::Tethered => format!("microraku-{}-tethered.elf", b.name),
+/// (cargo names every build after its port: `microraku-rp2`,
+/// `microraku-esp`).
+pub fn elf_name(board: &str, tethered: bool) -> String {
+    if tethered {
+        format!("microraku-{board}-tethered.elf")
+    } else {
+        format!("microraku-{board}.elf")
     }
 }
 
-/// Runs the command; returns its output.
-pub fn run(positional: &[String]) -> Result<String, String> {
+/// Runs the command (`--port` already split off); returns its output.
+pub fn run(port: Option<&str>, positional: &[String]) -> Result<String, String> {
+    if let Some(p) = port {
+        if !PORTS.contains(&p) {
+            return Err(format!("no port `{p}` (ports: {})", PORTS.join(", ")));
+        }
+    }
+    let boards: Vec<Board> = all()
+        .into_iter()
+        .filter(|b| port.is_none_or(|p| b.port() == p))
+        .collect();
     match positional {
-        [] => Ok(boards::BOARDS
+        [] => Ok(boards
             .iter()
-            .map(|b| format!("{} {}\n", b.name, b.chip.name()))
+            .map(|b| format!("{} {}\n", b.name(), b.chip()))
             .collect()),
         [name, rest @ ..] => {
-            let b = boards::by_name(name).ok_or_else(|| {
-                let known: Vec<&str> = boards::BOARDS.iter().map(|b| b.name).collect();
-                format!("no board `{name}` (boards: {})", known.join(", "))
-            })?;
+            let b = boards
+                .iter()
+                .copied()
+                .find(|b| b.name() == name)
+                .ok_or_else(|| {
+                    let known: Vec<&str> = boards.iter().map(|b| b.name()).collect();
+                    format!("no board `{name}` (boards: {})", known.join(", "))
+                })?;
             let pairs = pairs(b);
             match rest {
                 [] => Ok(pairs.iter().map(|(k, v)| format!("{k} {v}\n")).collect()),
@@ -89,7 +249,7 @@ pub fn run(positional: &[String]) -> Result<String, String> {
                         let keys: Vec<&str> = pairs.iter().map(|(k, _)| *k).collect();
                         format!("board {name} has no key `{key}` (keys: {})", keys.join(" "))
                     }),
-                _ => Err("usage: board [NAME [KEY]]".to_string()),
+                _ => Err("usage: board [--port PORT] [NAME [KEY]]".to_string()),
             }
         }
     }
@@ -104,13 +264,35 @@ mod tests {
     }
 
     #[test]
-    fn lists_both_boards() {
-        assert_eq!(run(&[]).unwrap(), "pico rp2040\npico2 rp2350\n");
+    fn lists_both_ports() {
+        assert_eq!(
+            run(Some("rp2"), &[]).unwrap(),
+            "pico rp2040\npico2 rp2350\n"
+        );
+        assert_eq!(
+            run(Some("esp"), &[]).unwrap(),
+            "esp32c6-devkitc esp32c6\nesp32s3-devkitc esp32s3\nesp32s3-devkitc-v10 esp32s3\n\
+             esp32s3-xiao esp32s3\nesp32c3-rust esp32c3\nesp32c3-qemu esp32c3\n"
+        );
+        let listed = run(None, &[]).unwrap();
+        assert!(listed.starts_with("pico rp2040\npico2 rp2350\nesp32c6-devkitc esp32c6\n"));
+        assert_eq!(listed.lines().count(), 8);
+        assert!(run(Some("nrf"), &[])
+            .unwrap_err()
+            .contains("ports: rp2, esp"));
+        // A board of the other port is not found under --port.
+        assert!(run(Some("rp2"), &s(&["esp32c3-rust"])).is_err());
+        // Names are unique across the ports.
+        let mut names: Vec<&str> = all().iter().map(|b| b.name()).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 8);
     }
 
     #[test]
     fn pico2_values() {
-        let get = |k| run(&s(&["pico2", k])).unwrap();
+        let get = |k| run(None, &s(&["pico2", k])).unwrap();
+        assert_eq!(get("port"), "rp2\n");
         assert_eq!(get("target"), "thumbv8m.main-none-eabihf\n");
         assert_eq!(get("feature"), "board-pico2\n");
         assert_eq!(get("probe_chip"), "RP235x\n");
@@ -126,7 +308,7 @@ mod tests {
 
     #[test]
     fn pico_values() {
-        let get = |k| run(&s(&["pico", k])).unwrap();
+        let get = |k| run(None, &s(&["pico", k])).unwrap();
         assert_eq!(get("target"), "thumbv6m-none-eabi\n");
         assert_eq!(get("probe_chip"), "RP2040\n");
         assert_eq!(get("uf2_family"), "rp2040\n");
@@ -135,18 +317,81 @@ mod tests {
     }
 
     #[test]
+    fn esp_values() {
+        let get = |b, k| run(Some("esp"), &s(&[b, k])).unwrap();
+        assert_eq!(get("esp32c6-devkitc", "port"), "esp\n");
+        assert_eq!(
+            get("esp32c6-devkitc", "target"),
+            "riscv32imac-unknown-none-elf\n"
+        );
+        assert_eq!(get("esp32c6-devkitc", "feature"), "board-esp32c6-devkitc\n");
+        assert_eq!(get("esp32c6-devkitc", "toolchain"), "stable\n");
+        assert_eq!(get("esp32c6-devkitc", "console"), "usj\n");
+        assert_eq!(get("esp32c6-devkitc", "led"), "ws2812 8\n");
+        assert_eq!(get("esp32c6-devkitc", "test_pins"), "2 3\n");
+        assert_eq!(get("esp32c6-devkitc", "flash_chip_bytes"), "8388608\n");
+        assert_eq!(get("esp32c6-devkitc", "flash_mode"), "dio\n");
+        assert_eq!(get("esp32c6-devkitc", "app_bytes"), "983040\n");
+        assert_eq!(
+            get("esp32c6-devkitc", "elf"),
+            "microraku-esp32c6-devkitc.elf\n"
+        );
+        assert_eq!(get("esp32s3-devkitc", "toolchain"), "esp\n");
+        assert_eq!(
+            get("esp32s3-devkitc", "target"),
+            "xtensa-esp32s3-none-elf\n"
+        );
+        assert_eq!(get("esp32s3-devkitc", "psram_bytes"), "8388608\n");
+        assert_eq!(get("esp32s3-xiao", "led"), "gpio-active-low 21\n");
+        assert_eq!(get("esp32c3-rust", "led"), "gpio 7\n");
+        assert_eq!(get("esp32c3-rust", "test_pins"), "3 4\n");
+        assert_eq!(get("esp32c3-rust", "boot_button"), "9\n");
+        assert_eq!(get("esp32c3-qemu", "console"), "uart0\n");
+        assert_eq!(get("esp32c3-qemu", "led"), "none\n");
+        assert_eq!(get("esp32c3-qemu", "boot_button"), "none\n");
+        assert_eq!(get("esp32c3-qemu", "gc_heap"), "carved\n");
+        assert_eq!(get("esp32c3-qemu", "stack"), "57344\n");
+    }
+
+    #[test]
     fn every_key_once_and_errors() {
-        let all = run(&s(&["pico2"])).unwrap();
-        assert!(all.starts_with("name pico2\nchip rp2350\n"));
-        assert!(run(&s(&["pico3"]))
+        let pico2 = run(None, &s(&["pico2"])).unwrap();
+        assert!(pico2.starts_with("port rp2\nname pico2\nchip rp2350\n"));
+        assert!(run(None, &s(&["pico3"]))
             .unwrap_err()
-            .contains("boards: pico, pico2"));
-        assert!(run(&s(&["pico2", "nope"]))
+            .contains("boards: pico, pico2, esp32c6-devkitc"));
+        assert!(run(None, &s(&["pico2", "nope"]))
             .unwrap_err()
             .contains("no key `nope`"));
-        assert!(run(&s(&["pico2", "a", "b"])).is_err());
+        assert!(run(None, &s(&["pico2", "a", "b"])).is_err());
+        for b in all() {
+            let p = pairs(b);
+            let mut keys: Vec<&str> = p.iter().map(|(k, _)| *k).collect();
+            keys.sort_unstable();
+            let n = keys.len();
+            keys.dedup();
+            assert_eq!(keys.len(), n, "{}: a key twice", b.name());
+            // The keys every board has.
+            for k in [
+                "port",
+                "name",
+                "chip",
+                "target",
+                "feature",
+                "default_profile",
+                "elf",
+                "elf_tethered",
+                "flash_bytes",
+                "rust_heap",
+                "gc_heap",
+                "max_depth",
+                "test_pins",
+            ] {
+                assert!(keys.contains(&k), "{}: no {k}", b.name());
+            }
+        }
         // The UF2 family names are ones `xtask uf2 --family` knows.
-        for b in &boards::BOARDS {
+        for b in &rp2::BOARDS {
             assert_eq!(
                 crate::uf2::family(b.chip.uf2_family_name()),
                 Ok(b.chip.uf2_family())
