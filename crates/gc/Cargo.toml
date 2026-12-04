@@ -12,6 +12,12 @@ default = []
 # gc-stress mode on by default at run time: `Heap::stress()` starts `true`,
 # telling the VM to collect before every allocation (ADR 0003).
 stress = []
+# The incremental SATB marking prototype of ADR 0015 D8 (tier 1 only, never
+# in firmware in M7): a deletion barrier in `set_word`/`try_set_word` and
+# `set_reg` behind the store check's threshold, allocate-black while
+# marking, a root snapshot and resumable increments (`Heap::inc_*`). Off at
+# run time until `Heap::set_incremental(true)`.
+incremental = []
 
 [lints]
 workspace = true

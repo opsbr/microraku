@@ -22,7 +22,10 @@ pass 'GC::info has every key, as Ints';
 ok %i<heap-bytes> > %i<heap-capacity>, 'the region includes the allocation table';
 is %i<heap-free>, %i<heap-capacity> - %i<heap-used>, 'heap-free is capacity minus used';
 ok %i<largest-free> <= %i<heap-free>, 'the largest free run fits in the free bytes';
-ok %i<heap-live> <= %i<heap-used>, 'live after the last sweep';
+# Not `<= heap-used`: a frame freed on return after the last sweep (or,
+# with the incremental prototype of ADR 0015 D8, a sweep that ended in the
+# middle of these calls) leaves fewer bytes in use than that sweep found.
+ok %i<heap-live> <= %i<heap-peak>, 'live after the last sweep';
 ok 0 < %i<heap-sealed> <= %i<heap-live>, 'the prelude\'s objects are sealed (immortal)';
 nok %i<gc-tracing>, 'no trace by default';
 

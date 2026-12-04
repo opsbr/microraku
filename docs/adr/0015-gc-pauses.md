@@ -2,8 +2,11 @@
 
 Status: Accepted (2026-12-03); the implementation plan's step 1, "metrics
 first", step 2, D10's "Step 1" (D2, D3), step 3, D10's "Step 2"
-(D4-D6), and step 4, D10's "Step 3" (D7), landed 2026-12-03 ("M7 status
-notes" at the end). Plans the GC half of milestone M7
+(D4-D6), and step 4, D10's "Step 3" (D7), landed 2026-12-03, and step 5,
+D10's "Step 4" (D8), ended with the gate's measurements and a **no-go on
+both boards** (2026-12-03): incremental marking is not shipped in M7;
+its prototype stays behind the `incremental` feature, never in firmware
+("M7 status notes" at the end, "Step 4"). Plans the GC half of milestone M7
 "Real-time runtime"; the other half, constant tables in the image, is ADR
 0016. When implemented it amends ADR 0003 (lazy sweep, an immortal boot
 prefix with a remembered set, the mark-stack entry, the store rule,
@@ -1644,3 +1647,146 @@ silicon values are UNVERIFIED):
   loop did not move and tier 1 counts fewer instructions for Num
   arithmetic: XIP-cache layout again, as in "metrics first"
   (UNVERIFIED; budget raised, worst + 25%).
+
+**Step 4, the incremental SATB prototype and the D8 gate** (implementation
+plan step 5, 2026-12-03; tier 1 on both QEMU lanes and the host; no
+firmware change, so no board run measures it; no Pico 1, so its column
+is the thumbv6m lane and the RP2040's silicon values are UNVERIFIED):
+
+* **Built as designed** (`gc` feature `incremental`, `vm-core` and
+  `port-host` features of the same name, the tier-1 suite's
+  `incremental` and `incremental-run`, built by `tools/run-qemu` with
+  `MICRORAKU_QEMU_FEATURES`; none of them reaches a firmware: the rp2 port
+  has no such feature, and every default build is unchanged): the Yuasa
+  deletion barrier behind D7's compare (`check_top` is `n_blocks` while
+  marking; `set_word`, `try_set_word`), frames barriered by `set_reg`'s
+  own test (`reg_top`), so no frame re-scan; the root snapshot
+  (`Heap::inc_start`, then the VM's Rust-side roots through the same
+  `for_each_root!` list a stop-the-world collection marks); allocate black
+  (`claim` writes MARK below a `black_from` that is 0 while marking, so
+  `claim` keeps one compare); deletions outside the stores shaded: `free`
+  (frames freed on return), `grow`'s relocation and shrink (and the
+  mark-stack entries in the released blocks emptied), `set_scan` shrinking;
+  resumable increments (`Heap::inc_step`: the mark stack, a grey list,
+  then the overflow rescan as a cursor); assists at the allocation slow
+  path (`AllocError::Incremental`, sharing `alloc_limit`'s one compare),
+  idle increments from `Vm::idle` (polling between quanta), a
+  stop-the-world finish when memory runs out first (a fallback, counted
+  and timed as a collection). `crates/gc/src/incr.rs` (421 non-comment
+  lines) and +130 in `heap.rs`/`collect.rs`/`seal.rs`, inside D8's
+  +1,500 bar; `crates/vm-core/src/incgc.rs`. Tests: seven tier-0 tests
+  under the feature (`crates/gc/src/tests_incr.rs`: a randomized mutator
+  with loads into roots before overwrites, eager frees, relocating and
+  shrinking grows, scan shrinks, frames, pacing and fallbacks, also after
+  a seal; each barrier path removed on purpose fails at least one of
+  them), and the spec suite under GC stress with an increment at every
+  allocation and the end-of-mark check (`just spec-incremental`).
+* **Changed by measurement** (how the design is met):
+  * **Snapshot roots go to a grey list in the Rust heap**, not the 64-entry
+    mark stack: a few hundred roots would overflow it, and the overflow
+    rescan re-traces every marked object in its range (it cannot tell
+    traced from untraced). After the seal the list is short (3-6 entries
+    in the measured programs: most roots name sealed objects).
+  * **Increment budgets are units**: a traced word 1, an object marked 4
+    (`OBJECT_UNITS`; its entry walks the table for its size). Counting
+    words only, a quantum of 4,096 took 72k instructions at idle and an
+    assist 186k (a list of fresh objects). `QUANTUM_UNITS` = 2,048:
+    ~46k instructions (D8's q, ~0.5 ms on the Pico 2).
+  * **Assists pay per byte, with debt**: the units owed are the bytes
+    allocated since the last step times (remaining work / bytes left to
+    the goal); what a quantum cannot pay is owed and the next allocation
+    assists again. Paid per assist instead, one large allocation (a list
+    buffer doubling) consumed the headroom of many.
+  * **Pacing: start at 3/4 of the headroom, aim to finish within 1/4 of
+    the free memory** (D8: start when free memory falls below
+    (H - L_last)/2 and finish within it). With D8's figures gc-churn fell
+    back to stop-the-world 3 times on tier 1 (its live data grows from
+    ~80 KB to ~230 KB inside one marking, and its last cycles need large
+    contiguous runs); with these, none. L is the last marking's live
+    estimate (`used` at its end minus what its sweep freed): `live_last`
+    also counts what was allocated during the lazy sweep, and started
+    every marking too late.
+  * **A collection asked for while marking abandons the marking** (marks
+    cleared, a full stop-the-world collection), so `GC::collect` stays
+    exact; only exhaustion finishes it (D8's fallback), and if that leaves
+    no room the VM collects once more from scratch.
+  * **The end-of-mark check needs no traversal**: every root is marked and
+    the marked set is closed (every marked object, and every dirty sealed
+    one, refers only to marked objects), which implies that everything
+    reachable is marked, without a Rust-heap stack or bitmap (the
+    traversal ran out of the 32 KiB host Rust-heap limit in
+    `t/spec/limits.raku`).
+  * `t/spec/gc.raku`'s "live after the last sweep" now compares
+    `heap-live` with `heap-peak`, not `heap-used`: a frame freed after the
+    last sweep, or a sweep that ends inside the test's own calls (as with
+    the prototype under stress), leaves fewer bytes in use than that sweep
+    counted.
+* **The gate** (tier 1 exact; "excl. idle" leaves out the intervals that
+  ran while every task waited: idle increments and idle sweep chunks,
+  which take no time from the mutator, Kalibera §8):
+
+| Gate item | Target | M33 lane (Pico 2) | v6m lane (Pico 1 column) |
+| --- | --- | --- | --- |
+| 1. Need | a named application needing less than step 3's latency | none named (open question 1): defaults to no-go | none named |
+| 2. barrier fast path, suite (83 programs, prototype built in, off at run time, against the shipped build) | <= 3% | **2.78%** (1,302.2M -> 1,338.4M); the 23 t/qemu programs 2.54% | **5.83%, not met** (t/qemu programs 6.37%) |
+| 2. no program above | 6% | **4.63%** (spec-recursion; subs-closures 4.62%) | **15.17%, not met** (react-blink; subs-closures 8.65%) |
+| 2. MMU(1M insns), react-blink | >= 70% | **96.5% excl. idle**; 48.1% with idle increments counted (step 3, stop-the-world: 65.5%) | 96.1% excl. idle; 31.7% counted (54.8%) |
+| 2. MMU(1M insns), gc-churn | >= 70% | **28.1%, not met** (stop-the-world 35.3%) | **7.4%, not met** (11.6%) |
+| 2. longest slice, snapshot included | <= 97k insns | **47,420** (a gc-churn assist); snapshot 34,077-35,040; idle quantum 46,465 | 73,086; snapshot 37,837-39,256 |
+| 2. no stop-the-world fallback: react-blink, gc-churn, gc-idle | 0 | **0, 0, 0** (8, 34, 8 incremental cycles); 3 on gc-churn with D8's pacing figures | 0, 0, 0 |
+| 2. spec suite under GC stress, an increment per allocation, end-of-mark check | passes | **62 files, 1,479 passed** (host) | host only (same code) |
+| 3. `crates/gc` growth | <= ~1,500 lines | **~550** | |
+
+  Also measured: gc-idle's MMU(1M) 64.6% excl. idle, 47.6% counted
+  (stop-the-world 60.5%). gc-churn's assists are dense: its marking costs
+  ~34k units (~0.58M instructions, about what one stop-the-world mark of
+  its data costs, 0.65M) every ~60 KB allocated, so any 1M-instruction
+  window of its allocation bursts holds more than 0.3M of marking; a
+  slower pace brings back the fallbacks (above). Flash of the prototype
+  builds: +24.9 KB on the M33 (356,048 -> 380,944 B; the RAM-placed loop
+  +2,160 B), +27.8 KB as ARMv6-M (+2,240 B in RAM): the barrier inlines at
+  every store. Where the fast path's cost goes (five t/qemu programs, M33:
+  +2.57%): without the frame-store test +0.76%, without the object-store
+  test +1.95%; ARMv6-M (+8.68% on the same five): +5.41% and +6.37%, its
+  heap fields being loads through spilled pointers.
+* **A_max per program** (Kalibera's eq. 2, A_max = (H - L)/2; L the
+  largest live estimate at a marking's start, A the most bytes allocated
+  during one marking):
+
+| Program | L | A | Pico 2, H = 322,608 B | Pico 1 full, H ~ 141.7 KB |
+| --- | --- | --- | --- | --- |
+| react-blink | 187.4 KB | 9.3 KB | 63.8 KB | L > H |
+| gc-idle | 194.6 KB | 17.4 KB | 60.2 KB | L > H |
+| gc-churn | 227.2 KB | 59.7 KB | 43.9 KB (A above it, no fallback: marking starts earlier) | L > H |
+
+  On the v6m lane with the heap limited to the Pico's 141,696 usable
+  bytes (the suite's `heap-pico` feature), stop-the-world and the
+  prototype lose the same nine programs to out-of-memory (the tier-1
+  programs sized for the Pico 2 among them); of the rest, three mark at
+  all (spec-react 19 cycles, spec-deep-data and spec-supply 1 each), with
+  no fallback, but with 7.7 KB of eq. 2 headroom (L ~ 123 KB, the boot
+  set ~50 KB of it) against 2.0-14.1 KB allocated per marking, and a
+  longest slice of 129k v6m instructions (spec-limits' deep data, over
+  D8's 97k).
+* **Decision, per board:**
+  * **Pico 2: no-go.** Gate 1 fails (no named target application, so D8
+    defaults to no-go), and gate 2 fails on gc-churn's MMU(1M): 28% with
+    no fallback, 0-35% with fewer assists and fallbacks. The fast path
+    (2.78%), the slices (47k), the fallbacks (0 with the tuned pacing), the
+    stress run and the cost pass. What the measurements say for later
+    work: incremental marking bounds pauses to one ~0.5 ms quantum for
+    programs that idle (react-blink: MMU 96.5% excl. idle against 65.5%),
+    but not for allocation-bound ones (gc-churn), and it needs the heap
+    headroom stop-the-world does not.
+  * **Pico 1 (RP2040): no-go.** As the Pico 2, plus the fast path on
+    ARMv6-M (5.83% of the suite, react-blink +15.2%) and the space: with
+    the boot set in RAM (~50 KB of ~141.7 KB), eq. 2 leaves single-digit
+    kilobytes for allocation during a marking. The RP2040 silicon values
+    are UNVERIFIED (no Pico 1).
+  * M7's GC half therefore ends at step 3, as D8 says: real time stays
+    soft, `docs/design.md` states it with the measured numbers, and
+    shipping incremental marking stays later work with its own milestone
+    entry (with a named application, a cheaper ARMv6-M barrier and a
+    pacing that holds gc-churn's MMU). The prototype stays in the tree
+    behind its feature, checked by `just check` and tested by `just
+    unit`, so that work starts from it.

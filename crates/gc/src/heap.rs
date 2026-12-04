@@ -77,6 +77,12 @@ pub enum AllocError {
     Threshold,
     /// The heap is locked ([`Heap::lock`]).
     Locked,
+    /// The incremental collector (ADR 0015 D8 prototype) wants a step
+    /// before this allocation: start marking (free memory fell below the
+    /// headroom) or assist it. The VM runs [`Heap::inc_start`] or
+    /// [`Heap::inc_step`] and retries.
+    #[cfg(feature = "incremental")]
+    Incremental,
 }
 
 /// Accounting snapshot returned by [`Heap::stats`].
@@ -200,6 +206,11 @@ pub enum VerifyError {
     MissedStore { object: Ref, index: u32, word: u32 },
     /// A root-stack slot refers to something that is not a live object.
     DanglingRoot { slot: u32, word: u32 },
+    /// An object reachable at the end of an incremental marking is not
+    /// marked (ADR 0015 D8: the snapshot, barrier or allocate-black missed
+    /// it; [`Heap::inc_verify_marking`]).
+    #[cfg(feature = "incremental")]
+    Unmarked(u32),
 }
 
 /// A block-structured, non-moving, mark-and-sweep heap (ADR 0003).
@@ -313,6 +324,23 @@ pub struct Heap {
     /// The VM's frame kind ([`Heap::set_frame_kind`]): never sealed, and
     /// the only kind [`Heap::set_reg`] writes; `NO_FRAME_KIND` if unknown.
     pub(crate) frame_kind: u16,
+    /// The seal's bound (`boot_top`) when the store check's threshold
+    /// `check_top` is raised to `n_blocks` while marking incrementally
+    /// (ADR 0015 D8; the `incremental` feature's prototype).
+    #[cfg(feature = "incremental")]
+    pub(crate) boot_top: usize,
+    /// `set_reg`'s threshold: `n_blocks` while marking incrementally, else
+    /// 0 (no frame store takes the barrier).
+    #[cfg(feature = "incremental")]
+    pub(crate) reg_top: usize,
+    /// `claim` writes MARK for a head at or above this: `sweep_ptr`, or 0
+    /// while marking incrementally (allocate black), so `claim` keeps its
+    /// one compare.
+    #[cfg(feature = "incremental")]
+    pub(crate) black_from: usize,
+    /// The incremental marker's state (ADR 0015 D8 prototype).
+    #[cfg(feature = "incremental")]
+    pub(crate) inc: crate::incr::Inc,
 
     /// A collection is in progress (or was leaked mid-way).
     pub(crate) marking: bool,
@@ -467,6 +495,14 @@ impl Heap {
             check_top: 0,
             seal: Box::default(),
             frame_kind: NO_FRAME_KIND,
+            #[cfg(feature = "incremental")]
+            boot_top: 0,
+            #[cfg(feature = "incremental")]
+            reg_top: 0,
+            #[cfg(feature = "incremental")]
+            black_from: n,
+            #[cfg(feature = "incremental")]
+            inc: crate::incr::Inc::default(),
 
             marking: false,
         }
@@ -739,6 +775,10 @@ impl Heap {
         if self.locked && self.lock_allow != u16::from(kind) {
             return Err(AllocError::Locked);
         }
+        #[cfg(feature = "incremental")]
+        if self.inc_wants_step(bytes, work) {
+            return Err(AllocError::Incremental);
+        }
         while self.used + bytes > self.limit && self.sweep_pending() {
             self.sweep_chunk_timed(work);
         }
@@ -779,6 +819,12 @@ impl Heap {
             let t = (self.gc_base + self.threshold as u64).saturating_sub(self.swept);
             self.limit.min(t.min(usize::MAX as u64) as usize)
         };
+        // The incremental prototype's start and assist points (ADR 0015
+        // D8) share the same compare.
+        #[cfg(feature = "incremental")]
+        {
+            self.alloc_limit = self.alloc_limit.min(self.inc_limit());
+        }
     }
 
     /// A run of `n` blocks for an allocation that has room: another free
@@ -843,7 +889,7 @@ impl Heap {
 
     /// One lazy-sweep chunk inside an allocation, counted (and timed with
     /// the allocation clock) as that allocation's sweep work.
-    fn sweep_chunk_timed(&mut self, work: &mut AllocWork) {
+    pub(crate) fn sweep_chunk_timed(&mut self, work: &mut AllocWork) {
         let t0 = self.alloc_clock.map_or(0, |f| f());
         let blocks = self.sweep_chunk();
         work.sweep_blocks = work.sweep_blocks.saturating_add(blocks as u32);
@@ -1001,7 +1047,13 @@ impl Heap {
         let end = head + n;
         let mut tails = from;
         if from == head {
-            self.atb_set(head, if head >= self.sweep_ptr { MARK } else { HEAD });
+            // While marking incrementally every new object is black too
+            // (ADR 0015 D8): `black_from` is 0 then, else `sweep_ptr`.
+            #[cfg(feature = "incremental")]
+            let black = head >= self.black_from;
+            #[cfg(not(feature = "incremental"))]
+            let black = head >= self.sweep_ptr;
+            self.atb_set(head, if black { MARK } else { HEAD });
             tails += 1;
         }
         for b in tails..end {
@@ -1025,11 +1077,17 @@ impl Heap {
         // Never empty: `from` would be the next object's head, and its
         // seal bits are not this release's to clear.
         debug_assert!(from < to, "gc: empty release");
-        if from < self.check_top {
+        if from < self.seal_top() {
             // An immortal object freed or relocated (`grow`) loses its
             // bits before its blocks are reused (ADR 0015 D7). The bits
             // are on heads only, so only `from` can carry them.
             self.unseal_head(from);
+        }
+        // Mark-stack entries in the released words go (ADR 0015 D8); the
+        // callers shaded the words first.
+        #[cfg(feature = "incremental")]
+        if self.inc.active {
+            self.inc_clamp_entries(from, to);
         }
         for b in from..to {
             self.atb_set(b, FREE);
@@ -1067,6 +1125,12 @@ impl Heap {
             return false;
         }
         let n = self.object_blocks(b);
+        // Its traced words are dropped: shade them (the deletion barrier,
+        // ADR 0015 D8).
+        #[cfg(feature = "incremental")]
+        if self.inc.active {
+            self.inc_shade_words(b, 0);
+        }
         self.release(b, b + n);
         if self.emergency == r.offset() {
             self.emergency = 0;
@@ -1103,6 +1167,10 @@ impl Heap {
         };
         if need <= old {
             if need < old {
+                #[cfg(feature = "incremental")]
+                if self.inc.active {
+                    self.inc_shade_words(b, need * 4 - 1);
+                }
                 self.release(b + need, b + old);
             }
             return Ok(r);
@@ -1120,6 +1188,11 @@ impl Heap {
         let new = self.alloc(header, new_payload_bytes)?;
         let src = b * 4 + 1..(b + old) * 4;
         self.mem.copy_within(src, new.word_index() + 1);
+        // The copy is black and never traced: shade the old words.
+        #[cfg(feature = "incremental")]
+        if self.inc.active {
+            self.inc_shade_words(b, 0);
+        }
         self.release(b, b + old);
         if self.emergency == r.offset() {
             // The reserve moved; keep naming it, not the freed blocks.
@@ -1223,8 +1296,24 @@ impl Heap {
     /// length changes). Words newly brought into scan must hold valid values.
     #[inline]
     pub fn set_scan(&mut self, r: Ref, scan: u16) {
+        // Words leaving the traced range are dropped: shade them (the
+        // deletion barrier, ADR 0015 D8).
+        #[cfg(feature = "incremental")]
+        let before = if self.inc.active {
+            self.traced_words(r.block())
+        } else {
+            0
+        };
         let h = self.header(r).with_scan(scan);
         self.mem[r.word_index()] = h.bits();
+        #[cfg(feature = "incremental")]
+        if self.inc.active {
+            let after = self.traced_words(r.block());
+            for i in after..before {
+                let w = self.mem[r.word_index() + 1 + i];
+                self.inc_shade(w);
+            }
+        }
     }
 
     /// Payload word `i` (byte offset `4 + 4*i` in the object). O(1).
@@ -1250,8 +1339,33 @@ impl Heap {
     #[inline(always)]
     pub fn set_word(&mut self, r: Ref, i: usize, w: u32) {
         debug_assert!(self.word_plausible(r.block(), i), "gc: bad word access");
-        self.mem[r.word_index() + 1 + i] = w;
-        self.store_check(r.block(), w);
+        self.store_word(r.block(), r.word_index() + 1 + i, w);
+    }
+
+    /// Stores `w` at word `idx` of the object at block `b`, with the store
+    /// check: the D7 check alone, or with the `incremental` prototype
+    /// (ADR 0015 D8) one compare against `check_top` (`boot_top`, or
+    /// `n_blocks` while marking) in front of the deletion barrier and the
+    /// D7 check.
+    #[inline(always)]
+    fn store_word(&mut self, b: usize, idx: usize, w: u32) {
+        #[cfg(feature = "incremental")]
+        {
+            if b < self.check_top {
+                if self.reg_top != 0 {
+                    self.satb(idx);
+                }
+                self.mem[idx] = w;
+                self.store_check(b, w);
+            } else {
+                self.mem[idx] = w;
+            }
+        }
+        #[cfg(not(feature = "incremental"))]
+        {
+            self.mem[idx] = w;
+            self.store_check(b, w);
+        }
     }
 
     /// Stores payload word `i` of a **frame** (the VM's frame kind,
@@ -1266,7 +1380,14 @@ impl Heap {
             "gc: set_reg on an object that is not a frame"
         );
         debug_assert!(self.word_plausible(r.block(), i), "gc: bad word access");
-        self.mem[r.word_index() + 1 + i] = w;
+        let idx = r.word_index() + 1 + i;
+        // The deletion barrier for frames (ADR 0015 D8 prototype): its own
+        // threshold, 0 unless marking incrementally.
+        #[cfg(feature = "incremental")]
+        if self.reg_top != 0 {
+            self.satb(idx);
+        }
+        self.mem[idx] = w;
     }
 
     /// The store check (ADR 0015 D7), in this order: the word is a
@@ -1276,12 +1397,12 @@ impl Heap {
     /// nothing is sealed or the target is newer than the boot set.
     #[inline(always)]
     fn store_check(&mut self, b: usize, w: u32) {
-        if crate::value::is_heap_ref(w) && b < self.check_top {
+        if crate::value::is_heap_ref(w) && b < self.seal_top() {
             let k = (b >> 5) << 1;
             let bit = 1u32 << (b & 31);
             debug_assert!(k + 1 < self.seal.len());
-            // SAFETY: `b < check_top`, and the seal holds two words per 32
-            // blocks of `0..check_top` (`seal_marked`), so `k + 1` is in
+            // SAFETY: `b < boot_top`, and the seal holds two words per 32
+            // blocks of `0..boot_top` (`seal_marked`), so `k + 1` is in
             // bounds; unchecked, since this is inlined into every store.
             let (imm, dirty) =
                 unsafe { (*self.seal.get_unchecked(k), *self.seal.get_unchecked(k + 1)) };
@@ -1318,8 +1439,7 @@ impl Heap {
     /// is not live or `i` is out of range. O(object size).
     pub fn try_set_word(&mut self, r: Ref, i: usize, w: u32) -> bool {
         if self.is_object(r) && i < self.payload_words(r) {
-            self.mem[r.word_index() + 1 + i] = w;
-            self.store_check(r.block(), w);
+            self.store_word(r.block(), r.word_index() + 1 + i, w);
             true
         } else {
             false

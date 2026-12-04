@@ -26,9 +26,13 @@ default:
 # without a prelude, so no host tool is needed; a board-runtime API change
 # or a cfg break in a chip or the tethered profile fails here), and the
 # Pico's `test-commands` build tools/run-hw flashes for its overflow check.
+# The incremental-marking prototype (ADR 0015 D8, never in firmware) is
+# checked on the host and as ARMv6-M code so it does not rot.
 check:
     cargo check --workspace --all-targets --quiet
+    cargo check -p port-host --features incremental --all-targets --quiet
     for t in {{embedded_targets}}; do RUSTFLAGS= cargo check {{core}} --target $t --quiet; done
+    RUSTFLAGS= cargo check -p vm-core --features incremental --target thumbv6m-none-eabi --quiet
     cd ports/common && RUSTFLAGS= cargo check -p port-common -p board-runtime --target thumbv6m-none-eabi --quiet
     cd ports/common && RUSTFLAGS= cargo check -p board-runtime --no-default-features --target thumbv6m-none-eabi --quiet
     cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv8m.main-none-eabihf --features board-pico2 --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
@@ -56,6 +60,7 @@ unit:
     else \
         tools/summarize-cargo-test cargo test --workspace --quiet; \
     fi
+    tools/summarize-cargo-test cargo test -p gc --features incremental --lib --quiet
     cd ports/common && ../../tools/summarize-cargo-test cargo test --quiet
     blob="$(mktemp)" && trap 'rm -f "$blob"' EXIT && cargo run --quiet -p port-host -- --compile-prelude --blob -o "$blob" && cd ports/common && MICRORAKU_PRELUDE_BLOB="$blob" ../../tools/summarize-cargo-test cargo test --quiet -p board-runtime --no-default-features --features sim --test console
     cd ports/rp2 && ../../tools/summarize-cargo-test cargo test --quiet -p rp2-logic --target "$(rustc -vV | sed -n 's/^host: //p')"
@@ -72,6 +77,13 @@ spec *files:
 # Spec tests with a collection before every allocation.
 spec-stress *files:
     MICRORAKU_GC_STRESS=1 just spec {{files}}
+
+# Spec tests on the incremental-marking prototype (ADR 0015 D8; never in
+# firmware, not part of the gate): GC stress with an increment at every
+# allocation and the end-of-mark check, from a separate build.
+spec-incremental *files:
+    CARGO_TARGET_DIR=target/incremental cargo build --profile test-fast -p port-host --features incremental --quiet
+    MICRORAKU_BIN="$PWD/target/incremental/test-fast/microraku" MICRORAKU_GC_STRESS=1 MICRORAKU_GC_INCREMENTAL=1 MICRORAKU_RUST_HEAP_LIMIT=32768 tools/run-host {{ if files == "" { "t/spec" } else { files } }}
 
 roast:
     cargo run --quiet -p xtask -- roast

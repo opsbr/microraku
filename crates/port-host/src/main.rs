@@ -35,7 +35,9 @@
 //!          -I DIR (module search directory, repeatable; also with --compile
 //!          and --board; ADR 0013)
 //! env: MICRORAKU_GC_STRESS=1, MICRORAKU_PRELUDE_DIR=dir,
-//!      MICRORAKU_RUST_HEAP_LIMIT=BYTES (as --rust-heap-limit)
+//!      MICRORAKU_RUST_HEAP_LIMIT=BYTES (as --rust-heap-limit),
+//!      MICRORAKU_GC_INCREMENTAL=1 (built with the `incremental` feature:
+//!      the incremental marking prototype, ADR 0015 D8)
 //! ```
 //!
 //! Exit status: 0 on success, 1 on an uncaught exception or compile error

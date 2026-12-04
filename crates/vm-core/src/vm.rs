@@ -337,7 +337,110 @@ pub struct Vm {
     /// throw drops the roots above it that the code it left behind still
     /// held ([`Vm::root`]).
     pub(crate) root_base: RootMark,
+    /// The incremental prototype's slice record (ADR 0015 D8).
+    #[cfg(feature = "incremental")]
+    pub(crate) inc_times: crate::incgc::IncTimes,
 }
+
+/// Runs `$body` with `$w` bound to every Rust-side root word of the VM
+/// `$vm`, in the order a collection marks them. A macro, not a method, so
+/// that `$body` may borrow `$vm.heap` (or a `Collection` of it) mutably
+/// while the roots are read from the other fields, and so that the body is
+/// expanded at each root as written (no closure call per root).
+macro_rules! for_each_root {
+    ($vm:ident, $w:ident => $body:expr) => {{
+        {
+            let $w = $vm.frame.0;
+            $body;
+        }
+        {
+            let $w = $vm.coro.0;
+            $body;
+        }
+        {
+            let $w = $vm.root_coro.0;
+            $body;
+        }
+        {
+            let $w = $vm.run_head.0;
+            $body;
+        }
+        {
+            let $w = $vm.run_tail.0;
+            $body;
+        }
+        {
+            let $w = $vm.timers.0;
+            $body;
+        }
+        {
+            let $w = $vm.subs.0;
+            $body;
+        }
+        {
+            let $w = $vm.dead_subs.0;
+            $body;
+        }
+        {
+            let $w = $vm.oom_exc.0;
+            $body;
+        }
+        {
+            let $w = $vm.last_error.0;
+            $body;
+        }
+        {
+            let $w = $vm.last_result.0;
+            $body;
+        }
+        for v in &$vm.classes {
+            let $w = v.0;
+            $body;
+        }
+        for v in &$vm.globals {
+            let $w = v.0;
+            $body;
+        }
+        for v in &$vm.req_roots {
+            let $w = v.0;
+            $body;
+        }
+        for v in &$vm.end_phasers {
+            let $w = v.0;
+            $body;
+        }
+        for (v, _) in &$vm.trace {
+            let $w = v.0;
+            $body;
+        }
+        let wk = $vm.wk;
+        for v in [
+            wk.less,
+            wk.same,
+            wk.more,
+            wk.whatever,
+            wk.empty_str,
+            wk.iter_native,
+            wk.sink_native,
+        ] {
+            let $w = v.0;
+            $body;
+        }
+        for v in wk.pstatus {
+            let $w = v.0;
+            $body;
+        }
+        for img in &$vm.images {
+            for e in &img.caches {
+                let $w = e.class;
+                $body;
+                let $w = e.target;
+                $body;
+            }
+        }
+    }};
+}
+pub(crate) use for_each_root;
 
 /// A GC-stress run found a broken heap invariant: report it and stop.
 #[cold]
@@ -478,6 +581,8 @@ impl Vm {
             soft_fail: false,
             root_base,
             rng: 0x9E37_79B9_7F4A_7C15,
+            #[cfg(feature = "incremental")]
+            inc_times: crate::incgc::IncTimes::default(),
         };
         if let Some(t) = config.builtin_names {
             vm.names.add_table(t);
@@ -608,7 +713,7 @@ impl Vm {
     #[cold]
     #[inline(never)]
     fn alloc_stressed(&mut self, header: Header, payload_bytes: usize) -> VmResult<Ref> {
-        self.collect_as(GcKind::Stress);
+        self.stress_gc();
         match self.heap.alloc(header, payload_bytes) {
             Ok(r) => Ok(r),
             Err(e) => self.alloc_failed(e, header, payload_bytes),
@@ -624,11 +729,32 @@ impl Vm {
         header: Header,
         payload_bytes: usize,
     ) -> VmResult<Ref> {
+        #[cfg(feature = "incremental")]
+        if e == gc::AllocError::Incremental {
+            return self
+                .inc_retry(|h| h.alloc(header, payload_bytes))
+                .map_err(|_| self.oom());
+        }
+        #[cfg(feature = "incremental")]
+        let completed = self.heap.inc_active();
         if let Some(c) = self.gc_failure(e) {
             return Err(c);
         }
         match self.heap.alloc(header, payload_bytes) {
             Ok(r) => Ok(r),
+            #[cfg(feature = "incremental")]
+            Err(gc::AllocError::NoSpace | gc::AllocError::Limit) if completed => {
+                // The marking finished stop-the-world kept its floating
+                // garbage: a full collection.
+                self.collect_as(GcKind::Alloc);
+                self.heap
+                    .alloc(header, payload_bytes)
+                    .map_err(|_| self.oom())
+            }
+            #[cfg(feature = "incremental")]
+            Err(gc::AllocError::Incremental) => self
+                .inc_retry(|h| h.alloc(header, payload_bytes))
+                .map_err(|_| self.oom()),
             Err(gc::AllocError::Threshold) => {
                 // Never right after a collection; be safe anyway.
                 self.collect_as(GcKind::Alloc);
@@ -654,10 +780,35 @@ impl Vm {
                 None
             }
             gc::AllocError::NoSpace | gc::AllocError::Limit => {
+                // Memory ran out while marking incrementally: the marking
+                // finishes stop-the-world (ADR 0015 D8's fallback).
+                #[cfg(feature = "incremental")]
+                if self.heap.inc_active() {
+                    self.inc_complete_as_fallback();
+                    return None;
+                }
                 self.collect_as(GcKind::Alloc);
                 None
             }
+            #[cfg(feature = "incremental")]
+            gc::AllocError::Incremental => {
+                self.gc_inc_step(GcKind::Assist);
+                None
+            }
         }
+    }
+
+    /// The collection GC-stress mode runs before every allocation (and
+    /// growth): a full one, or with the incremental prototype on one small
+    /// increment (ADR 0015 D8's stress run).
+    #[inline(always)]
+    pub(crate) fn stress_gc(&mut self) {
+        #[cfg(feature = "incremental")]
+        if self.heap.incremental() {
+            self.inc_stress_step();
+            return;
+        }
+        self.collect_as(GcKind::Stress);
     }
 
     /// The out-of-memory exception, as a throw.
@@ -725,53 +876,7 @@ impl Vm {
         let pending = self.heap.sweep_pending();
         let mut c = self.heap.begin_collection();
         let ts = if pending { now() } else { t0 };
-        c.mark(self.frame.0);
-        c.mark(self.coro.0);
-        c.mark(self.root_coro.0);
-        c.mark(self.run_head.0);
-        c.mark(self.run_tail.0);
-        c.mark(self.timers.0);
-        c.mark(self.subs.0);
-        c.mark(self.dead_subs.0);
-        c.mark(self.oom_exc.0);
-        c.mark(self.last_error.0);
-        c.mark(self.last_result.0);
-        for v in &self.classes {
-            c.mark(v.0);
-        }
-        for v in &self.globals {
-            c.mark(v.0);
-        }
-        for v in &self.req_roots {
-            c.mark(v.0);
-        }
-        for v in &self.end_phasers {
-            c.mark(v.0);
-        }
-        for (v, _) in &self.trace {
-            c.mark(v.0);
-        }
-        let wk = self.wk;
-        for v in [
-            wk.less,
-            wk.same,
-            wk.more,
-            wk.whatever,
-            wk.empty_str,
-            wk.iter_native,
-            wk.sink_native,
-        ] {
-            c.mark(v.0);
-        }
-        for v in wk.pstatus {
-            c.mark(v.0);
-        }
-        for img in &self.images {
-            for e in &img.caches {
-                c.mark(e.class);
-                c.mark(e.target);
-            }
-        }
+        for_each_root!(self, w => c.mark(w));
         let t1 = now();
         c.rescan();
         let t2 = now();

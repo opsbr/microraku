@@ -78,6 +78,12 @@
 //!   [`Heap::set_reg`] for a frame** ([`Heap::set_frame_kind`]: frames are
 //!   never sealed). The payload byte views ([`Heap::payload_mut`],
 //!   [`Heap::bytes_mut`]) are for raw data only (string bytes).
+//! * With the `incremental` feature (ADR 0015 D8's prototype, which no
+//!   firmware enables; its gate decided no-go) marking can also run in
+//!   increments (`Heap::inc_start`, `inc_step`, `inc_finish`): the store
+//!   rule then carries a deletion barrier, new objects are black, and
+//!   allocation asks for a step (`AllocError::Incremental`). Without it
+//!   marking is stop-the-world only.
 //! * [`Heap::set_threshold`] makes allocation ask for a collection
 //!   ([`AllocError::Threshold`]) after so many net bytes; [`Heap::lock`]
 //!   makes it fail ([`AllocError::Locked`]). Both, and the limit, share
@@ -161,14 +167,20 @@ extern crate alloc;
 
 mod collect;
 mod heap;
+#[cfg(feature = "incremental")]
+mod incr;
 mod roots;
 mod seal;
 mod value;
 
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, feature = "incremental"))]
+mod tests_incr;
 
 pub use collect::Collection;
+#[cfg(feature = "incremental")]
+pub use incr::{IncStats, ASSIST_BYTES, OBJECT_UNITS, QUANTUM_UNITS};
 pub use heap::{
     AllocError, CollectStats, Heap, HeapStats, ObjectInfo, Objects, VerifyError,
     DEFAULT_ROOT_CAPACITY, FREE_LISTS, MARK_STACK_LEN, NO_THRESHOLD, SWEEP_CHUNK_WORDS,

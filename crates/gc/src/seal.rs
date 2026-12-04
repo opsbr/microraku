@@ -103,6 +103,10 @@ impl Heap {
         // the new one.
         self.seal = v.into_boxed_slice();
         self.check_top = top;
+        #[cfg(feature = "incremental")]
+        {
+            self.boot_top = top;
+        }
         self.marking = false;
         let mut st = SealStats {
             boot_top: top,
@@ -127,6 +131,10 @@ impl Heap {
                 st.bytes += len * BLOCK_BYTES;
             }
             b += len;
+        }
+        #[cfg(feature = "incremental")]
+        {
+            self.inc.sealed = self.sealed_bytes();
         }
         // Everything a marked object refers to is marked, and every marked
         // object is sealed now but frames: only a reference to a frame can
@@ -168,7 +176,22 @@ impl Heap {
 
     /// `boot_top` of the seal (0 when nothing is sealed).
     pub fn boot_top(&self) -> usize {
-        self.check_top
+        self.seal_top()
+    }
+
+    /// The bound of the seal's bitmaps (`boot_top`): `check_top`, except
+    /// while the incremental prototype raises `check_top` to `n_blocks`
+    /// for its barrier (ADR 0015 D8).
+    #[inline(always)]
+    pub(crate) fn seal_top(&self) -> usize {
+        #[cfg(feature = "incremental")]
+        {
+            self.boot_top
+        }
+        #[cfg(not(feature = "incremental"))]
+        {
+            self.check_top
+        }
     }
 
     /// Whether `r` is an immortal (sealed) object.
@@ -185,7 +208,7 @@ impl Heap {
     /// Whether block `b` is the head of an immortal object.
     #[inline]
     pub(crate) fn is_immortal(&self, b: usize) -> bool {
-        b < self.check_top && self.seal[(b >> 5) << 1] & (1 << (b & 31)) != 0
+        b < self.seal_top() && self.seal[(b >> 5) << 1] & (1 << (b & 31)) != 0
     }
 
     /// The first traced word of the immortal object at `b` that refers to

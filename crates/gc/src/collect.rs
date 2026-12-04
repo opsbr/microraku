@@ -31,6 +31,13 @@ impl Heap {
     /// further roots. This lets the VM enumerate its roots without
     /// collecting them into a buffer.
     pub fn begin_collection(&mut self) -> Collection<'_> {
+        // An incremental marking in progress is abandoned (counted as a
+        // fallback): this collection marks from scratch, stop-the-world,
+        // so it frees what the snapshot kept (ADR 0015 D8 prototype).
+        #[cfg(feature = "incremental")]
+        if self.inc.active {
+            self.inc_abandon();
+        }
         self.finish_sweep();
         if self.marking {
             // A previous `Collection` was leaked mid-mark; start clean.
@@ -107,7 +114,7 @@ impl Heap {
     /// Stale or bogus references (outside the heap, FREE or TAIL blocks)
     /// are ignored; `verify` reports them.
     #[inline(always)]
-    fn mark_new(&mut self, word: u32) -> Option<usize> {
+    pub(crate) fn mark_new(&mut self, word: u32) -> Option<usize> {
         if !is_heap_ref(word) {
             return None;
         }
@@ -134,7 +141,7 @@ impl Heap {
     /// object (`traced_words` may walk the allocation table), never on a
     /// resume.
     #[inline]
-    fn traced_range(&self, b: usize) -> [u32; 2] {
+    pub(crate) fn traced_range(&self, b: usize) -> [u32; 2] {
         let base = b * 4 + 1;
         [base as u32, (base + self.traced_words(b)) as u32]
     }
@@ -323,7 +330,7 @@ impl Heap {
                 acc.freed_blocks += ((sum >> 5) & 31) as usize;
                 acc.live_objects += ((sum >> 10) & 31) as usize;
                 acc.freed_objects += ((sum >> 15) & 31) as usize;
-                if wi * WORD_BLOCKS < self.check_top {
+                if wi * WORD_BLOCKS < self.seal_top() {
                     // Immortal objects keep their MARK (ADR 0015 D7).
                     nw |= self.immortal_fields(wi);
                 }
@@ -440,9 +447,15 @@ impl Heap {
             self.lower_fit(ff);
         }
         self.sweep_ptr = next;
+        #[cfg(feature = "incremental")]
+        {
+            self.black_from = next;
+        }
         if !self.sweep_pending() {
             self.freed_last = self.sweep_freed * BLOCK_BYTES;
             self.live_last = self.used;
+            #[cfg(feature = "incremental")]
+            self.inc_sweep_done();
         }
         self.update_alloc_limit();
         next - from
@@ -478,17 +491,31 @@ impl Heap {
         self.live_last = s.live_bytes;
         self.swept += s.freed_bytes as u64;
         self.gc_base = self.used as u64 + self.swept;
+        #[cfg(feature = "incremental")]
+        {
+            self.inc.used_mark_end = self.used;
+            self.sweep_freed = 0;
+            self.inc_sweep_done();
+        }
         self.update_alloc_limit();
         s
     }
 
     /// Completes marking and leaves the sweep pending (see
     /// [`Collection::finish_lazy`]).
-    fn finish_collection_lazy(&mut self) -> CollectStats {
+    pub(crate) fn finish_collection_lazy(&mut self) -> CollectStats {
         let mut s = self.end_marking();
         s.lazy = true;
         self.sweep_ptr = 0;
         self.sweep_freed = 0;
+        #[cfg(feature = "incremental")]
+        {
+            self.black_from = 0;
+        }
+        #[cfg(feature = "incremental")]
+        {
+            self.inc.used_mark_end = self.used;
+        }
         // `used + swept` stays constant while the sweep frees garbage, so
         // the net count starts here.
         self.gc_base = self.used as u64 + self.swept;

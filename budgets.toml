@@ -255,7 +255,12 @@ vm_compiler_bytes_max = 655480  # [307200 provisional]
 # Raised on 2026-12-03 by ADR 0015 step 2: +6,788 B to 666,772: as vm_bytes_max.
 # Raised on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark): +15,856 B to 682,628: as
 # vm_bytes_max.
-vm_compiler_bytes_v6m_max = 682628
+# Raised on 2026-12-03 by ADR 0015 step 4 (D8, the incremental prototype behind a feature no firmware
+# enables): +8 B to 682,636. The shipped code is unchanged (the prototype's hooks are `cfg`'d out; the
+# GC root list became a macro shared with it, expanded as before); the other seven firmwares measure
+# exactly their budgets, this one 8 B more: LTO and the machine outliner placing the same code
+# differently in the ARMv6-M tether build.
+vm_compiler_bytes_v6m_max = 682636
 # Per-ELF flash, first recorded 2026-12-03 (M2). pico2 (was rp2350) and
 # tether are the board firmwares (VM + board runtime + tether server + chip
 # HAL); pico2 includes the 60,048-byte prelude blob linked at the prelude partition,

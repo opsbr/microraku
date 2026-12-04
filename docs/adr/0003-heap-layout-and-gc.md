@@ -119,6 +119,16 @@ in GC-stress runs. Holes below `boot_top` (once that first collection
 frees them) are ordinary free space; the seal's marking is not counted in
 `collections`.
 
+ADR 0015 D8 (2026-12-03, M7 step 4) decided **not** to make marking
+incremental in M7 (its gate's no-go on both boards): marking stays
+stop-the-world. Its prototype lives behind the `gc` crate's `incremental`
+feature, which no firmware enables: there the store rule above also
+carries a deletion barrier (while marking, `set_word`, `try_set_word` and
+`set_reg` shade the word they overwrite; `free`, `grow` and a shrinking
+`set_scan` shade the words they drop), new objects are allocated black
+and marking runs in increments (`Heap::inc_*`); without the feature the
+heap is as described here.
+
 ## Consequences
 
 - No reference counting; `DESTROY` (out of profile) would have no timing

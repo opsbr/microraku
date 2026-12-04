@@ -14,6 +14,11 @@ gc-stress = []
 # Num is f32 (boards without a double-precision FPU). Not implemented yet:
 # images carry the flag so a mismatch fails cleanly at load time.
 num32 = []
+# The incremental SATB marking prototype of ADR 0015 D8 (tier 1 and the
+# host only; never in firmware in M7): `gc/incremental` plus the VM's root
+# snapshot, assists and idle increments (`incgc.rs`). Off at run time until
+# `Vm::set_gc_incremental(true)`.
+incremental = ["gc/incremental"]
 
 [dependencies]
 bytecode = { workspace = true }

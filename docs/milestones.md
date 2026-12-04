@@ -240,3 +240,15 @@ was not included in the exported draft; this list is the working version.)
   64%; v6m pauses 0.20x/0.25x their M6-era values; Rust heap +952 B.
   Not met: gc-churn's pause target (647k against 611k; ADR 0015's
   notes); flash +14 KB for the inlined check.
+  ADR 0015's "Step 4" (D8, 2026-12-03) ended M7's GC half with a
+  **no-go** on both boards: the incremental SATB prototype (deletion
+  barrier on object and frame stores, root snapshot, allocate-black,
+  assists and idle increments; `gc`/`vm-core` feature `incremental`,
+  never in firmware) passed on tier 1's M33 lane the fast-path cost
+  (2.78% of the suite, worst program 4.63%), the slice bound (47k
+  instructions), no stop-the-world fallback on react-blink, gc-churn and
+  gc-idle, and the spec suite under GC stress with an increment per
+  allocation; it failed gc-churn's MMU(1M) (28%, target 70%), the v6m
+  lane's fast path (5.8%, react-blink +15%), and no application needing
+  it is named. Real time stays soft, with the measured numbers in
+  `docs/design.md`.

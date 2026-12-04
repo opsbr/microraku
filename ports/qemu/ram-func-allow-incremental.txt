@@ -1,0 +1,7 @@
+# Extra flash functions the RAM-placed loop may call in the builds of the
+# incremental marking prototype (ADR 0015 D8: MICRORAKU_QEMU_FEATURES=
+# incremental or incremental-run; never in firmware in M7). `tools/run-qemu`
+# adds this list to `ram-func-allow.txt` for those builds.
+
+# The deletion barrier's slow path: only while marking (cold).
+gc::incr::<impl gc::heap::Heap>::satb

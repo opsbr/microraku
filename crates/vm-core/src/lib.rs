@@ -41,6 +41,8 @@ pub mod fmt;
 pub mod gctrace;
 pub mod hash;
 pub mod idle;
+#[cfg(feature = "incremental")]
+pub mod incgc;
 pub mod interp;
 pub mod mmio;
 mod musl;

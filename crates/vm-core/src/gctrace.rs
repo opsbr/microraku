@@ -42,6 +42,16 @@ pub enum GcKind {
     /// The end-of-boot collection before the seal (ADR 0015 D7):
     /// [`GcTimes::seal_ticks`], not counted in the pause maxima.
     Seal,
+    /// Incremental prototype (ADR 0015 D8): the root snapshot that starts
+    /// a marking (not a collection).
+    #[cfg(feature = "incremental")]
+    MarkStart,
+    /// Incremental prototype: an increment run by an allocation.
+    #[cfg(feature = "incremental")]
+    Assist,
+    /// Incremental prototype: an increment run at idle.
+    #[cfg(feature = "incremental")]
+    Increment,
 }
 
 impl GcKind {
@@ -55,6 +65,12 @@ impl GcKind {
             GcKind::Idle => "idle",
             GcKind::Sweep => "sweep",
             GcKind::Seal => "seal",
+            #[cfg(feature = "incremental")]
+            GcKind::MarkStart => "mark-start",
+            #[cfg(feature = "incremental")]
+            GcKind::Assist => "assist",
+            #[cfg(feature = "incremental")]
+            GcKind::Increment => "increment",
         }
     }
 
@@ -64,6 +80,12 @@ impl GcKind {
 
     /// The kind of a stored code.
     pub fn from_code(c: u32) -> Option<GcKind> {
+        #[cfg(feature = "incremental")]
+        for k in [GcKind::MarkStart, GcKind::Assist, GcKind::Increment] {
+            if k.code() == c {
+                return Some(k);
+            }
+        }
         [
             GcKind::Alloc,
             GcKind::Stress,
@@ -77,8 +99,16 @@ impl GcKind {
         .find(|k| k.code() == c)
     }
 
-    /// A collection (every kind but [`GcKind::Sweep`]).
+    /// A collection (every kind but [`GcKind::Sweep`], and the
+    /// incremental prototype's snapshot and increments).
     pub const fn is_collection(self) -> bool {
+        #[cfg(feature = "incremental")]
+        if matches!(
+            self,
+            GcKind::MarkStart | GcKind::Assist | GcKind::Increment
+        ) {
+            return false;
+        }
         !matches!(self, GcKind::Sweep)
     }
 }

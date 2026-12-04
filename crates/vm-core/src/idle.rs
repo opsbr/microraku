@@ -45,6 +45,12 @@ impl Vm {
     /// documentation). Returns true when a coroutine became runnable: the
     /// port then runs the VM instead of waiting.
     pub fn idle(&mut self, hal: &mut dyn Hal) -> bool {
+        // The incremental prototype (ADR 0015 D8): a marking in progress
+        // goes on at idle first; its sweep follows below.
+        #[cfg(feature = "incremental")]
+        if self.idle_increments(hal) {
+            return true;
+        }
         if self.idle_sweep(hal) {
             return true;
         }

@@ -28,6 +28,13 @@ pkg = { workspace = true }
 # (`max_depth` 20).
 rp2-logic = { path = "../../ports/rp2/logic" }
 
+[features]
+default = []
+# The incremental SATB marking prototype (ADR 0015 D8): built in, it runs
+# when MICRORAKU_GC_INCREMENTAL=1 (with MICRORAKU_GC_STRESS=1: an
+# increment at every allocation and the end-of-mark check).
+incremental = ["vm-core/incremental", "gc/incremental"]
+
 [dev-dependencies]
 # End-to-end tests of `--board` against the real board runtime on a
 # simulated board (host only).

@@ -64,6 +64,9 @@
 #                           not the shared MICRORAKU_RUST_HEAP_LIMIT, which
 #                           `just spec` exports for tier 0)
 #   MICRORAKU_QEMU_SPEC_LIST  spec selection list instead of t/qemu/spec-list.txt
+#   MICRORAKU_QEMU_FEATURES  cargo features of the suite firmware (only for
+#                           measurements: `incremental`, `incremental-run`,
+#                           the prototype of ADR 0015 D8; default none)
 #   MICRORAKU_QEMU_TARGET   the lane: thumbv8m.main-none-eabihf (default, the
 #                           M33) or thumbv6m-none-eabi (ARMv6-M code, the
 #                           RP2040's, with unaligned accesses trapped; metric
@@ -102,6 +105,10 @@ triple="$(qemu_target)"
 lane="$(qemu_lane "$triple")"
 allow_file="$port_dir/ram-func-allow$lane.txt"
 [[ -f $allow_file ]] || allow_file="$port_dir/ram-func-allow.txt"
+# The incremental prototype's builds (ADR 0015 D8) may call its barrier's
+# slow path too: ram-func-allow-incremental.txt, added to the list.
+extra_allow=""
+[[ -n ${MICRORAKU_QEMU_FEATURES:-} ]] && extra_allow="$port_dir/ram-func-allow-incremental.txt"
 spec_list="${MICRORAKU_QEMU_SPEC_LIST:-$root/t/qemu/spec-list.txt}"
 
 # Programs packed into the suite (all of them must report).
@@ -402,9 +409,12 @@ if [[ -z $firmware_elf ]]; then
 
     # 3. Firmware and suite ELFs (one workspace; the tether firmware and
     # the prelude ELF are tools/test-qemu-tether's).
+    feature_args=()
+    [[ -n ${MICRORAKU_QEMU_FEATURES:-} ]] &&
+        feature_args=(--features "$(sed 's/\([^,]*\)/microraku-qemu\/\1/g' <<<"$MICRORAKU_QEMU_FEATURES")")
     MICRORAKU_QEMU_SUITE="$stage/manifest" \
         build_port "$port_dir" microraku-qemu "$triple" "$profile" \
-        --workspace --bin microraku-qemu --bin microraku-qemu-suite
+        --workspace --bin microraku-qemu --bin microraku-qemu-suite "${feature_args[@]}"
     firmware_elf="$elf"
     suite_elf="$(dirname "$elf")/microraku-qemu-suite"
 fi
@@ -413,7 +423,12 @@ fi
 
 report="$(mktemp "${TMPDIR:-/tmp}/run-qemu-report.XXXXXX")"
 log="$(mktemp "${TMPDIR:-/tmp}/run-qemu.XXXXXX")"
-trap 'rm -f "$log" "$report"' EXIT
+trap 'rm -f "$log" "$report" "${combined_allow:-}"' EXIT
+if [[ -n $extra_allow && -f $extra_allow && -f $allow_file ]]; then
+    combined_allow="$(mktemp "${TMPDIR:-/tmp}/run-qemu-allow.XXXXXX")"
+    cat "$allow_file" "$extra_allow" >"$combined_allow"
+    allow_file="$combined_allow"
+fi
 
 report_firmware "$firmware_elf" | tee "$report"
 vm_flash="$(sed -n 's/^# flash-bytes: //p' "$report")"
@@ -488,7 +503,7 @@ set +e
 # (budgets.toml [qemu]), and the GC interval log's `# gc-trace KEY` and
 # `# gc-interval KEY` lines (ADR 0015 D9) name KEY-v6m too.
 timeout --foreground -k 5 "$timeout_s" qemu-system-arm "${qemu_args[@]}" </dev/null |
-    sed -u "s/^# \(icount\|gc-trace\|gc-interval\) \([^ ]*\) /# \1 \2$lane /" | tee "$log"
+    sed -u "s/^# \(icount\|gc-trace\|gc-interval\|inc\) \([^ ]*\) /# \1 \2$lane /" | tee "$log"
 status=${PIPESTATUS[0]}
 set -e
 for s in "${skipped[@]}"; do

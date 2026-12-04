@@ -201,6 +201,7 @@ impl Host {
         // End of boot (ADR 0015 D7): what the prelude left live is sealed
         // before the program (and the modules it links) starts.
         let _ = self.vm.seal_boot();
+        self.after_seal();
         Ok(())
     }
 
@@ -649,12 +650,42 @@ impl Host {
                 // tools/run-qemu mirrors the tier-1 suite): sealed before
                 // the next one runs (ADR 0015 D7).
                 let _ = self.vm.seal_boot();
+                self.after_seal();
             }
         }
         self.finish(0)
     }
 
+    /// After the seal: the incremental prototype (ADR 0015 D8; built with
+    /// the `incremental` feature) runs when `MICRORAKU_GC_INCREMENTAL=1`.
+    fn after_seal(&mut self) {
+        #[cfg(feature = "incremental")]
+        if std::env::var("MICRORAKU_GC_INCREMENTAL").is_ok_and(|v| v == "1") {
+            self.vm.set_gc_incremental(true);
+        }
+    }
+
     pub fn print_stats(&self) {
+        #[cfg(feature = "incremental")]
+        {
+            let i = self.vm.heap.inc_stats();
+            let t = self.vm.inc_times();
+            eprintln!(
+                "{{\"inc_cycles\": {}, \"inc_fallbacks\": {}, \"inc_steps\": {}, \"inc_alloc_max\": {}, \"inc_headroom_min\": {}, \"inc_live_max\": {}, \"inc_work_max\": {}, \"inc_barrier_shades\": {}, \"inc_slice_max_us\": {}, \"inc_starts\": {}, \"inc_assists\": {}, \"inc_idle_steps\": {}}}",
+                i.cycles,
+                i.fallbacks,
+                i.steps,
+                i.alloc_max,
+                i.headroom_min,
+                i.live_max,
+                i.work_max,
+                i.barrier_shades,
+                self.vm.ticks_to_us(t.slice_max_ticks.into()),
+                t.starts,
+                t.assists,
+                t.idle_steps
+            );
+        }
         let s = self.vm.stats();
         let us = |t| self.vm.ticks_to_us(t);
         // ADR 0015 D9: the phases (mark: roots and drain; then the

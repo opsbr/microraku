@@ -769,6 +769,8 @@ after `Pin.new` again no stale edge arrives.
 | ADR 0015 step 1 (four runs): `.edges` idle | 1,056-1,059 | 1,330-1,364 |
 | the same under GC, 100 KB live (the program's stimulus times pre-sized) | 1,124-1,169 | 3,796-4,890 |
 | PWM `.rising` under GC (`t/hw/mmio-edges.raku`) | 809-869 | 6,813-7,658 |
+| ADR 0015 step 2: `.edges` under GC, 100 KB live; PWM `.rising` under GC | | 4,997-7,948 (bimodal); 4,817 |
+| ADR 0015 step 3 (four runs): `.edges` under GC, 100 KB live; PWM `.rising` under GC | 1,107-1,206 | 6,158-6,225; 3,692-3,804 |
 
 A `now` plus a native call take about 50 µs, so the interrupt, the edge
 task and the stamp take a few tens of µs. The rest of the latency is the
@@ -841,6 +843,11 @@ the rest is resuming the coroutine.
 | ADR 0015 step 1 (opt-level 3, table sweep, depth-first mark; four runs): pause / mark / sweep, 100 KB live | 4,570-4,573 / 4,258-4,260 / 312-313 |
 | the same, 40 KB live | 3,536-3,539 / 3,186-3,189 / 349-350 |
 | longest gap between two loop iterations (100 KB / 40 KB live) | 5,654-5,664 / 4,552-4,571 |
+| ADR 0015 step 2 (lazy sweep: the pause is the mark; three runs): pause / mark / sweep, 100 KB live; 40 KB live pause | 4,309 / 4,300 / 9; 3,236-3,237 |
+| ADR 0015 step 3 (boot objects sealed, out of the mark; four runs): pause / mark / sweep, 100 KB live; 40 KB live pause | 2,696-2,701 / 2,686-2,691 / 10; 1,617-1,624 |
+| the same: longest gap between two loop iterations (100 KB / 40 KB live) | 3,964-3,976 / 2,820-2,831 |
+| the same: minimum mutator utilisation over 10 ms windows (`latency-gc`, 100 KB / 40 KB live) | 64-66% / 72-75% |
+| the seal at the end of boot (`gc-seal-us`, once per VM boot) | 3,678 |
 
 **Idle** (`t/hw/idle.raku`): over the 3.2 s of a run that waits 3 s in a
 react with a 10 Hz timer (sending the program and booting its VM

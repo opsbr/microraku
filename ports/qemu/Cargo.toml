@@ -34,6 +34,20 @@ path = "src/tether/main.rs"
 test = false
 bench = false
 
+[features]
+default = []
+# The incremental SATB marking prototype of ADR 0015 D8, for its gate's
+# measurements only (never in firmware in M7; `tools/run-qemu` builds it
+# with MICRORAKU_QEMU_FEATURES): `incremental` compiles the barrier in and
+# leaves it off at run time (the fast path's cost), `incremental-run` turns
+# it on for every program (MMU, slices, fallbacks).
+incremental = ["vm-core/incremental", "gc/incremental"]
+incremental-run = ["incremental"]
+# With either: the GC heap limited to the Pico's (RP2040) usable bytes in
+# the full profile (ADR 0015 D8's per-board space question, measured on
+# the thumbv6m lane).
+heap-pico = []
+
 [dependencies]
 port-common = { path = "../common" }
 cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }

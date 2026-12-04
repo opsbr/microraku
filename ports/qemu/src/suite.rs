@@ -62,7 +62,12 @@ const STDERR_PREFIX: &str = "# ! ";
 /// D9; 12 B each in the Rust heap): far more than the t/qemu programs
 /// collect (gc-churn: 12). A log that wrapped is reported, and gives no
 /// MMU.
+#[cfg(not(feature = "incremental-run"))]
 const GC_TRACE_ENTRIES: usize = 256;
+/// With the incremental prototype running (ADR 0015 D8), every snapshot
+/// and increment is an interval: 1,024 (12 KiB of the 80 KiB Rust heap).
+#[cfg(feature = "incremental-run")]
+const GC_TRACE_ENTRIES: usize = 1024;
 
 /// The programs whose allocations are timed too (ADR 0015 D9: the
 /// `KEY-alloc-max` and `KEY-alloc-sweep-max` keys): two clock reads per
@@ -377,6 +382,15 @@ fn boot(
     session
         .seal_boot()
         .map_err(|_| String::from("no Rust heap for the seal's bitmaps"))?;
+    // The incremental prototype (ADR 0015 D8), only in the gate's builds
+    // (`MICRORAKU_QEMU_FEATURES=incremental-run`): the program collects
+    // incrementally from its start.
+    #[cfg(feature = "incremental-run")]
+    session.set_gc_incremental(true);
+    // The Pico's usable GC heap in the full profile, ≈141.7 KB (ADR 0015
+    // D8's figure).
+    #[cfg(feature = "heap-pico")]
+    session.heap.set_limit(141_696);
     Ok(session)
 }
 
@@ -674,6 +688,7 @@ fn run_program(
                 report_gc_trace(tap, entry.key, &session, clock, run_cycles);
             }
         }
+
         if traced && time_allocs {
             // The longest allocation off the free lists (search, lazy
             // sweep and claim) and the most sweeping inside one.
@@ -692,6 +707,8 @@ fn run_program(
             );
         }
     }
+    #[cfg(feature = "incremental")]
+    report_inc(tap, entry.key, &session, clock);
     let out = tap.sink_mut();
     out.write_str("# stats ");
     out.write_str(entry.key);
@@ -853,6 +870,44 @@ fn report_gc_trace(
         out.write_str(vm_core::GcKind::from_code(e.kind).map_or("?", |k| k.name()));
         out.write_str("\n");
     }
+}
+
+/// The incremental prototype's record (ADR 0015 D8), one line per
+/// measured program, not a budget: `# inc KEY slice-max=INSNS
+/// slice-max-kind=K start-max=INSNS cycles=N fallbacks=N steps=N
+/// assists=N idle-steps=N alloc-max=BYTES headroom-min=BYTES
+/// used-start-max=BYTES live-max=BYTES work-max=UNITS shades=N grey-max=N
+/// rescan-blocks=N`.
+#[cfg(feature = "incremental")]
+fn report_inc(tap: &mut Tap<Console>, key: &str, vm: &Vm, clock: InsnClock) {
+    let s = vm.heap.inc_stats();
+    let t = vm.inc_times();
+    let out = tap.sink_mut();
+    out.write_str("# inc ");
+    out.write_str(key);
+    let mut kv = |k: &str, v: u64| {
+        out.write_str(" ");
+        out.write_str(k);
+        out.write_str("=");
+        write_u64(out, v);
+    };
+    kv("slice-max", clock.insns(t.slice_max_ticks.into()));
+    kv("slice-max-kind", t.slice_max_kind.into());
+    kv("start-max", clock.insns(t.start_max_ticks.into()));
+    kv("cycles", s.cycles.into());
+    kv("fallbacks", s.fallbacks.into());
+    kv("steps", s.steps.into());
+    kv("assists", t.assists.into());
+    kv("idle-steps", t.idle_steps.into());
+    kv("alloc-max", s.alloc_max as u64);
+    kv("headroom-min", s.headroom_min as u64);
+    kv("used-start-max", s.used_start_max as u64);
+    kv("live-max", s.live_max as u64);
+    kv("work-max", s.work_max);
+    kv("shades", s.barrier_shades);
+    kv("grey-max", s.grey_max as u64);
+    kv("rescan-blocks", s.rescan_blocks);
+    out.write_str("\n");
 }
 
 /// `# icount <key><suffix> <n>`: a `budgets.toml [qemu]` ratchet line.
