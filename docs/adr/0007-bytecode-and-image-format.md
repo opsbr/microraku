@@ -237,3 +237,18 @@ with the version message):
 * Code flag `F_WHATEVER` (32).
 * The verifier requires each inline-cache slot to belong to exactly one
   call or attribute site.
+
+## Format 1.2 and 1.3
+
+* 1.2 (ADR 0011): the `INT` data object (64-bit Int constants) and the
+  `NCOERCE`, `MMIOREAD`, `MMIOWRITE` instructions.
+* 1.3 (ADR 0016 D2): the `LIST` (5), `MAP` (6) and `PAIR` (7) data
+  objects, constant tables written parent first (a reference from a
+  container to a container always points forward), and the C and I flags
+  in image references (ADR 0002 as amended by ADR 0016 D3). `LOADK` is
+  the only instruction that takes a container constant.
+* From 1.3 the builder writes **the lowest minor whose features the image
+  uses** (1.2 unless it holds a 1.3 object; before, every image declared
+  the newest minor), and the verifier refuses a `LIST`, `MAP` or `PAIR`
+  in an image that declares a minor below 3. ADR 0016 has the layouts and
+  the added verifier rules.

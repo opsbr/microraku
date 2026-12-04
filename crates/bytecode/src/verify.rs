@@ -7,7 +7,14 @@
 //! * the header, sections and data objects are in bounds and well formed;
 //!   strings are valid UTF-8 with a correct codepoint count;
 //! * every constant is a small Int, a known immediate, or a reference to the
-//!   start of a data object;
+//!   start of a data object; image references carry the C bit exactly for
+//!   containers and I only with C (never in a constant word, ADR 0016 D3);
+//! * containers (`LIST`, `MAP`, `PAIR`, format 1.3, only in images that
+//!   declare minor ≥ 3) hold valid element words, references from a
+//!   container to a container point to a higher offset (so every image
+//!   value is a finite acyclic graph), `EMPTY` appears only in `ARRAY`
+//!   lists, and a `MAP`'s keys are strings whose index is a strictly
+//!   increasing permutation;
 //! * in every code object: each opcode is known; register operands are
 //!   below `nregs` (including the register ranges of calls and list
 //!   builders); constant, global, upvalue, state and cache indices are in
@@ -33,9 +40,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::image::{
-    code, global, hdr, image_ref_offset, imm, is_image_ref, kind, word_at, CodeView, ImageView,
-    HEADER_BYTES, HEADER_WORDS, KNOWN_FLAGS, MAGIC, SMALL_INT_MAX, SMALL_INT_MIN, VERSION_MAJOR,
-    VERSION_MINOR,
+    code, global, hdr, image_ref_offset, imm, is_image_ref, kind, list, map, word_at, CodeView,
+    ImageView, HEADER_BYTES, HEADER_WORDS, KNOWN_FLAGS, MAGIC, MINOR_CONTAINERS, REF_C, REF_I,
+    SMALL_INT_MAX, SMALL_INT_MIN, VERSION_MAJOR, VERSION_MINOR,
 };
 use crate::op::{self, Format, Op, UPVAL_FROM_PARENT};
 
@@ -236,18 +243,97 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
+    /// The kind of the object an image reference points at, if `word` is a
+    /// valid reference: to the start of a data object, with C set exactly
+    /// for a container (`LIST`, `MAP`, `PAIR`) and I only together with C
+    /// (I=1, C=0 is reserved, ADR 0016 D3).
     fn kind_of_ref(&self, word: u32) -> Option<u8> {
         if !is_image_ref(word) || word >> 29 != 0 {
             return None;
         }
         let off = image_ref_offset(word);
-        if off < self.data_off || off - self.data_off >= self.data_len || !off.is_multiple_of(4) {
+        if off < self.data_off || off - self.data_off >= self.data_len {
             return None;
         }
         if !self.starts.get((off - self.data_off) / 4) {
             return None;
         }
-        Some(word_at(self.bytes, off) as u8)
+        let k = word_at(self.bytes, off) as u8;
+        if (word & REF_C != 0) != kind::is_container(k) || word & (REF_C | REF_I) == REF_I {
+            return None;
+        }
+        Some(k)
+    }
+
+    /// True if `w` is a valid element word of the container at `owner`
+    /// (list elements, map values, pair keys and values): a small Int,
+    /// `NIL`, `TRUE`, `FALSE`, `EMPTY` when `holes` (an `ARRAY` list), a
+    /// reference to a string, number or Int, or a container reference (I
+    /// allowed) to an object after `owner`.
+    fn element_ok(&self, w: u32, owner: usize, holes: bool) -> bool {
+        if w & 1 == 1 {
+            return true;
+        }
+        if w & 7 == 0b110 {
+            return matches!(w, imm::NIL | imm::FALSE | imm::TRUE);
+        }
+        if w == imm::EMPTY {
+            return holes;
+        }
+        match self.kind_of_ref(w) {
+            Some(kind::STR | kind::NUM | kind::INT) => true,
+            Some(k) if kind::is_container(k) => image_ref_offset(w) > owner,
+            _ => false,
+        }
+    }
+
+    /// The element words of the container at `off` (shape already checked
+    /// by `check_object`), and a `MAP`'s keys and index.
+    fn check_container(&self, off: usize) -> Result<(), VerifyError> {
+        let bad = Err(VerifyError::Object { at: off as u32 });
+        let view = ImageView::unchecked(self.bytes);
+        match view.kind_at(off) {
+            kind::LIST => {
+                let holes = view.list_flags(off) & list::ARRAY != 0;
+                for i in 0..view.list_len(off) {
+                    if !self.element_ok(view.list_elem(off, i), off, holes) {
+                        return bad;
+                    }
+                }
+            }
+            kind::PAIR => {
+                let (k, v) = view.pair_at(off);
+                if !self.element_ok(k, off, false) || !self.element_ok(v, off, false) {
+                    return bad;
+                }
+            }
+            _ => {
+                let n = view.map_len(off);
+                for i in 0..n {
+                    let (k, v) = view.map_entry(off, i);
+                    if self.kind_of_ref(k) != Some(kind::STR) || !self.element_ok(v, off, false) {
+                        return bad;
+                    }
+                }
+                // Index entries below n naming strictly increasing keys:
+                // distinct, so a permutation, and the keys are distinct.
+                let mut prev: Option<&[u8]> = None;
+                for j in 0..n {
+                    let e = view.map_index(off, j);
+                    if e >= n {
+                        return bad;
+                    }
+                    let key = view
+                        .str_at(image_ref_offset(view.map_entry(off, e).0))
+                        .bytes;
+                    if prev.is_some_and(|p| p >= key) {
+                        return bad;
+                    }
+                    prev = Some(key);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn const_kind(&self, i: usize) -> Option<u8> {
@@ -323,6 +409,11 @@ pub fn verify(bytes: &[u8]) -> Result<(), VerifyError> {
             let ncode = (word_at(bytes, off + code::COUNTS * 4) & 0xFFFF) as usize;
             max_code = max_code.max(ncode);
         }
+        // Containers are format 1.3: an image that labels itself older
+        // (a builder bug) fails here, not as "unknown kind" on old firmware.
+        if kind::is_container(k) && ((version & 0xFFFF) as u16) < MINOR_CONTAINERS {
+            return Err(VerifyError::Object { at: off as u32 });
+        }
         starts.set((off - data_off) / 4);
         off += size * 4;
     }
@@ -337,7 +428,7 @@ pub fn verify(bytes: &[u8]) -> Result<(), VerifyError> {
         const_off,
     };
 
-    // Constants.
+    // Constants: a container reference has C set and I clear.
     for i in 0..nconst {
         let w = word_at(bytes, const_off + i * 4);
         let ok = if w & 1 == 1 {
@@ -345,11 +436,20 @@ pub fn verify(bytes: &[u8]) -> Result<(), VerifyError> {
         } else if w & 7 == 0b110 {
             matches!(w, imm::NIL | imm::FALSE | imm::TRUE | imm::EMPTY_SLIP)
         } else {
-            cx.kind_of_ref(w).is_some()
+            w & REF_I == 0 && cx.kind_of_ref(w).is_some()
         };
         if !ok {
             return Err(VerifyError::Constant { index: i as u32 });
         }
+    }
+    // Container elements and map indexes (every object start is known).
+    let mut off = data_off;
+    while off < end {
+        let w = word_at(bytes, off);
+        if kind::is_container(w as u8) {
+            cx.check_container(off)?;
+        }
+        off += (w >> 8) as usize * 4;
     }
     // Globals.
     for i in 0..nglobals {
@@ -448,6 +548,36 @@ fn check_object(bytes: &[u8], off: usize, k: u8, size: usize) -> Result<(), Veri
             let want = code::CODE + ncode + nup.div_ceil(2) + nexc * 2 + nlines;
             if want != size || w(code::LINES) >> 16 != 0 {
                 return Err(VerifyError::CodeShape { at: off as u32 });
+            }
+            Ok(())
+        }
+        // Format 1.3 containers (ADR 0016 D2): shape and flags here, the
+        // element words once every object start is known.
+        kind::LIST => {
+            let flags = word_at(bytes, off + 4);
+            if size < 2 || flags & !list::KNOWN != 0 || flags == list::SEQ | list::ARRAY {
+                return bad;
+            }
+            Ok(())
+        }
+        kind::MAP => {
+            if size < 2 {
+                return bad;
+            }
+            let w1 = word_at(bytes, off + 4);
+            let n = (w1 & 0x00FF_FFFF) as usize;
+            if w1 >> 24 & !map::KNOWN != 0 || n > map::MAX_ENTRIES || map::size_words(n) != size {
+                return bad;
+            }
+            // The pad half-word after an odd number of index entries.
+            if n % 2 == 1 && word_at(bytes, off + (size - 1) * 4) >> 16 != 0 {
+                return bad;
+            }
+            Ok(())
+        }
+        kind::PAIR => {
+            if size != 3 {
+                return bad;
             }
             Ok(())
         }

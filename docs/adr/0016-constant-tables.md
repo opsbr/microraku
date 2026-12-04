@@ -1186,3 +1186,22 @@ release (code reading, confirmed by arithmetic, not by a fix).
   Pico's split unchanged (79,264 B). The board REPL's deepest compile
   went down by 160 B and the v6m run path's stack peak by 2.4 KB (the
   formatter's Map arm out of line).
+
+**2026-12-03, step 3 landed** (bytecode 1.3):
+
+* The builder API is `begin_list(n, flags)`, `begin_map(n, flags)`,
+  `add_pair(key, value)`, `set_slot(container, i, word)` and
+  `copy_from(&other, word)`. `set_slot` refuses a backward or self
+  container reference, a hole outside an `ARRAY` list, a key that is not
+  a string and I or C on a leaf (`BuildError::BadContainer`), so a writer
+  bug fails while compiling rather than at load. A `MAP`'s sorted index
+  is built by `finish()`, which refuses duplicate keys
+  (`BuildError::DuplicateKey`).
+* `copy_from` copies the containers a value reaches **in their offset
+  order in the source builder**: since every source reference points
+  forward, the copies' references do too, also when a sub-container is
+  reached twice (a diamond), which stays one object.
+* Every spec, diff, example, `t/hw` and `t/qemu` program and the prelude
+  compile to byte-identical images that declare 1.2 (131 images compared
+  against main's build). The prelude blob's header (`MRPL`) declares the
+  VM's version, now 1.3; its images are unchanged.
