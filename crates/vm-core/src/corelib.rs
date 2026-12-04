@@ -142,7 +142,7 @@ fn class_new(vm: &mut Vm, _h: &mut dyn Hal, args: &Args) -> VmResult<Value> {
 
 fn class_arg(vm: &mut Vm, v: Value) -> VmResult<Value> {
     let c = v.with_u(false);
-    if vm.kind_of(c) != kind::CLASS {
+    if vm.heap_kind(c) != kind::CLASS {
         return Err(vm.die_str("internal error: not a class"));
     }
     Ok(c)
@@ -364,7 +364,7 @@ fn continue_build_rooted(vm: &mut Vm, inst: Value, start: usize) -> VmResult<Val
     }
     // TWEAK (user submethod), if any.
     if let Some(t) = vm.find_method(cls, b"TWEAK") {
-        if vm.kind_of(t) != kind::NATIVE {
+        if vm.heap_kind(t) != kind::NATIVE {
             return Err(Ctl::Call(CallReq::call(
                 t,
                 &[inst],

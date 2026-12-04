@@ -28,7 +28,7 @@ use alloc::vec::Vec;
 
 pub use names::NAMES;
 
-use vm_core::object::{kind, LF_ARRAY};
+use vm_core::object::kind;
 use vm_core::{CallReq, Ctl, Value, Vm, VmResult};
 
 /// Registers every builtin with the VM.
@@ -183,7 +183,7 @@ pub(crate) fn rest(vm: &Vm, a: &vm_core::Args, from: usize) -> Vec<Value> {
 
 /// True for an Array.
 pub(crate) fn is_array(vm: &Vm, v: Value) -> bool {
-    vm.kind_of(v) == kind::LIST && vm.heap.header(v.heap_ref()).flags() & LF_ARRAY != 0
+    vm.is_array(v)
 }
 
 #[cfg(test)]

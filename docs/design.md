@@ -66,7 +66,7 @@ The VM is register-based (in the style of Lua and mruby). Bytecode is read-only 
 
 - Every value is a 32-bit tagged word: a 31-bit small int, a heap reference, an image reference, or an immediate (Nil, True/False). Tags live in the low bits; the exact scheme goes in an ADR.
 - Heap references are 32-bit offsets from the heap base, not machine pointers. The 64-bit host and the 32-bit board therefore use the identical representation, and heap dumps are position-independent, which helps debugging and snapshot comparison.
-- Image references (an image id plus an offset) point into a loaded bytecode image, in flash or RAM. String literals, constants and code are used in place without copying them to the heap, and the GC skips image references.
+- Image references (an image id plus an offset) point into a loaded bytecode image, in flash or RAM. String literals, constants and code are used in place without copying them to the heap, and the GC skips image references. Constant tables (Lists, Maps and Pairs of literals, format 1.3) are image values too: a reference with the C bit (container) and, when itemized, the I bit; the VM reads them through the same list, hash and pair accessors as heap containers and refuses every write to them (ADR 0016 D3).
 - Type objects (`Int` vs. `Int:D`) are a reference to the class descriptor with an "undefined" bit.
 
 **Containers**

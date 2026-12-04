@@ -125,7 +125,7 @@ fn cache(vm: &mut Vm, h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let l = list(vm, h, a)?;
     if vm.kind_of(l) == kind::LIST
         && !vm.lazy_pending(l)
-        && vm.heap.header(l.heap_ref()).flags() & vm_core::object::LF_SEQ != 0
+        && vm.list_flags(l) & vm_core::object::LF_SEQ != 0
     {
         let mark = vm.heap.save();
         vm.root(l.0)?;
@@ -152,7 +152,7 @@ fn seq(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 
 /// True for an infinite Range.
 fn infinite_range(vm: &Vm, v: Value) -> bool {
-    vm.kind_of(v) == kind::RANGE && matches!(vm.range_bounds_inf(v), Some((_, _, true)))
+    vm.heap_kind(v) == kind::RANGE && matches!(vm.range_bounds_inf(v), Some((_, _, true)))
 }
 
 /// `.__lazy-list` (prelude): what a `for` loop should iterate without

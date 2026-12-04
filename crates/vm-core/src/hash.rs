@@ -10,6 +10,10 @@
 //!   0 (free) or `slot + 1`, probed linearly from the FNV-1a hash of the key.
 //!
 //! Iteration order is insertion order (Raku leaves it unspecified).
+//!
+//! An image `MAP` (ADR 0016 D3) is a Map too: the accessors below read its
+//! entries in insertion order and look keys up through its sorted index;
+//! writers refuse it like a heap Map.
 
 use gc::Header;
 
@@ -47,20 +51,33 @@ impl Vm {
         Ok(h)
     }
 
-    /// True for a (defined) Hash.
+    /// True for a (defined) Hash or Map, heap or image.
     #[inline]
     pub fn is_hash(&self, v: Value) -> bool {
         self.kind_of(v) == kind::HASH
     }
 
-    /// True for an immutable Map (a Hash with [`HF_MAP`]).
+    /// True for an immutable Map: a heap Hash with [`HF_MAP`], or an image
+    /// `MAP` (ADR 0016 D3).
     #[inline]
     pub fn is_map(&self, v: Value) -> bool {
-        self.kind_of(v) == kind::HASH && self.heap.header(v.heap_ref()).flags() & HF_MAP != 0
+        self.kind_of(v) == kind::HASH && self.hash_flags(v) & HF_MAP != 0
     }
 
-    /// Makes the Hash `h` an immutable Map.
+    /// The `HF_*` flags of a Hash (heap or image); an image `MAP` is
+    /// always [`HF_MAP`] (a `HASH`-flagged one reached without its heap
+    /// copy too: it cannot be written).
+    #[inline]
+    pub fn hash_flags(&self, h: Value) -> u8 {
+        if h.is_image() {
+            return HF_MAP;
+        }
+        self.heap.header(h.heap_ref()).flags()
+    }
+
+    /// Makes the heap Hash `h` an immutable Map.
     pub fn set_map(&mut self, h: Value) {
+        crate::object::assert_heap(h);
         let r = h.heap_ref();
         let f = self.heap.header(r).flags();
         self.heap.set_flags(r, f | HF_MAP);
@@ -69,6 +86,9 @@ impl Vm {
     /// Number of live entries.
     #[inline]
     pub fn hash_len(&self, h: Value) -> usize {
+        if h.is_image() {
+            return self.image_map_len(h);
+        }
         self.field(h, 2).as_int() as usize
     }
 
@@ -76,17 +96,27 @@ impl Vm {
     /// keys).
     #[inline]
     pub fn hash_used(&self, h: Value) -> usize {
+        if h.is_image() {
+            return self.image_map_len(h);
+        }
         self.field(h, 3).as_int() as usize
     }
 
-    /// Key and value of entry slot `i` (key EMPTY for a deleted slot).
+    /// Key and value of entry slot `i` (key EMPTY for a deleted slot). An
+    /// image `MAP`'s entries are in insertion order.
     #[inline]
     pub fn hash_slot(&self, h: Value, i: usize) -> (Value, Value) {
+        if h.is_image() {
+            return self.image_map_slot(h, i);
+        }
         let e = self.field(h, 0);
         (self.field(e, 2 * i), self.field(e, 2 * i + 1))
     }
 
     fn hash_find(&self, h: Value, key: &[u8]) -> Option<usize> {
+        if h.is_image() {
+            return self.image_map_find(h, key);
+        }
         let index = self.field(h, 1);
         let entries = self.field(h, 0);
         if index.is_empty() {
@@ -130,7 +160,7 @@ impl Vm {
             let kb = self.str_bytes(key);
             self.hash_find(h, kb)
         };
-        if self.heap.header(h.heap_ref()).flags() & HF_MAP != 0 {
+        if self.hash_flags(h) & HF_MAP != 0 {
             return Err(self.map_write_error(key, kb_found.is_some()));
         }
         if let Some(i) = kb_found {
@@ -190,6 +220,7 @@ impl Vm {
 
     /// Removes `key`; returns its value.
     pub fn hash_delete(&mut self, h: Value, key: &[u8]) -> Option<Value> {
+        crate::object::assert_heap(h);
         let i = self.hash_find(h, key)?;
         let e = self.field(h, 0);
         let v = self.field(e, 2 * i + 1);
@@ -202,6 +233,7 @@ impl Vm {
 
     /// Removes every entry.
     pub fn hash_clear(&mut self, h: Value) {
+        crate::object::assert_heap(h);
         let used = self.hash_used(h);
         let e = self.field(h, 0);
         for i in 0..2 * used {

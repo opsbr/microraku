@@ -834,7 +834,7 @@ fn trans(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
         if vm.kind_of(p) != vm_core::object::kind::PAIR {
             continue;
         }
-        let (k, v) = (vm.field(p, 0), vm.field(p, 1));
+        let (k, v) = (vm.pair_key(p), vm.pair_value(p));
         let from = expand_ranges(&text(vm, k)?);
         let to = expand_ranges(&text(vm, v)?);
         for (j, c) in from.iter().enumerate() {

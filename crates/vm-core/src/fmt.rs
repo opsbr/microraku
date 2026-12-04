@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 use crate::class::{cw, Bt};
 use crate::native::{CallReq, Ctl};
 use crate::numfmt;
-use crate::object::{kind, LF_ARRAY, RF_EXMAX, RF_EXMIN};
+use crate::object::{kind, RF_EXMAX, RF_EXMIN};
 use crate::value::Value;
 use crate::vm::{Vm, VmResult};
 
@@ -133,7 +133,7 @@ impl Vm {
                 }
                 out.push_str(&self.plain_str(self.list_get(v, i)));
             }
-        } else if self.kind_of(v) == kind::INSTANCE && self.is_exception(v) {
+        } else if self.heap_kind(v) == kind::INSTANCE && self.is_exception(v) {
             out.push_str(&self.builtin_message(v));
         } else {
             out.push_str(self.class_name(self.class_of(v)));
@@ -143,7 +143,7 @@ impl Vm {
 
     fn user_method(&self, v: Value, name: &[u8]) -> bool {
         match self.find_method(self.class_of(v), name) {
-            Some(m) => self.kind_of(m) != kind::NATIVE,
+            Some(m) => self.heap_kind(m) != kind::NATIVE,
             None => false,
         }
     }
@@ -180,14 +180,7 @@ impl Vm {
                 if self.is_lazy_list(v) {
                     return self.fmt_lazy_list(v, mode, out, depth);
                 }
-                // A lazy Seq is reified as far as it is printed (`.gist`
-                // shows 100 elements and `...`).
-                let need = if mode == Mode::Gist {
-                    GIST_MAX_ELEMS + 1
-                } else {
-                    crate::object::REIFY_ALL as usize
-                };
-                self.need_elems(v, need)?;
+                self.fmt_list_need(v, mode)?;
                 self.fmt_list(v, mode, out, depth)
             }
             kind::SLIP => {
@@ -199,23 +192,7 @@ impl Vm {
             }
             kind::HASH if mode != Mode::Str && self.is_map(v) => self.fmt_map(v, mode, out, depth),
             kind::HASH => self.fmt_hash(v, mode, out, depth),
-            kind::PAIR => {
-                let (k, val) = (self.field(v, 0), self.field(v, 1));
-                match mode {
-                    Mode::Str => {
-                        self.fmt_into(k, Mode::Str, out, depth + 1)?;
-                        out.push('\t');
-                        self.fmt_into(val, Mode::Str, out, depth + 1)?;
-                    }
-                    Mode::Gist => {
-                        self.fmt_into(k, Mode::Gist, out, depth + 1)?;
-                        out.push_str(" => ");
-                        self.fmt_into(val, Mode::Gist, out, depth + 1)?;
-                    }
-                    Mode::Raku => self.fmt_pair_raku(k, val, out, depth)?,
-                }
-                Ok(())
-            }
+            kind::PAIR => self.fmt_pair(v, mode, out, depth),
             kind::RANGE => self.fmt_any_range(v, mode, out, depth),
             kind::FAILURE => {
                 if mode == Mode::Raku {
@@ -405,7 +382,7 @@ impl Vm {
     }
 
     fn fmt_code(&self, v: Value, mode: Mode, out: &mut String) {
-        let name = if self.kind_of(v) == kind::NATIVE {
+        let name = if self.heap_kind(v) == kind::NATIVE {
             Some(self.native_name(v))
         } else {
             self.code_view(v).and_then(|(_, c)| c.name())
@@ -421,6 +398,20 @@ impl Vm {
         }
     }
 
+    /// A lazy Seq is reified as far as it is printed (`.gist` shows 100
+    /// elements and `...`). Out of [`fmt_into`]'s frame (one per nesting
+    /// level, ADR 0014 D3.4).
+    #[inline(never)]
+    fn fmt_list_need(&self, v: Value, mode: Mode) -> Result<(), FmtErr> {
+        let need = if mode == Mode::Gist {
+            GIST_MAX_ELEMS + 1
+        } else {
+            crate::object::REIFY_ALL as usize
+        };
+        self.need_elems(v, need)?;
+        Ok(())
+    }
+
     fn fmt_list(
         &mut self,
         v: Value,
@@ -428,7 +419,7 @@ impl Vm {
         out: &mut String,
         depth: u32,
     ) -> Result<(), FmtErr> {
-        let is_array = self.heap.header(v.heap_ref()).flags() & LF_ARRAY != 0;
+        let is_array = self.is_array(v);
         self.fmt_list_as(v, mode, out, depth, is_array)
     }
 
@@ -481,10 +472,7 @@ impl Vm {
                     out.push(',');
                 }
                 out.push(if is_array { ']' } else { ')' });
-                if !is_array
-                    && v.is_heap()
-                    && self.heap.header(v.heap_ref()).flags() & crate::object::LF_SEQ != 0
-                {
+                if !is_array && self.list_flags(v) & crate::object::LF_SEQ != 0 {
                     out.push_str(".Seq");
                 }
             }
@@ -554,7 +542,13 @@ impl Vm {
     /// recursion stays as it was.
     #[cold]
     #[inline(never)]
-    fn fmt_map(&mut self, h: Value, mode: Mode, out: &mut String, depth: u32) -> Result<(), FmtErr> {
+    fn fmt_map(
+        &mut self,
+        h: Value,
+        mode: Mode,
+        out: &mut String,
+        depth: u32,
+    ) -> Result<(), FmtErr> {
         let entries = self.hash_sorted_entries(h);
         if mode == Mode::Raku && entries.is_empty() {
             out.push_str("Map.new");
@@ -577,6 +571,34 @@ impl Vm {
             }
         }
         out.push_str("))");
+        Ok(())
+    }
+
+    /// A Pair (heap or image), out of [`fmt_into`]'s frame, which is one
+    /// frame of every nesting level (ADR 0014 D3.4): inline, its two reads
+    /// through the pair accessors cost every level 8 bytes on ARMv6-M.
+    #[inline(never)]
+    fn fmt_pair(
+        &mut self,
+        v: Value,
+        mode: Mode,
+        out: &mut String,
+        depth: u32,
+    ) -> Result<(), FmtErr> {
+        let (k, val) = (self.pair_key(v), self.pair_value(v));
+        match mode {
+            Mode::Str => {
+                self.fmt_into(k, Mode::Str, out, depth + 1)?;
+                out.push('\t');
+                self.fmt_into(val, Mode::Str, out, depth + 1)?;
+            }
+            Mode::Gist => {
+                self.fmt_into(k, Mode::Gist, out, depth + 1)?;
+                out.push_str(" => ");
+                self.fmt_into(val, Mode::Gist, out, depth + 1)?;
+            }
+            Mode::Raku => self.fmt_pair_raku(k, val, out, depth)?,
+        }
         Ok(())
     }
 

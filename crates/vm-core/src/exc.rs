@@ -95,14 +95,14 @@ impl Vm {
 
     /// True if `v` is an exception object.
     pub fn is_exception(&self, v: Value) -> bool {
-        self.kind_of(v) == kind::INSTANCE
+        self.heap_kind(v) == kind::INSTANCE
             && self.class_isa(self.class_of(v), self.classes[Bt::Exception as usize])
     }
 
     /// The message of a builtin exception, without calling user code:
     /// `$message`, else `$payload` stringified, else a generic text.
     pub fn builtin_message(&self, e: Value) -> String {
-        if self.kind_of(e) == kind::INSTANCE {
+        if self.heap_kind(e) == kind::INSTANCE {
             let cls = self.class_of(e);
             if let Some(i) = self.attr_slot(cls, b"$message") {
                 return String::from(self.str_of(self.field(e, 1 + i)));

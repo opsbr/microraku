@@ -408,9 +408,12 @@ impl Vm {
 
     // ---- generic object access -------------------------------------------
 
-    /// The heap kind of `v` (0 for non-heap values and type objects).
+    /// The kind of a heap object, without [`kind_of`](Self::kind_of)'s image
+    /// branch: for tests against kinds an image value never has (Ranges,
+    /// Failures, Slips, instances, ...), where the image path would only
+    /// cost code.
     #[inline(always)]
-    pub fn kind_of(&self, v: Value) -> u8 {
+    pub fn heap_kind(&self, v: Value) -> u8 {
         if v.is_heap() && !v.is_type_object() {
             self.heap.header(v.heap_ref()).kind()
         } else {
@@ -418,15 +421,36 @@ impl Vm {
         }
     }
 
-    /// Payload word `i` of the heap object `v`.
+    /// The heap kind of `v` (0 for non-heap values and type objects). An
+    /// image container (ADR 0016 D3) answers the heap kind it stands for:
+    /// [`kind::LIST`] for a `LIST`, [`kind::HASH`] for a `MAP`,
+    /// [`kind::PAIR`] for a `PAIR`; read it only through the accessors
+    /// (`list_len`, `list_get`, `hash_slot`, `pair_key`, ...), never with
+    /// [`field`](Self::field).
+    #[inline(always)]
+    pub fn kind_of(&self, v: Value) -> u8 {
+        if v.is_heap() && !v.is_type_object() {
+            self.heap.header(v.heap_ref()).kind()
+        } else if v.is_image_container() {
+            self.image_container_kind(v)
+        } else {
+            0
+        }
+    }
+
+    /// Payload word `i` of the heap object `v` (heap references only).
     #[inline]
     pub fn field(&self, v: Value, i: usize) -> Value {
         Value(self.heap.word(v.heap_ref(), i))
     }
 
-    /// Stores payload word `i` of the heap object `v`.
+    /// Stores payload word `i` of the heap object `v`. Asserts, also in
+    /// release builds, that `v` is a heap reference: a write meant for an
+    /// image container is a deterministic panic, never a write through an
+    /// aliased word (ADR 0016 D3).
     #[inline]
     pub fn set_field(&mut self, v: Value, i: usize, x: Value) {
+        assert_heap(v);
         self.heap.set_word(v.heap_ref(), i, x.0)
     }
 
@@ -486,35 +510,70 @@ impl Vm {
         self.kind_of(v) == kind::LIST
     }
 
-    /// True for an Array.
+    /// True for an Array (a heap list with [`LF_ARRAY`]; an image list
+    /// never is one, ADR 0016 D3).
     #[inline]
     pub fn is_array(&self, v: Value) -> bool {
-        self.kind_of(v) == kind::LIST && self.heap.header(v.heap_ref()).flags() & LF_ARRAY != 0
+        self.heap_list_flags(v) & LF_ARRAY != 0
     }
 
-    /// Number of elements of a list.
+    /// The `LF_*` flags of a heap list, 0 for anything else.
+    #[inline(always)]
+    fn heap_list_flags(&self, v: Value) -> u8 {
+        if v.is_heap() && !v.is_type_object() {
+            let h = self.heap.header(v.heap_ref());
+            if h.kind() == kind::LIST {
+                return h.flags();
+            }
+        }
+        0
+    }
+
+    /// The `LF_*` flags of a list (heap or image): an image `LIST` has
+    /// [`LF_SEQ`] when it was a Seq, never [`LF_ARRAY`] or a lazy flag.
     #[inline]
+    pub fn list_flags(&self, l: Value) -> u8 {
+        if l.is_image() {
+            return self.image_list_flags(l);
+        }
+        self.heap.header(l.heap_ref()).flags()
+    }
+
+    /// Number of elements of a list (heap or image).
+    #[inline(always)]
     pub fn list_len(&self, l: Value) -> usize {
+        if l.is_image() {
+            return self.image_list_len(l);
+        }
         self.field(l, 1).as_int() as usize
     }
 
-    /// Element `i` of a list (EMPTY slots read as EMPTY).
+    /// Element `i` of a list, heap or image (EMPTY slots read as EMPTY).
+    /// An image element is rebased to its image and keeps its I bit.
     #[inline]
     pub fn list_get(&self, l: Value, i: usize) -> Value {
+        if l.is_image() {
+            return self.image_list_get(l, i);
+        }
         let buf = self.field(l, 0);
         self.field(buf, i)
     }
 
-    /// Stores element `i < len` of a list.
+    /// Stores element `i < len` of a heap list (asserts, also in release
+    /// builds, that `l` is one: callers refuse image lists first).
     #[inline]
     pub fn list_set_raw(&mut self, l: Value, i: usize, v: Value) {
+        assert_heap(l);
         let buf = self.field(l, 0);
         self.set_field(buf, i, v)
     }
 
     /// Ensures capacity for `need` elements (the list must be rooted by the
-    /// caller).
+    /// caller). An image list is immutable: the immutable-List error.
     pub fn list_reserve(&mut self, l: Value, need: usize) -> VmResult<()> {
+        if !l.is_heap() {
+            return Err(self.immutable_error(l));
+        }
         let cap = self.list_cap(l);
         if need <= cap {
             return Ok(());
@@ -559,8 +618,12 @@ impl Vm {
     /// Capacity of a list's element buffer. The buffer's scan count always
     /// equals the capacity (or is `SCAN_ALL`, tracing the whole allocation),
     /// which is how a lazy list, whose word 2 holds its generator, knows it.
+    /// An image list's capacity is its length (it never grows).
     #[inline]
     pub fn list_cap(&self, l: Value) -> usize {
+        if l.is_image() {
+            return self.image_list_len(l);
+        }
         if self.heap.header(l.heap_ref()).flags() & LF_LAZY == 0 {
             return self.field(l, 2).as_int() as usize;
         }
@@ -573,7 +636,8 @@ impl Vm {
         }
     }
 
-    /// Appends `v` (both must be rooted by the caller or be non-heap).
+    /// Appends `v` (both must be rooted by the caller or be non-heap). An
+    /// image list: the immutable-List error.
     pub fn list_push(&mut self, l: Value, v: Value) -> VmResult<()> {
         let len = self.list_len(l);
         if len + 1 > self.list_cap(l) {
@@ -590,8 +654,11 @@ impl Vm {
     }
 
     /// Sets the length (shrinking clears the dropped slots; growing fills
-    /// with `fill`).
+    /// with `fill`). An image list: the immutable-List error.
     pub fn list_set_len(&mut self, l: Value, n: usize, fill: Value) -> VmResult<()> {
+        if !l.is_heap() {
+            return Err(self.immutable_error(l));
+        }
         let len = self.list_len(l);
         if n > len {
             let mark = self.heap.save();
@@ -612,14 +679,31 @@ impl Vm {
         Ok(())
     }
 
-    /// Copies the elements of a list into a Rust vector.
+    /// Copies the elements of a list (heap or image) into a Rust vector.
     pub fn list_items(&self, l: Value) -> Vec<Value> {
         let n = self.list_len(l);
-        let buf = self.field(l, 0);
-        (0..n).map(|i| self.field(buf, i)).collect()
+        (0..n).map(|i| self.list_get(l, i)).collect()
     }
 
     // ---- pairs, ranges, boxes, slips, failures -----------------------------
+
+    /// The key of a Pair (heap or image).
+    #[inline]
+    pub fn pair_key(&self, p: Value) -> Value {
+        if p.is_image() {
+            return self.image_pair_part(p, false);
+        }
+        self.field(p, 0)
+    }
+
+    /// The value of a Pair (heap or image).
+    #[inline]
+    pub fn pair_value(&self, p: Value) -> Value {
+        if p.is_image() {
+            return self.image_pair_part(p, true);
+        }
+        self.field(p, 1)
+    }
 
     /// A new Pair.
     pub fn new_pair(&mut self, k: Value, v: Value) -> VmResult<Value> {
@@ -685,7 +769,7 @@ impl Vm {
     /// True for a Failure.
     #[inline]
     pub fn is_failure(&self, v: Value) -> bool {
-        self.kind_of(v) == kind::FAILURE
+        self.heap_kind(v) == kind::FAILURE
     }
 
     /// Marks a Failure handled.
@@ -704,13 +788,13 @@ impl Vm {
     /// the reified ones).
     #[inline(always)]
     pub fn lazy_pending(&self, v: Value) -> bool {
-        self.kind_of(v) == kind::LIST && self.heap.header(v.heap_ref()).flags() & LF_LAZY != 0
+        self.heap_list_flags(v) & LF_LAZY != 0
     }
 
     /// True for an `.is-lazy` list (infinite sequence, `.lazy`).
     #[inline]
     pub fn is_lazy_list(&self, v: Value) -> bool {
-        self.kind_of(v) == kind::LIST && self.heap.header(v.heap_ref()).flags() & LF_ISLAZY != 0
+        self.heap_list_flags(v) & LF_ISLAZY != 0
     }
 
     /// Asks for at least `n` reified elements of `l`: `Err(Ctl::Reify)`
@@ -767,6 +851,131 @@ impl Vm {
     pub(crate) fn lazy_gen(&self, l: Value) -> Value {
         self.field(l, 2)
     }
+}
+
+// ---- image containers (ADR 0016 D3) ------------------------------------------
+//
+// A `LIST`, `MAP` or `PAIR` in a loaded image is a value as it is: its image
+// reference (C set, I when itemized). The accessors above branch to these
+// functions on the image tag; they are cold and never inlined, so the hot
+// paths (and the RP2040's RAM-placed run loop) pay one compare.
+
+impl Vm {
+    /// The image and the local offset of an image container. Verified
+    /// references always resolve; an unresolvable one (a bug) reads as an
+    /// empty object in image 0 instead of panicking on a board.
+    #[inline(never)]
+    fn image_obj(&self, v: Value) -> Option<(bytecode::ImageView<'static>, usize, usize)> {
+        let (img, off) = self.image_of(v)?;
+        let view = self.images[img].view;
+        (off < view.bytes().len()).then_some((view, img, off))
+    }
+
+    /// [`kind_of`](Self::kind_of) of an image container.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn image_container_kind(&self, v: Value) -> u8 {
+        use bytecode::image::kind as ik;
+        match self.image_obj(v).map(|(view, _, off)| view.kind_at(off)) {
+            Some(ik::LIST) => kind::LIST,
+            Some(ik::MAP) => kind::HASH,
+            Some(ik::PAIR) => kind::PAIR,
+            _ => 0,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn image_list_flags(&self, l: Value) -> u8 {
+        match self.image_obj(l) {
+            Some((view, _, off)) if view.list_flags(off) & bytecode::image::list::SEQ != 0 => {
+                LF_SEQ
+            }
+            _ => 0,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn image_list_len(&self, l: Value) -> usize {
+        match self.image_obj(l) {
+            Some((view, _, off)) => view.list_len(off),
+            None => 0,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn image_list_get(&self, l: Value, i: usize) -> Value {
+        match self.image_obj(l) {
+            Some((view, img, off)) if i < view.list_len(off) => {
+                self.rebase(img, view.list_elem(off, i))
+            }
+            _ => Value::EMPTY,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn image_pair_part(&self, p: Value, value: bool) -> Value {
+        match self.image_obj(p) {
+            Some((view, img, off)) => {
+                let (k, v) = view.pair_at(off);
+                self.rebase(img, if value { v } else { k })
+            }
+            None => Value::NIL,
+        }
+    }
+
+    /// Number of entries of an image `MAP`.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn image_map_len(&self, h: Value) -> usize {
+        match self.image_obj(h) {
+            Some((view, _, off)) => view.map_len(off),
+            None => 0,
+        }
+    }
+
+    /// Key and value of entry `i` (insertion order) of an image `MAP`.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn image_map_slot(&self, h: Value, i: usize) -> (Value, Value) {
+        match self.image_obj(h) {
+            Some((view, img, off)) if i < view.map_len(off) => {
+                let (k, v) = view.map_entry(off, i);
+                (self.rebase(img, k), self.rebase(img, v))
+            }
+            _ => (Value::EMPTY, Value::EMPTY),
+        }
+    }
+
+    /// The entry of an image `MAP` with the key bytes `key` (binary search
+    /// through its index).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn image_map_find(&self, h: Value, key: &[u8]) -> Option<usize> {
+        let (view, _, off) = self.image_obj(h)?;
+        view.map_find(off, key)
+    }
+}
+
+/// Asserts, in release builds too, that `v` is not an image reference (nor
+/// a small Int or an immediate): the infallible writers' net (ADR 0016
+/// D3). One test of the two tag bits, so it stays cheap where it is
+/// inlined (every `set_field`); `heap_ref`'s debug assertion checks the
+/// full heap predicate.
+#[inline(always)]
+pub(crate) fn assert_heap(v: Value) {
+    if v.0 & 3 != 0 {
+        not_heap();
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn not_heap() -> ! {
+    panic!("write to a value that is not a heap object (an image constant?)")
 }
 
 /// Number of codepoints in UTF-8 bytes.

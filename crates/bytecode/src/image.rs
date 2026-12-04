@@ -356,6 +356,11 @@ impl<'a> ImageView<'a> {
         word_at(self.bytes, i * 4)
     }
 
+    /// The version word (`major << 16 | minor`).
+    pub fn version(&self) -> u32 {
+        self.hdr(hdr::VERSION)
+    }
+
     /// Image flags.
     pub fn flags(&self) -> u32 {
         self.hdr(hdr::FLAGS)

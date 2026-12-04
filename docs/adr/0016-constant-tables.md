@@ -1205,3 +1205,43 @@ release (code reading, confirmed by arithmetic, not by a fix).
   compile to byte-identical images that declare 1.2 (131 images compared
   against main's build). The prelude blob's header (`MRPL`) declares the
   VM's version, now 1.3; its images are unchanged.
+
+**2026-12-03, step 4 landed** (the `vm-core` access layer):
+
+* `kind_of`, `list_len`, `list_get`, `list_items`, `list_cap`,
+  `list_flags`, `hash_len`/`hash_used`/`hash_slot`/`hash_get`/
+  `hash_exists`, `hash_flags`, the new `pair_key`/`pair_value` and
+  `class_of` read image containers through `#[cold] #[inline(never)]`
+  functions; `is_array`, `lazy_pending` and `is_lazy_list` test heap
+  lists only (an image list is never an Array or lazy). `list_reserve`,
+  `list_push`, `list_set_len` and `hash_set` return the immutable errors
+  for an image value; `set_field`, `list_set_raw`, `hash_delete`,
+  `hash_clear` and `set_map` assert in release builds. `heap_ref`
+  `debug_assert!`s `is_heap()`; no existing caller tripped it (unit,
+  spec and difftests in debug builds).
+* **Deviation, the release assert.** It tests the two tag bits
+  (`word & 3 != 0`: an image reference, a small Int or an immediate)
+  instead of the full heap predicate: `set_field` is inlined at about two
+  hundred sites, and the full test cost +1.4 KB of flash and +216 B of
+  the RAM-placed loop on the Pico's build. It catches every image
+  reference, which is what it is for; `heap_ref`'s debug assertion keeps
+  the full test.
+* **`heap_kind`.** Tests against kinds an image value never has
+  (`kind_of(v) == kind::RANGE`, `FAILURE`, `SLIP`, instances, ...) use a
+  new `heap_kind` without the image branch: −1.6 KB of flash and −224 B
+  of the RAM-placed loop against using `kind_of` everywhere.
+* **Segment 0.** The VM refuses a 1.3 image (one with containers, by the
+  lowest-minor rule) as the first image it loads, whatever compiled it,
+  instead of a check in each prelude build.
+* **Measured** (the Pico's firmware, `tools/build-rp2 pico`, thumbv6m,
+  against step 3): the RAM-placed loop (`.data.ram_func.vm_run_slice`)
+  15,160 → 15,560 B (**+400 B**; ESTIMATE was +0.1-0.3 KB), the firmware's
+  flash 699,128 → 707,104 B (**+7,976 B**; ESTIMATE +1.5-3 KB for the VM).
+  Most of the flash is the image branch of `kind_of`, inlined at every
+  call site, and `list_len`, kept `#[inline(always)]` for the `INDEX`
+  path (as `#[inline]` it became a flash call from the RAM loop). The
+  loop now calls six more flash functions, all cold or a panic
+  (`ram-func-allow.txt` on both ports). The formatter's per-level frame
+  grew by 8 B on ARMv6-M (64 levels: +504 B of the run path's stack
+  peak); moving the Pair arm and the lazy-list reification out of
+  `fmt_into` took it back to the step-3 size.

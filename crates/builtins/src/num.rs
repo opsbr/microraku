@@ -569,7 +569,7 @@ fn is_nan(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 
 fn enum_int(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let v = inv(vm, a);
-    if vm.kind_of(v) == vm_core::object::kind::ENUM {
+    if vm.heap_kind(v) == vm_core::object::kind::ENUM {
         return Ok(vm.field(v, 2));
     }
     vm.numify(v)
@@ -577,7 +577,7 @@ fn enum_int(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 
 fn enum_key(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let v = inv(vm, a);
-    if vm.kind_of(v) == vm_core::object::kind::ENUM {
+    if vm.heap_kind(v) == vm_core::object::kind::ENUM {
         return Ok(vm.field(v, 1));
     }
     Ok(Value::NIL)

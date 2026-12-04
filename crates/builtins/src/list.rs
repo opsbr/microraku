@@ -186,7 +186,7 @@ fn one_arg(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 /// infinite Range), which list methods must not reify.
 fn lazy_inv(vm: &Vm, v: Value) -> bool {
     vm.is_lazy_list(v)
-        || (vm.kind_of(v) == kind::RANGE && matches!(vm.range_bounds_inf(v), Some((_, _, true))))
+        || (vm.heap_kind(v) == kind::RANGE && matches!(vm.range_bounds_inf(v), Some((_, _, true))))
 }
 
 /// Reifies the pending lazy positional arguments of a lazy-ok native that
@@ -610,7 +610,7 @@ fn sum_of(vm: &mut Vm, l: Value) -> VmResult<Value> {
 
 fn sum(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let v = a.pos(vm, 0).decont();
-    if vm.kind_of(v) == kind::RANGE {
+    if vm.heap_kind(v) == kind::RANGE {
         if let Some(r) = range_sum_fast(vm, v)? {
             return Ok(r);
         }
@@ -725,7 +725,7 @@ fn head(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
         };
         vm.need_elems(r, k)?;
     }
-    if vm.kind_of(r) == kind::RANGE {
+    if vm.heap_kind(r) == kind::RANGE {
         if let Some((lo, hi, true)) = vm.range_bounds_inf(r) {
             // `hi < lo`: even the first value is past i64::MAX (`MAX^..*`,
             // see `range_bounds_inf`). Otherwise the last value taken must
@@ -1499,7 +1499,7 @@ fn hash_push_items(vm: &mut Vm, h: Value, l: Value) -> VmResult<()> {
         let x = vm.list_get(l, i).decont();
         match vm.kind_of(x) {
             kind::PAIR => {
-                let (k, v) = (vm.field(x, 0), vm.field(x, 1));
+                let (k, v) = (vm.pair_key(x), vm.pair_value(x));
                 hash_push_one(vm, h, k, v)?;
                 i += 1;
             }
@@ -1561,35 +1561,35 @@ fn pair_inv(vm: &mut Vm, a: &Args) -> VmResult<Value> {
 
 fn pair_key(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let p = pair_inv(vm, a)?;
-    Ok(vm.field(p, 0))
+    Ok(vm.pair_key(p))
 }
 
 fn pair_value(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let p = pair_inv(vm, a)?;
-    Ok(vm.field(p, 1))
+    Ok(vm.pair_value(p))
 }
 
 fn pair_kv(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let p = pair_inv(vm, a)?;
-    let (k, v) = (vm.field(p, 0), vm.field(p, 1));
+    let (k, v) = (vm.pair_key(p), vm.pair_value(p));
     seq_from(vm, &[k, v])
 }
 
 fn pair_keys(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let p = pair_inv(vm, a)?;
-    let k = vm.field(p, 0);
+    let k = vm.pair_key(p);
     seq_from(vm, &[k])
 }
 
 fn pair_values(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let p = pair_inv(vm, a)?;
-    let v = vm.field(p, 1);
+    let v = vm.pair_value(p);
     seq_from(vm, &[v])
 }
 
 fn pair_antipair(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
     let p = pair_inv(vm, a)?;
-    let (k, v) = (vm.field(p, 0), vm.field(p, 1));
+    let (k, v) = (vm.pair_key(p), vm.pair_value(p));
     vm.new_pair(v, k)
 }
 
@@ -1602,7 +1602,7 @@ fn pair_pairs(vm: &mut Vm, _h: &mut dyn Hal, a: &Args) -> VmResult<Value> {
 
 fn range_inv(vm: &mut Vm, a: &Args) -> VmResult<Value> {
     let r = a.pos(vm, 0).decont();
-    if vm.kind_of(r) != kind::RANGE {
+    if vm.heap_kind(r) != kind::RANGE {
         return Err(vm.die_str("not a Range"));
     }
     Ok(r)

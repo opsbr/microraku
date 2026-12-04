@@ -177,7 +177,7 @@ impl Vm {
         })?;
         let mut all = alloc::vec![inv];
         all.extend_from_slice(args);
-        if self.kind_of(m) == kind::NATIVE {
+        if self.heap_kind(m) == kind::NATIVE {
             // Natives run inside the interpreter; there is no frame to start.
             return Err(String::from("method is a native; call it from Raku code"));
         }
@@ -363,7 +363,7 @@ fn run_impl(vm: &mut Vm, hal: &mut dyn Hal, budget: u32) -> Status {
             }
             GETBOX => {
                 let bx = r!(op::b(w));
-                if vm.kind_of(bx) == kind::BOX {
+                if vm.heap_kind(bx) == kind::BOX {
                     set!(a, vm.field(bx, 0));
                     Ok(())
                 } else {
@@ -372,7 +372,7 @@ fn run_impl(vm: &mut Vm, hal: &mut dyn Hal, budget: u32) -> Status {
             }
             SETBOX => {
                 let bx = r!(a);
-                if vm.kind_of(bx) == kind::BOX {
+                if vm.heap_kind(bx) == kind::BOX {
                     let v = r!(op::b(w));
                     vm.set_field(bx, 0, v);
                     Ok(())
@@ -1130,7 +1130,7 @@ fn upval_op(
     b: usize,
 ) -> VmResult<()> {
     let closure = Value(vm.heap.word(fr, F_CALLABLE));
-    if vm.kind_of(closure) != kind::CLOSURE {
+    if vm.heap_kind(closure) != kind::CLOSURE {
         return Err(vm.die_str("internal error: upvalue access outside a closure"));
     }
     let nup = code.nupvals();
@@ -1141,7 +1141,7 @@ fn upval_op(
         }
         GETUPBOX => {
             let bx = vm.field(closure, 1 + b);
-            if vm.kind_of(bx) != kind::BOX {
+            if vm.heap_kind(bx) != kind::BOX {
                 return Err(vm.die_str("internal error: upvalue is not a container"));
             }
             vm.heap
@@ -1149,7 +1149,7 @@ fn upval_op(
         }
         SETUPBOX => {
             let bx = vm.field(closure, 1 + b);
-            if vm.kind_of(bx) != kind::BOX {
+            if vm.heap_kind(bx) != kind::BOX {
                 return Err(vm.die_str("internal error: upvalue is not a container"));
             }
             let v = vm.heap.word(fr, F_REGS + a);
@@ -1183,7 +1183,7 @@ fn make_closure(vm: &mut Vm, fr: Ref, code: Value) -> VmResult<Value> {
         let d = cv.upval(i);
         let idx = (d & !op::UPVAL_FROM_PARENT) as usize;
         let v = if d & op::UPVAL_FROM_PARENT != 0 {
-            if vm.kind_of(parent) != kind::CLOSURE {
+            if vm.heap_kind(parent) != kind::CLOSURE {
                 return Err(vm.die_str("internal error: upvalue capture outside a closure"));
             }
             vm.field(parent, 1 + idx)
@@ -1712,7 +1712,7 @@ pub(crate) fn cont_step(vm: &mut Vm, _h: &mut dyn Hal, g: Value, r: Value) -> Vm
     let sink = lf & crate::object::LF_SINK != 0;
     if !sink {
         vm.append_slipping(l, r, lf & LF_ARRAY != 0)?;
-    } else if vm.kind_of(r) == kind::SLIP {
+    } else if vm.heap_kind(r) == kind::SLIP {
         vm.need_all(vm.field(r, 0))?;
     }
     let want = vm.field(g, coro::cw::WANT).as_int();
@@ -2026,7 +2026,7 @@ fn suspend(vm: &mut Vm, hal: &mut dyn Hal, ctl: Ctl) -> Result<Flow, Ctl> {
         return Err(vm.throw_bt(Bt::X_Cannot_Lazy, "Cannot eagerly reify a lazy list"));
     }
     let g = vm.lazy_gen(l);
-    if vm.kind_of(g) != kind::CORO {
+    if vm.heap_kind(g) != kind::CORO {
         vm.finish_lazy(l);
         return deliver(vm, hal, Value::EMPTY, RET_DISCARD);
     }
@@ -2313,7 +2313,7 @@ fn mmio_op(vm: &mut Vm, hal: &mut dyn Hal, ex: &Exec, w: u32, e: u32) -> VmResul
 fn arg_op(vm: &mut Vm, ex: &Exec, w: u32) -> VmResult<()> {
     let args = Value(vm.heap.word(ex.fr, F_REGS));
     let a = op::a(w);
-    if vm.kind_of(args) != kind::ARGS {
+    if vm.heap_kind(args) != kind::ARGS {
         return Err(vm.die_str("internal error: no argument object"));
     }
     let list = vm.field(args, 0);
@@ -2421,7 +2421,7 @@ fn attr_op(vm: &mut Vm, ex: &Exec, w: u32, e: u32) -> VmResult<()> {
         ex.fr,
         F_REGS + if op::op_byte(w) == GETATTR { b } else { a },
     ));
-    if vm.kind_of(obj) != kind::INSTANCE {
+    if vm.heap_kind(obj) != kind::INSTANCE {
         let mut m = String::from("Cannot look up attributes in a ");
         m.push_str(vm.class_name(vm.class_of(obj)));
         m.push_str(" type object");
@@ -2481,7 +2481,7 @@ fn attr_op(vm: &mut Vm, ex: &Exec, w: u32, e: u32) -> VmResult<()> {
 
 /// `.Str` that may request a user `Str` method (final position only).
 pub(crate) fn to_str_or_call(vm: &mut Vm, x: Value) -> VmResult<Value> {
-    if x.is_small_int() || vm.kind_of(x) == kind::RANGE || vm.boxed_int_of(x).is_some() {
+    if x.is_small_int() || vm.heap_kind(x) == kind::RANGE || vm.boxed_int_of(x).is_some() {
         return vm.str_value(x);
     }
     let s = vm.format(x, crate::fmt::Mode::Str)?;
@@ -2573,7 +2573,7 @@ fn smartmatch(vm: &mut Vm, x: Value, y: Value) -> VmResult<Value> {
                 return Ok(Value::FALSE);
             }
         }
-        if vm.kind_of(x) == kind::INSTANCE {
+        if vm.heap_kind(x) == kind::INSTANCE {
             return Ok(Value::FALSE);
         }
         return vm
@@ -2718,7 +2718,7 @@ impl Vm {
         if v == Value::EMPTY_SLIP {
             return Ok(());
         }
-        if self.kind_of(v) == kind::SLIP {
+        if self.heap_kind(v) == kind::SLIP {
             let inner = self.field(v, 0);
             self.need_all(inner)?;
             for j in 0..self.list_len(inner) {
@@ -2852,10 +2852,10 @@ impl Vm {
             let x = self.list_get(items, i).decont();
             match self.kind_of(x) {
                 kind::PAIR => {
-                    let k = self.str_value(self.field(x, 0))?;
+                    let k = self.str_value(self.pair_key(x))?;
                     let mark = self.heap.save();
                     self.root(k.0)?;
-                    let v = self.field(x, 1);
+                    let v = self.pair_value(x);
                     let r = self.hash_set(h, k, v.itemized());
                     self.heap.restore(mark);
                     r?;
@@ -3034,7 +3034,7 @@ impl Vm {
     /// `t` (`@a[2..*]`).
     fn positional_keys(&mut self, t: Value, i: Value, idx: Value) -> VmResult<()> {
         let i = i.decont();
-        if self.kind_of(i) == kind::RANGE {
+        if self.heap_kind(i) == kind::RANGE {
             if let Some((lo, _, inf)) = self.range_bounds_inf(i) {
                 if inf {
                     self.need_all(t)?;
@@ -3200,9 +3200,9 @@ impl Vm {
             }
             kind::PAIR => {
                 let ks = self.str_value(k)?;
-                let key = self.field(t, 0);
+                let key = self.pair_key(t);
                 if self.str_eq(key, ks)? {
-                    Ok(self.field(t, 1))
+                    Ok(self.pair_value(t))
                 } else {
                     Ok(any)
                 }
@@ -3378,7 +3378,7 @@ impl Vm {
     /// The next value of an iterator, or EMPTY when exhausted.
     #[inline(always)]
     pub fn iter_next(&mut self, it: Value) -> VmResult<Value> {
-        if self.kind_of(it) != kind::ITER {
+        if self.heap_kind(it) != kind::ITER {
             return Err(self.die_str("internal error: not an iterator"));
         }
         let src = self.field(it, 0);
@@ -3463,7 +3463,7 @@ impl Vm {
 
     /// `(nreq, nopt, slurpy)` of a callable (natives: `(0, 0, true)`).
     pub fn arity(&self, v: Value) -> Option<(usize, usize, bool)> {
-        if self.kind_of(v) == kind::NATIVE {
+        if self.heap_kind(v) == kind::NATIVE {
             return Some((0, 0, true));
         }
         let (_, c) = self.code_view(v)?;
@@ -3472,7 +3472,7 @@ impl Vm {
 
     /// Name of a callable, if it has one.
     pub fn code_name(&self, v: Value) -> Option<&'static str> {
-        if self.kind_of(v) == kind::NATIVE {
+        if self.heap_kind(v) == kind::NATIVE {
             return Some(self.native_name(v));
         }
         self.code_view(v).and_then(|(_, c)| c.name())

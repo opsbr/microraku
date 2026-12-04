@@ -74,6 +74,24 @@ vm_core::interp::<impl vm_core::vm::Vm>::assign_items
 vm_core::interp::<impl vm_core::vm::Vm>::append_slipping
 vm_core::interp::<impl vm_core::vm::Vm>::hash_store_items
 
+# Image containers (ADR 0016 D3, 2026-12-03): the cold branches of the
+# inlined accessors, taken only for a constant table (`kind_of`,
+# `list_len`, `hash_len`/`hash_used`, `hash_slot`). `set_field` asserts
+# (release builds too) that it never writes an image value, which makes it
+# too large to inline everywhere; `root_overflow` is the full-root-stack
+# throw of `root` where it is inlined now. Inlining differs per target
+# (the thumbv8m loop inlines `set_field`, the thumbv6m one calls it),
+# hence `?`.
+?vm_core::object::<impl vm_core::vm::Vm>::image_container_kind
+?vm_core::object::<impl vm_core::vm::Vm>::image_list_len
+?vm_core::object::<impl vm_core::vm::Vm>::image_map_len
+?vm_core::object::<impl vm_core::vm::Vm>::image_map_slot
+?vm_core::object::<impl vm_core::vm::Vm>::set_field
+?gc::roots::root_overflow
+# The release assert of the infallible writers (a panic: unreachable for
+# verified images).
+?vm_core::object::not_heap
+
 # ---- Operators beyond the small-Int fast paths --------------------------------
 vm_core::ops::<impl vm_core::vm::Vm>::arith
 vm_core::ops::<impl vm_core::vm::Vm>::num_cmp

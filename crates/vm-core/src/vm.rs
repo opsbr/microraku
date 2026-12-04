@@ -912,7 +912,6 @@ impl Vm {
         self.globals.len()
     }
 
-
     /// Names of the exported globals that start with `prefix`, in sorted
     /// order (a range query: a board's compiler resolves `use Module`
     /// through it without copying the table).
@@ -924,7 +923,6 @@ impl Vm {
             .iter_from(prefix)
             .take_while(move |k| k.starts_with(prefix))
     }
-
 
     // ---- images -------------------------------------------------------------
 
@@ -959,6 +957,16 @@ impl Vm {
         };
         if base + bytes.len() >= bytecode::image::MAX_IMAGE_BYTES {
             return Err(LoadError::Limit("image segment space exhausted"));
+        }
+        // Segment 0 (the prelude's `core.raku`) holds no container
+        // constants in M7 (ADR 0016 D3): a segment-0 reference masked to a
+        // heap offset lands inside the boot objects, so a missed heap read
+        // of one could pass unnoticed in a release build. A 1.3 image is
+        // one with containers (the lowest-minor rule).
+        if seg == 0 && (view.version() & 0xFFFF) as u16 >= bytecode::image::MINOR_CONTAINERS {
+            return Err(LoadError::Limit(
+                "the first image (the prelude) must not hold container constants",
+            ));
         }
         // The per-image tables grow with the image, so they are reserved
         // fallibly: an image too large for a board's Rust heap is refused
@@ -1087,7 +1095,7 @@ impl Vm {
     #[inline]
     pub fn code_view(&self, callable: Value) -> Option<(usize, CodeView<'static>)> {
         let code = if callable.is_heap() {
-            if self.kind_of(callable) != kind::CLOSURE {
+            if self.heap_kind(callable) != kind::CLOSURE {
                 return None;
             }
             self.field(callable, 0)

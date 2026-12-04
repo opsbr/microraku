@@ -248,6 +248,18 @@ impl Vm {
                 bytecode::image::kind::NUM => Bt::Num,
                 bytecode::image::kind::INT => Bt::Int,
                 bytecode::image::kind::CODE => return self.code_class(v),
+                // Image containers (ADR 0016 D3): immutable, so an
+                // `ARRAY`/`HASH`-flagged one reached without its heap copy
+                // (only a hand-made image) is a List or Map.
+                bytecode::image::kind::LIST => {
+                    if self.list_flags(v) & crate::object::LF_SEQ != 0 {
+                        Bt::Seq
+                    } else {
+                        Bt::List
+                    }
+                }
+                bytecode::image::kind::MAP => Bt::Map,
+                bytecode::image::kind::PAIR => Bt::Pair,
                 _ => Bt::Mu,
             }
         } else {
@@ -388,7 +400,7 @@ impl Vm {
 
     /// Type check: does the value `v` match the type object `ty`?
     pub fn type_matches(&self, v: Value, ty: Value) -> bool {
-        if self.kind_of(ty.with_u(false)) != kind::CLASS {
+        if self.heap_kind(ty.with_u(false)) != kind::CLASS {
             return false;
         }
         if self.is_failure(v) && !ty.with_u(false).same(self.classes[Bt::Failure as usize]) {
