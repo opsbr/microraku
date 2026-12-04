@@ -67,6 +67,21 @@ function showExit(o) {
   exitEl.dataset.ok = String(o.exit === 0);
 }
 
+// A power cycle ended a running program with no exit status (a crash, a
+// Stop the board did not answer): the label says so instead of "running".
+const ENDED = { crash: 'crashed (board restarted)', stop: 'stopped (board restarted)', halt: 'board stopped' };
+function showEnded(why) {
+  if (exitEl.textContent !== 'running') return;
+  exitEl.textContent = ENDED[why] || why;
+  exitEl.dataset.ok = 'false';
+}
+
+// The status line: after a power cycle the notice stays next to "Ready".
+function showReady(notice) {
+  const ready = 'Ready: type at the console, or Run the program.';
+  setStatus(notice ? `${notice[0].toUpperCase()}${notice.slice(1)}. ${ready}` : ready);
+}
+
 function run() {
   if (!link) return;
   exitEl.textContent = 'running';
@@ -142,18 +157,21 @@ async function boot() {
     on: {
       output: (bytes, ack) => term.write(bytes, ack),
       discard: () => term.discard(),
+      dropped: () => term.lost(),
       note: (text, kind) => {
         term.note(text, kind);
         if (kind === 'power') setStatus(text);
       },
       pins: (bytes) => panel.update(bytes),
       outcome: showExit,
+      ended: showEnded,
       paused,
-      ready: () => setStatus('Ready: type at the console, or Run the program.'),
+      ready: showReady,
       reset: () => panel.reset(),
       failed: (text) => {
         term.note(text, 'power');
         setStatus(text);
+        showEnded('halt');
       },
     },
   });

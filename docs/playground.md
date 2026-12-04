@@ -102,7 +102,12 @@ is set with `textContent`, and nothing evaluates user data.
   - The console keeps the last 5,000 lines, and wraps a line at 4,096
     columns. It renders at most 128 KiB of output per animation frame;
     the board waits for it (backpressure), so a `say` flood runs at the
-    console's speed and loses nothing.
+    console's speed and loses nothing. Lines are kept 64 to an element,
+    and those off screen are not laid out, so a flood leaves the page
+    responsive.
+  - Output thrown away by Stop or Run may have ended the line on screen:
+    what the board prints next (`^C`, `Interrupted`) starts on a line of
+    its own.
   - For screen readers, completed lines are announced at most once a
     second, the last few at a time.
 - **Board**: a Pico 2 drawn in SVG. A pin is highlighted once the program
@@ -138,8 +143,9 @@ dialect). The differences:
   isolation, which a static host cannot turn on), so short sleeps and
   short `now` differences are quantised. A tab that the browser starves
   (hidden, frozen, a sleeping laptop) while the program waits for a timer
-  catches up at most 1 s. The rest of the gap is skipped, and the status
-  line says `clock paused N s`. A board that waited for input only (the
+  catches up at most 1 s past the time the timer was due. The rest of the
+  gap is skipped, and the status line says `clock paused N s`. A wait
+  that ends on time (`sleep 4`, `Supply.interval(3)`) skips nothing. A board that waited for input only (the
   REPL prompt, a `react` on a button) just moves its clock on: nothing
   was due. Reset starts the new board's clock at 0.
 - **Compile-time code cannot be interrupted.** On a board, Ctrl-C ends
@@ -155,8 +161,11 @@ dialect). The differences:
   the panic's message, or `out of Rust heap (N bytes requested, ...)`
   when an allocation failed. What the board printed before the crash
   stays on the console. Autorun is off afterwards, like a board's safe
-  boot. A board that crashes again within 5 s of coming up, four times in
-  a row, is not restarted again: the page says to reload it.
+  boot. The exit label next to Run says `crashed (board restarted)`
+  (`stopped (board restarted)` after a Stop's power cycle), and the
+  status line keeps the notice next to "Ready". A board that crashes
+  again within 5 s of coming up, four times in a row, is not restarted
+  again: the page says to reload it.
 - **Programs too large for the board** get a message, not a crash: a
   program whose compile does not fit the Rust heap gets the board's `Out
   of memory while compiling` report (exit 1), and one whose text does not
@@ -241,11 +250,16 @@ included).
   power cycle and the flash mirror, large input, long sleeps, Reset,
   fast-forward, crashes; the scheduler's checks also with node's own
   MessageChannel;
-- `term.js` against a DOM stub: wrapping, the per-frame limit, the keys;
+- `term.js` against a DOM stub: a `say` flood in chunks, empty lines and
+  notes, a half-drawn line after a Stop, wrapping, the per-frame limit,
+  the keys;
+- `panel.js` against the same stub: Hold, presses, switches, the "no
+  pins" line;
 - the compile peaks.
 
 The spec and transcript parts are also in the gate. Browsers are checked
-by hand (ADR 0017 step 7).
+by hand (ADR 0017 step 7); on 2026-12-04 the checklist ran headless in
+Chromium 158 and Firefox 160 (docs/milestones.md, M8).
 
 ## Publishing it
 

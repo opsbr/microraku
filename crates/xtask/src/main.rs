@@ -41,7 +41,8 @@ commands:
       the browser playground (ADR 0017): build the wasm (path check, size vs
       the ceilings), then under node: t/spec (but wasm-skip.txt), the board
       transcripts, the examples, the real-time checks, the Worker checks
-      (web/worker.js and web/control.js under worker_threads), the compile peaks;
+      (web/worker.js and web/control.js under worker_threads), the terminal and
+      panel checks (web/term.js, web/panel.js on a DOM stub), the compile peaks;
       --gate: the build, t/spec and the transcripts only (just test-host)
   playground
       the browser playground as a static site in target/playground/ (ADR

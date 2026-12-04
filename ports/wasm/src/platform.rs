@@ -23,6 +23,9 @@ use crate::js;
 
 /// How far the HAL clock catches up with the page's in one go (D4): a
 /// starved Worker (a background tab, a sleeping laptop) skips the rest.
+/// It counts from when the board was due to run again, not from the HAL's
+/// last time: a board that waited for a deadline (`sleep 4`) and woke at
+/// it was not starved.
 pub const CATCH_UP_US: u64 = 1_000_000;
 
 /// Input bytes the transport queues; the rest of a larger paste is
@@ -143,11 +146,12 @@ pub struct WebPlatform {
     wake_at: Option<u64>,
     /// Microseconds of page time skipped by the catch-up cap, in total.
     skipped_us: u64,
-    /// The board last blocked waiting for input only (no deadline, nothing
-    /// scheduled in the HAL): until it runs again nothing can happen, so
-    /// the next [`peg`](Self::peg) moves the clock all the way, with no
-    /// catch-up work and nothing counted as skipped.
-    input_only: bool,
+    /// When the board last blocked: the HAL time until which it had
+    /// nothing to do (its deadline, or the HAL's next timer or stimulus;
+    /// `u64::MAX` when only input could wake it). The next
+    /// [`peg`](Self::peg) moves the clock up to it with no catch-up work
+    /// and nothing counted as skipped; the cap starts from there.
+    quiet_until: Option<u64>,
     /// The HAL's configuration for every fresh HAL.
     pub hal_config: FakeConfig,
     /// The event script for the next program's HAL (`mr_load_events`).
@@ -167,7 +171,7 @@ impl WebPlatform {
             blocked: false,
             wake_at: None,
             skipped_us: 0,
-            input_only: false,
+            quiet_until: None,
             hal_config,
             script: None,
             generation: 0,
@@ -186,28 +190,26 @@ impl WebPlatform {
         t.max(0) as u64
     }
 
-    /// In real time, moves the HAL clock up to the page's (at most
-    /// [`CATCH_UP_US`] at once), firing its timers and scripted stimuli;
-    /// does nothing in virtual time.
+    /// In real time, moves the HAL clock up to the page's, firing its
+    /// timers and scripted stimuli; does nothing in virtual time. The
+    /// clock goes at most [`CATCH_UP_US`] past the time the board was due
+    /// to run again (D4): the HAL's time now or, when it last blocked, the
+    /// time it blocked until. Nothing was due before then, so a `sleep 4`
+    /// woken at 4 s or a prompt idle for a minute skips nothing; only a
+    /// Worker that ran late (a hidden tab, a blocked thread) does.
     pub fn peg(&mut self, hal: &mut FakeHal) {
         if self.mode != ClockMode::Real {
             return;
         }
         let now = hal.now_us();
+        let due = self.quiet_until.take().map_or(now, |q| q.max(now));
+        let cap = due.saturating_add(CATCH_UP_US);
         let mut target = self.target();
-        if core::mem::take(&mut self.input_only) {
-            // Idle at a prompt (or waiting for a button) for a minute is
-            // not a paused clock: no timer was due meanwhile.
-            if target > now {
-                hal.advance_to(target);
-            }
-            return;
-        }
-        if target > now + CATCH_UP_US {
-            let skip = target - (now + CATCH_UP_US);
+        if target > cap {
+            let skip = target - cap;
             self.offset += skip as i64;
             self.skipped_us += skip;
-            target = now + CATCH_UP_US;
+            target = cap;
         }
         if target > now {
             hal.advance_to(target);
@@ -226,6 +228,7 @@ impl WebPlatform {
     /// HAL time, and nothing counts as skipped.
     pub fn restart_clock(&mut self) {
         self.offset = js::now() as i64;
+        self.quiet_until = None;
     }
 
     /// Starts a step, or the board got work between steps (input, a Run):
@@ -275,7 +278,7 @@ impl WebPlatform {
     fn block(&mut self, at: Option<u64>) -> Wake {
         self.blocked = true;
         self.wake_at = at;
-        self.input_only = at.is_none();
+        self.quiet_until = Some(at.unwrap_or(u64::MAX));
         // An early return: `Platform::wait` may return before its deadline.
         Wake::Deadline
     }

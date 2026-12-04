@@ -263,11 +263,7 @@ export class Panel {
         latch.textContent = 'Hold';
         latch.setAttribute('aria-pressed', 'false');
         latch.setAttribute('aria-label', `Hold GP${pin} pressed`);
-        latch.addEventListener('click', () => {
-          row.latched = !row.latched;
-          latch.setAttribute('aria-pressed', String(row.latched));
-          this.press(row, 0);
-        });
+        latch.addEventListener('click', () => this.toggleLatch(row));
         row.latch = latch;
       }
       li.append(press);
@@ -276,10 +272,30 @@ export class Panel {
     return row;
   }
 
-  /** A press (+1), a release (-1) or a latch change (0) of an input with a pull. */
+  /** A press (+1) or a release (-1) of an input with a pull. */
   press(row, d) {
+    this.change(row, () => {
+      row.down = Math.max(0, row.down + d);
+    });
+  }
+
+  /** The Hold button: the latch on or off. */
+  toggleLatch(row) {
+    this.change(row, () => {
+      row.latched = !row.latched;
+    });
+    row.latch.setAttribute('aria-pressed', String(row.latched));
+  }
+
+  /**
+   * Applies `f` (a change of the presses or of the latch) to an input with
+   * a pull and drives the pin when whether it is pressed changed. `was` is
+   * read before the change: the Hold button once changed the latch first,
+   * so `was` equalled `is` and the pin was never driven.
+   */
+  change(row, f) {
     const was = row.down > 0 || row.latched;
-    row.down = Math.max(0, row.down + d);
+    f();
     const is = row.down > 0 || row.latched;
     if (was !== is) {
       // Pressed drives the level opposite to the pull.

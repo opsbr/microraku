@@ -41,12 +41,20 @@
 //!   paste and programs too large for the board, long sleeps that must not
 //!   poll, Reset not counting as a paused clock, the idle Rust heap,
 //!   fast-forward waiting for a button, a crash keeping its output, a
-//!   blocked page not causing a power cycle, a crash loop halting, and an
-//!   installed program surviving a panic through the flash mirror; then
-//!   the scheduler's checks again with node's own MessageChannel;
+//!   blocked page not causing a power cycle, a crash ending the run (the
+//!   page told, the notice kept), a crash loop halting, and an installed
+//!   program surviving a panic through the flash mirror; then the
+//!   scheduler's checks again with node's own MessageChannel;
 //! * terminal: `tools/wasm-term-check.mjs` runs `web/term.js` against a
-//!   DOM stub (long lines wrap, at most 128 KiB rendered and acknowledged
-//!   per frame, the control keys by key and by position);
+//!   DOM stub (`tools/wasm-dom-stub.mjs`): a `say` flood in about 80
+//!   chunk elements with every kept line right, empty lines and notes
+//!   across chunks, thrown-away output ending a half-drawn line, long
+//!   lines wrap, at most 128 KiB rendered and acknowledged per frame, the
+//!   control keys by key and by position;
+//! * panel: `tools/wasm-panel-check.mjs` runs `web/panel.js` against the
+//!   same stub: Hold drives the pin, presses and Hold combine, a pin
+//!   without a pull is a switch, the "no pins" line hides (and
+//!   `style.css`'s `[hidden]` rule wins);
 //! * compile peaks (D7): the guarded Rust heap's peak while each spec file
 //!   and example compiles on the board, against the Pico 2's contract.
 //!
@@ -418,9 +426,10 @@ pub fn test_wasm(o: &TestOptions) -> i32 {
     // Real time.
     failed += real_time(o, &tool);
 
-    // The page's Worker and its controller (D9), and its terminal.
+    // The page's Worker and its controller (D9), its terminal and panel.
     failed += worker_checks(o);
-    failed += term_checks(o);
+    failed += dom_checks(o, "tools/wasm-term-check.mjs", "term");
+    failed += dom_checks(o, "tools/wasm-panel-check.mjs", "panel");
 
     // Compile peaks (D7).
     let mut peak_files = files;
@@ -768,20 +777,18 @@ fn worker_checks(o: &TestOptions) -> u32 {
     failed
 }
 
-/// The terminal's checks: `node tools/wasm-term-check.mjs` runs
-/// `web/term.js` against a DOM stub (a long line wraps, a frame renders at
-/// most 128 KiB and acknowledges only that, the control keys); returns
-/// failures (`wasm:term:<name>` in `flaky-tests.txt` makes one `FLAKY`).
-fn term_checks(o: &TestOptions) -> u32 {
+/// The page's DOM checks: `node TOOL` runs `web/term.js` (`term`) or
+/// `web/panel.js` (`panel`) against the DOM stub; returns failures
+/// (`wasm:<group>:<name>` in `flaky-tests.txt` makes one `FLAKY`).
+fn dom_checks(o: &TestOptions, tool: &str, group: &str) -> u32 {
     let mut c = Command::new("node");
-    c.arg(o.root.join("tools/wasm-term-check.mjs"))
-        .current_dir(&o.root);
+    c.arg(o.root.join(tool)).current_dir(&o.root);
     let out = runner::run_split(c, o.timeout);
-    let (failed, report) = parse_worker_checks(&out.stdout, &o.flaky, "term");
+    let (failed, report) = parse_worker_checks(&out.stdout, &o.flaky, group);
     print!("{report}");
     if failed == 0 && !out.success() && !out.stdout.contains("not ok ") {
         println!(
-            "FAIL wasm:term  {}: {}",
+            "FAIL wasm:{group}  {}: {}",
             out.describe_exit(),
             out.stderr.trim()
         );

@@ -119,7 +119,8 @@ wasm-spec:
 # ceilings), then under node t/spec (but wasm-skip.txt), the board
 # transcripts typed and pasted, the examples against the host, the
 # real-time checks, the Worker checks (web/worker.js and web/control.js
-# under node's worker_threads) and the compile peaks of D7. Run it before a
+# under node's worker_threads), the terminal and panel checks (web/term.js,
+# web/panel.js on a DOM stub) and the compile peaks of D7. Run it before a
 # commit that touches ports/wasm, board-runtime, hal-fake or web/.
 test-wasm:
     cargo run --quiet -p xtask -- test-wasm

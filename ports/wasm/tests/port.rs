@@ -152,15 +152,101 @@ fn a_starved_worker_catches_up_at_most_a_second() {
     assert_eq!(p.step(8_000), StepState::Idle);
     let mut t = out();
     let before = p.hal_now_us();
-    // An hour passes in the page (a sleeping laptop).
+    // An hour passes in the page (a sleeping laptop): the clock goes at
+    // most 1 s past the sleep's deadline (0.1 s).
     js::set_now_us(Some(5e9 + 3.6e9));
     run_until(&mut p, &mut t, |s| s.contains("True\n"));
     assert!(
-        p.hal_now_us() - before <= 1_000_000 + 10,
+        p.hal_now_us() - before <= 1_100_000 + 10,
         "{}",
         p.hal_now_us() - before
     );
-    assert!(p.skipped_us() >= 3_599_000_000 - 10);
+    assert!(p.skipped_us() >= 3_598_900_000 - 10);
+    js::set_now_us(None);
+}
+
+/// Steps once at page time `t` (µs) and returns what the board wrote.
+fn step_at(p: &mut Port, t: f64) -> (StepState, String) {
+    js::set_now_us(Some(t));
+    let s = p.step(8_000);
+    (s, out())
+}
+
+#[test]
+fn a_long_sleep_wakes_once_at_its_deadline_with_nothing_skipped() {
+    // The browser run of D9 found `sleep 4` taking 10 s: the catch-up cap
+    // was counted from the HAL's time when the board blocked, so a wait
+    // that ended at its deadline looked like a starved Worker (and the
+    // page said "clock paused").
+    for secs in [1.5f64, 2.0, 4.0] {
+        let mut p = boot();
+        let t0 = 7e9;
+        js::set_now_us(Some(t0));
+        let src = "say 'a'; my $t = now; sleep SECS; say 'slept ', ((now - $t) * 1000).Int";
+        assert_eq!(p.run("s.raku", &src.replace("SECS", &secs.to_string())), 0);
+        let (s, t) = step_at(&mut p, t0);
+        assert_eq!(s, StepState::Idle);
+        assert!(t.contains("a\n"), "{t:?}");
+        let w = p.wake_in_us();
+        assert!((w - secs * 1e6).abs() <= 1_000.0, "{secs} s: wakes in {w} µs");
+        // The Worker sleeps until then and steps once: the board wakes.
+        let (_, t) = step_at(&mut p, t0 + secs * 1e6 + 200.0);
+        assert!(t.contains(&format!("slept {}\n", secs * 1000.0)), "{secs} s: {t:?}");
+        assert_eq!(p.skipped_us(), 0, "{secs} s: nothing skipped");
+        js::set_now_us(None);
+    }
+}
+
+#[test]
+fn a_supply_interval_keeps_time_and_skips_nothing() {
+    let mut p = boot();
+    let t0 = 2e9;
+    js::set_now_us(Some(t0));
+    let src = "react { whenever Supply.interval(3) -> $n { say \"tick $n\"; done if $n == 2 } }";
+    assert_eq!(p.run("i.raku", src), 0);
+    let (_, t) = step_at(&mut p, t0);
+    assert!(t.contains("tick 0\n"), "{t:?}");
+    for (n, at) in [(1, 3e6), (2, 6e6)] {
+        assert!((p.wake_in_us() - 3e6).abs() <= 1_000.0, "{}", p.wake_in_us());
+        let (_, t) = step_at(&mut p, t0 + at + 200.0);
+        assert!(t.contains(&format!("tick {n}\n")), "{t:?}");
+    }
+    assert_eq!(p.skipped_us(), 0);
+    js::set_now_us(None);
+}
+
+#[test]
+fn stopping_sleep_inf_skips_nothing() {
+    let mut p = boot();
+    let t0 = 3e9;
+    js::set_now_us(Some(t0));
+    assert_eq!(p.run("s.raku", "sleep Inf"), 0);
+    assert_eq!(step_at(&mut p, t0).0, StepState::Idle);
+    assert_eq!(p.wake_in_us(), -1.0);
+    js::set_now_us(Some(t0 + 3e6));
+    p.input(&[3]);
+    let mut t = String::new();
+    run_until(&mut p, &mut t, |s| s.ends_with("> "));
+    assert!(t.contains("Interrupted\n"), "{t:?}");
+    assert_eq!(p.skipped_us(), 0);
+    js::set_now_us(None);
+}
+
+#[test]
+fn a_late_wake_up_is_capped_a_second_past_the_deadline() {
+    // A Worker that should have woken at 4 s but ran at 10 s (a hidden
+    // tab): the clock goes to 5 s, and the 5 s are reported as skipped.
+    let mut p = boot();
+    let t0 = 9e9;
+    js::set_now_us(Some(t0));
+    assert_eq!(p.run("s.raku", "sleep 4; say 'woke'"), 0);
+    assert_eq!(step_at(&mut p, t0).0, StepState::Idle);
+    let (_, t) = step_at(&mut p, t0 + 10e6);
+    assert!(t.contains("woke\n"), "{t:?}");
+    let hal = p.hal_now_us();
+    assert!((5_000_000..=5_000_010).contains(&hal), "HAL at {hal} µs");
+    let skipped = p.skipped_us();
+    assert!((4_999_990..=5_000_000).contains(&skipped), "skipped {skipped} µs");
     js::set_now_us(None);
 }
 

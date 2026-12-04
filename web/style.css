@@ -62,6 +62,13 @@
   box-sizing: border-box;
 }
 
+/* `hidden` wins over every display rule below (`.pins li { display: flex }`
+   once kept the "No pins configured yet" line on screen and in the
+   accessibility tree). tools/wasm-panel-check.mjs checks this rule. */
+[hidden] {
+  display: none !important;
+}
+
 html,
 body {
   margin: 0;
@@ -284,6 +291,13 @@ textarea:focus-visible {
 
 .term .line {
   min-height: 19px;
+}
+
+/* 64 lines of output (term.js): not laid out while off screen; until
+   first drawn it counts as 64 lines of 19 px. */
+.term .chunk {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 1216px;
 }
 
 .term .note {

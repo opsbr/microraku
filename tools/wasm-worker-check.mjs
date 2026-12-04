@@ -76,6 +76,9 @@ class Page {
     this.failed = [];
     this.discards = 0;
     this.readies = 0;
+    this.readyNotices = [];
+    this.ended = [];
+    this.dropped = 0;
     this.decoder = new TextDecoder();
     this.link = new BoardLink({
       module,
@@ -100,9 +103,14 @@ class Page {
           this.text += `\n[${kind}] ${text}\n`;
         },
         outcome: (o) => this.outcomes.push(o),
+        ended: (why) => this.ended.push(why),
+        dropped: () => {
+          this.dropped += 1;
+        },
         pins: (bytes) => this.frames.push(bytes),
-        ready: () => {
+        ready: (notice) => {
           this.readies += 1;
+          this.readyNotices.push(notice);
         },
       },
     });
@@ -296,6 +304,7 @@ check('compile-time-loop-power-cycle', async (p, note) => {
   await p.waitFor('the prompt', () => p.text.endsWith('> '), 3000);
   note(`Stop of BEGIN { loop { } }: power cycle after ${Math.round(dt)} ms: ${JSON.stringify(p.powerNotes()[0].text)}`);
   if (dt < 950 || dt > 2500) throw new Error(`power cycle after ${dt} ms`);
+  if (JSON.stringify(p.ended) !== '["stop"]') throw new Error(`ended ${JSON.stringify(p.ended)}`);
 });
 
 check('stop-cancels-a-queued-run', async (p, note) => {
@@ -428,6 +437,37 @@ check('crash-keeps-output', async (p, note) => {
   await p.waitFor('the crash notice', () => p.powerNotes().length > 0, 3000);
   note(`the unrendered output after the crash ends ${JSON.stringify(p.queuedText().slice(-30))}`);
   if (!p.queuedText().includes('LAST WORDS')) throw new Error('discarded');
+});
+
+check('crash-ends-the-run', async (p, note) => {
+  // The browser run of D9: after a crash the exit label still said
+  // "running" (no outcome came), and the status line went back to
+  // "Ready" without the notice. The page is told the run ended, and the
+  // board's `ready` after the power cycle carries the notice.
+  await p.prompt();
+  p.link.run('l.raku', 'loop { }');
+  await p.waitFor('the run', () => p.notes.length === 1);
+  await sleep(200);
+  p.link.trap();
+  await p.waitFor('the new board', () => p.readies >= 2, 3000);
+  const notice = p.readyNotices.at(-1);
+  note(`a crash while loop { } ran: ended ${JSON.stringify(p.ended)}, outcomes ${JSON.stringify(p.outcomes)}, ready's notice ${JSON.stringify(notice)}`);
+  if (JSON.stringify(p.ended) !== '["crash"]') throw new Error(`ended ${JSON.stringify(p.ended)}`);
+  if (p.readyNotices[0] !== null) throw new Error(`the first boot's ready carried ${p.readyNotices[0]}`);
+  if (!notice || !notice.startsWith('the board crashed and was restarted (safe boot)')) throw new Error(`ready's notice ${notice}`);
+});
+
+check('stop-during-a-flood-drops-old-output', async (p, note) => {
+  // Output the board sent before it saw the Stop is dropped by epoch; the
+  // page is told (`dropped`), so the terminal can end a half-drawn line.
+  await p.prompt();
+  p.perFrame = 64 * 1024;
+  p.link.run('f.raku', 'for ^1_000_000 { say "line $_" }');
+  await p.waitFor('the flood', () => p.received > 512 * 1024, 5000);
+  p.link.stop();
+  await p.waitFor('stopped', () => p.outcomes.length > 0, 3000);
+  note(`Stop during a say flood: ${p.dropped} stale output messages dropped, outcome ${JSON.stringify(p.outcomes[0])}`);
+  if (p.outcomes[0].exit !== 130) throw new Error(`outcome ${JSON.stringify(p.outcomes[0])}`);
 });
 
 check('jank-is-not-a-missing-answer', async (p, note) => {

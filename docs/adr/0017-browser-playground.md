@@ -339,7 +339,7 @@ set (the usual workaround is a service worker that rewrites responses).
 
 | Mode | Clock | Used by |
 | --- | --- | --- |
-| **Real time** (the page's default) | `hal-fake`'s virtual clock pegged to the page's: before each slice and in every `wait`, `hal.advance_to(max(hal.now, min(js_now_us(), hal.now + 1 s)))`, which also fires its timers and scripted stimuli | users: `sleep 0.5` takes half a second, a blink blinks |
+| **Real time** (the page's default) | `hal-fake`'s virtual clock pegged to the page's: before each slice and in every `wait`, `hal.advance_to(max(hal.now, min(js_now_us(), due + 1 s)))`, which also fires its timers and scripted stimuli; `due` is `hal.now`, or, after the board blocked, the time it blocked until (its deadline, the HAL's next timer, never for input only), so a wait that ends at its deadline skips nothing (amended 2026-12-04, M8 status notes: `hal.now + 1 s` made `sleep 4` take 10 s) | users: `sleep 0.5` takes half a second, a blink blinks |
 | **Virtual** | `hal-fake` as on the host: `wait` jumps the clock to the deadline (`Wake::Exhausted` means deadlock) | `just test-wasm`'s spec run (output equal to `microraku FILE`), and a "fast-forward" switch in the page |
 
 Speed: the VM runs at the host's speed (measured ≈ the native `release`
@@ -362,7 +362,8 @@ Advancing the clock per HAL call by a calibrated cost was rejected: it
 would change `hal-fake`'s semantics for every host test.
 
 A Worker that is starved (a background tab, a frozen mobile tab, a
-sleeping laptop) catches up at most **1 s** per step: `run_due`
+sleeping laptop) catches up at most **1 s** past the time the board was
+due to run (its deadline, or the HAL's time when it was not waiting): `run_due`
 (`fake.rs:347-380`) costs O(missed ticks × timers), and 8 h with a 1 ms
 interval would be ~28.8 M iterations (ESTIMATE). The rest of the gap is
 skipped, the page's status line says "clock paused N s while the tab was
@@ -1459,3 +1460,107 @@ were 1,048,576 B and 409,600 B (D8's text, `xtask`'s
   compiler's messages, generic instantiations: sorts, `BTreeMap`s)
   before M10's USB drive, because the Pico's 768 KiB slot has ~27 KB
   spare (759,424 B of 786,432 B) and the wasm would gain too.
+
+**2026-12-04, browser findings and fixes (step 7, headless).** The D9
+checklist ran against the site at VERSION `2ad3b1a` in Chromium 158
+(headless, over CDP) and Firefox 160 (headless, over WebDriver BiDi);
+the results are in `docs/milestones.md` (M8). Six findings, each fixed
+with a regression test, then re-checked in both browsers against the
+fixed site:
+
+1. **Hold never drove the pin** (both browsers). `panel.js`'s Hold
+   handler flipped `row.latched` before calling `press(row, 0)`, which
+   read `was` after the change, so `was === is` and `onPin` was never
+   called. Fix: `change(row, f)` reads `was`, applies the change (a
+   press, a release or the latch) and drives the pin when it differs;
+   Hold sets its `aria-pressed` after. Test: `tools/wasm-panel-check.mjs`
+   (new, in `just test-wasm`): Hold drives GP15 low with a pull-up and
+   high with a pull-down, and back; press, Hold, release, Hold off give
+   one edge each way; a pin without a pull is a switch. On the old
+   `panel.js` it fails ("Hold sent []").
+2. **A wait longer than 1 s overran and reported a paused clock**
+   (both browsers): `sleep 1.5` took ~2 s, `sleep 2` 3 s, `sleep 3` 6 s,
+   `sleep 4` 10 s, each with "clock paused N s while the page was busy";
+   stopping `sleep Inf` after 3 s reported 2 s. Cause: `peg` capped the
+   catch-up at the HAL's time + 1 s, and the HAL's time is when the
+   board blocked, so a board that woke at its own deadline looked
+   starved; the cap moved the page offset on, and the board blocked
+   again for the rest. Fix (`platform.rs`): `block` records the time
+   the board had nothing to do until (`quiet_until`: its deadline or
+   the HAL's next timer or stimulus; never for input only, which
+   replaces the `input_only` flag of the review fixes), and `peg` caps
+   at `max(hal.now, quiet_until) + 1 s` (D4's formula amended). A
+   Worker that ran late (a hidden tab, a blocked thread) is still
+   capped and reported. Tests (`ports/wasm/tests/port.rs`):
+   `a_long_sleep_wakes_once_at_its_deadline_with_nothing_skipped`
+   (`sleep 1.5`, `2`, `4`: one step at the deadline prints the slept
+   time, 0 µs skipped), `a_supply_interval_keeps_time_and_skips_nothing`
+   (`Supply.interval(3)`), `stopping_sleep_inf_skips_nothing`,
+   `a_late_wake_up_is_capped_a_second_past_the_deadline` (`sleep 4`
+   stepped at 10 s: the HAL at 5 s, 5 s skipped); all four fail on the
+   old `peg`. `a_starved_worker_catches_up_at_most_a_second` now allows
+   the sleep's 0.1 s before the cap.
+3. **"No pins configured yet" stayed visible** (and in the
+   accessibility tree) once pins existed: `.pins li { display: flex }`
+   overrode the `hidden` attribute. Fix: `[hidden] { display: none
+   !important; }` in `style.css`. Test: `wasm-panel-check.mjs` checks
+   the placeholder's `hidden` through pins, a reset and an empty
+   snapshot, and that the stylesheet has the rule.
+4. **After a crash the exit label still said "running"** (no outcome
+   comes from a board that trapped), and in Firefox the status line
+   went back to "Ready" at once, so the crash notice was only in the
+   console. Fix: `control.js` emits `ended('crash' | 'stop')` when a
+   power cycle sends nothing again (a Stop's cycle too), and `ready`
+   after a cycle carries its notice; `main.js` shows `crashed (board
+   restarted)` / `stopped (board restarted)` instead of "running"
+   (`board stopped` after a halt) and keeps the notice before "Ready".
+   Test: the Worker check `crash-ends-the-run` (`ended` is
+   `["crash"]`, no outcome, `ready`'s notice is the crash's); the check
+   `compile-time-loop-power-cycle` also asserts `ended` is `["stop"]`.
+5. **Chromium was busy during a 1 M-line `say` flood**: main thread
+   ~100 % (layout 30 %), rAF median 100 ms (10 fps), ~70,000 DOM nodes;
+   Firefox kept ~60 fps. Cause: `term.js` made a `<div>` per line, so a
+   frame of 128 KiB (~10,000 lines of `line N`) created 5,000 elements,
+   removed as many, and laid out the whole scrollback. Fix: completed
+   lines live in chunks, one `<div>` and one text node per 64 lines or
+   16 K characters (each line ends in `\n`, `white-space: pre-wrap`;
+   the character cap keeps the chunk that grows, and is laid out again,
+   small when lines are 4,096 columns), appended with
+   `appendData` and trimmed with `deleteData`, so the scrollback stays
+   exactly 5,000 lines in ~80 elements; chunks have `content-visibility:
+   auto` (`contain-intrinsic-block-size: auto 1216px`), so off-screen
+   ones are not laid out; a frame also stops taking queued output after
+   6 ms of decoding (besides the 128 KiB). Output is still acknowledged
+   only once rendered, so backpressure and "nothing lost" hold. After
+   (Chromium 158, site with the fixes): rAF median 16.7 ms (p95
+   16.8 ms), main thread 19-20 % busy (script 10 %, layout 2 %),
+   601-2,206 nodes in the document, 80 elements in the console, the
+   last 5,000 lines consecutive, and the 1 M lines done in under 3.5 s;
+   `loop { print "x" }` went from a 33 ms rAF median (p95 50 ms) to
+   16.7 ms (p95 16.7 ms), its main thread 66 % busy (layout 22 %).
+   Test: `wasm-term-check.mjs`'s `say-flood-dom` (1 M lines in 128 KiB
+   writes: 5,000 lines in 79 chunks, every line right; 3.4 ms a frame
+   median under node) and `chunks-keep-empty-lines-and-notes`.
+6. **`^C` overwrote a half-drawn line** (`^Cne 536808`). The page
+   threw away the `\n` after `line 536808\r` with the rest of the
+   unrendered output (a Stop), and the board's echo `^C\r\n` started
+   at column 0 of that line. Fix: when output is thrown away (queued
+   bytes on `discard()`, or an old epoch's `out` message, which
+   `control.js` now reports as `dropped` and `main.js` passes to
+   `term.lost()`), the next output starts on a line of its own; with
+   nothing thrown away (a Stop at the prompt) the echo stays `> ^C`, as
+   on a board. Test: `wasm-term-check.mjs`'s
+   `discarded-output-breaks-the-line`; the Worker check
+   `stop-during-a-flood-drops-old-output`. In Chromium six Stops in a
+   10 M-line flood left `^C` on its own line each time (twice after a
+   half-drawn `li`).
+
+The DOM stub the terminal and panel checks share is
+`tools/wasm-dom-stub.mjs`. Re-checked in both browsers after the fixes:
+Hold ends `button.raku`-style `react` with `pressed`; the placeholder's
+computed `display` is `none`; `sleep 1.5` and `sleep 4` print `slept
+1.5` and `slept 4` with no paused notice, `Supply.interval(2)` ticks at
+0, 2 and 4 s, and stopping `sleep Inf` after 3 s shows none; a trap
+leaves `crashed (board restarted)` and "The board crashed and was
+restarted (safe boot): ... Ready: ..."; a Stop mid-flood draws `^C` on
+its own line.

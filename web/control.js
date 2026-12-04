@@ -17,6 +17,9 @@
 //   program a Run interrupted is not shown (it is not the one asked for).
 // * A trap in the Worker (a Rust panic is `unreachable`): power cycle,
 //   with the panic's message; the output the board wrote before it stays.
+//   A power cycle that sends nothing again tells the page that what ran
+//   ended with no outcome (`ended`), and `ready` after it carries the
+//   notice, so the page can keep saying why the board restarted.
 // * The watchdog compares performance.now() deltas; a main thread that was
 //   blocked (a dialog) moves the deadlines on by the gap, so an answer
 //   that waited behind the block is not taken for a missing one.
@@ -41,7 +44,12 @@ export class BoardLink {
    * @param {WebAssembly.Module} o.module the compiled wasm (compiled once)
    * @param {() => object} o.makeWorker a new Worker (postMessage, terminate, onmessage, onerror)
    * @param {object} o.on callbacks: output(bytes, ack), discard(), note(text, kind),
-   *   pins(bytes), outcome({exit, outcome}), paused(us), ready(), reset(), failed(text)
+   *   dropped(), pins(bytes), outcome({exit, outcome}), ended(why), paused(us),
+   *   ready(notice), reset(), failed(text). `dropped`: output the board
+   *   wrote before a Stop or a Run arrived and was thrown away. `ended`: a power cycle that
+   *   sends nothing again ended what ran without an outcome ('crash' or
+   *   'stop'). `ready`: `notice` is the power cycle's notice when the
+   *   board came back from one, else null.
    * @param {boolean} [o.virtual] fast-forward (virtual time)
    * @param {(f: () => void, ms: number) => any} [o.setInterval]
    */
@@ -66,6 +74,7 @@ export class BoardLink {
     this.cycles = 0;
     this.readyAt = null;
     this.lastCheck = null;
+    this.cycleNotice = null; // the last power cycle's notice, until `ready`
   }
 
   emit(name, ...args) {
@@ -183,7 +192,8 @@ export class BoardLink {
       case 'ready':
         this.booted = true;
         this.readyAt = now();
-        this.emit('ready');
+        this.emit('ready', this.cycleNotice);
+        this.cycleNotice = null;
         if (this.resend) {
           const r = this.resend;
           this.resend = null;
@@ -191,7 +201,11 @@ export class BoardLink {
         }
         break;
       case 'out': {
-        if (m.epoch !== this.epoch) return; // discarded by a stop
+        if (m.epoch !== this.epoch) {
+          // Discarded by a stop: the page may need to end a half-drawn line.
+          this.emit('dropped');
+          return;
+        }
         const n = m.bytes.length;
         const epoch = m.epoch;
         this.emit('output', m.bytes, () => this.post({ type: 'ack', epoch, n }));
@@ -275,7 +289,7 @@ export class BoardLink {
       return;
     }
     // The output the board wrote before the trap is kept (not discarded).
-    this.powerCycle(detail, false, null, false);
+    this.powerCycle(detail, false, null, false, 'crash');
   }
 
   halt(text) {
@@ -289,9 +303,10 @@ export class BoardLink {
   /**
    * terminate(), a new Worker from the compiled module, boot from the
    * mirror. `discard`: throw away output not rendered yet (a Stop's cycle;
-   * not a crash's, whose last output explains it).
+   * not a crash's, whose last output explains it). `why`: 'crash', 'stop'
+   * (both emitted as `ended`, unless a request is sent again) or 'reset'.
    */
-  powerCycle(notice, autorun, resend, discard = true) {
+  powerCycle(notice, autorun, resend, discard = true, why = 'stop') {
     if (this.worker) this.worker.terminate();
     this.worker = null;
     this.pendingStop = null;
@@ -299,6 +314,9 @@ export class BoardLink {
     this.resend = resend;
     if (discard) this.emit('discard');
     this.emit('note', notice, 'power');
+    // What ran ended with no outcome (a request sent again runs anew).
+    if (!resend && why !== 'reset') this.emit('ended', why);
+    this.cycleNotice = notice;
     this.emit('reset');
     this.start(autorun);
   }
@@ -335,7 +353,7 @@ export class BoardLink {
       const op = this.pendingOp;
       if (op.kind === 'reset') {
         // Asked for a reset: a power cycle with autorun is one.
-        this.powerCycle('the board did not reset within 1 s and was power-cycled', true, null);
+        this.powerCycle('the board did not reset within 1 s and was power-cycled', true, null, true, 'reset');
       } else {
         this.powerCycle(NOTICE_STOP, false, op.retried ? null : op);
       }

@@ -256,8 +256,9 @@ was not included in the exported draft; this list is the working version.)
 
 - **M8:** built and tested on 2026-12-04 (ADR 0017 steps 1-6), then
   reviewed (the wasm runtime, the page, the process) and fixed the same
-  day (ABI 3; ADR 0017's status notes); the by-hand browser check (step
-  7) is open. The playground is a Pico 2 in a tab: the board runtime
+  day (ABI 3; ADR 0017's status notes); step 7's browser checklist ran
+  headless in Chromium and Firefox the same day, and its six findings
+  were fixed (below). The playground is a Pico 2 in a tab: the board runtime
   with `hal-fake` in `ports/wasm`, a Web Worker (`web/worker.js`) that
   steps it without ASYNCIFY, and a page with the editor, the board's
   console and an SVG board panel (`docs/playground.md`). `just
@@ -270,7 +271,7 @@ was not included in the exported draft; this list is the working version.)
       blink installed;
     - examples: 3 as on the host;
     - the real-time checks;
-    - the Worker checks (18, and the scheduler's 4 again on node's own
+    - the Worker checks (20, and the scheduler's 4 again on node's own
       MessageChannel):
       - 100 keys during `sleep 1` cost 101-123 `mr_step` calls (bound
         205);
@@ -289,9 +290,15 @@ was not included in the exported draft; this list is the working version.)
         button, a crash keeping its output, a blocked page not
         power-cycling, a crash loop halting;
       - an installed program surviving a panic (its message in the
-        notice) through the flash mirror and autorunning after Reset.
-    - the terminal checks (`web/term.js` on a DOM stub: wrapping, at
-      most 128 KiB a frame, the control keys).
+        notice) through the flash mirror and autorunning after Reset;
+      - a crash ending the run (the page told, the notice kept), and a
+        Stop during a flood reporting the output it dropped.
+    - the terminal checks (`web/term.js` on a DOM stub: a 1 M-line
+      flood in 79 chunk elements with every line right, empty lines and
+      notes across chunks, a half-drawn line ended after a Stop,
+      wrapping, at most 128 KiB a frame, the control keys) and the panel
+      checks (`web/panel.js`: Hold, presses, switches, the "no pins"
+      line and the `[hidden]` rule).
     - The spec and transcript parts are in the gate. The wasm has no
       absolute paths.
   - **The size ceilings of D8, met after a raise.** The wasm is
@@ -310,19 +317,47 @@ was not included in the exported draft; this list is the working version.)
     (9 of 68 programs need more than a Pico 2 leaves to compile on the
     board); the spec and transcript parts of `test-wasm` joined
     `just test-host`.
-  - UNVERIFIED until step 7 (by hand, in Chrome and Firefox):
-    - blink, button presses (mouse, touch, keyboard), mmio-blink;
-    - Stop of a busy loop, Run during a running job, Install + Reset +
-      autorun, a forced panic (`#debug` shows a button for it);
-    - 100 × `sleep 0.001` in under 0.3 s (timer clamping);
-    - a `say` flood, and one long line (`loop { print "x" }`);
-    - a keyboard-only and a screen-reader pass;
-    - the phone-width layout with the soft keyboard and its Backspace;
-    - Japanese IME input at the REPL; Ctrl-U; Ctrl-C on a non-Latin
-      layout;
-    - that a browser interleaves the Worker's MessageChannel ticks with
-      the page's messages (node does not; the test shim models it, and
-      worker.js's zero-timer tick covers a browser that does not).
+  - **Step 7 in browsers, 2026-12-04**: D9's checklist, scripted, in
+    Chromium 158 (headless, over CDP) and Firefox 160 (headless, over
+    WebDriver BiDi) against the site at VERSION `2ad3b1a`, served on
+    127.0.0.1:
+    - Passed in both: blink (toggles 500 ms apart) and mmio-blink
+      (250 ms); button presses by mouse on the button and on the SVG
+      pad, Space and Enter (one press each), emulated touch, and an
+      assistive `click()`; fast-forward waiting for a button; the REPL
+      with history, Ctrl-U (no view-source tab), Ctrl-C at both prompts,
+      Ctrl-D, Japanese text and synthetic IME composition; a soft
+      keyboard's Backspace (`beforeinput`, synthetic) at 390 px width
+      with no horizontal scroll; a 600 KiB paste cut to 64 KiB with a
+      note; Stop of `loop { }` (25-41 ms to `exit 130`), Ctrl+. , Run
+      during a running job, Stop right after a queued Run; Install,
+      Reset with autorun, a forced trap (`#debug`) keeping the output
+      before it, an installed program surviving the crash (safe boot,
+      `:run`, autorun after Reset); 100 × `sleep 0.001` in 0.10-0.12 s;
+      `loop { print "x" }` wrapping at 4,096 (60 fps in Firefox, 30 in
+      Chromium before the terminal fix below, 60 after); `sleep Inf` with
+      no `mr_step` calls and ~1 % CPU in the Worker; tab order with a
+      visible focus ring, the editor's Tab capture (Esc then Tab, Ctrl+M,
+      Ctrl+Enter), the accessibility tree's roles and names, the LED's
+      state as text; no request to another host, no console error, no
+      CSP violation.
+    - Found and fixed the same day (ADR 0017's status notes, "browser
+      findings and fixes", each with a regression test): Hold never
+      drove the pin; waits over 1 s overran (`sleep 4` took 10 s) with a
+      false "clock paused"; the "No pins configured yet" line stayed
+      visible; a crash left the exit label at "running" (and Firefox's
+      status line dropped the notice); Chromium ran a 1 M-line `say`
+      flood at 10 fps with its main thread ~100 % busy (now 60 fps,
+      ~20 % busy, 600-2,200 DOM nodes instead of ~70,000); `^C` overwrote
+      a half-drawn line after a Stop. Re-checked in both browsers on
+      the fixed site.
+    - NOT checked: real touch hardware (touch was emulated), a phone's
+      soft keyboard and its layout with the keyboard open (Backspace was
+      a synthetic `beforeinput`), a screen reader (only the
+      accessibility tree was read), Safari (WebKit), and that a browser
+      interleaves the Worker's MessageChannel ticks with the page's
+      messages (node does not; the test shim models it, and worker.js's
+      zero-timer tick covers a browser that does not).
 - **M9-M10:** designed on 2026-12-03 (ADR 0018 for M9, 0019 for M10;
   each accepted after review). Not started.
   - Planned: a size pass (`core::fmt` in compiler messages, generic

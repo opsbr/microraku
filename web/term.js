@@ -1,14 +1,23 @@
 // A small terminal for the board's console (ADR 0017 D6): UTF-8 text,
 // `\r`, `\n` and `\b \b` (the line editor's erase), with other escape
-// sequences ignored. Output is never interpreted as HTML: every line is a
-// DOM node whose text is set with `textContent`.
+// sequences ignored. Output is never interpreted as HTML: it only ever
+// becomes the data of DOM text nodes.
 //
 // * Rendering happens at most once per animation frame and takes at most
-//   128 KiB of output per frame (the rest waits for the next one); the
-//   bytes of a frame are acknowledged (the Worker's backpressure) once
-//   they are on the screen. The scrollback keeps the last 5,000 lines; a
-//   line longer than 4,096 columns wraps there (so `loop { print "x" }`
-//   cannot grow one line without bound).
+//   128 KiB of output, or about 6 ms of decoding, per frame (the rest
+//   waits for the next one); the bytes of a frame are acknowledged (the
+//   Worker's backpressure) once they are on the screen. The scrollback
+//   keeps the last 5,000 lines; a line longer than 4,096 columns wraps
+//   there (so `loop { print "x" }` cannot grow one line without bound).
+// * Completed lines live in chunks: one <div> and one text node per 64
+//   lines or 16 K characters (`white-space: pre-wrap`, each line ending
+//   in `\n`), appended to with `appendData`; a page note is a <div> of
+//   its own. A chunk off screen is not laid out (`content-visibility:
+//   auto`). A 1 M-line `say` flood once made a <div> per line, thousands
+//   per frame, and kept Chromium's main thread busy at 10 frames a
+//   second (ADR 0017's M8 status notes).
+// * Output the page threw away (a Stop, a Run) may have ended the line
+//   on screen: what comes next starts on a line of its own.
 // * The output region is `role="log"` (not announced itself); completed
 //   lines are announced through a separate polite live region at most
 //   once a second, the last few at a time.
@@ -26,6 +35,14 @@ const SCROLLBACK = 5000;
 const WRAP = 4096;
 // Output bytes rendered per animation frame at most.
 const FRAME_BYTES = 128 * 1024;
+// Milliseconds of decoding per frame after which the rest waits.
+const FRAME_MS = 6;
+// Lines per chunk (one <div>, one text node).
+const CHUNK = 64;
+// Characters after which a chunk takes no more lines: the last chunk is
+// laid out again whenever it grows, so wrapped 4,096-column lines must
+// not make it hundreds of rows tall.
+const CHUNK_CHARS = 16 * 1024;
 const ANNOUNCE_MS = 1000;
 // Ctrl-letter keys sent to the board, by key and by position (e.code).
 const CTRL_KEYS = { c: '\x03', d: '\x04', u: '\x15' };
@@ -54,6 +71,11 @@ export class Terminal {
     this.cursor = el('span', 'cursor');
     this.cursor.setAttribute('aria-hidden', 'true');
     this.screen.append(this.curEl);
+    // What is on the screen above the current line: chunks {el, text,
+    // lines, chars} (`text` null for a note), oldest first; `tail` is the last
+    // chunk while it takes more lines.
+    this.blocks = [];
+    this.tail = null;
     this.count = 0;
 
     this.input = el('textarea', 'term-input');
@@ -71,7 +93,7 @@ export class Terminal {
     root.append(this.screen, this.input, this.announcer);
 
     // The model: completed lines not yet on screen, the current line.
-    this.queue = []; // {bytes, ack} | {note, kind}
+    this.queue = []; // {bytes, ack} | {note, kind} | {brk: true}
     this.decoder = new TextDecoder('utf-8');
     this.cur = [];
     this.col = 0;
@@ -101,14 +123,32 @@ export class Terminal {
 
   /** Throws away output not rendered yet (a Stop). */
   discard() {
+    const lost = this.queue.some((q) => q.bytes);
     this.queue = [];
     this.decoder = new TextDecoder('utf-8');
+    this.esc = 0;
+    if (lost) this.lost();
+  }
+
+  /**
+   * Board output was thrown away (here, or by the page before it got
+   * here): it may have ended the current line, so the next output starts
+   * on a line of its own (`^C` once overwrote a half-drawn `line 536808`
+   * whose `\n` was thrown away after its `\r`).
+   */
+  lost() {
+    this.queue.push({ brk: true });
+    this.schedule();
   }
 
   /** Clears the screen. */
   clear() {
-    this.discard();
-    for (const n of [...this.screen.childNodes]) if (n !== this.curEl) n.remove();
+    this.queue = [];
+    this.decoder = new TextDecoder('utf-8');
+    this.esc = 0;
+    for (const b of this.blocks) b.el.remove();
+    this.blocks = [];
+    this.tail = null;
     this.count = 0;
     this.cur = [];
     this.col = 0;
@@ -130,20 +170,26 @@ export class Terminal {
     const stick = this.atBottom();
     const done = []; // strings, or {note, kind}
     const acks = [];
+    const start = performance.now();
     let bytes = 0;
     let n = 0;
-    // At most FRAME_BYTES of output a frame (at least one item): the rest
-    // is not acknowledged yet, so the board waits for it (backpressure).
+    // At most FRAME_BYTES of output (at least one item), and no more items
+    // once FRAME_MS have gone: the rest is not acknowledged yet, so the
+    // board waits for it (backpressure).
     for (; n < this.queue.length; n++) {
       const item = this.queue[n];
-      if (item.note !== undefined) {
+      if (item.brk) {
+        if (this.cur.length) done.push(this.cur.join(''));
+        this.cur = [];
+        this.col = 0;
+      } else if (item.note !== undefined) {
         if (this.cur.length) done.push(this.cur.join(''));
         this.cur = [];
         this.col = 0;
         done.push(item);
         this.afterNote = true;
       } else {
-        if (n > 0 && bytes + item.bytes.length > FRAME_BYTES) break;
+        if (bytes > 0 && (bytes + item.bytes.length > FRAME_BYTES || performance.now() - start > FRAME_MS)) break;
         bytes += item.bytes.length;
         this.feed(this.decoder.decode(item.bytes, { stream: true }), done);
         if (item.ack) acks.push(item.ack);
@@ -152,25 +198,73 @@ export class Terminal {
     this.queue = this.queue.slice(n);
     if (this.queue.length) this.schedule();
     // Only the last SCROLLBACK lines can be on the screen.
-    const fresh = done.length > SCROLLBACK ? done.slice(done.length - SCROLLBACK) : done;
-    if (fresh.length) {
-      const frag = document.createDocumentFragment();
-      for (const d of fresh) {
-        const div = el('div', typeof d === 'string' ? 'line' : `line note ${d.kind}`);
-        div.textContent = typeof d === 'string' ? d : d.note;
-        frag.append(div);
-      }
-      this.screen.insertBefore(frag, this.curEl);
-      this.count += fresh.length;
-      while (this.count > SCROLLBACK) {
-        this.screen.firstChild.remove();
-        this.count -= 1;
-      }
-    }
+    this.show(done.length > SCROLLBACK ? done.slice(done.length - SCROLLBACK) : done);
     this.renderCurrent();
     if (stick) this.screen.scrollTop = this.screen.scrollHeight;
     for (const a of acks) a();
     if (done.length) this.announce(done);
+  }
+
+  /** Puts completed lines (strings) and notes on the screen, in chunks. */
+  show(lines) {
+    if (!lines.length) return;
+    const frag = document.createDocumentFragment();
+    let buf = ''; // text for `tail` not appended yet
+    const flush = () => {
+      if (buf) this.tail.text.appendData(buf);
+      buf = '';
+    };
+    for (const d of lines) {
+      if (typeof d === 'string') {
+        if (!this.tail || this.tail.lines >= CHUNK || this.tail.chars >= CHUNK_CHARS) {
+          flush();
+          const div = el('div', 'chunk');
+          const text = document.createTextNode('');
+          div.append(text);
+          frag.append(div);
+          this.tail = { el: div, text, lines: 0, chars: 0 };
+          this.blocks.push(this.tail);
+        }
+        buf += `${d}\n`;
+        this.tail.lines += 1;
+        this.tail.chars += d.length + 1;
+      } else {
+        flush();
+        this.tail = null;
+        const div = el('div', `line note ${d.kind}`);
+        div.textContent = d.note;
+        frag.append(div);
+        this.blocks.push({ el: div, text: null, lines: 1 });
+      }
+    }
+    flush();
+    this.count += lines.length;
+    this.trim();
+    this.screen.insertBefore(frag, this.curEl);
+  }
+
+  /** Drops the oldest lines beyond SCROLLBACK (whole chunks, then lines of one). */
+  trim() {
+    let over = this.count - SCROLLBACK;
+    while (over > 0) {
+      const b = this.blocks[0];
+      if (b.lines <= over) {
+        b.el.remove();
+        this.blocks.shift();
+        if (b === this.tail) this.tail = null;
+        over -= b.lines;
+        this.count -= b.lines;
+      } else {
+        const s = b.text.data;
+        let i = -1;
+        for (let k = 0; k < over; k++) i = s.indexOf('\n', i + 1);
+        b.text.deleteData(0, i + 1);
+        b.lines -= over;
+        b.chars -= i + 1;
+        this.count -= over;
+        over = 0;
+      }
+    }
   }
 
   atBottom() {

@@ -418,6 +418,12 @@ flake's) is a test runtime only: no npm, no packages.
    - `fast-forward-button`: in fast-forward a `react` on a pin waits for a
      panel press instead of a deadlock;
    - `crash-keeps-output`: the output before a crash is not discarded;
+   - `crash-ends-the-run`: a crash while `loop { }` runs tells the page
+     the run ended (`ended`, no outcome comes) and the new board's
+     `ready` carries the crash notice (the status line keeps it);
+   - `stop-during-a-flood-drops-old-output`: Stop of a 1 M-line `say`
+     flood ends with exit 130; output of the old epoch is dropped and
+     reported (`dropped`, so the terminal ends a half-drawn line);
    - `jank-is-not-a-missing-answer`: a page blocked for 1.5 s right after
      a Stop does not power-cycle the board;
    - `crash-loop-halts`: four crashes in a row right after start-up end in
@@ -428,12 +434,23 @@ flake's) is a test runtime only: no npm, no packages.
 
    List a flaky one in `flaky-tests.txt` as `wasm:worker:<name>` (or
    `wasm:worker-native:<name>`).
-7. **Terminal**: `node tools/wasm-term-check.mjs` runs `web/term.js`
-   against a DOM stub: 10 MiB of one line wraps at 4,096 columns, a frame
-   renders and acknowledges at most 128 KiB, and Ctrl-C/D/U (by key and,
-   for non-Latin layouts, by `e.code`), Enter, Backspace, the arrows and
-   a soft keyboard's `beforeinput` Backspace reach the board. Flaky ids:
-   `wasm:term:<name>`.
+7. **Terminal and panel**: `node tools/wasm-term-check.mjs` runs
+   `web/term.js` against a DOM stub (`tools/wasm-dom-stub.mjs`): a 1 M-line
+   `say` flood keeps its 5,000 lines in about 80 chunk elements, each
+   line right; empty lines and notes survive chunk boundaries; output
+   thrown away by a Stop ends a half-drawn line (`^C` once overwrote
+   one), while a Stop at the prompt keeps `> ^C`; 10 MiB of one line
+   wraps at 4,096 columns; a frame renders and acknowledges at most
+   128 KiB; and Ctrl-C/D/U (by key and, for non-Latin layouts, by
+   `e.code`), Enter, Backspace, the arrows and a soft keyboard's
+   `beforeinput` Backspace reach the board. `node
+   tools/wasm-panel-check.mjs` runs `web/panel.js` on the same stub: Hold
+   drives the pin (pull-up: low, pull-down: high) and back, presses and
+   Hold combine into one edge each way, a pin without a pull is a switch,
+   and the "No pins configured yet" line hides once a pin is configured
+   (with `style.css`'s `[hidden] { display: none !important }` rule
+   checked, which `.pins li { display: flex }` once overrode). Flaky
+   ids: `wasm:term:<name>`, `wasm:panel:<name>`.
 8. **Compile peaks** (D7): each spec file and example compiled in a fresh
    board; the guarded Rust heap's peak above idle (the source's buffer
    included), and which would not fit a Pico 2's Rust heap (128 KiB minus
