@@ -40,12 +40,27 @@ is it with a 3-second end; add `--trace-pins` to see the LED's timeline.
 The Nix flake is the reference environment; rustup plus the tools in
 `flake.nix` on PATH also work.
 
+## The playground
+
+A Pico 2 in a browser tab: the board's own runtime and REPL built for
+WebAssembly, with an editor and a drawing of the board whose LED blinks
+(ADR 0017, [docs/playground.md](docs/playground.md)).
+
+```sh
+just playground         # builds the static site in target/playground/
+just playground-serve   # http://127.0.0.1:8000/
+```
+
+It makes no request beyond its own files. It is built and served
+locally only: publishing it is the maintainer's decision.
+
 ## Layout
 
 - `crates/`: the core crates (`bytecode`, `parser`, `compiler`, `gc`, `vm-core`,
   `builtins`, `prelude`, `hal`), host-side crates (`hal-fake`, `port-host`,
   `xtask`), and `vm-capi` for C-based ports.
-- `ports/`: target firmware (`qemu` for tier-1 tests, `rp2` for the Pico 2 and, from M6, the Pico; `common` for the board runtime they share).
+- `ports/`: target firmware (`qemu` for tier-1 tests, `rp2` for the Pico 2 and, from M6, the Pico; `common` for the board runtime they share; `wasm` for the browser playground).
+- `web/`: the playground's page (plain JavaScript modules, no build step).
 - `docs/design.md`: the design doc. `docs/adr/`: decisions.
 - `AGENTS.md`: instructions for coding agents (and humans).
 

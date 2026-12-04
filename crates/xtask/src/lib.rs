@@ -27,6 +27,7 @@ pub mod hwlog;
 pub mod idlist;
 pub mod json;
 pub mod mmu;
+pub mod playground;
 pub mod roast;
 pub mod runner;
 pub mod spec;

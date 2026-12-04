@@ -23,6 +23,7 @@
 //! | `qemu.<bench>-mmu-1m_min` | MMU at 1M instructions, in permille, from the `# gc-trace` and `# gc-interval` lines of `tools/run-qemu` (`crate::mmu`, ADR 0015 D9) |
 //! | `flash.vm_bytes_v6m_max`, `flash.vm_compiler_bytes_v6m_max`, `qemu.<bench>-v6m` | the same on the thumbv6m lane (ADR 0014 D8): `MICRORAKU_QEMU_TARGET=thumbv6m-none-eabi` runs of both tools (the tether's `board` group adds `stack-peak-v6m`); ELFs under a `thumbv6m-none-eabi` target directory |
 
+//! | `wasm.playground_wasm_bytes`, `wasm.playground_wasm_gzip_bytes` | the browser playground's wasm (ADR 0017 D8), built by the `wasm` group itself (`crate::wasm::build`: remapped paths, `wasm-opt`), and `gzip -9n` of it |
 //! | `cycle.incremental_test_seconds_max` | rebuild of `port-host` after dropping the compiled `vm-core` (dedicated target dir) + the spec suite |
 
 use std::fs;
@@ -603,6 +604,50 @@ pub fn supersede(measurements: &mut Vec<Measurement>, newer: Vec<Measurement>) {
             measurements.push(m);
         }
     }
+}
+
+/// The `[wasm]` keys (ADR 0017 D8).
+pub const WASM_KEYS: [&str; 2] = [
+    "wasm.playground_wasm_bytes",
+    "wasm.playground_wasm_gzip_bytes",
+];
+
+/// Both `[wasm]` keys, not measured for `why`.
+pub fn wasm_missing(why: &str) -> Vec<Measurement> {
+    WASM_KEYS
+        .iter()
+        .map(|k| Measurement::missing(k, why))
+        .collect()
+}
+
+/// The browser playground's wasm (ADR 0017 D8): built now as `just
+/// playground` and `xtask test-wasm` build it (remapped paths, `wasm-opt`,
+/// the path check), its size and `gzip -9n` size. Without `wasm-opt` or
+/// `gzip` on `PATH` the sizes would not be comparable: not measured.
+pub fn measure_wasm(root: &Path) -> Vec<Measurement> {
+    let built = crate::wasm::build_host(root).and_then(|h| crate::wasm::build(root, &h));
+    let w = match built {
+        Ok(w) => w,
+        Err(e) => return wasm_missing(&format!("the wasm build failed: {e}")),
+    };
+    if !w.optimised {
+        return wasm_missing("wasm-opt (binaryen) is not on PATH");
+    }
+    let note = format!(
+        "ceilings {} / {} B (D8)",
+        crate::wasm::CEILING_BYTES,
+        crate::wasm::CEILING_GZIP_BYTES
+    );
+    let mut m = vec![Measurement::value(
+        WASM_KEYS[0],
+        w.bytes as f64,
+        note.clone(),
+    )];
+    m.push(match w.gzip_bytes {
+        Some(gz) => Measurement::value(WASM_KEYS[1], gz as f64, note),
+        None => Measurement::missing(WASM_KEYS[1], "gzip is not on PATH"),
+    });
+    m
 }
 
 /// Measures peak heap over `t/bench/*.raku` with `microraku --stats`.

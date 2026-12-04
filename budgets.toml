@@ -438,7 +438,10 @@ vm_compiler_bytes_v6m_max = 725888
 # t/qemu/const-table-heap.raku with the 10,000-read const-table.raku
 # (+1,808).
 # Raised on 2026-12-04 by t/qemu/freelist-link-wrap.raku (the M7 review's free-list regression) and the review's cases in t/spec/constant-tables.raku; now read from `# suite-flash-bytes` of the run: 552528 -> 557600 (+5072).
-microraku_qemu_suite_bytes = 557600  # [66272]
+# Raised on 2026-12-04 by +48 B to 557,648 (M8 step 4, ADR 0017): t/spec/board-names.raku's
+# table of boards gained `playground => 'rp2350'` (the browser playground's
+# board name); measured by M8 step 6's first full `just budgets`.
+microraku_qemu_suite_bytes = 557648  # [66272]
 # Raised on 2026-12-03 by +688 B (M5 phase 1, ADR 0013): the prelude's
 # Test and Board export their symbols as `&Test::EXPORT::DEFAULT::ok`,
 # `Board::EXPORT::DEFAULT::Pin` (+ `?mod Test`, `?mod Board`), and their
@@ -2187,6 +2190,22 @@ freelist-link-wrap-v6m = 251840793
 freelist-link-wrap-gc-max-pause-v6m = 165930
 freelist-link-wrap-gc-max-mark-v6m = 54372
 freelist-link-wrap-gc-overflows-v6m = 0
+
+[wasm]
+# The browser playground's wasm (ADR 0017 D8), built by `xtask budgets`
+# itself (the `wasm` group: `cargo rustc --crate-type cdylib` for
+# wasm32-unknown-unknown with remapped paths, then `wasm-opt -Oz` with the
+# features named; binaryen 133), not read from the last `just playground`.
+# `playground_wasm_gzip_bytes` is `gzip -9n -c` of the same file.
+# Set on 2026-12-04 from the first build (M8 step 6): 1,086,557 B and
+# 437,841 B. Both are OVER D8's design ceilings (1,048,576 B and 409,600 B;
+# `just test-wasm` reports `FAIL wasm:size` and `wasm:size-gzip`): the
+# ADR's ESTIMATE was about 906 KB / 360 KB; M6 steps 5-6 and M7 grew the
+# wasm 22.6 % since the probe (status notes of ADR 0017, step 4). Raising
+# the ceilings or a size pass is the user's decision (D8); these ratchets
+# keep it from growing meanwhile.
+playground_wasm_bytes = 1086557
+playground_wasm_gzip_bytes = 437841
 
 [cycle]
 incremental_test_seconds_max = 10

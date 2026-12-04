@@ -28,6 +28,14 @@
 //!   `Interrupted` (exit 130), a 1 s toggle loop keeps the Rust heap's peak
 //!   under 256 KiB (`FLAKY` instead of `FAIL` when listed in
 //!   `flaky-tests.txt` as `wasm:<name>`);
+//! * Worker (D9): `tools/wasm-worker-check.mjs` runs the page's
+//!   `web/worker.js` under node's `worker_threads` (a shim for the
+//!   Worker's globals) and `web/control.js` as the page: `mr_step` calls
+//!   while a program sleeps and 100 keys arrive, a 5 s toggle loop's Rust
+//!   heap peak and duty, a 1 M-line `say` flood's unacknowledged output,
+//!   the Stop handshake, a Run during a running job, the power cycle after
+//!   a Stop of compile-time code, and an installed program surviving a
+//!   trap through the flash mirror;
 //! * compile peaks (D7): the guarded Rust heap's peak while each spec file
 //!   and example compiles on the board, against the Pico 2's contract.
 //!
@@ -359,6 +367,9 @@ pub fn test_wasm(o: &TestOptions) -> i32 {
     // Real time.
     failed += real_time(o, &tool);
 
+    // The page's Worker and its controller (D9).
+    failed += worker_checks(o);
+
     // Compile peaks (D7).
     let mut peak_files = files;
     peak_files.extend(example_files(&o.root));
@@ -631,6 +642,51 @@ fn real_time(o: &TestOptions, tool: &Path) -> u32 {
     failed
 }
 
+/// The Worker checks of D9: `node tools/wasm-worker-check.mjs` runs
+/// `web/worker.js` under `worker_threads` and `web/control.js` as the page
+/// would; returns failures (`FLAKY` instead of `FAIL` when listed in
+/// `flaky-tests.txt` as `wasm:worker:<name>`).
+fn worker_checks(o: &TestOptions) -> u32 {
+    let mut c = Command::new("node");
+    c.arg(o.root.join("tools/wasm-worker-check.mjs"))
+        .current_dir(&o.root);
+    let out = runner::run_split(c, o.timeout * 4);
+    let (failed, report) = parse_worker_checks(&out.stdout, &o.flaky);
+    print!("{report}");
+    if failed == 0 && !out.success() && !out.stdout.contains("not ok ") {
+        println!(
+            "FAIL wasm:worker  {}: {}",
+            out.describe_exit(),
+            out.stderr.trim()
+        );
+        return 1;
+    }
+    failed
+}
+
+/// The report of `tools/wasm-worker-check.mjs`'s output in this crate's
+/// conventions, and the number of failures that count.
+pub fn parse_worker_checks(stdout: &str, flaky: &IdList) -> (u32, String) {
+    let mut failed = 0;
+    let mut report = String::new();
+    for l in stdout.lines() {
+        if let Some(rest) = l.strip_prefix("not ok ") {
+            let rest = rest.split_once(" - ").map_or(rest, |x| x.1);
+            let (name, why) = rest.split_once(": ").unwrap_or((rest, ""));
+            if flaky.matches("wasm", &format!("worker:{name}")) {
+                report.push_str(&format!("FLAKY wasm:worker:{name}  {why}\n"));
+            } else {
+                failed += 1;
+                report.push_str(&format!("FAIL wasm:worker:{name}  {why}\n"));
+            }
+        } else if l.starts_with("# ") {
+            report.push_str(l);
+            report.push('\n');
+        }
+    }
+    (failed, report)
+}
+
 /// One `# compile-peak` line of `tools/microraku-wasm --compile-peak`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompilePeak {
@@ -761,6 +817,19 @@ mod tests {
         assert_eq!(
             remap_flags(Path::new("/w/m"), Path::new("/h/.cargo")),
             "--remap-path-prefix=/w/m=microraku --remap-path-prefix=/h/.cargo=cargo"
+        );
+    }
+
+    #[test]
+    fn parses_worker_checks() {
+        let out = "ok 1 - a\n# a: 3 steps\nnot ok 2 - flood: 2 MiB unacknowledged\n\
+                   not ok 3 - slow: late\nnoise\n";
+        let flaky = IdList::parse("wasm:worker:slow\n");
+        let (n, r) = parse_worker_checks(out, &flaky);
+        assert_eq!(n, 1);
+        assert_eq!(
+            r,
+            "# a: 3 steps\nFAIL wasm:worker:flood  2 MiB unacknowledged\nFLAKY wasm:worker:slow  late\n"
         );
     }
 

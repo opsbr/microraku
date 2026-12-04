@@ -118,10 +118,25 @@ wasm-spec:
 # D8 says (remapped paths, wasm-opt, no absolute paths, size against the
 # ceilings), then under node t/spec (but wasm-skip.txt), the board
 # transcripts typed and pasted, the examples against the host, the
-# real-time checks and the compile peaks of D7. Run it before a commit that
-# touches ports/wasm, board-runtime, hal-fake or the page.
+# real-time checks, the Worker checks (web/worker.js and web/control.js
+# under node's worker_threads) and the compile peaks of D7. Run it before a
+# commit that touches ports/wasm, board-runtime, hal-fake or web/.
 test-wasm:
     cargo run --quiet -p xtask -- test-wasm
+
+# The browser playground (ADR 0017 D10) as a static site in
+# target/playground/: the host microraku (for the prelude blob), the wasm as
+# test-wasm builds it, web/ with cache-busted relative URLs, examples.js and
+# VERSION; prints the sizes. Builds only (no tests). Publishing it is the
+# user's step (docs/playground.md).
+playground:
+    cargo run --quiet -p xtask -- playground
+
+# Serves target/playground/ on http://127.0.0.1:8000/ (a module Worker and
+# the wasm cannot load from file://). Run `just playground` first.
+playground-serve:
+    test -f target/playground/index.html || { echo "no target/playground: run just playground first" >&2; exit 1; }
+    python3 -m http.server --bind 127.0.0.1 --directory target/playground 8000
 
 difftest:
     cargo run --quiet -p xtask -- difftest

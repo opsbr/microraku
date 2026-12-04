@@ -15,11 +15,12 @@
 //! | --- | --- |
 //! | `mr_abi() -> i32` | [`ABI`]; `worker.js` refuses a module whose version differs |
 //! | `mr_alloc(len) -> ptr`, `mr_free(ptr, len)` | buffers (null when the Rust heap refuses) |
-//! | `mr_boot(flash_ptr, flash_len, autorun) -> i32` | powers up: the flash from the given image (exactly 1 MiB; **the buffer is taken and freed**, so it never counts against the Rust heap's limit) or, with `flash_len` 0, an erased flash with the embedded prelude; 0 ok, 1 already booted, 2 a wrong flash size |
+//! | `mr_boot(flash_ptr, flash_len, autorun) -> i32` | powers up: the flash from the given image (exactly 1 MiB; **the buffer is taken and freed**, so it never counts against the Rust heap's limit) or, with `flash_len` 0, an erased flash with the embedded prelude (whose sectors the first `mr_flash_log` hands out, so a mirror that starts erased becomes a whole image); 0 ok, 1 already booted, 2 a wrong flash size |
 //! | `mr_input(ptr, len)` | console bytes (keys, paste, Ctrl-C = 0x03) |
 //! | `mr_step(budget_ms) -> i32` | [`port::StepState`]: 0 more to do, 1 idle, 2 reset |
 //! | `mr_wake_in_us() -> f64` | until the board wakes by itself; −1: only input wakes it |
 //! | `mr_busy() -> i32` | a job or a REPL compile is in progress |
+//! | `mr_skipped_us() -> f64` | page time the clock skipped in total because the Worker was starved (the 1 s catch-up cap, D4) |
 //! | `mr_run(ptr, len) -> i32`, `mr_install(ptr, len) -> i32` | `run_source` / `install_source` of `NAME NUL SOURCE` (no NUL: the name is `main.raku`): 0 started, 1 failed (the console says why), 2 busy |
 //! | `mr_outcome() -> i32` | `exit << 8 \| outcome` of the last finished program, −1 none |
 //! | `mr_pins(ptr) -> i32` | the panel snapshot: 30 records of [`panel::RECORD`] bytes (layout in [`panel::Panel::snapshot`]) |
@@ -56,7 +57,7 @@ pub mod prelude {
 }
 
 /// The ABI version (`mr_abi`).
-pub const ABI: i32 = 1;
+pub const ABI: i32 = 2;
 
 /// The guarded Rust heap's limit (D7): 1 MiB, larger than the Pico 2's
 /// 128 KiB because the page compiles whole programs on the board.

@@ -121,6 +121,16 @@ impl MemFlash {
         n
     }
 
+    /// Marks `len` bytes from `offset` as written, so the next
+    /// [`take_log`](Self::take_log) hands them out although no operation
+    /// touched them: `mr_boot` marks the prelude of an erased flash, so
+    /// the page's mirror (which starts erased, all 0xFF) receives it and a
+    /// power cycle can boot from the mirror alone.
+    pub fn mark_written(&mut self, offset: usize, len: usize) {
+        let len = len.min(FLASH_SIZE.saturating_sub(offset));
+        self.mark(offset, len);
+    }
+
     /// Dirty sectors not yet taken.
     pub fn dirty_sectors(&self) -> usize {
         self.dirty.iter().map(|w| w.count_ones() as usize).sum()
@@ -255,5 +265,29 @@ mod tests {
         apply(&buf, n, &mut mirror);
         assert_eq!(f.take_log(&mut buf), 0);
         assert!(mirror == f.contents(), "the mirror equals the flash");
+    }
+
+    #[test]
+    fn a_marked_prelude_reaches_an_erased_mirror() {
+        let prelude = vec![0x5A; SECTOR + 3];
+        let mut f = MemFlash::erased(region(), &prelude);
+        f.mark_written(SIM.prelude.offset as usize, prelude.len());
+        assert_eq!(f.dirty_sectors(), 2);
+        let mut mirror = vec![0xFF; FLASH_SIZE];
+        let mut buf = vec![0u8; 4 * (LOG_HEADER + SECTOR)];
+        let n = f.take_log(&mut buf);
+        let mut i = 0;
+        while i < n {
+            let off = u32::from_le_bytes(buf[i..i + 4].try_into().unwrap()) as usize;
+            let len = u32::from_le_bytes(buf[i + 4..i + 8].try_into().unwrap()) as usize;
+            mirror[off..off + len].copy_from_slice(&buf[i + 8..i + 8 + len]);
+            i += LOG_HEADER + len;
+        }
+        assert!(
+            mirror == f.contents(),
+            "an erased mirror plus the log equals the flash"
+        );
+        f.mark_written(FLASH_SIZE - 1, 100);
+        assert_eq!(f.dirty_sectors(), 1, "clamped to the flash");
     }
 }

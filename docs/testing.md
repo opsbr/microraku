@@ -318,7 +318,7 @@ when the file is renumbered. A description containing ` #` cannot be listed
 ## The browser playground: `just test-wasm` / `xtask test-wasm` (M8)
 
 ADR 0017 D9. `just test-wasm` is its own entry (run it before a commit that
-touches `ports/wasm`, `board-runtime`, `hal-fake` or the page); its spec and
+touches `ports/wasm`, `board-runtime`, `hal-fake` or `web/`); its spec and
 transcript parts are also in the gate (`just wasm-spec`, `xtask test-wasm
 --gate`, skipped with a note when node is not on `PATH`). Node (the
 flake's) is a test runtime only: no npm, no packages.
@@ -358,13 +358,43 @@ flake's) is a test runtime only: no npm, no packages.
    (Ctrl-C) of `loop { }` prints `Interrupted` with exit 130 (`stop-loop`),
    a 1 s toggle loop keeps the Rust heap's peak under 256 KiB
    (`toggle-heap`).
-6. **Compile peaks** (D7): each spec file and example compiled in a fresh
+6. **Worker** (D9): `node tools/wasm-worker-check.mjs [NAME...]` runs the
+   page's own `web/worker.js` under node's `worker_threads`
+   (`tools/wasm-worker-shim.mjs` gives it a Worker's globals and a
+   MessageChannel that interleaves with the page's messages as a
+   browser's does; node's own hands a port up to 1,000 messages per turn)
+   and `web/control.js` as the page, acknowledging output as a terminal
+   would. The checks:
+   - `keys-during-sleep`: at most 2 `mr_step` calls per key, plus the
+     wake-up, while `sleep 1` runs and 100 keys arrive;
+   - `toggle-heap-and-duty`: a 5 s toggle loop keeps the Rust heap peak
+     under 256 KiB and shows GP25's median duty at 40-60 %; Stop then
+     gives exit 130;
+   - `flood-backpressure`: a 1 M-line `say` flood against a terminal
+     rendering 128 KiB per frame keeps at most 1 MiB unacknowledged,
+     and every line arrives;
+   - `stop-when-idle`: Stop at the prompt is answered at once;
+   - `run-while-running`: Run during `loop { }` interrupts it and runs
+     the new program, without a power cycle;
+   - `compile-time-loop-power-cycle`: Stop of `BEGIN { loop { } }`
+     power-cycles the board after 1 s;
+   - `install-survives-a-crash`: a program installed before a wasm trap
+     runs by `:run` after the safe boot, and by autorun after Reset.
+
+   List a flaky one in `flaky-tests.txt` as `wasm:worker:<name>`.
+7. **Compile peaks** (D7): each spec file and example compiled in a fresh
    board; the guarded Rust heap's peak above idle (the source's buffer
    included), and which would not fit a Pico 2's Rust heap (128 KiB minus
    `[ram] pico2_rust_heap_idle_bytes` minus the compile guard's 8 KiB).
 
 The output ends with the build's, the spec part's and the transcripts'
 times.
+
+`just playground` (`xtask playground`) builds the same wasm into the
+static site `target/playground/` (`docs/playground.md`), and `xtask
+budgets` builds it again for `[wasm]` (`playground_wasm_bytes` and
+`playground_wasm_gzip_bytes`, the `wasm` group; `--skip wasm` leaves it
+out).
 
 ## Budgets: `xtask budgets`
 

@@ -15,7 +15,7 @@ import { performance } from 'node:perf_hooks';
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /** The ABI version this file speaks (`mr_abi`). */
-export const ABI = 1;
+export const ABI = 2;
 
 /** `mr_step`'s answers. */
 export const MORE = 0;

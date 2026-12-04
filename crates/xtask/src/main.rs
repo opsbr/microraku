@@ -22,7 +22,7 @@ commands:
   difftest [--check-refs] [--no-cache] [--ref NAME=PATH]... [--bin PATH] [FILES...]
       compare t/diff/*.raku output with rakudo/mutsu
   budgets [--skip GROUP]... [--qemu-log FILE] [--hw-log FILE] [--ratchet] [--bin PATH]
-      measure ratchet metrics (groups: cycle roast heap flash qemu) vs budgets.toml;
+      measure ratchet metrics (groups: cycle roast heap flash qemu wasm) vs budgets.toml;
       --hw-log reads the boards' [hw.<board>], [gc.<board>] and [ram] measurements from a tools/run-hw log
   mmu [FILE...]
       minimum mutator utilisation (ADR 0015 D9) of every GC interval log in
@@ -40,8 +40,13 @@ commands:
   test-wasm [--gate] [--timeout SECS] [-j N]
       the browser playground (ADR 0017): build the wasm (path check, size vs
       the ceilings), then under node: t/spec (but wasm-skip.txt), the board
-      transcripts, the examples, the real-time checks, the compile peaks;
+      transcripts, the examples, the real-time checks, the Worker checks
+      (web/worker.js and web/control.js under worker_threads), the compile peaks;
       --gate: the build, t/spec and the transcripts only (just test-host)
+  playground
+      the browser playground as a static site in target/playground/ (ADR
+      0017 D10): the wasm (as test-wasm builds it), web/ with cache-busted
+      relative URLs, examples.js, VERSION; prints the sizes
   board [NAME [KEY]]
       the rp2 board definitions (ports/rp2/logic): list the boards, print a
       board's `KEY VALUE` lines, or one value (for the shell tools)
@@ -82,6 +87,10 @@ fn run(args: &[String]) -> Result<i32, String> {
         }
         "pkg-fixtures" => cmd_pkg_fixtures(&root, rest),
         "test-wasm" => cmd_test_wasm(&root, rest),
+        "playground" => {
+            Args::parse(rest, &[], &[])?;
+            Ok(xtask::playground::playground(&root))
+        }
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             Ok(0)
@@ -431,7 +440,7 @@ fn cmd_budgets(root: &Path, rest: &[String]) -> Result<i32, String> {
     )?;
     let skip = args.values("skip");
     for s in &skip {
-        if !["cycle", "roast", "heap", "flash", "qemu"].contains(s) {
+        if !["cycle", "roast", "heap", "flash", "qemu", "wasm"].contains(s) {
             return Err(format!("unknown --skip group `{s}`"));
         }
     }
@@ -506,6 +515,13 @@ fn cmd_budgets(root: &Path, rest: &[String]) -> Result<i32, String> {
         // run-qemu's flash size (the ELF it just built) wins over a scan
         // of target directories.
         budgets::supersede(&mut m, q);
+    }
+    // The browser playground's wasm ([wasm], ADR 0017 D8), built now
+    // rather than read from the last `just playground`.
+    if skipped("wasm") {
+        m.extend(budgets::wasm_missing("skipped"));
+    } else {
+        m.extend(budgets::measure_wasm(root));
     }
     // Tier 2 ([hw.<board>], [gc.<board>], [ram]): from a saved
     // `tools/run-hw` log, if given; its RAM figures supersede the ELF

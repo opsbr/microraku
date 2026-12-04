@@ -1099,3 +1099,112 @@ Cloudflare free tier; picoperl's figures.
 * `tools/microraku-wasm` is a CommonJS node script (it loads the shared
   `tools/wasm-board.mjs` with `import()`), so it runs as an executable
   without a `package.json`.
+
+**2026-12-04, steps 5 and 6 (`web/`, the site, budgets and docs).**
+
+* The page is `web/`: `index.html`, `style.css`, `main.js`, `worker.js`,
+  `term.js`, `panel.js`, `editor.js` and `favicon.svg`, plus **one module
+  D1 did not list, `control.js`**. It is the page's side of the board,
+  with no DOM: it owns the Worker, the flash mirror, the Stop watchdog,
+  queued Run/Install/Reset and the power cycle. Keeping it apart lets
+  `just test-wasm` run the power cycle and the mirror under node, not
+  just the Worker.
+  * `index.html` has a CSP meta tag: `default-src 'none'`; scripts,
+    styles, images, fetches and workers from `'self'`; and
+    `'wasm-unsafe-eval'`.
+  * Board output and program text are only ever set as `textContent`.
+    No `innerHTML`, `eval` or `Function` is used, and no URL outside the
+    site is fetched (`curl` of the served site; a grep finds no such
+    sinks).
+* **ABI 2.** Two changes:
+  * A new export, `mr_skipped_us() -> f64`: the page time the clock has
+    skipped in total because of D4's 1 s catch-up cap. The page's status
+    line says `clock paused N s while the tab was hidden` (or `while the
+    page was busy`).
+  * `mr_boot` of an erased flash marks the prelude's sectors as written
+    (`MemFlash::mark_written`, with a host test). The first
+    `mr_flash_log` then hands them out, so the page's mirror can start
+    as an erased 1 MiB (all 0xFF) and become a whole image that a power
+    cycle can boot. Without this, a mirror would lack the prelude, which
+    the page does not have.
+* **Backpressure, as built.** `worker.js` posts output only while less
+  than 1 MiB is unacknowledged and holds the rest itself. It does not
+  step the board while it holds any: at most one step's output, measured
+  182,000 B in the flood. The page acknowledges what it has rendered. So
+  "unacknowledged" never exceeds 1 MiB: the flood check measured
+  exactly 1,048,576 B at most.
+* **Stop, Run, Install, Reset:**
+  * Each starts a new *epoch*. The page throws away output it has not
+    rendered, the Worker throws away output it holds, and late messages
+    of the old epoch are ignored. D5 said this for Stop only; Run,
+    Install and Reset stop the running program too.
+  * `started{seq}` is posted **before** `mr_run`/`mr_install` compiles.
+    A program whose compile-time code never ends (`BEGIN { loop { } }`)
+    is then treated as running: Stop power-cycles it after 1 s. It is
+    not a run that did not start, which the page would repeat after the
+    power cycle. A Run whose previous job does not end within 1 s still
+    power-cycles and is then sent again, once.
+  * Install while a program runs stops it first, as Run does.
+  * Reset sends Ctrl-C and then types `:reset` at the clean prompt, so
+    the console shows the command. If it has not started within 1 s, the
+    page power-cycles with autorun on.
+  * The separator line (`── run NAME ──`, `── reset ──`) is drawn when
+    `started` arrives, in order with the output.
+* Panel frames are answered in the Worker's `onmessage` directly, not
+  in the loop, so a board that sleeps still answers them. The page asks
+  for one frame per animation frame, one at a time.
+* **Node's MessagePort batching.** In node a port is handed up to 1,000
+  queued messages per turn. The Worker's MessageChannel tick posts the
+  next tick, so under node it starved `parentPort`: the first run of the
+  Worker checks missed 5 s of panel frames and power-cycled a Run. The
+  test shim (`tools/wasm-worker-shim.mjs`) therefore gives the Worker a
+  MessageChannel built on `setImmediate`, which interleaves with the
+  page's messages in posting order, as browsers' posted-message tasks
+  do. That browsers do interleave them is **UNVERIFIED** until step 7. If
+  one does not, the fix belongs in `worker.js`, for example a
+  `setTimeout(0)` every few ticks.
+* **The Worker checks** (`tools/wasm-worker-check.mjs`, in `just
+  test-wasm`, 10.5 s):
+  * 101 `mr_step` calls for 100 keys during `sleep 1` (bound 205);
+  * a 5 s toggle loop: Rust heap peak 83,692 B (bound 256 KiB), GP25's
+    duty 49.9-50.5 % over 99 frames, and Stop answered in 21 ms with
+    exit 130;
+  * a 1 M-line `say` flood against a terminal that renders 128 KiB per
+    frame: all 1,000,005 lines arrived in 1.8-2.0 s, at most 1,048,576 B
+    unacknowledged, Rust heap peak 147,572 B;
+  * Stop at the prompt answered in 5-10 ms;
+  * Run during `loop { }`: the new program printed after 32 ms, with no
+    power cycle;
+  * Stop of `BEGIN { loop { } }`: a power cycle after 1,001 ms;
+  * an installed program survived a wasm trap through the mirror, ran by
+    `:run` after the safe boot (no autorun), and ran by autorun after
+    Reset.
+
+  The trap is a deliberate out-of-bounds store (a `trap` message to the
+  Worker; the page shows a button for it with `#debug`), not a Rust
+  panic. The panic message's path to the notice is covered by step 3's
+  host test of the hook and by `control.js`'s handling of `panic`
+  messages, but not end to end.
+* **`just test-wasm`**: 16.0 s warm. Everything passes except the two
+  size checks.
+* `xtask playground` builds the site and checks that every `?v=` URL in
+  it names a file of the site. The examples menu leaves out
+  `mmio-blink-rp2040.raku` (`# requires: chip rp2040`). The page's files
+  without the wasm come to 65,370 B, over the ESTIMATE of under 50 KB;
+  they are plain, unminified JS and CSS.
+* **Budgets.** `[wasm]` was set from the first build:
+  `playground_wasm_bytes` 1,086,557 and `playground_wasm_gzip_bytes`
+  437,841, measured by the new `wasm` group of `xtask budgets`. ABI 2
+  added 97 B over step 4's wasm. Both values are **over D8's ceilings**.
+  The decision stays the maintainer's (step 4's notes list the options);
+  the ratchets keep the wasm from growing meanwhile.
+* The page's behaviour where D6 left it open:
+  * A configured input's pad in the SVG can also be pressed by pointer.
+  * A click without a pointer or key (a screen reader's) is a 150 ms
+    press.
+  * The readout list updates at most 4 times a second.
+  * When a page note ends a non-empty console line (the prompt), the
+    board's next newline is absorbed, so no empty line appears.
+* Not verified: anything in a browser (step 7). In particular, a soft
+  keyboard's Backspace on the empty hidden textarea may send no event
+  that reaches the board. Hardware Backspace is a keydown and works.

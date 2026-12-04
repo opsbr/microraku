@@ -123,7 +123,14 @@ pub unsafe extern "C" fn mr_boot(flash_ptr: *mut u8, flash_len: usize, autorun: 
         unsafe { mr_free(flash_ptr, flash_len) };
         MemFlash::new(mem)
     } else {
-        MemFlash::erased(mem, prelude::PRELUDE)
+        let mut f = MemFlash::erased(mem, prelude::PRELUDE);
+        // The page's mirror starts erased: it gets the prelude from the
+        // first `mr_flash_log`, so a power cycle can boot from the mirror.
+        f.mark_written(
+            port_common::layout::SIM.prelude.offset as usize,
+            prelude::PRELUDE.len(),
+        );
+        f
     };
     // The limit from here on: what a boot leaves is the idle use.
     board_runtime::heap::init(RUST_HEAP);
@@ -152,6 +159,14 @@ pub extern "C" fn mr_step(budget_ms: i32) -> i32 {
 #[no_mangle]
 pub extern "C" fn mr_wake_in_us() -> f64 {
     with_port(-1.0, |p| p.wake_in_us())
+}
+
+/// Page-time microseconds the clock has skipped in total because the
+/// Worker was starved (the 1 s catch-up cap, D4), for the page's status
+/// line.
+#[no_mangle]
+pub extern "C" fn mr_skipped_us() -> f64 {
+    with_port(0.0, |p| p.skipped_us() as f64)
 }
 
 #[no_mangle]

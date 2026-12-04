@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>MicroRaku playground</title>
+<link rel="icon" href="favicon.svg?v=@VERSION@" type="image/svg+xml">
+<link rel="stylesheet" href="style.css?v=@VERSION@">
+<link rel="modulepreload" href="main.js?v=@VERSION@">
+<link rel="modulepreload" href="control.js?v=@VERSION@">
+<link rel="modulepreload" href="term.js?v=@VERSION@">
+<link rel="modulepreload" href="panel.js?v=@VERSION@">
+<link rel="modulepreload" href="editor.js?v=@VERSION@">
+<link rel="modulepreload" href="examples.js?v=@VERSION@">
+<link rel="preload" href="microraku.wasm?v=@VERSION@" as="fetch" type="application/wasm" crossorigin>
+<script type="module" src="main.js?v=@VERSION@"></script>
+</head>
+<body>
+<header class="top">
+  <h1>MicroRaku <span>playground</span></h1>
+  <p class="tagline">A Raspberry Pi Pico 2 running MicroRaku, in this tab: the board's console, its REPL and its pins. It runs at your computer's speed, not the board's, and nothing you type leaves the page.</p>
+</header>
+<main class="layout">
+  <section class="code" aria-labelledby="code-h">
+    <div class="head">
+      <h2 id="code-h">Program</h2>
+      <label class="examples">Example <select id="examples"></select></label>
+    </div>
+    <div class="toolbar">
+      <button id="run" type="button" class="primary" title="Ctrl+Enter in the editor">Run</button>
+      <button id="stop" type="button" title="Ctrl+. anywhere">Stop</button>
+      <button id="install" type="button" title="Install it: it runs at power-up and on :run">Install</button>
+      <button id="reset" type="button" title="Reset the board (:reset)">Reset</button>
+      <label class="ff"><input type="checkbox" id="ff"> Fast-forward</label>
+      <button id="trap" type="button" hidden>Crash the board</button>
+      <output id="exit" class="exit" aria-live="polite"></output>
+    </div>
+    <div id="editor"></div>
+    <p id="editor-hint" class="hint"></p>
+  </section>
+  <section class="console" aria-labelledby="console-h">
+    <div class="head">
+      <h2 id="console-h">Console</h2>
+      <p class="hint">The board's REPL: type here. Ctrl+C interrupts, Up/Down recall lines, <code>:help</code> lists the commands.</p>
+    </div>
+    <div id="console"></div>
+  </section>
+  <section class="panel" aria-labelledby="panel-h">
+    <div class="head">
+      <h2 id="panel-h">Board</h2>
+    </div>
+    <div class="panel-body">
+      <div id="board"></div>
+      <ul id="pins" class="pins" aria-label="Configured pins"></ul>
+    </div>
+  </section>
+</main>
+<footer class="bottom">
+  <p id="status" role="status"></p>
+  <p class="build">MicroRaku build @VERSION@. The page runs the same board runtime as the Pico 2's firmware, with a simulated chip; see docs/playground.md for how it differs from a board.</p>
+</footer>
+<noscript><p class="noscript">The playground needs JavaScript and WebAssembly.</p></noscript>
+</body>
+</html>
