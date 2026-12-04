@@ -502,6 +502,36 @@ fn install_reboot_autorun_uninstall() {
     sim.power_off();
 }
 
+/// `RESET` resets the board only once the host has the reply: on USB a
+/// packet the host has not taken yet is lost at a reset (the loopback's
+/// USB-like mode), which made about 1 `--reset` in 10 fail on a Pico 2
+/// ("lost the board", M8). Each reset here is answered on the first try,
+/// and none drops output the host had not read.
+#[test]
+fn reset_waits_until_the_host_has_the_reply() {
+    let f = front();
+    let (sim, h) = spawn(fresh_flash(&f), Config::default());
+    h.set_usb_like(true);
+    for i in 0..5 {
+        let mut b = connect(&f, &h);
+        let before = b.link().stats.retransmits;
+        b.reset().unwrap_or_else(|e| panic!("reset {i}: {e}"));
+        assert_eq!(
+            b.link().stats.retransmits,
+            before,
+            "reset {i}: the reply was lost"
+        );
+        drop(b);
+        let end = Instant::now() + Duration::from_secs(10);
+        while sim.boots() < i + 2 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(sim.boots(), i + 2, "reset {i}: no reboot");
+        assert_eq!(h.lost_at_reset(), 0, "reset {i}: output lost at the reset");
+    }
+    sim.power_off();
+}
+
 #[test]
 fn install_then_reset_command_reboots_into_the_program() {
     let f = front();

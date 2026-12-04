@@ -35,6 +35,16 @@ pub trait Transport {
     fn senses_disconnect(&self) -> bool {
         false
     }
+    /// True when everything [`write`](Self::write) accepted has reached
+    /// the host (or no host listens), so a reset now loses none of it.
+    /// The runtime asks only right before it resets the board, and a port
+    /// may start making sure when asked (USB: a buffer the host has not
+    /// taken yet is lost at a reset; the rp2 port sends a zero-length
+    /// packet behind it, whose send completes once the host took it).
+    /// Ports whose writes are on the wire at once return `true`.
+    fn flushed(&mut self) -> bool {
+        true
+    }
 }
 
 /// Fixed facts about the board, for the banner and `HELLO`.

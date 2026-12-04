@@ -15,6 +15,16 @@
 //!   `write` never blocks: it takes what fits, and the runtime's console
 //!   decides what waits (framed replies) and what is dropped (plain output
 //!   nobody reads).
+//! - **Flush** (before a reset): an empty [`TX`] does not mean the host has
+//!   the bytes. embassy-rp's `write_packet` returns as soon as the packet
+//!   is in the endpoint's buffer, and the host takes it at its next IN
+//!   token; a reset before that loses it (a `RESET` request's reply: 2 of
+//!   40 `--reset`s on a Pico 2, 7 of 40 right after an `--install`, ADR
+//!   0017's M8 status notes). So the task marks what it takes from [`TX`]
+//!   as [`UNCONFIRMED`], and while [`FLUSH`] is asked for it sends a
+//!   zero-length packet behind it: that write returns only once the
+//!   endpoint is free, so the host has taken the packet before it.
+//!   [`drain`] and [`Transport::flushed`] wait for that.
 //! - **Connection**: DTR, from the CDC `SET_CONTROL_LINE_STATE` request
 //!   (`ControlChanged::dtr`). A terminal or `microraku --board` sets it on
 //!   open and clears it on close; a USB reset clears it. While it is clear,
@@ -83,8 +93,30 @@ static TX: Mutex<RefCell<ByteRing<TX_BYTES>>> = Mutex::new(RefCell::new(ByteRing
 static CONNECTED: Mutex<Cell<bool>> = Mutex::new(Cell::new(false));
 /// The runtime made room in [`RX`].
 static RX_SPACE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-/// The runtime queued bytes in [`TX`].
+/// The runtime queued bytes in [`TX`], or asked for a [`FLUSH`].
 static TX_READY: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+/// The transmit task took bytes from [`TX`] (set in the same critical
+/// section) that the host may not have taken from the endpoint yet: a
+/// packet waiting in the task or in the endpoint's buffer, or the
+/// zero-length packet that ends a run of full ones.
+static UNCONFIRMED: Mutex<Cell<bool>> = Mutex::new(Cell::new(false));
+/// A reset waits for the host to take everything ([`flushed`]): the
+/// transmit task confirms [`UNCONFIRMED`] bytes with a zero-length packet.
+static FLUSH: Mutex<Cell<bool>> = Mutex::new(Cell::new(false));
+
+/// Asks the transmit task to confirm what it sent ([`FLUSH`]) and returns
+/// true once the host has everything written so far, or nobody listens.
+fn flushed() -> bool {
+    let done = critical_section::with(|cs| {
+        FLUSH.borrow(cs).set(true);
+        !CONNECTED.borrow(cs).get()
+            || (TX.borrow_ref(cs).is_empty() && !UNCONFIRMED.borrow(cs).get())
+    });
+    if !done {
+        TX_READY.signal(());
+    }
+    done
+}
 
 /// The thread-mode end of the link.
 pub struct UsbTransport {
@@ -146,6 +178,10 @@ impl Transport for UsbTransport {
         // DTR drops when the host's tty closes, including when the host
         // tool dies (the kernel closes its descriptors).
         true
+    }
+
+    fn flushed(&mut self) -> bool {
+        flushed()
     }
 }
 
@@ -210,14 +246,30 @@ async fn transmit(mut tx: Sender<'static, UsbDriver>) -> ! {
         tx.wait_connection().await;
         let mut last_full = false;
         loop {
-            let n = critical_section::with(|cs| TX.borrow_ref_mut(cs).pop(&mut packet));
+            let (n, confirm) = critical_section::with(|cs| {
+                let n = TX.borrow_ref_mut(cs).pop(&mut packet);
+                let unconfirmed = UNCONFIRMED.borrow(cs);
+                if n > 0 {
+                    unconfirmed.set(true);
+                }
+                (n, FLUSH.borrow(cs).get() && unconfirmed.get())
+            });
             if n == 0 {
                 if last_full {
-                    // End the transfer so the host delivers it now.
+                    // End the transfer so the host delivers it now (this
+                    // packet is owed too: it stays unconfirmed).
                     last_full = false;
                     if tx.write_packet(&[]).await.is_err() {
                         break;
                     }
+                    continue;
+                }
+                if confirm {
+                    // Returns once the host took the packet before it.
+                    if tx.write_packet(&[]).await.is_err() {
+                        break;
+                    }
+                    critical_section::with(|cs| UNCONFIRMED.borrow(cs).set(false));
                     continue;
                 }
                 TX_READY.wait().await;
@@ -228,6 +280,8 @@ async fn transmit(mut tx: Sender<'static, UsbDriver>) -> ! {
             }
             last_full = n == MAX_PACKET;
         }
+        // Disconnected: nothing is owed to a host that is gone.
+        critical_section::with(|cs| UNCONFIRMED.borrow(cs).set(false));
     }
 }
 
@@ -278,14 +332,13 @@ pub fn refuse(why: &str) -> ! {
     }
 }
 
-/// Waits up to `max_us` for the transmit queue to empty (before a reset,
-/// so its last words reach the host).
+/// Waits up to `max_us` until the host has taken everything queued
+/// ([`flushed`]; before a reset, so its last words reach the host).
 pub fn drain(max_us: u64) {
     let end = crate::clock::raw_us().saturating_add(max_us);
-    while crate::clock::raw_us() < end
-        && critical_section::with(|cs| CONNECTED.borrow(cs).get() && !TX.borrow_ref(cs).is_empty())
-    {
+    while crate::clock::raw_us() < end && !flushed() {
         let next = crate::clock::hal_us().saturating_add(1_000);
         crate::timers::sleep(Some(next), |_| false);
     }
+    critical_section::with(|cs| FLUSH.borrow(cs).set(false));
 }

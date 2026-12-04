@@ -1573,17 +1573,19 @@ impl<P: Platform> Runtime<P> {
         self.store.abort();
     }
 
-    /// Sends what is queued before a reset (bounded wait).
+    /// Sends what is queued before a reset, until the host has it
+    /// ([`crate::Transport::flushed`]; bounded: 100 ms).
     fn drain_tx(&mut self) {
         let start = self.plat.now_us();
-        while self.con.tx_pending() > 0 && self.plat.now_us().saturating_sub(start) < 100_000 {
+        while self.plat.now_us().saturating_sub(start) < 100_000 {
             self.con.flush(&mut self.transport);
-            if self.con.tx_pending() > 0 {
-                let d = self.hal.now_us().saturating_add(1_000);
-                let _ = self
-                    .plat
-                    .wait(&mut self.hal, &mut self.transport, Some(d), false);
+            if self.con.tx_pending() == 0 && self.transport.flushed() {
+                break;
             }
+            let d = self.hal.now_us().saturating_add(1_000);
+            let _ = self
+                .plat
+                .wait(&mut self.hal, &mut self.transport, Some(d), false);
         }
     }
 

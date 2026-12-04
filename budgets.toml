@@ -594,7 +594,8 @@ microraku_qemu_tether_bytes = 696152  # [310616]
 # sum of both tracks' raises (see vm_bytes_max).
 # Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check: 727064 -> 727644 (+580).
 # Lowered on 2026-12-04 by M8 step 2 (ADR 0017 D1): the install commit shared by `LOAD_END` and `install_source` (`commit_install`, out of line), `busy()` counting a pending REPL input, the last program's outcome for `take_outcome`; `run_source` and `install_source` themselves are not linked into a firmware (nothing calls them there): 727644 -> 727388 (-256).
-microraku_pico2_bytes = 727388  # [357000]
+# Raised on 2026-12-04 by the reset fix (the `--reset` failures of tier 2, ADR 0017's M8 status notes): the USB transmit task confirms its last packet with a zero-length one before a reset (`usb::flushed`, `usb::drain`), and the runtime's `drain_tx` waits for `Transport::flushed`: 727388 -> 727668 (+280).
+microraku_pico2_bytes = 727668  # [357000]
 # The Pico (RP2040, ADR 0014 D5: a 768 KiB firmware region), first
 # recorded 2026-12-03 (M6 step 7) from the main checkout's `tools/build-rp2
 # pico` and `tools/build-rp2 pico tethered` (release, thumbv6m): firmware
@@ -625,7 +626,8 @@ microraku_pico2_bytes = 727388  # [357000]
 # (786,432 B) still holds it, 27,736 B to spare. Built, not run on a Pico 1.
 # Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check; the 768 KiB slot still holds it. Built, not run on a Pico 1: 758696 -> 759032 (+336).
 # Raised on 2026-12-04 by M8 step 2 (ADR 0017 D1): the install commit shared by `LOAD_END` and `install_source` (`commit_install`, out of line), `busy()` counting a pending REPL input, the last program's outcome for `take_outcome`; `run_source` and `install_source` themselves are not linked into a firmware (nothing calls them there); the ARMv6-M code grows where the Armv8-M code shrinks. Built, not run on a Pico 1: 759032 -> 759096 (+64).
-microraku_pico_bytes = 759096
+# Raised on 2026-12-04 by the reset fix (the `--reset` failures of tier 2, ADR 0017's M8 status notes): the USB transmit task confirms its last packet with a zero-length one before a reset (`usb::flushed`, `usb::drain`), and the runtime's `drain_tx` waits for `Transport::flushed`; the 768 KiB slot (786,432 B) still holds it, 27,008 B to spare. Built, not run on a Pico 1: 759096 -> 759424 (+328).
+microraku_pico_bytes = 759424
 # Raised on 2026-12-03 by ADR 0015 step 2: +7,268 B to 435,172: as vm_bytes_max.
 # Raised on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark): +14,192 B to 449,364: as
 # vm_bytes_max.
@@ -637,11 +639,13 @@ microraku_pico_bytes = 759096
 # `Vec::remove`'s index-check panic (ports/rp2/ram-func-allow.txt).
 # Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check. Built, not run on a Pico 1: 464032 -> 465140 (+1108).
 # Raised on 2026-12-04 by M8 step 2 (ADR 0017 D1): the install commit shared by `LOAD_END` and `install_source` (`commit_install`, out of line), `busy()` counting a pending REPL input, the last program's outcome for `take_outcome`; `run_source` and `install_source` themselves are not linked into a firmware (nothing calls them there) (with `standalone-repl` only: the outcome). Built, not run on a Pico 1: 465140 -> 465188 (+48).
-microraku_pico_tethered_bytes = 465188
+# Raised on 2026-12-04 by the reset fix (the `--reset` failures of tier 2, ADR 0017's M8 status notes): the USB transmit task confirms its last packet with a zero-length one before a reset (`usb::flushed`, `usb::drain`), and the runtime's `drain_tx` waits for `Transport::flushed`. Built, not run on a Pico 1: 465188 -> 465516 (+328).
+microraku_pico_tethered_bytes = 465516
 # The Pico 2's tethered-only profile (`tools/build-rp2 pico2 tethered`,
 # ADR 0014 D3), first recorded 2026-12-04 (the M7 review: measured, never
 # budgeted); exact. tools/run-hw runs the full profile only.
-microraku_pico2_tethered_bytes = 444684
+# Raised on 2026-12-04 by the reset fix, as microraku_pico2_bytes (`tools/build-rp2 pico2 tethered` at HEAD and with the fix: .text +272): 444684 -> 444956 (+272).
+microraku_pico2_tethered_bytes = 444956
 
 [heap]
 peak_bytes_max = 0         # 0 = not measured yet
@@ -1278,8 +1282,12 @@ repl_const_tables_rust_heap_bytes = 0
 # pico_tethered_static_bytes 25,880, 36 B below it (the RAM-placed loop as
 # ARMv6-M code: step 9's `image_index` took 84 B out of it, see
 # pico_ram_code_bytes).
-pico2_static_bytes = 23900
-pico2_thread_stack_min = 49824
+# Raised on 2026-12-04 by +8 B (pico2_static_bytes 23,908; the thread
+# stack -16 to 49,808 with it): the reset fix's two flags in the rp2
+# port's USB module (`UNCONFIRMED`, `FLUSH`, ADR 0017's M8 status notes);
+# the Pico's statics unchanged (its .bss padding holds them).
+pico2_static_bytes = 23908
+pico2_thread_stack_min = 49808
 # Raised on 2026-12-03 by ADR 0015 step 2: lowered by 32 to 261,552: the two new
 # subs of GC.raku in the boot heap.
 # Lowered on 2026-12-04 by 32 to 261,520 at the M7 tracks' merge (four
@@ -1323,8 +1331,10 @@ pico_tethered_ram_code_bytes = 15996
 # The Pico 2's tethered-only profile, first recorded 2026-12-04 (the M7
 # review: measured by `xtask budgets`, never budgeted); from the ELF,
 # exact. Not run on the board (tools/run-hw runs the full profile).
-pico2_tethered_static_bytes = 23880
-pico2_tethered_thread_stack_min = 49840
+# Raised on 2026-12-04 by +8 B to 23,888 (the thread stack -16 to
+# 49,824): the reset fix's two USB flags, as pico2_static_bytes.
+pico2_tethered_static_bytes = 23888
+pico2_tethered_thread_stack_min = 49824
 pico2_tethered_ram_code_bytes = 14002
 # Not measured: needs a Pico 1 (rp2040js, an emulator, read 79,616 and
 # 11,176 on M6 step 7's firmware; not a budget).

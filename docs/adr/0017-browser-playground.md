@@ -1357,3 +1357,64 @@ xtask unit tests) unless it says otherwise.
   unchanged. Recorded as a USB reset flake of this machine, not
   explained. `xtask budgets --hw-log` of the first and the third run:
   no `[hw.pico2]`/`[gc.pico2]` regression.
+
+**2026-12-04, the tier-2 `--reset` failures explained and fixed.** The
+three `just test-hw` runs above (and one in M7) each failed one check
+with "--reset failed" or check 4's "the board did not answer --info
+after a reset". Both are one bug: the board reset before the host had
+the reply to `RESET`.
+
+* **Reproduced** without run-hw, with `microraku --board --reset`'s
+  standard error kept (run-hw threw it away): `--reset` alone failed 2
+  times in 40, `--install examples/blink.raku` then `--reset` 7 in 40,
+  and with `t/hw/install/const-table.raku` installed 2 in 15. Every
+  failure was `microraku: lost the board: Input/output error (os error
+  5)`, exit status 2. `strace` of one: the `HELLO` reply arrives (64 B),
+  `RESET` is written, no byte comes back, the tty hangs up 2 ms later
+  (reads return 0 at once, 46,038 of them), and the retransmission after
+  the link's 1 s timeout fails with `EIO`. Check 4's message was the same
+  failure: `reboot_board` returned 1 when `--reset` failed, before its
+  wait for `--info` began. That wait (1 s, then `--info` every 0.5 s
+  until the run's timeout, through the by-id link, which fails cleanly
+  while udev has it removed) was not involved.
+* **Cause.** The rp2 port's `usb::drain` (before `safeboot::
+  requested_reset`) waited until its transmit ring was empty, but an
+  empty ring does not mean the host has the bytes: embassy-rp's
+  `write_packet` returns as soon as the packet is in the endpoint's
+  buffer (it waits only for the previous packet to go), and the host
+  takes it at its next IN token. The reply could still be in the
+  transmit task (behind the zero-length packet that ends the 64-byte
+  `HELLO` reply) or in the endpoint's buffer when the chip reset. The
+  runtime's own `drain_tx` only empties the console's queue.
+* **Fix, board.** The transmit task marks what it takes from the ring
+  as unconfirmed (in the same critical section); when a flush is asked
+  for it sends a zero-length packet behind it, whose `write_packet`
+  returns only once the host took the packet before it. `usb::drain`
+  (reset, `bootsel`) waits for that, and a new `Transport::flushed`
+  (default `true`; the rp2 port's asks for the flush) lets the
+  runtime's `drain_tx` wait for it before `RESET` and the test
+  overflow; still bounded by 100 ms. Firmware: +272 to +328 B of flash
+  per build, +8 B of statics on the Pico 2 (`budgets.toml`, dated).
+* **Fix, host.** `Board::reset` (and the overflow test request) treat
+  the transport failing after the request was sent as done
+  (`Link::request_then_gone`): the board left with the reply. A board
+  that does not answer while its port stays, or a port that fails
+  before the request went out, is still an error. A serial read that
+  returns nothing at once three times (a hung-up tty) is now an error
+  instead of a busy loop until the timeout.
+* **run-hw** prints a failed `--reset`'s exit status and standard error
+  (`reset_board`), and check 4 and the overflow check say which step
+  failed.
+* **Tests**: the host simulator's loopback has a USB-like mode (output
+  counts as sent once the host read it; a reset drops what it had not
+  read), and `reset_waits_until_the_host_has_the_reply`
+  (`crates/tether/tests/e2e.rs`) resets five times in it: without the
+  board fix it fails (the second reset's reply was lost); the link's
+  unit tests check the reset rule's three cases.
+* **After**: the firmware with the fix and the old host: 0 of 40
+  (install then reset) and 0 of 60 (reset alone); the old firmware and
+  the new host: 0 of 40 (reset alone); both: 0 of 40 with
+  const-table.raku installed, 0 of 20 with blink.raku. `just test-hw`
+  three runs in a row: 117 of 117 each, none re-run (a run before them
+  failed only check 2, the +8 B of statics before `budgets.toml` had
+  them); `xtask budgets --hw-log` of each: no regression.

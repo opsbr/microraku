@@ -1006,17 +1006,34 @@ done <"$work/ram.metrics"
 check_metrics <"$work/ram.metrics"
 tap_result "RAM: statics, thread stack, GC heap free and Rust heap after boot (budgets.toml [ram])"
 
+# reset_board: `microraku --board PORT --reset`. When it fails, sets
+# `reset_problem` to a problem line with its exit status and what it said
+# on standard error, and returns 1.
+reset_board() {
+    local status=0
+    reset_problem=""
+    timeout -k 2 10 "$mr" --board "$port" --reset >/dev/null 2>"$work/reset.err" </dev/null || status=$?
+    [[ $status -eq 0 ]] && return 0
+    reset_problem="--reset failed (exit status $status): $(tr '\n' ' ' <"$work/reset.err" | head -c 300 || true)"
+    return 1
+}
+
 # reboot_board: resets the board and waits until `--info` answers again
-# (for peaks since boot that hold one test's figures alone). Returns 1 if
-# it does not come back.
+# (for peaks since boot that hold one test's figures alone). The board
+# leaves USB and comes back (its by-id link goes and comes back too);
+# `--info` fails while the port is missing or the board does not answer
+# yet, and is tried again until timeout_s. Returns 1, with
+# `reset_problem` saying why, if the reset fails or the board does not
+# come back.
 reboot_board() {
     local until=$((SECONDS + timeout_s))
-    timeout -k 2 10 "$mr" --board "$port" --reset >/dev/null 2>&1 </dev/null || return 1
+    reset_board || return 1
     sleep 1
     while [[ $SECONDS -lt $until ]]; do
-        timeout -k 2 10 "$mr" --board "$port" --info >/dev/null 2>&1 </dev/null && return 0
+        timeout -k 2 10 "$mr" --board "$port" --info >/dev/null 2>"$work/reset.err" </dev/null && return 0
         sleep 0.5
     done
+    reset_problem="no --info within ${timeout_s}s of the reset: $(tr '\n' ' ' <"$work/reset.err" | head -c 300 || true)"
     return 1
 }
 
@@ -1084,7 +1101,7 @@ if [[ -n $tethered_only ]]; then
     echo "ok $n - standalone REPL: the 50-line programs # SKIP tethered-only firmware: no compiler on the board"
 else
     if [[ -c $port ]]; then
-        if reboot_board; then was_reset=1; else problems+=("the board did not answer --info after a reset"); fi
+        if reboot_board; then was_reset=1; else problems+=("$reset_problem"); fi
     fi
     (cd "$root" && timeout -k 2 120 "$mr" --board "$port" --repl-transcripts t/repl/programs*.txt) \
         >"$work/prog.tap" 2>"$work/prog.err" </dev/null || status=$?
@@ -1395,7 +1412,7 @@ else
         if ! (cd "$pkg_app" && timeout -k 2 30 "$mr" --board "$port" --install autorun.raku) >"$work/inst.out" 2>&1 </dev/null; then
             problems+=("--install autorun.raku: $(head -c 200 "$work/inst.out")")
         else
-            timeout -k 2 10 "$mr" --board "$port" --reset >/dev/null 2>&1 </dev/null || problems+=("--reset failed")
+            reset_board || problems+=("$reset_problem")
             # The board leaves USB and comes back; open its console as soon
             # as it is there.
             sleep 0.5
@@ -1518,7 +1535,7 @@ else
     elif grep -q 'warning' "$work/inst.out"; then
         problems+=("--install $const_prog warned: $(head -c 200 "$work/inst.out")")
     else
-        timeout -k 2 10 "$mr" --board "$port" --reset >/dev/null 2>&1 </dev/null || problems+=("--reset failed")
+        reset_board || problems+=("$reset_problem")
         sleep 0.5
         opened=""
         for ((i = 0; i < timeout_s * 10; i++)); do
@@ -1678,7 +1695,7 @@ else
                 got="$(info_text "$work/info.rst" board)"
                 [[ $got == "$hw_board" ]] || problems+=("board after --reset: '$got', expected '$hw_board'")
             else
-                problems+=("no --info after --reset")
+                problems+=("$reset_problem")
             fi
         fi
     fi

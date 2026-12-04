@@ -197,9 +197,24 @@ impl HostTransport for Serial {
     fn read(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<usize> {
         // Each read returns after at most 0.1 s (`min 0 time 1`).
         let end = Instant::now() + timeout;
+        let mut at_once = 0;
         loop {
+            let started = Instant::now();
             match self.file.read(buf) {
-                Ok(0) => {}
+                // Without data a read returns after those 0.1 s; one that
+                // returns nothing at once is at end of file: the tty was
+                // hung up because the board left USB (it reset, or was
+                // unplugged), and every further read does the same.
+                Ok(0) if started.elapsed() < Duration::from_millis(10) => {
+                    at_once += 1;
+                    if at_once >= 3 {
+                        return Err(io::Error::new(
+                            ErrorKind::BrokenPipe,
+                            "the port hung up (the board left USB: it reset or was unplugged)",
+                        ));
+                    }
+                }
+                Ok(0) => at_once = 0,
                 Ok(n) => return Ok(n),
                 Err(e)
                     if e.kind() == ErrorKind::Interrupted || e.kind() == ErrorKind::WouldBlock => {}

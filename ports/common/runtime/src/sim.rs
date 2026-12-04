@@ -66,12 +66,28 @@ impl Queue {
             .unwrap_or_else(|e| e.into_inner());
         !q.is_empty()
     }
+
+    fn is_empty(&self) -> bool {
+        self.buf.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    }
+
+    /// Drops what is queued; returns how many bytes.
+    fn clear(&self) -> usize {
+        let mut q = self.buf.lock().unwrap_or_else(|e| e.into_inner());
+        let n = q.len();
+        q.clear();
+        n
+    }
 }
 
 struct Loop {
     to_board: Queue,
     to_host: Queue,
     connected: AtomicBool,
+    /// [`HostEnd::set_usb_like`].
+    usb_like: AtomicBool,
+    /// Bytes for the host that resets dropped (in USB-like mode).
+    lost: AtomicU32,
 }
 
 /// The board's end of an in-process loopback.
@@ -86,6 +102,8 @@ pub fn loopback() -> (BoardEnd, HostEnd) {
         to_board: Queue::default(),
         to_host: Queue::default(),
         connected: AtomicBool::new(true),
+        usb_like: AtomicBool::new(false),
+        lost: AtomicU32::new(0),
     });
     (BoardEnd(l.clone()), HostEnd(l))
 }
@@ -114,6 +132,19 @@ impl HostEnd {
     pub fn set_connected(&self, on: bool) {
         self.0.connected.store(on, Ordering::SeqCst);
         self.0.to_board.push(&[]);
+    }
+
+    /// USB-like output (off by default): what the board wrote counts as
+    /// sent ([`Transport::flushed`]) only once the host has read it, and a
+    /// reset drops what the host had not read yet, as a USB IN endpoint
+    /// that the host had not polled loses its packet at a reset.
+    pub fn set_usb_like(&self, on: bool) {
+        self.0.usb_like.store(on, Ordering::SeqCst);
+    }
+
+    /// Bytes for the host that resets dropped in USB-like mode.
+    pub fn lost_at_reset(&self) -> u32 {
+        self.0.lost.load(Ordering::SeqCst)
     }
 }
 
@@ -301,6 +332,33 @@ impl Transport for SimTransport {
             SimTransport::Socket(s) => s.stream.is_some(),
         }
     }
+
+    fn flushed(&mut self) -> bool {
+        match self {
+            SimTransport::Loop(b) if b.0.usb_like.load(Ordering::SeqCst) => {
+                let done = b.0.to_host.is_empty();
+                if !done {
+                    // The runtime polls this in a loop: let the host run.
+                    std::thread::yield_now();
+                }
+                done
+            }
+            _ => true,
+        }
+    }
+}
+
+impl SimTransport {
+    /// The board resets: in USB-like mode, what the host has not read is
+    /// lost ([`HostEnd::set_usb_like`]).
+    fn on_reset(&mut self) {
+        if let SimTransport::Loop(b) = self {
+            if b.0.usb_like.load(Ordering::SeqCst) {
+                let n = b.0.to_host.clear();
+                b.0.lost.fetch_add(n as u32, Ordering::SeqCst);
+            }
+        }
+    }
 }
 
 /// The simulated board's platform.
@@ -485,6 +543,7 @@ impl SimBoard {
                         }
                     }
                     parts = rt.into_parts();
+                    parts.transport.on_reset();
                     parts.hal = FakeHal::new();
                     b.fetch_add(1, Ordering::SeqCst);
                 }

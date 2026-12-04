@@ -219,11 +219,30 @@ impl<T: HostTransport> Board<T> {
     /// A request that the board may answer `BUSY` (inside a program's
     /// output call): retried with a fresh sequence number.
     fn call(&mut self, kind: u8, payload: &[u8]) -> Result<Vec<u8>, Error> {
+        self.call_then_gone(kind, payload, false)
+            .map(Option::unwrap_or_default)
+    }
+
+    /// [`call`](Self::call); with `gone_ok`, `Ok(None)` when the port went
+    /// away after the request was sent ([`Link::request_then_gone`]).
+    fn call_then_gone(
+        &mut self,
+        kind: u8,
+        payload: &[u8],
+        gone_ok: bool,
+    ) -> Result<Option<Vec<u8>>, Error> {
         let end = Instant::now() + Duration::from_secs(10);
         loop {
-            let r = self.link.request(kind, payload)?;
+            let r = if gone_ok {
+                match self.link.request_then_gone(kind, payload)? {
+                    Some(r) => r,
+                    None => return Ok(None),
+                }
+            } else {
+                self.link.request(kind, payload)?
+            };
             match r.status {
-                status::OK => return Ok(r.payload),
+                status::OK => return Ok(Some(r.payload)),
                 status::BUSY if Instant::now() < end => std::thread::sleep(Duration::from_millis(10)),
                 status::BUSY => return Err(Error::Board(String::from("the board stayed busy"))),
                 status::ERROR => return Err(Error::Board(String::from_utf8_lossy(&r.payload).into_owned())),
@@ -329,15 +348,21 @@ impl<T: HostTransport> Board<T> {
         Ok(info)
     }
 
-    /// Reboots the board. The connection may drop (USB re-enumerates).
+    /// Reboots the board. The connection drops on USB (the board
+    /// re-enumerates): the port going away after the request was sent is
+    /// a reset too, since the reply can be lost with it. A board that does
+    /// not answer while its port stays is an error.
     pub fn reset(&mut self) -> Result<(), Error> {
-        self.call(cmd::RESET, &[]).map(|_| ())
+        self.call_then_gone(cmd::RESET, &[], true).map(|_| ())
     }
 
     /// A test request ([`proto::cmd::TEST`]): `code` is one of
-    /// [`proto::test`]. Only a `test-commands` firmware knows it.
+    /// [`proto::test`]. Only a `test-commands` firmware knows it. Its one
+    /// request (a stack overflow) resets the board, so, as for
+    /// [`reset`](Self::reset), the port going away after it was sent
+    /// counts as done.
     pub fn test_command(&mut self, code: u8) -> Result<(), Error> {
-        self.call(cmd::TEST, &[code]).map(|_| ())
+        self.call_then_gone(cmd::TEST, &[code], true).map(|_| ())
     }
 
     /// Returns the board to its plain console.

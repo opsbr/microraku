@@ -134,6 +134,30 @@ impl<T: HostTransport> Link<T> {
 
     /// Sends a request and returns its reply (see the module docs).
     pub fn request(&mut self, kind_: u8, payload: &[u8]) -> Result<Reply, LinkError> {
+        self.exchange(kind_, payload).map_err(|(e, _)| e)
+    }
+
+    /// [`request`](Self::request) for a request after which the board
+    /// leaves (`RESET`): `Ok(None)` when the transport failed after the
+    /// request was sent (the board reset before its reply reached us, and
+    /// the port went away with it). A transport that fails before the
+    /// request was sent, or a board that never answers while the port
+    /// stays, is still an error.
+    pub fn request_then_gone(
+        &mut self,
+        kind_: u8,
+        payload: &[u8],
+    ) -> Result<Option<Reply>, LinkError> {
+        match self.exchange(kind_, payload) {
+            Ok(r) => Ok(Some(r)),
+            Err((LinkError::Io(_), true)) => Ok(None),
+            Err((e, _)) => Err(e),
+        }
+    }
+
+    /// [`request`](Self::request), and on an error whether the request
+    /// had been sent at least once.
+    fn exchange(&mut self, kind_: u8, payload: &[u8]) -> Result<Reply, (LinkError, bool)> {
         self.seq = self.seq.wrapping_add(1);
         let seq = self.seq;
         let mut frame = vec![0u8];
@@ -144,10 +168,14 @@ impl<T: HostTransport> Link<T> {
             if attempt > 0 {
                 self.stats.retransmits += 1;
             }
-            self.t.write_all(&frame)?;
+            // A retransmission that fails comes after a request that was
+            // sent.
+            self.t
+                .write_all(&frame)
+                .map_err(|e| (LinkError::Io(e), attempt > 0))?;
             let deadline = Instant::now() + self.config.timeout;
             loop {
-                match self.recv(deadline)? {
+                match self.recv(deadline).map_err(|e| (e, true))? {
                     None => break,
                     Some(Rx::Nak) => {
                         self.stats.naks += 1;
@@ -171,7 +199,7 @@ impl<T: HostTransport> Link<T> {
                 }
             }
         }
-        Err(LinkError::NoReply { kind: kind_, tries })
+        Err((LinkError::NoReply { kind: kind_, tries }, true))
     }
 
     /// The next received frame event, or `None` at the deadline.
@@ -221,5 +249,85 @@ impl<T: HostTransport> Link<T> {
         }
         self.pending.clear();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use port_common::proto::cmd;
+
+    /// A board that never answers: writes succeed until `write_ok` of
+    /// them happened, then fail (the port is gone); reads fail once
+    /// `gone_after` writes happened (the tty hung up), else bring nothing.
+    struct Silent {
+        writes: u32,
+        write_ok: u32,
+        gone_after: Option<u32>,
+    }
+
+    impl Silent {
+        fn new(write_ok: u32, gone_after: Option<u32>) -> Link<Silent> {
+            let t = Silent {
+                writes: 0,
+                write_ok,
+                gone_after,
+            };
+            let config = LinkConfig {
+                timeout: Duration::from_millis(5),
+                retries: 2,
+            };
+            Link::new(t, config)
+        }
+    }
+
+    impl HostTransport for Silent {
+        fn read(&mut self, _buf: &mut [u8], timeout: Duration) -> io::Result<usize> {
+            if self.gone_after.is_some_and(|n| self.writes >= n) {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "hung up"));
+            }
+            std::thread::sleep(timeout.min(Duration::from_millis(1)));
+            Ok(0)
+        }
+
+        fn write_all(&mut self, _buf: &[u8]) -> io::Result<()> {
+            if self.writes >= self.write_ok {
+                return Err(io::Error::from_raw_os_error(5));
+            }
+            self.writes += 1;
+            Ok(())
+        }
+
+        fn describe(&self) -> String {
+            String::from("silent")
+        }
+    }
+
+    #[test]
+    fn a_port_gone_after_the_request_was_sent_ends_it() {
+        // The tty hangs up while the reply is awaited (a board that reset
+        // before its reply left it).
+        let mut l = Silent::new(u32::MAX, Some(1));
+        assert!(matches!(l.request_then_gone(cmd::RESET, &[]), Ok(None)));
+        // The retransmission fails: the port went away meanwhile.
+        let mut l = Silent::new(1, None);
+        assert!(matches!(l.request_then_gone(cmd::RESET, &[]), Ok(None)));
+        // Any other request: that is a lost board.
+        let mut l = Silent::new(u32::MAX, Some(1));
+        assert!(matches!(l.request(cmd::INFO, &[]), Err(LinkError::Io(_))));
+    }
+
+    #[test]
+    fn no_answer_with_the_port_there_or_a_port_gone_first_is_an_error() {
+        let mut l = Silent::new(u32::MAX, None);
+        assert!(matches!(
+            l.request_then_gone(cmd::RESET, &[]),
+            Err(LinkError::NoReply { tries: 3, .. })
+        ));
+        let mut l = Silent::new(0, None);
+        assert!(matches!(
+            l.request_then_gone(cmd::RESET, &[]),
+            Err(LinkError::Io(_))
+        ));
     }
 }
