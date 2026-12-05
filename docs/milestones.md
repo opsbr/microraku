@@ -16,10 +16,10 @@ was not included in the exported draft; this list is the working version.)
 | M8 Playground | `ports/wasm` (ADR 0017): the board runtime and `hal-fake` built for `wasm32-unknown-unknown` behind a hand-written ABI, run in a Worker (sleep, `react`/`whenever` and timers without ASYNCIFY), a page (`web/`) with the board's REPL, an editor with Run/Stop/Install/Reset and a virtual board panel (the LED and the pins a program configures, outputs' duty, inputs as buttons); `just playground` builds `target/playground/` from a clean checkout in the flake, `just playground-serve` serves it locally; `just test-wasm` passes (every `t/spec` file but the three module tests, every board transcript typed and pasted, the examples, the real-time and Worker checks); the wasm within 1.125 MiB raw and 460 KiB gzip (ADR 0017 D8, raised from 1 MiB and 400 KiB on 2026-12-04) with `[wasm]` budgets recorded and no absolute paths; in Chrome and Firefox blink, button presses (mouse, touch, keyboard), mmio-blink, the REPL with history, IME and Ctrl-C, Stop of `loop { }`, Run during a running job, Install + Reset with autorun and a forced trap's power cycle work, with a keyboard-only and a screen-reader pass recorded; publishing documented, not done (the maintainer's decision) |
 | M9 Second port | `ports/esp` (ADR 0018) for the ESP32-C6, the ESP32-S3 and the ESP32-C3, in that order, on Rust 1.95 and esp-hal 1.2.3 (the S3 on Espressif's `esp` toolchain): **M9a "built and emulated"**: `just check` builds every ESP board, tier 0 tests their logic, tier 1 runs the RV32 lanes and Espressif QEMU's `esp32c3`/`esp32s3` firmware lanes (the Xtensa half after the user's toolchain run), budgets recorded; **M9b "on silicon"**, per chip: `just test-hw` on a C6-DevKitC-1, an S3-DevKitC-1 (internal heap and `gc-psram`) and a C3-DevKit-RUST-1 with the expected skips, blink installed and autorun, overflow and crash-loop safe boot, `[hw]`/`[gc]`/`[ram]` recorded (ADR 0018 D14) |
 | M10 Distribution | Releases (ADR 0019): per-board builds from the board definitions (8 boards), a flat release directory (UF2s, merged ESP images, prelude blobs, static musl hosts for x86_64 and aarch64 Linux, the playground, `manifest.json`, `SHA256SUMS`, third-party licences), versions `X.Y.Z+g<hash>` with a build id the host checks against the board, `xtask release` reproducible on one machine, a CI workflow committed disabled; `microraku doctor`, `flash`, `console` and `watch`; the USB drive ("save `main.raku` and it runs") on boards that can do it, verified on the Pico 2; signing, tagging and publishing are the maintainer's (ADR 0019 D13); no ESP firmware is published for a chip whose M9b is open |
-| M11 Checked rooting | ADR 0020 D1, D2, D5: the `Gc` move token, branded `Local`s and `Root`s, `Fresh` with its debug epoch, natives as `(vm, cx, args)`, constructors that take roots, `Args` and `Ctl` without heap values, the slot visitor for roots, the audited raw holders under clippy's `disallowed_types` and `[rooting] raw_holders_max`; the incremental prototype deleted; `just spec-move` (a partial mover with quarantined, poisoned copies) passes, its subset in the gate; `.WHICH` and `Mu.Str` print stable ids in every profile; the `compile_fail` tests; tier-1 instruction counts within ±1% and flash measured against D6; M11 runs with no other milestone in flight |
-| M12 Size | ADR 0021: step 0's measurements (feature symbols, string duplicates, the boot set's write census, the Rust heap's idle breakdown); the boot heap built on the host and kept in flash above the RAM arena, with its allocation table, `make_writable`, the fingerprint with `BOOT_LAYOUT`, the word-for-word tier-1 test and the fallback (`pico2_gc_free_after_boot_min` up by ≥ 48 KB, tier-1 counts within +1%); after the pre-M10 size pass, the `f64` parser, compressed messages and prelude without line tables (Pico 2 tethered −20 KB or more); the `num-math`, `mmio` and `sprintf` features with stub natives and `HELLO`'s feature bits; the RAM knobs and per-board Rust-heap limits; class M budgets |
-| M13 micro:bit | ADR 0022, after M12: **M13a "built and emulated"**: `nrf-logic` in tier 0, `thumbv7em-none-eabihf` in `just check`, `ports/nrf` built and linked within its 110 flash pages, the `mps2-an386` lane with the micro:bit's split in `just test-qemu`, budgets recorded; **M13b "on silicon"**: `just test-hw` on the user's micro:bit v2 over DAPLink with the expected skips, blink installed and autorun, the break reset and `--board auto`, overflow and panic reported by safe boot, `now` checked against the host, `[hw]`/`[gc]`/`[ram]` recorded |
-| M14 Moving collector | ADR 0020 D3, D4 behind the `moving` feature: sliding compaction (`GC::compact`, fragmentation recovery, `compact_pause_us`), then the young generation's prototype and its go/no-go gate (tier-1 Num counts −30%, the suite +2% at most, pauses, MMU and edge latency no worse on a Pico 2); on a no-go the young generation stays behind a feature |
+| M11 Checked rooting | ADR 0020 D1, D2, D5 and D3's reference update, with the maintainer's go-ahead (its step 0's measurements and prototypes are M11's first step): the `Gc` move token, branded `Local`s and scoped `Root`s, `Fresh` with its debug epoch, natives and continuations as `(vm, cx, args)`, constructors that take roots, vm-core's operations, `Args`, `Ctl` and `CallReq` without heap values, the slot visitor and the reference update over every root kind, the audited raw holders under clippy's `disallowed_methods` (run by `just check`) and `[rooting] raw_holders_max`; the incremental prototype deleted; `just spec-move` (a partial mover with quarantined, poisoned copies) passes, its subset in the gate; `.WHICH` and `Mu.Str` print stable ids in every profile; the `compile_fail` tests; the gate, and in `nix develop .#esp` `MICRORAKU_REQUIRE_ESP=1 just check` and `just test-qemu` (the Espressif QEMU lanes), `just test-wasm`, `just test-hw` on the boards attached; tier-1 instruction counts within ±1% on the whole suite (a miss goes to the maintainer, with its figures, as a re-base or a redesign); flash measured against D6; while it runs, no other code change to the core crates or the ports (M9b's hardware-only runs go on) |
+| M12 Size | ADR 0021, after M11, with the maintainer's go-ahead: step 0's measurements (feature symbols, string duplicates, the boot set's write census by object, the Rust heap's idle breakdown); the boot heap built on the host and kept in flash above the RAM arena as an entry of the prelude blob (on ESP boards moved to the `mr_prelude` partition, which `tools/run-hw`, the QEMU merged images, M10's `xtask release` and `microraku flash` then write: a prelude `.bin` per ESP board at its plan's `mr_prelude` offset (`0x20_2000` on `ESP_4MB`, `0x30_2000` on `ESP_S3_8MB`), amending ADR 0019 D2, D5 and D10), with its state record and allocation table, `make_writable` and a store into flash that panics; the section's CRC and the builder's source digest embedded in the firmware and no fallback (a mismatched section refuses to start; a stale `MICRORAKU_BIN` or a blob from other sources fails the firmware build); `pico2_gc_free_after_boot_min`, `heap-free-boot-v6m_min` and the `esp32c3`/`esp32s3` QEMU after-boot keys up by ≥ 48 KB; every ESP app image and every blob fits (the S3 lines with `MICRORAKU_REQUIRE_ESP=1` in the esp shell); tier-1 counts within +1%, a method-call-heavy program at most 5% slower on a Pico 2 and an ESP board (an ESTIMATE threshold: if missed, ADR 0021's open-question lever, the class method tables copied into RAM); the word-for-word test on every lane that exists by then; after the pre-M10 size pass, D4's `f64` parser, compressed messages and prelude without line tables (Pico 2 tethered −20 KB or more from step 1's figure); the `num-math`, `mmio` and `sprintf` features with stub natives and `HELLO`'s feature bits, their `requires` tags with expected skips for every board and variant; the RAM knobs and per-board Rust-heap limits and idle figures, with the host running `t/spec` on tier 0 under class M's Rust-heap limit and GC-heap floor; M12 does not build the class M lane: the lane, class M's budgets and its stack are M13a's (ADR 0021 step 4) |
+| M13 micro:bit | ADR 0022, after M12, with the maintainer's go-ahead: **M13a "built and emulated"** (it needs the board once, for step 1's smoke firmware): `nrf-logic` and the board-model and flash-plan additions in tier 0, `thumbv7em-none-eabihf` in `just check`, a smoke firmware's answers on the board (no-init RAM across a watchdog reset, the debug interface after a break reset), `ports/nrf` built and linked within its pages with D4's headroom or the headroom the maintainer chose, the program slot fixed by D4's rule (the larger of 28 and 24 KiB that leaves 8 KiB of headroom; on today's estimate 24 KiB needs credits not yet measured, and without them the maintainer chooses among 20 or 16 KiB slots, ADR 0021's levers and less headroom) and frozen before the board's first release, the `mps2-an386` lane (ADR 0021 D7's class M lane, which M12 leaves to M13a) with the micro:bit's split in `just test-qemu`, class M's `[qemu]`, `[ram]` and `[flash]` budgets, `t/spec` on it under class M's limits and the word-for-word test on its own `boot-check` build, and the thread stack, Rust-heap idle figure and 56 KiB GC-heap floor set from its measured peaks (on today's estimate the stack rule's 29 KiB leaves 53,488 B of GC heap, under the floor; if the measurements agree, the maintainer chooses: ADR 0022's Decision 8); **M13b "on silicon"**: console and tether through DAPLink at the measured line speed, the break reset and `--board auto`, then `just test-hw` on the user's micro:bit v2 with the expected skips (every board and variant gets entries for its new tags), blink installed and autorun, overflow, panic and a Rust hang reported by safe boot, `now` checked against the host, `[ram]`/`[flash]`/`[hw]`/`[gc]` recorded |
+| M14 Moving collector | ADR 0020 D3, D4, after M13 (so after M11 and M12), with the maintainer's go-ahead: sliding compaction behind `compact` (`GC::compact`, the forwarding table reserved per board, `spec-move` with the real compactor, the fragmentation program passing on every board with `compact` and listed in the expected skips elsewhere, `compact_pause_us` measured on a Pico 2 and the PaperS3, the esp-shell checks of M11 passing with the `gc-psram` build non-moving); then the young generation's prototype behind `young` and its go/no-go gate per chip (ADR 0020 D4): for the chips with a counted tier-1 lane (the M33, v6m, rv32imac and rv32imc lanes, the stand-ins for the Pico 2, the Pico, the C6 and the C3) Num counts −30%, the suite +2% at most, flash within the prototype's measured figure, and pauses, MMU and edge latency no worse on a tier-2 board of that chip; a chip with no tier-2 board yet (today the Pico, the C6 and the C3) stays without `young` until one runs and its gate is run again; the Espressif QEMU lanes count no instructions and only run the suite with `young` on, so the S3 is judged on the PaperS3, each figure a median over three layout-varied builds with `young` against three without: `num_add_us` −30%, `num_base_assign_us`, `num_base_int_add_us`, `const_read_heap_us` and `const_table_runtime_build_us` +2% at most (the barrier's cost), flash, and `[gc.esp32s3-papers3]`'s pause and MMU and the edge latencies no worse; the three builds without `young` are measured first, and if any of those four figures spreads by more than 2% across them the S3 stays without `young`; a board gets `young` only if its chip's gate passes |
 
 ## Status
 
@@ -493,12 +493,59 @@ was not included in the exported draft; this list is the working version.)
   `gc-psram` build's full run, the DevKitC and XIAO boards. M10 must not
   publish an ESP firmware while a chip's M9b is open.
 - **M11-M14:** designed on 2026-12-04 (ADR 0020 for M11 and M14, 0021
-  for M12, 0022 for M13; each accepted after a two-critic review). None
-  started. They follow M10. The go-ahead the user gave runs through
-  M10, so starting M11 waits for the user. The order is set by the
-  reviews:
+  for M12, 0022 for M13). Each ADR is accepted as a design after a
+  two-critic review and a second review (PR #1); none is started. The
+  go-ahead the user gave runs through M10, so **each of M11-M14 starts
+  only with the maintainer's go-ahead**, and so does ADR 0020's step 0:
+  its measurements and the `Cx` prototype in a native module are M11
+  work, not work that may run before it. The go-ahead confirms the
+  choices each ADR lists under "Decisions for the maintainer", among
+  them:
+  - `.WHICH` and `Mu.Str` printing stable ids instead of heap offsets,
+    deleting the incremental prototype, every native's signature
+    changing, and which boards turn on `compact` and `young`, with
+    `young` only on chips whose gate passes: not the Pico, the C6 or
+    the C3 until a board of the chip runs tier 2, and the S3 only if
+    its PaperS3 timings can resolve the barrier's 2% (ADR 0020);
+  - firmware features that make builtins and `t/spec` files
+    board-dependent (PROFILE.md's rows then hold per board), per-class
+    resource limits, the size classes L/M/S with class S out of reach,
+    no fallback for a mismatched boot section, and ESP flashing in two
+    writes (ADR 0021);
+  - a third port with a sixth target and new dependency crates, a
+    tethered-only board, a program slot of 28 or 24 KiB by D4's
+    headroom rule (on today's estimate 24 KiB needs credits not yet
+    measured, and otherwise one of the fallbacks ADR 0022 lists), and
+    drag-and-drop updates that erase the installed program, and ADR
+    0022 Decision 8, the RAM split if the stack rule and the 56 KiB
+    GC-heap floor do not both hold (a lower floor, smaller Rust-heap or
+    image limits, or an earlier "Nesting too deep"), decided at M13a
+    step 3 (ADR 0022);
+  - how M11 shares the tree with M9b (below);
+  - whether the proposed Renesas RA port (ADR 0023, M15) is approved
+    and where it goes relative to M11-M14.
+
+  The order, set by the reviews, is the numbers', one milestone at a
+  time:
   - M11 comes first because it touches every native, and M12 rewrites
     the same `gc` accessors;
   - M13 needs M12's boot heap in flash, flash cuts and Rust-heap limits:
-    without them the micro:bit does not boot;
-  - M14 builds on M11.
+    without them the micro:bit does not boot. M12 does not need M13:
+    the class M lane (`mps2-an386`), class M's budgets and its stack
+    are M13a's exit, not M12's (ADR 0021 step 4);
+  - M14 builds on M11 and comes after M12, whose flash objects it must
+    never move, and after M13.
+
+  **When M11 can start.** ADR 0020 has M11 run with no other milestone
+  in flight. Here that means no other code change to the core crates or
+  the ports (ADR 0020 step 1). M11 therefore starts after M10's exit
+  criteria are met and M9a is recorded done. It does not wait for M9b:
+  M9b closes per chip as the C6 and C3 boards arrive, with no date.
+  While M11 runs, M9b's runs on silicon go on, since running tier 2 and
+  recording its figures changes no code; a fix they show is needed in a
+  crate M11 migrates waits for that crate's migration and is made on its
+  new API, not in parallel. The alternative, parking M9b's step 10 until
+  M11 is done, is the maintainer's choice at the go-ahead. M12-M14
+  change every firmware, the ESP ones included, and M9b's runs go on
+  beside them in the same way. M10's rule stands: no ESP firmware is
+  published for a chip whose M9b is open.
