@@ -346,10 +346,7 @@ impl MmioMap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::boards::{
-        ESP32C3_QEMU, ESP32C3_RUST, ESP32C6_DEVKITC, ESP32C6_NESSO, ESP32S3_DEVKITC,
-        ESP32S3_NANO, ESP32S3_PAPERS3,
-    };
+    use crate::boards::{ESP32C3_QEMU, ESP32C3_RUST, ESP32C6_DEVKITC, ESP32S3_DEVKITC};
 
     const R: Access = Access::Read;
     const W: Access = Access::Write;
@@ -376,26 +373,6 @@ mod tests {
             Err(HalError::AccessDenied),
             "ENABLE_W1TC of a flash pin"
         );
-        // The Nesso N1: its I2C bus, SYS_IRQ, LCD, LoRa and SPI pins and
-        // GPIO18 (tied to GND) besides; no LED pin (its LED is an
-        // expander's), so GPIO8 is refused as the I2C clock.
-        let nesso = ESP32C6_NESSO.mmio_reserved();
-        assert_eq!(
-            nesso,
-            (1 << 3)
-                | (1 << 8)
-                | (1 << 10)
-                | (0b11 << 12)
-                | (0b1 << 14)
-                | (0x1FF << 15)
-                | (0x7F << 24)
-        );
-        assert_eq!(
-            m.check_write(gpio + 0x08, 1 << 18, 0, nesso),
-            Err(HalError::AccessDenied),
-            "OUT_W1TS of the Nesso's grounded GPIO18"
-        );
-        assert_eq!(m.check_write(gpio + 0x08, 1 << 6, 0, nesso), Ok(()));
         // A read-modify-write of OUT keeps the reserved bits: allowed.
         let current = (1 << 12) | (1 << 25);
         assert_eq!(
@@ -619,21 +596,5 @@ mod tests {
                 "{addr:#x}"
             );
         }
-        // The PaperS3's board pins (the panel's bus) are refused too.
-        let p = ESP32S3_PAPERS3.mmio_reserved();
-        assert_eq!(
-            m.check_write(gpio + 0x08, 1 << 6, 0, p),
-            Err(HalError::AccessDenied)
-        );
-        assert_eq!(m.check_write(gpio + 0x08, 1 << 1, 0, p), Ok(()));
-        // The Nano's 32.768 kHz crystal (GPIO15, 16) too; its D2 (GPIO5)
-        // and D13 (GPIO48, `OUT1` bit 16) are not.
-        let n = ESP32S3_NANO.mmio_reserved();
-        assert_eq!(
-            m.check_write(gpio + 0x08, 1 << 15, 0, n),
-            Err(HalError::AccessDenied)
-        );
-        assert_eq!(m.check_write(gpio + 0x08, 1 << 5, 0, n), Ok(()));
-        assert_eq!(n & (1 << 48), 0);
     }
 }

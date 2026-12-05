@@ -33,7 +33,7 @@ runs at every power-up, also without a computer.
 ### Boards
 
 The firmware (`ports/rp2`) is built per board; each board's values are a
-definition in `ports/rp2/logic/src/boards.rs` (ADR 0014 D6), printed by
+definition in `ports/rp2/logic/src/boards/<board>.rs` (ADR 0014 D6), printed by
 `cargo run -p xtask -- board NAME`:
 
 | Board | Chip | Flash | RAM split (full profile) | REPL `max_depth` | Standalone REPL |
@@ -1131,7 +1131,7 @@ whole tier-2 runner, `tools/run-hw`: the REPL, the transcripts, the
 tier-1 programs against the host, installs and autorun, packages,
 constant tables and, on the S3, the deliberate overflow (docs/testing.md,
 "Tier 1: the ESP firmware lanes"). The boards are definitions in
-`ports/esp/logic/src/boards.rs`, printed by `cargo run -p xtask -- board
+`ports/esp/logic/src/boards/<board>.rs`, printed by `cargo run -p xtask -- board
 NAME` (`--port esp` lists them):
 
 | Board | Chip | Console | `LED` | `TEST0`, `TEST1` | BOOT | Flash, PSRAM |
@@ -1374,7 +1374,7 @@ figure is a build's, except the boards' named as measured):
   Nesso N1 user manual, full pinout, schematic and block diagram,
   M5Stack's Arduino Nesso N1 page, arduino-esp32's `arduino_nesso_n1`
   variant and `boards.txt`, Espressif's ESP32-C6 datasheet v1.6 (the
-  definition's doc comment in `ports/esp/logic/src/boards.rs` names
+  definition's doc comment in `ports/esp/logic/src/boards/esp32c6_nesso.rs` names
   them). UNVERIFIED: the flash chip (the chip's revision, v0.2, was
   recorded since), what the module does with GPIO0 and
   GPIO1, that the PMS150G only ever pulls GPIO9 low, and the user
