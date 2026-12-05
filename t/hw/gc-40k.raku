@@ -6,7 +6,7 @@
 # a few collections of a big heap; on the Pico, many of a small one. The
 # pause is the VM's own measurement (`gc-max-pause-us` of `microraku
 # --board --info`); tools/run-hw reads it after the program and checks it
-# against budgets.toml [gc.<board>] max_pause_40k_us:
+# against boards/<board>/budgets.toml [gc.<board>] max_pause_40k_us:
 #
 # hw-info-metric: gc.max_pause_40k_us gc-max-pause-us
 #

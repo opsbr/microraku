@@ -299,7 +299,7 @@ pub struct TestOptions {
     pub flaky: IdList,
     /// `wasm-skip.txt`: spec files the playground cannot run.
     pub skip: IdList,
-    /// The rust-heap idle figure of the Pico 2 (`budgets.toml`
+    /// The rust-heap idle figure of the Pico 2 (`boards/pico2/budgets.toml`
     /// `[ram] pico2_rust_heap_idle_bytes`), for D7's rule.
     pub pico2_rust_heap_idle: Option<u64>,
     /// The gate's part only (D9's rule, applied at step 4): the build with

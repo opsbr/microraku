@@ -1,0 +1,63 @@
+[flash]
+# The ESP firmwares (ADR 0018 D13), first recorded 2026-12-04 (M9 step 5)
+# from `tools/build-esp` (release; the RISC-V boards on the stable 1.95.0),
+# which `xtask budgets` runs itself: the ELF's flash sections, prelude
+# included (it lives in the app image). Built, not run on an ESP chip.
+# Each app image (`espflash save-image`) must also fit its 983,040 B app
+# partition, which tools/build-esp checks: C6 942,528 B, C3-RUST 938,224
+# (tethered 609,088), esp32c3-qemu 938,176. Exact.
+# Raised on 2026-12-04 by the M9a review fixes (ADR 0018 status notes): the
+# interpreter loop's jump tables move from .rodata to RAM (their flash copy
+# is .data's load image), the MMU map and cache invalidation become RAM
+# functions in a critical section, 63-byte USJ packets, the crash path's
+# bounded wait, trigger 2's read-back, the WS2812 reset gap: 939,692 ->
+# 940,108 (+416); app image 942,528 -> 942,800 B.
+# Raised on 2026-12-04 by M9 step 6 (ADR 0018 status notes): after every
+# flash write the touched pages' MMU entries are rewritten before the
+# cache invalidation (`refresh_in_ram`; Espressif QEMU's cache model
+# copies a page only when its MMU entry changes, so an install was refused
+# there): 940,108 -> 940,210 (+102).
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 940,210 -> 940,310 (+100).
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 940,310 -> 940,438 (+128).
+microraku_esp32c6_devkitc_bytes = 940438
+
+[ram]
+# The ESP boards (ADR 0018 D13; board names with `_` for `-`), first
+# recorded 2026-12-04 (M9 step 5) from the ELFs `tools/build-esp` writes:
+# `_static_bytes` is main RAM up to esp-hal's `_stack_end_cpu0` (on the C3
+# with `.rwdata_dummy`, the shadow of the RAM code; D7's ESTIMATE was
+# 31,240), `_thread_stack_min` and `_gc_heap_min` the boot-time carve's
+# stack and GC heap (`esp_logic::boards::carve` from that symbol),
+# `_ram_code_bytes` the functions in `.rwtext` (the interpreter loop's
+# 14,960 B and esp-hal's and esp-rtos's RAM code). Exact. The after-boot
+# keys (`_gc_free_after_boot_min`, `_rust_heap_idle_bytes`) come from
+# Espressif QEMU's esp32c3 lane (step 7) and from the boards (step 10).
+# Raised on 2026-12-04 by the M9a review fixes: vm::run_slice's six jump
+# tables (640 B, `rwdata_hook.x`) and constant pools now in .data: 34,864 ->
+# 35,560 (+696).
+# Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
+# and the MMU entry writes in .rwtext): 35,560 -> 35,616 (+56).
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 35,616 -> 35,632 (+16).
+esp32c6_devkitc_static_bytes = 35632
+esp32c6_devkitc_thread_stack_min = 58896
+# Lowered on 2026-12-04 by the M9a review fixes: the carve starts after the
+# statics (esp32c6_devkitc_static_bytes): 350,160 -> 349,456 (-704).
+# Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
+# and the MMU entry writes in .rwtext): 349,456 -> 349,408 (-48).
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 349,408 -> 349,392 (-16).
+esp32c6_devkitc_gc_heap_min = 349392
+# Raised on 2026-12-04 by the M9a review fixes: the MMU map and cache
+# invalidation run from RAM (`map_in_ram`, `invalidate_in_ram`): 18,334 ->
+# 18,390 (+56).
+# Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
+# and the MMU entry writes in .rwtext): 18,390 -> 18,438 (+48).
+esp32c6_devkitc_ram_code_bytes = 18438

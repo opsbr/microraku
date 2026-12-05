@@ -1,0 +1,159 @@
+[flash]
+# The Arduino Nesso N1 (`esp32c6-nesso`, the C6's tier-2 board), first
+# recorded 2026-12-04 from `tools/build-esp esp32c6-nesso` (exact; the
+# same figure as the ELF of its first `just test-hw` run): 2,482 B under
+# microraku_esp32c6_devkitc_bytes, since the board has no `LED` and so
+# links no WS2812 driver (`led::init`, esp-hal's RMT). App image 940,768 B
+# of 983,040.
+microraku_esp32c6_nesso_bytes = 937956
+
+[gc.esp32c6-nesso]
+# The Arduino Nesso N1 (`esp32c6-nesso`: ESP32-C6 rev v0.2 at 160 MHz,
+# 349,392 B of GC heap, 282,896 B free after boot), the C6's tier-2 board
+# for M9b (ADR 0018 D12 and D14 as amended; its status note "First C6
+# silicon"), first recorded 2026-12-04 from the first three of four
+# `just test-hw` runs (the fourth, the same firmware with run-hw's longer
+# hang wait, read slightly higher on a few keys: alloc_max_40k_us 241,
+# edge_gc_40k_lag_max_us 738, timer_jitter_max_us 442; re-set from four
+# runs when the C6's watchdog finding is fixed: since fixed, the three
+# runs with the fix passed every other key, and only the sweep keys were
+# raised, below) of
+# one firmware (118 of 119 each: the deliberate hang's test fails, the
+# board does not come back after the watchdog reset; it measures none of
+# these keys), as [gc.esp32s3-nano]: each budget the worst of the three
+# runs + 25%, a `_min` the measurement / 1.25, set by hand (noisy:
+# `--ratchet` never writes them). Its GC heap is large enough for
+# t/hw/gc.raku and t/hw/gc-idle.raku, so it has the 100 KB keys, and not
+# t/hw/gc-idle-40k.raku's (`chip rp2040|esp32c3|esp32s3`).
+# Measured: with 100 KB live (t/hw/gc.raku) pause 3,060 us in every run,
+# mark 3,050, sweep 10; with 40 KB live (t/hw/gc-40k.raku) pause 1,773,
+# mark 1,763, sweep 10-11.
+# Raised on 2026-12-04 by the C6 watchdog fix (ADR 0018's note "The C6
+# watchdog finding, found and fixed"): max_sweep_us 13 -> 18 and
+# max_sweep_40k_us 14 -> 19, the worst of three runs with the fix + 25%.
+# The fix moves the firmware's code in flash, and the cache then times
+# the GC differently, the same in every run: sweep 14 and 15 (was 10 and
+# 10-11), mark 2,644 and 1,562 (was 3,050 and 1,763), pause 2,658 and
+# 1,577 (was 3,060 and 1,773). The same firmware without the fix
+# measured sweep 11 and 10, mark 3,053 and 1,763 again. The mark and
+# pause budgets stay those of the slower layout.
+max_pause_us = 3830
+max_pause_40k_us = 2220
+max_mark_us = 3820
+max_sweep_us = 18
+max_mark_40k_us = 2210
+max_sweep_40k_us = 19
+# The latency-gc loads' MMU(10 ms) 61% and 72% (ADR 0015 D10 asked >=
+# 45%), their longest allocation search 260-266 and 207-239 us.
+mmu_10ms_pct_min = 48
+mmu_10ms_40k_pct_min = 57
+alloc_max_us = 340
+alloc_max_40k_us = 300
+# t/hw/gc-idle.raku: every collection at idle (100%) and no overrun in
+# the three runs; the share / 1.25, as the S3 boards' 40 KB share (the
+# program's own test asks 90%). The overruns' 0 leaves the key unchecked
+# here, as [gc.pico2]'s.
+idle_share_pct_min = 80
+idle_overruns_max = 0
+
+[hw.esp32c6-nesso]
+# Tier 2 on the Nesso N1 (ESP32-C6 v0.2, 160 MHz, code in flash through
+# the C6's cache, the USB-Serial-JTAG console), first recorded 2026-12-04
+# from the same three runs as [gc.esp32c6-nesso], with [hw.pico2]'s
+# conventions: each budget the worst of the three runs + 25% (a `_min`:
+# the measurement / 1.25), set by hand, never ratcheted; microseconds
+# unless named otherwise. Not measured on this board: edge_mmio_* and
+# edge_pwm_* (t/hw/mmio-edges.raku is `chip rp2350`),
+# edge_storm_elapsed_ms (the RP2 chips' programs),
+# gc_idle_40k_timer_late_max_us (t/hw/gc-idle-40k.raku's `chip` tag),
+# const_read_ram_us (the 4096-entry table's image is over this board's
+# max_ram_image) and repl_const_tables_rust_heap_bytes (the REPL session
+# fills the 64 KiB Rust heap at the eighth 256-entry table line, as on
+# the Nano RP2040 Connect; run-hw records only the ten lines' figure).
+# hw.esp32c6-nesso.watchdog_reset_ms has no budget (a noisy board timing,
+# as on every board): 8,074-8,080 in three runs with the C6 watchdog fix
+# (ADR 0018), before which the hang test failed.
+# Edge latency (TEST0 = GPIO2's pull flipped every 10 ms): idle median
+# 1,115-1,118, max 1,336-1,338, lag max 768-772; under GC (100 KB live)
+# median 1,173-1,178, max 3,310-6,796 (one run of three near 6.8 ms, two
+# near 3.3), lag max 701-718, idle 33.7%; with 40 KB live median
+# 1,192-1,236, max 3,299-5,339, lag max 730, idle 34.6-34.7%.
+edge_idle_latency_median_us = 1400
+edge_idle_latency_max_us = 1680
+edge_idle_lag_max_us = 970
+edge_gc_latency_median_us = 1480
+edge_gc_latency_max_us = 8500
+edge_gc_lag_max_us = 900
+edge_gc_idle_pct_min = 26.9
+edge_gc_40k_latency_median_us = 1550
+edge_gc_40k_latency_max_us = 6680
+edge_gc_40k_lag_max_us = 920
+edge_gc_40k_idle_pct_min = 27.6
+# Timers (t/hw/timers.raku): tick lateness 423-424, drift 3-5 (the
+# program fails at 1,000; 500 as on the other boards), `sleep 0.01`
+# overshoot median 404-406, max 858-880.
+timer_jitter_max_us = 530
+timer_drift_us = 500
+sleep_overshoot_median_us = 510
+sleep_overshoot_max_us = 1100
+# The longest gap in t/hw/gc.raku's loop 4,155-4,156, t/hw/gc-40k.raku's
+# 2,812-2,816; t/hw/idle.raku's share in WFI 95.0-95.1%.
+gc_stall_max_us = 5200
+gc_40k_stall_max_us = 3520
+idle_pct_min = 76
+# t/hw/gc-idle.raku's latest 50 ms tick against its schedule: 149-223.
+gc_idle_timer_late_max_us = 280
+# The standalone REPL on the USB-Serial-JTAG console (tools/run-hw checks
+# 3 and 4): line median 6,542-6,559, max 58,129-58,167; compile max
+# 10,972, the constant line 25,108; the Rust heap a compile took 12,582,
+# its peak since boot 35,738, the deepest compile's stack 34,125 (of
+# 58,896), the same in every run. + 25%, as the S3 boards';
+# programs_stack_peak_bytes the measurement itself (18,637 in every run:
+# a stack peak is deterministic).
+repl_line_us_median = 8200
+repl_line_us_max = 72710
+repl_compile_us_max = 13720
+repl_const_compile_us_max = 31390
+repl_heap_peak_bytes = 15728
+repl_rust_heap_peak_bytes = 44673
+repl_stack_peak_bytes = 42657
+programs_stack_peak_bytes = 18637
+# Num (t/hw/num-bench.raku; compiler-builtins' soft float, ADR 0018 D8):
+# base assign 3.90, Int add 4.07, add 12.13, mul 11.74, div 12.49-12.50,
+# cmp 10.66, sqrt 205.90-205.94, sin 940.44-940.56, to_str 308.67-308.75.
+num_base_assign_us = 4.88
+num_base_int_add_us = 5.09
+num_add_us = 15.17
+num_mul_us = 14.68
+num_div_us = 15.63
+num_cmp_us = 13.33
+num_sqrt_us = 258
+num_sin_us = 1176
+num_to_str_us = 386
+# Constant tables installed (t/hw/install/const-table.raku): reads from
+# flash 12.22-12.23 us, from a heap copy 10.95; built at run time
+# 137,817-137,822 us; the first line after `:run` 775-776 us; the GC heap
+# at the start 208 B for both tables (delta 0; ADR 0016's 16 B bound, as
+# the other boards).
+const_read_flash_us = 15.29
+const_read_heap_us = 13.69
+const_table_runtime_build_us = 172300
+const_table_gc_heap_delta_bytes = 16
+const_table_first_line_us = 970
+
+[ram]
+# The Arduino Nesso N1 (`esp32c6-nesso`), first recorded 2026-12-04 from
+# `tools/build-esp esp32c6-nesso` (`xtask ram` on its ELF; exact): the
+# DevKitC's figures exactly (its missing `LED` is code in flash, see
+# microraku_esp32c6_nesso_bytes). The after-boot keys from its first
+# `just test-hw` run, the first C6 silicon (tools/run-hw test 2, `--info`
+# right after the flash): heap-free-boot 282,896 B of the 349,392 B carve,
+# and the Rust heap a booted VM keeps, 12,232 B (the other boards'); the
+# same in the four runs since (2026-12-04), whose first three also gave
+# [gc.esp32c6-nesso] and [hw.esp32c6-nesso].
+esp32c6_nesso_static_bytes = 35632
+esp32c6_nesso_thread_stack_min = 58896
+esp32c6_nesso_gc_heap_min = 349392
+esp32c6_nesso_ram_code_bytes = 18438
+esp32c6_nesso_gc_free_after_boot_min = 282896
+esp32c6_nesso_rust_heap_idle_bytes = 12232

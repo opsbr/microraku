@@ -633,14 +633,31 @@ cargo run -p xtask -- budgets [--skip GROUP]... [--qemu-log FILE] [--hw-log FILE
 just budgets
 ```
 
-Measures what it can, diffs it against `budgets.toml` and prints a table
+Measures what it can, diffs it against the budget files and prints a table
 (`metric budget measured delta status`), a `FAIL budgets:<metric>` line per
 regression and a summary; exits 1 on any regression. A key ending in `_min`
 must not drop below its budget; every other key must not rise above it; a
 `_max` of 0 means "no budget yet". Unmeasurable metrics show
 `not measured: <why>`. `--ratchet` writes improved values (and values for
-metrics without a budget) back into `budgets.toml`, except the noisy `cycle.*`
-timing. Groups for `--skip`: `cycle roast heap flash qemu`.
+metrics without a budget) back into the file that owns each key, except the
+noisy `cycle.*` timing. Groups for `--skip`: `cycle roast heap flash qemu`.
+
+The budgets live in one file per owner (ADR 0024 D2). A board's keys are in
+`boards/<board>/budgets.toml`: `flash.microraku_<board>…` and `ram.<board>_…`
+(the longest board name the key starts with, `_` for `-`: `ram.pico2_…` is
+the Pico 2's, not the Pico's, and `ram.esp32s3_devkitc_v10_…` the
+DevKitC V1.0's), and its `[hw.<board>]` and `[gc.<board>]` tables, including
+a size profile's (`[hw.<board>-tethered]`, `[hw.<board>-psram]`). Every
+other key is in the root `budgets.toml`: `[roast]`, `[heap]`, `[qemu]`,
+`[wasm]`, `[cycle]`, `flash.vm_*` and `flash.microraku_qemu_*`; its `[ram]`
+header says what the boards' `[ram]` keys mean. `xtask` reads the root file
+and every board's and refuses a key in a file that does not own it (so also
+a key in two files) and a `boards/<dir>` that names no board (`xtask
+board`); a tier-0 test loads the checked-in files. The rows follow the
+files: the root's first, then each board's in `xtask board` order. A
+ratchet creates a board's file when it writes its first key. The shell
+tools read a budget with `budget_of BOARD TABLE.KEY`
+(`tools/lib/runner.bash`): the board's file first, then the root's.
 
 | Metric | How it is measured |
 | --- | --- |
@@ -656,7 +673,7 @@ timing. Groups for `--skip`: `cycle roast heap flash qemu`.
 | `qemu.<bench>-mmu-1m_min` | MMU at 1M instructions of virtual time, permille (a minimum), computed by `xtask budgets` (`crates/xtask/src/mmu.rs`) from the `# gc-trace` and `# gc-interval` lines `tools/run-qemu` prints for every t/qemu program that collected (ADR 0015 D9); `-mmu-1m-v6m_min` on the thumbv6m lane, `-mmu-1m-rv32_min` and `-mmu-1m-rv32imc_min` on the RISC-V lanes. `xtask mmu FILE` prints the MMU and BMU curve of a log |
 | `qemu.<bench>-alloc-max`, `-alloc-sweep-max` | react-blink and gc-churn: the longest allocation search off the fast path and the most lazy sweeping inside one allocation, in instructions, timed by the heap while the suite traces them (ADR 0015 D9) |
 | `qemu.gc-idle-idle-share_min` | permille of `t/qemu/gc-idle.raku`'s collections made at idle (`GC::idle` on), from its GC log (`-idle-share-v6m_min` on the v6m lane) |
-| `hw.<board>.*`, `gc.<board>.*` | tier 2: the `# metric TABLE.<board>.KEY VALUE` lines of a saved `tools/run-hw` log, passed as `--hw-log FILE` (`crates/xtask/src/hwlog.rs`); one table per board definition (`[hw.pico2]`, `[hw.pico]`; ADR 0014 D8) and per non-default size profile (`[hw.esp32s3-papers3-psram]`, `[hw.<board>-tethered]`: a run with `MICRORAKU_HW_SIZE_PROFILE=tethered` or `psram` prints its metrics under that name, so the full build's budgets never judge it, M9 step 10); never ratcheted, board timings are noisy. A key of a board the log has no lines for reports `not measured: no pico board in LOG`: the Pico's tables are declared with 0 (not set) until a Pico 1 is on the runner, the Nano RP2040 Connect's (`[hw.nano-rp2040]`, `[gc.nano-rp2040]`) until its first run |
+| `hw.<board>.*`, `gc.<board>.*` | tier 2: the `# metric TABLE.<board>.KEY VALUE` lines of a saved `tools/run-hw` log, passed as `--hw-log FILE` (`crates/xtask/src/hwlog.rs`); one table per board definition in its `boards/<board>/budgets.toml` (`[hw.pico2]`, `[hw.pico]`; ADR 0014 D8) and per non-default size profile (`[hw.esp32s3-papers3-psram]`, `[hw.<board>-tethered]`: a run with `MICRORAKU_HW_SIZE_PROFILE=tethered` or `psram` prints its metrics under that name, so the full build's budgets never judge it, M9 step 10); never ratcheted, board timings are noisy. A key of a board the log has no lines for reports `not measured: no pico board in LOG`: the Pico's tables are declared with 0 (not set) until a Pico 1 is on the runner, the Nano RP2040 Connect's (`[hw.nano-rp2040]`, `[gc.nano-rp2040]`) until its first run |
 | `flash.microraku_<board>[_tethered]_bytes` | the rp2 firmware ELFs, which the flash group first builds without a board (`tools/build-rp2`: the Pico 2's, the Pico's in both size profiles, and the Nano RP2040 Connect's full one) |
 | `ram.<board>[_tethered]_static_bytes`, `ram.<board>[_tethered]_thread_stack_min`, `ram.<board>[_tethered]_ram_code_bytes` | the newest `microraku-<board>[-tethered].elf` (written by `tools/build-rp2`, which `tools/run-hw` runs) under `ports/*/target` or `$CARGO_TARGET_DIR` (and their `board/*`, `chip/*` and `xtensa`): `.data` + `.bss`, the thread stack from its linker symbols (`__microraku_thread_stack_bottom`/`_top`, else `_stack_end`/`_stack_start`), and the RAM-placed interpreter loop (the functions between `__sdata` and `__edata`: `vm::run_slice`, what is inlined into it, its long-branch thunks; `elf_report`'s `ram-code-bytes`; ADR 0016 D10's ratchet, the Pico 2's v8m and the Pico's v6m code); a `--hw-log`'s lines for them win |
 | `flash.microraku_<esp-board>[_tethered]_bytes`, `ram.<esp-board>[_tethered]_static_bytes`, `_thread_stack_min`, `_gc_heap_min`, `_ram_code_bytes` | the ESP firmwares (ADR 0018 D13; board names with `_` for `-`, e.g. `esp32c6_devkitc`), which the flash group first builds without a board (`tools/build-esp`: the C6, the C3-RUST in both size profiles and `esp32c3-qemu`, and under `MICRORAKU_REQUIRE_ESP=1` the S3 boards, the DevKitC also tethered and `psram`, each in its board's target directory, `<target>/board/<board>`; it fails when an app image does not fit its partition): the ELF's flash sections; the statics are main RAM up to esp-hal's `_stack_end_cpu0` (on the C3 including `.rwdata_dummy`, the shadow of the RAM code), the thread stack and the GC heap are the boot-time carve's (`esp_logic::boards::carve` from that symbol), the RAM code is `.rwtext` (`_rwtext_start` .. `_rwtext_end`: `vm::run_slice` and esp-hal's and esp-rtos's RAM functions). A `psram` build (`ram.<board>_psram_*`) has no `_gc_heap_min`: its carve is the Rust heap |
@@ -700,8 +717,8 @@ in `t/hw/*.raku` (the board's test pins `TEST0` and `TEST1`, GPIO 2 and 3
 on the Picos, GPIO25 and GPIO15 (D2, D3) on the Nano RP2040 Connect, must
 be unconnected). They have no host
 reference: each passes when it exits 0 with a complete, passing TAP plan
-and every metric it prints is within `budgets.toml` `[hw.<board>]`/
-`[gc.<board>]`, the board definition's tables (a `_min` key is a lower
+and every metric it prints is within `boards/<board>/budgets.toml`
+`[hw.<board>]`/`[gc.<board>]`, the board definition's tables (a `_min` key is a lower
 bound; 0 is not set); a leading `# hw-info-metric: TABLE.KEY
 FIELD` comment adds a metric from `microraku --board --info` after the
 run (`idle-pct`: the share of the run the CPU slept). Measure one effect
@@ -760,7 +777,7 @@ session has less than 32 KiB of room (`--info`'s `rust-heap-bytes` less
 constants ("this REPL session has filled the board's RAM", `:new` asked
 for, never a reset); on any other board that fails. The previous program is restored, as above.
 
-`budgets.toml` is parsed by a small TOML subset parser (tables, `key = value`
+Each budget file is parsed by a small TOML subset parser (tables, `key = value`
 with integers, floats, booleans and strings, comments).
 
 `just budgets` is a whole-machine measurement: the cycle timing builds in its

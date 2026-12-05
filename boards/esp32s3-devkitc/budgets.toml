@@ -1,0 +1,74 @@
+[flash]
+# The S3 firmwares (ADR 0018 step 6, D13), built by `xtask budgets` only
+# under MICRORAKU_REQUIRE_ESP=1 in `nix develop .#esp` (otherwise "not
+# measured: skipped"): esp 1.97.0.0, `-Zbuild-std=core,alloc`,
+# `opt-level = "s"`, rust-lld; the ELF's flash sections, prelude included.
+# About 13% above the C6 (`.text` 846 KB against 746 KB). Their app images
+# outgrew the 4 MiB plan's 960 KiB partition, so the S3 boards use
+# `layout::ESP_S3_8MB` (a 1,984 KiB app partition, D6's fallback): app
+# images DevKitC 1,063,520 B, v1.0 1,063,568, XIAO 1,056,976, PaperS3
+# 1,055,904, esp32s3-qemu 1,059,616, the DevKitC's tethered build 662,240
+# and its gc-psram build 1,067,632, of 2,031,616. Exact, measured
+# 2026-12-04; built, not run on an S3 (esp32s3-qemu boots on Espressif's
+# QEMU).
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 1,063,415 -> 1,063,595 (+180).
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 1,063,595 -> 1,063,695 (+100).
+microraku_esp32s3_devkitc_bytes = 1063695
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 657,663 -> 657,843 (+180).
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 657,843 -> 657,951 (+108).
+microraku_esp32s3_devkitc_tethered_bytes = 657951
+# Raised on 2026-12-04 by M9 step 7: the board definition's new
+# `emulated` field (`esp_logic::boards::BoardDef`): 1,067,523 -> 1,067,539
+# (+16).
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 1,067,539 -> 1,067,719 (+180).
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 1,067,719 -> 1,067,819 (+100).
+microraku_esp32s3_devkitc_psram_bytes = 1067819
+
+[ram]
+# The S3 firmwares' (ADR 0018 step 6), as the RISC-V keys above, only
+# under MICRORAKU_REQUIRE_ESP=1. The statics include `.rwdata_dummy`
+# (32,660 B: the S3's IRAM and DRAM are one SRAM, so the RAM code and the
+# vectors take DRAM too), well above D7's 31,240 B ESTIMATE; the GC heap is
+# so about 214 KB, not D7's 236,792 B. The stack is the 64 KiB asked (the
+# S3's guard needs no 8 KiB alignment). A gc-psram build's carve is its
+# Rust heap: no `_gc_heap_min`. Exact, measured 2026-12-04.
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 53,796 -> 53,812 (+16).
+esp32s3_devkitc_static_bytes = 53812
+esp32s3_devkitc_thread_stack_min = 65536
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 214,224 -> 214,208 (-16).
+esp32s3_devkitc_gc_heap_min = 214208
+esp32s3_devkitc_ram_code_bytes = 26516
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 51,872 -> 51,888 (+16).
+esp32s3_devkitc_tethered_static_bytes = 51888
+esp32s3_devkitc_tethered_thread_stack_min = 65536
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 216,160 -> 216,144 (-16).
+esp32s3_devkitc_tethered_gc_heap_min = 216144
+esp32s3_devkitc_tethered_ram_code_bytes = 26516
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 57,300 -> 57,316 (+16).
+esp32s3_devkitc_psram_static_bytes = 57316
+esp32s3_devkitc_psram_thread_stack_min = 65536
+esp32s3_devkitc_psram_ram_code_bytes = 29413

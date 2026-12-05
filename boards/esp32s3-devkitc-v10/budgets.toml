@@ -1,0 +1,23 @@
+[flash]
+# Raised on 2026-12-04 by M9 step 7, as
+# microraku_esp32s3_devkitc_psram_bytes: 1,063,459 -> 1,063,475 (+16).
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 1,063,475 -> 1,063,655 (+180).
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 1,063,655 -> 1,063,755 (+100).
+microraku_esp32s3_devkitc_v10_bytes = 1063755
+
+[ram]
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 53,796 -> 53,812 (+16).
+esp32s3_devkitc_v10_static_bytes = 53812
+esp32s3_devkitc_v10_thread_stack_min = 65536
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 214,224 -> 214,208 (-16).
+esp32s3_devkitc_v10_gc_heap_min = 214208
+esp32s3_devkitc_v10_ram_code_bytes = 26516

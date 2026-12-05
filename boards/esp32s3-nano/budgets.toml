@@ -1,0 +1,150 @@
+[flash]
+# The Arduino Nano ESP32 (`esp32s3-nano`), first recorded 2026-12-04 when
+# its board definition was added (tools/build-esp in the esp shell, as the
+# other S3 keys; built, not run on the board yet): 32 B under the PaperS3
+# (four refused-pin runs against its six). App image 1,056,144 B of
+# 2,031,616.
+# Re-based on 2026-12-04 by M9 step 10: the board's boot-button gesture
+# (`boot_button: Some(0)`, B1/GPIO0: `safeboot::gesture` polls it for a
+# second after boot, which the PaperS3's build leaves out) and its own
+# `:bootsel` text (`NANO_BOOTSEL`): 1,056,031 -> 1,057,163 (+1,132). App
+# image 1,057,264 B of 2,031,616; measured by `xtask budgets` in the esp
+# shell and the same in the three tier-2 runs' ELF.
+microraku_esp32s3_nano_bytes = 1057163
+
+[gc.esp32s3-nano]
+# The Arduino Nano ESP32 (NORA-W106-10B: ESP32-S3R8 v0.2 at 240 MHz, the
+# S3 firmware with its GC heap in internal RAM: 216,656 B, 152,208 B free
+# after boot), the S3's gating board for M9b (ADR 0018 status notes,
+# "Step 10, the S3's gating board"), first recorded 2026-12-04 from three
+# `just test-hw` runs of one firmware (the tree with `boot_button` on
+# B1), as [gc.esp32s3-papers3]: each budget the worst of the three runs
+# + 25%, a `_min` the measurement / 1.25, set by hand (noisy: `--ratchet`
+# never writes them). t/hw/gc-idle.raku needs more GC heap free than this
+# board has (`gc-free 200000`), so idle_share_pct_min and
+# idle_overruns_max have no key here.
+# Measured: with 100 KB live (t/hw/gc.raku) pause 2,218-2,355 us, mark
+# 2,188-2,342, sweep 29-30; with 40 KB live (t/hw/gc-40k.raku) pause
+# 1,328-1,332, mark 1,299-1,303, sweep 29.
+max_pause_us = 2950
+max_pause_40k_us = 1670
+max_mark_us = 2930
+max_sweep_us = 38
+max_mark_40k_us = 1630
+max_sweep_40k_us = 37
+# The latency-gc loads' MMU(10 ms) 69-70% and 76% (D10 asked >= 45%),
+# their longest allocation search 481-554 and 297-381 us.
+mmu_10ms_pct_min = 55
+mmu_10ms_40k_pct_min = 60
+alloc_max_us = 700
+alloc_max_40k_us = 480
+# t/hw/gc-idle-40k.raku: every collection at idle (100%) and no overrun
+# in the three runs.
+idle_share_40k_pct_min = 80
+idle_overruns_40k_max = 0
+
+[hw.esp32s3-nano]
+# Tier 2 on the Arduino Nano ESP32 (ESP32-S3R8 v0.2, 240 MHz, code in
+# flash through the S3's cache, the USB-Serial-JTAG console), first
+# recorded 2026-12-04 from the same three runs as [gc.esp32s3-nano],
+# with [hw.esp32s3-papers3]'s conventions: each budget the worst of the
+# three runs + 25% (a `_min`: the measurement / 1.25), set by hand, never
+# ratcheted; microseconds unless named otherwise. Not measured on this
+# board, as on the PaperS3: edge_mmio_* and edge_pwm_*
+# (t/hw/mmio-edges.raku is `chip rp2350`), edge_storm_elapsed_ms (the
+# RP2 chips' programs), gc_idle_timer_late_max_us (t/hw/gc-idle.raku,
+# `gc-free`), const_read_ram_us (the 4096-entry table's image is over
+# this board's max_ram_image).
+# Edge latency (TEST0 = GPIO5's pull flipped every 10 ms): idle median
+# 1,358-1,362, max 1,548-1,556, lag max 1,276-1,278; under GC (100 KB
+# live) median 2,435-2,477, max 6,886-6,900, lag max 1,310-1,324, idle
+# 9.3-9.5%; with 40 KB live median 1,830-1,840, max 5,865-5,999, lag max
+# 1,227-1,235, idle 16.8-17.0%.
+edge_idle_latency_median_us = 1710
+edge_idle_latency_max_us = 1950
+edge_idle_lag_max_us = 1600
+edge_gc_latency_median_us = 3100
+edge_gc_latency_max_us = 8630
+edge_gc_lag_max_us = 1660
+edge_gc_idle_pct_min = 7.4
+edge_gc_40k_latency_median_us = 2300
+edge_gc_40k_latency_max_us = 7500
+edge_gc_40k_lag_max_us = 1550
+edge_gc_40k_idle_pct_min = 13.4
+# Timers (t/hw/timers.raku): tick lateness 713-772, drift 3-22 (the
+# program fails at 1,000; 500 as on the Pico 2 and the PaperS3), `sleep
+# 0.01` overshoot median 759-772, max 1,419-1,421.
+timer_jitter_max_us = 970
+timer_drift_us = 500
+sleep_overshoot_median_us = 970
+sleep_overshoot_max_us = 1780
+# The longest gap in t/hw/gc.raku's loop 3,599-3,609, t/hw/gc-40k.raku's
+# 2,639-2,661; t/hw/idle.raku's share in WFI 95.9% in every run.
+gc_stall_max_us = 4520
+gc_40k_stall_max_us = 3330
+idle_pct_min = 76.7
+# t/hw/gc-idle-40k.raku's latest tick: 223-272.
+gc_idle_40k_timer_late_max_us = 340
+# The standalone REPL on the USB-Serial-JTAG console (tools/run-hw checks
+# 3 and 4): line median 10,429-10,451, max 62,926-63,100; compile max
+# 15,660-15,661, the constant line 29,575; the Rust heap a compile took
+# 12,582, its peak since boot 35,738, the deepest compile's stack 38,485
+# (of 65,536), the same in every run. + 25%, as the PaperS3's;
+# programs_stack_peak_bytes the measurement itself (20,501 in every run:
+# a stack peak is deterministic).
+repl_line_us_median = 13070
+repl_line_us_max = 78880
+repl_compile_us_max = 19580
+repl_const_compile_us_max = 36970
+repl_heap_peak_bytes = 15728
+repl_rust_heap_peak_bytes = 44673
+repl_stack_peak_bytes = 48107
+programs_stack_peak_bytes = 20501
+# Num (t/hw/num-bench.raku; compiler-builtins' soft float, ADR 0018 D8):
+# base assign 3.23, Int add 3.53, add 8.69, mul 8.63-8.64, div 9.40, cmp
+# 8.36, sqrt 106.49-106.50, sin 920.73-920.75, to_str 239.64-239.68.
+num_base_assign_us = 4.04
+num_base_int_add_us = 4.42
+num_add_us = 10.87
+num_mul_us = 10.8
+num_div_us = 11.75
+num_cmp_us = 10.45
+num_sqrt_us = 134
+num_sin_us = 1151
+num_to_str_us = 300
+# Constant tables installed (t/hw/install/const-table.raku): reads from
+# flash 9.72-9.73 us, from a heap copy 9.02; built at run time 93.3 ms;
+# the first line after `:run` 1,255-1,263 us; the GC heap at the start
+# 208 B for both tables (delta 0; ADR 0016's 16 B bound, as the PaperS3);
+# ten 256-entry REPL table lines keep 18,667 B of Rust heap (exact, the
+# PaperS3's and the Pico 2's figure too).
+const_read_flash_us = 12.17
+const_read_heap_us = 11.28
+const_table_runtime_build_us = 116700
+const_table_gc_heap_delta_bytes = 16
+const_table_first_line_us = 1580
+repl_const_tables_rust_heap_bytes = 18667
+
+[ram]
+# The Arduino Nano ESP32's (`esp32s3-nano`), first recorded 2026-12-04
+# when its board definition was added (built by tools/build-esp in the esp
+# shell, measured from the ELF; not run on the board yet): the PaperS3's
+# figures exactly, as both have a plain GPIO `LED` and no BOOT button
+# (the Nano's strap is the B1 pin, `boot_button: Some(0)`, added after). Its
+# after-boot keys come with its first tier-2 run.
+# Re-measured on 2026-12-04 after the board's boot-button gesture
+# (`boot_button: Some(0)`, B1/GPIO0: `safeboot::gesture` polls it for a
+# second after boot; the PaperS3 has none): unchanged, the gesture is
+# code in flash (microraku_esp32s3_nano_bytes) and adds no statics; the
+# same figures in the three tier-2 runs' ELF.
+esp32s3_nano_static_bytes = 51364
+esp32s3_nano_thread_stack_min = 65536
+esp32s3_nano_gc_heap_min = 216656
+esp32s3_nano_ram_code_bytes = 26516
+# The Nano's after-boot keys, first recorded 2026-12-04 (tools/run-hw
+# test 2 on the board, ADR 0018 status notes "Step 10, the S3's gating
+# board"): heap-free-boot 152,208 B in each of the three runs of
+# [hw.esp32s3-nano] (the PaperS3's figure: the same carve), and the Rust
+# heap a booted VM keeps, 12,232 B.
+esp32s3_nano_gc_free_after_boot_min = 152208
+esp32s3_nano_rust_heap_idle_bytes = 12232

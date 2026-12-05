@@ -15,13 +15,14 @@
 # (and twice the expected pause) away, instead of inside a tick.
 #
 # A heap with more free space than the Pico 2's (261,520 B after boot,
-# budgets.toml [ram]) gets a ballast string first that leaves 256 KiB
-# free, so every board collects about as often as the Pico 2 and the
+# boards/pico2/budgets.toml [ram]) gets a ballast string first that leaves
+# 256 KiB free, so every board collects about as often as the Pico 2 and the
 # metrics stay comparable: on a PSRAM heap (an S3's `gc-psram` build, 8
 # MiB) 200 ticks of 8 KB would never fill it (no collection at all). The
 # Pico 2 (both profiles: a fixed 320 KiB heap) has no ballast.
 #
-# Prints `# metric` lines (budgets.toml [gc.<board>], [hw.<board>]):
+# Prints `# metric` lines (boards/<board>/budgets.toml [gc.<board>],
+# [hw.<board>]):
 #   gc.idle_share_pct_min          the share of the collections made at idle
 #   gc.idle_overruns_max           idle collections that outlasted their slack
 #   hw.gc_idle_timer_late_max_us   the latest tick against its schedule

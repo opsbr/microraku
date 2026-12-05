@@ -33,8 +33,8 @@
 #      tcp:127.0.0.1:PORT,server=on,wait=off`. The flash file starts
 #      erased, so the run begins with nothing installed.
 # run-hw then checks what it checks on a board (tools/run-hw's header):
-# the RAM figures against budgets.toml [ram], the standalone REPL's
-# transcripts typed and pasted on UART0, the 50-line programs, Ctrl-C,
+# the RAM figures against the board's budgets.toml [ram], the standalone
+# REPL's transcripts typed and pasted on UART0, the 50-line programs, Ctrl-C,
 # over-long lines and out-of-memory while compiling, `-e` and the install
 # of examples/blink.raku, the tier-1 programs against the host (the
 # board's expected skips: t/hw/expected-skips.txt), the tethered REPL,
@@ -293,8 +293,8 @@ psram_check() {
         info=""
         sleep 0.5
     done
-    # The internal-RAM build's GC heap free after boot (budgets.toml [ram]).
-    internal_free="$(sed -n 's/^esp32s3_qemu_gc_free_after_boot_min = \([0-9]*\).*/\1/p' "$root/budgets.toml")"
+    # The internal-RAM build's GC heap free after boot (its budgets.toml [ram]).
+    internal_free="$(budget_of esp32s3-qemu ram.esp32s3_qemu_gc_free_after_boot_min)"
     while read -r rel; do
         [[ $rel == t/hw/* ]] && continue
         need="$(requirements "$root/$rel" | awk '$1 == "gc-free" { print $2 }')"

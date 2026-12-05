@@ -1,0 +1,172 @@
+[flash]
+# The Pico (RP2040, ADR 0014 D5: a 768 KiB firmware region), first
+# recorded 2026-12-03 (M6 step 7) from the main checkout's `tools/build-rp2
+# pico` and `tools/build-rp2 pico tethered` (release, thumbv6m): firmware
+# and prelude; the tethered profile has no parser or compiler. Built
+# here, not run on a Pico 1.
+# Raised on 2026-12-03 by +736 B to 688,932 and the tethered by +748 B to
+# 420,696 (M6 review fixes): the formatter and `INFO` pages as on the Pico
+# 2 (Thumb-1 code is larger), the ROM shims' zero-or-normal operand test
+# (subnormal operands go to soft-float), safe boot's PSM-reset check
+# (RESETS before embassy-rp's init).
+# Raised on 2026-12-03 by ADR 0015 step 2: +7,064 B to 702,704: as vm_bytes_max.
+# Raised on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark): +14,440 B to 717,144: as
+# vm_bytes_max (the 768 KiB slot, 786,432 B, holds it).
+# Raised on 2026-12-03 by +6,212 B to 695,144 and the tethered by +2,944
+# B to 423,640 (M7 steps 1-2, ADR 0016): as microraku_pico2_bytes (the
+# tethered profile: the VM's growth and the prelude only). Built, not run
+# on a Pico 1.
+# Raised on 2026-12-03 by +13,336 B to 708,480 and the tethered by +9,568 B
+# to 433,208 (M7 steps 3-5, ADR 0016): as microraku_pico2_bytes (the
+# tethered profile: vm_bytes_max's growth). The RAM-placed loop in it:
+# 15,160 -> 15,788 B. Built, not run on a Pico 1.
+# Raised on 2026-12-03 by +684 B to 730,144 and the tethered by +104 B to
+# 435,532 (M7 step 8, ADR 0016 D8): as microraku_pico2_bytes (the
+# tethered profile: only the `HELLO` reply's `max_ram_image`). Built, not
+# run on a Pico 1.
+# Re-based on 2026-12-04 at the M7 tracks' merge: 758,696 B, 340 B above the
+# sum of both tracks' raises (see vm_bytes_max); the 768 KiB slot
+# (786,432 B) still holds it, 27,736 B to spare. Built, not run on a Pico 1.
+# Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check; the 768 KiB slot still holds it. Built, not run on a Pico 1: 758696 -> 759032 (+336).
+# Raised on 2026-12-04 by M8 step 2 (ADR 0017 D1): the install commit shared by `LOAD_END` and `install_source` (`commit_install`, out of line), `busy()` counting a pending REPL input, the last program's outcome for `take_outcome`; `run_source` and `install_source` themselves are not linked into a firmware (nothing calls them there); the ARMv6-M code grows where the Armv8-M code shrinks. Built, not run on a Pico 1: 759032 -> 759096 (+64).
+# Raised on 2026-12-04 by the reset fix (the `--reset` failures of tier 2, ADR 0017's M8 status notes): the USB transmit task confirms its last packet with a zero-length one before a reset (`usb::flushed`, `usb::drain`), and the runtime's `drain_tx` waits for `Transport::flushed`; the 768 KiB slot (786,432 B) still holds it, 27,008 B to spare. Built, not run on a Pico 1: 759096 -> 759424 (+328).
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 759,424 -> 752,636 (-6788).
+# Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): as microraku_pico2_bytes: 752,636 -> 752,900 (+264).
+# Raised on 2026-12-04 by M9 step 5 (the ESP firmware, ADR 0018 D6): the program store asks `Flash::mapped_shows` before it commits an install (default true; the ESP flash checks the slot's CRC through its cache) and `StoreError::StaleCache` adds its message: 752,900 -> 752,980 (+80).
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 752,980 -> 753,048 (+68).
+# Raised on 2026-12-04 by the RP2040 first-silicon fixes (the edge decoder's
+# order, the input Schmitt trigger re-enabled at a pin's first claim, the
+# RP2040 HardFault classifier; the RP2350 shares the first two): 753,048 ->
+# 753,084 (+36).
+microraku_pico_bytes = 753084
+# Raised on 2026-12-03 by ADR 0015 step 2: +7,268 B to 435,172: as vm_bytes_max.
+# Raised on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark): +14,192 B to 449,364: as
+# vm_bytes_max.
+# Raised on 2026-12-03 by +2,092 B to 435,300 (M7 step 6): the two
+# constant natives (vm_bytes_max); the writer is not in this profile.
+# Built, not run on a Pico 1.
+# Re-based on 2026-12-04 at the M7 tracks' merge: 464,032 B, 168 B below the
+# sum of both tracks' raises. Its RAM-placed loop now calls
+# `Vec::remove`'s index-check panic (ports/rp2/ram-func-allow.txt).
+# Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check. Built, not run on a Pico 1: 464032 -> 465140 (+1108).
+# Raised on 2026-12-04 by M8 step 2 (ADR 0017 D1): the install commit shared by `LOAD_END` and `install_source` (`commit_install`, out of line), `busy()` counting a pending REPL input, the last program's outcome for `take_outcome`; `run_source` and `install_source` themselves are not linked into a firmware (nothing calls them there) (with `standalone-repl` only: the outcome). Built, not run on a Pico 1: 465140 -> 465188 (+48).
+# Raised on 2026-12-04 by the reset fix (the `--reset` failures of tier 2, ADR 0017's M8 status notes): the USB transmit task confirms its last packet with a zero-length one before a reset (`usb::flushed`, `usb::drain`), and the runtime's `drain_tx` waits for `Transport::flushed`. Built, not run on a Pico 1: 465188 -> 465516 (+328).
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 465,516 -> 463,228 (-2288).
+# Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): as microraku_pico2_bytes: 463,228 -> 463,460 (+232).
+# Raised on 2026-12-04 by M9 step 5 (the ESP firmware, ADR 0018 D6): the program store asks `Flash::mapped_shows` before it commits an install (default true; the ESP flash checks the slot's CRC through its cache) and `StoreError::StaleCache` adds its message: 463,460 -> 463,540 (+80).
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 463,540 -> 463,608 (+68).
+# Raised on 2026-12-04 by the RP2040 first-silicon fixes (the edge decoder's
+# order, the input Schmitt trigger re-enabled at a pin's first claim, the
+# RP2040 HardFault classifier; the RP2350 shares the first two): 463,608 ->
+# 463,644 (+36).
+microraku_pico_tethered_bytes = 463644
+
+[gc.pico]
+# The Pico (RP2040, ADR 0014 D8): not measured yet. No Pico 1 was on the
+# runner when the per-board tables were made (M6 step 7, 2026-12-03); M6
+# records these when one is (`just test-hw`, worst of four runs + 25%, as
+# for the Pico 2). 0 = not set: tools/run-hw checks nothing, `just
+# budgets` reports "not measured". t/hw/gc.raku needs more GC heap than
+# the Pico has (`# requires: gc-free`), so [gc.pico2]'s max_pause_us has
+# no key here (removed 2026-12-03 after the M6 review: it could never be
+# measured); t/hw/gc-40k.raku (40 KB live) runs on it, and gives the GC's
+# phases too (ADR 0015 D9; not measured, no Pico 1).
+max_pause_40k_us = 0
+max_mark_40k_us = 0
+max_sweep_40k_us = 0
+# ADR 0015 step 2 (2026-12-03): t/hw/gc-idle-40k.raku (`chip rp2040`)
+# and latency-gc-40k.raku's traced phase on the Pico; not measured (no
+# Pico 1). The v6m tier-1 lane is the Pico's column (qemu.*-v6m).
+idle_share_40k_pct_min = 0
+idle_overruns_40k_max = 0
+mmu_10ms_40k_pct_min = 0
+alloc_max_40k_us = 0
+
+[hw.pico]
+# The Pico (RP2040): not measured yet, as [gc.pico]. The keys of [hw.pico2]
+# that a Pico can measure, all 0 (not set) until M6 records them on a
+# Pico 1. Left out (2026-12-03, after the M6 review: they could never be
+# measured there): edge_gc_* (t/hw/latency-gc.raku's 100 KB live needs
+# more GC heap; its 40 KB variant t/hw/latency-gc-40k.raku gives
+# edge_gc_40k_*), edge_mmio_* and edge_pwm_* (t/hw/mmio-edges.raku is
+# `chip rp2350`), gc_stall_max_us (t/hw/gc.raku, `gc-free`).
+# edge_storm_elapsed_ms comes from t/hw/edge-storm-rp2040.raku there.
+# `programs_stack_peak_bytes`: the deepest compile of t/repl/programs*.txt
+# (the 50-line programs, on a board reset for them), the headroom ADR 0014
+# D3 asks of the Pico's 32 KiB thread stack. `handler_stack_peak_bytes`:
+# `--info`'s handler-stack-peak after the whole run (the RP2040's 4 KiB
+# handler stack, painted at boot). `num_*_us`: t/hw/num-bench.raku, the
+# boot ROM's doubles (ADR 0014 D4).
+edge_idle_latency_median_us = 0
+edge_idle_latency_max_us = 0
+edge_idle_lag_max_us = 0
+edge_gc_40k_latency_median_us = 0
+edge_gc_40k_latency_max_us = 0
+edge_gc_40k_lag_max_us = 0
+edge_gc_40k_idle_pct_min = 0
+edge_storm_elapsed_ms = 0
+timer_jitter_max_us = 0
+timer_drift_us = 0
+sleep_overshoot_median_us = 0
+sleep_overshoot_max_us = 0
+idle_pct_min = 0
+gc_40k_stall_max_us = 0
+# ADR 0015 step 2: t/hw/gc-idle-40k.raku's tick lateness; not measured.
+gc_idle_40k_timer_late_max_us = 0
+num_base_assign_us = 0
+num_base_int_add_us = 0
+num_add_us = 0
+num_mul_us = 0
+num_div_us = 0
+num_cmp_us = 0
+num_sqrt_us = 0
+num_sin_us = 0
+num_to_str_us = 0
+repl_line_us_median = 0
+repl_line_us_max = 0
+repl_compile_us_max = 0
+repl_const_compile_us_max = 0
+repl_heap_peak_bytes = 0
+repl_rust_heap_peak_bytes = 0
+repl_stack_peak_bytes = 0
+programs_stack_peak_bytes = 0
+handler_stack_peak_bytes = 0
+# ADR 0016 D10 (2026-12-04): t/hw/install/const-table.raku's figures, not
+# measured (no Pico 1). const_read_ram_us cannot be measured there: the
+# program's image (18.7 KB) is over the Pico's 16 KiB max_ram_image. On
+# the v6m QEMU lane (the Pico's split, 2026-12-04): the GC heap at the
+# start 0 B apart, and the standalone REPL holds seven 256-entry table lines
+# (1,825 B each), the eighth fills its session (ADR 0016's status notes).
+const_read_flash_us = 0
+const_read_heap_us = 0
+const_table_runtime_build_us = 0
+const_table_gc_heap_delta_bytes = 0
+const_table_first_line_us = 0
+repl_const_tables_rust_heap_bytes = 0
+
+[ram]
+# pico_static_bytes and pico_tethered_static_bytes raised on 2026-12-03 by
+# +8 B (ADR 0015 "metrics first"): the RAM-placed interpreter loop in
+# .data, ARMv6-M code (the Pico 2's statics did not move).
+# Raised on 2026-12-03 by ADR 0015 step 2: +8 B (the RAM-placed loop on ARMv6-M:
+# the allocation fast path it inlines grew).
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 25,900 -> 25,784 (-116).
+pico_static_bytes = 25784
+pico_thread_stack_min = 32768
+# The Pico's tethered size profile (ADR 0014 D3's fallback), its own split:
+# first recorded 2026-12-03 (M6 review) from `tools/build-rp2 pico
+# tethered`, which `xtask budgets` now runs itself (.data + .bss; the
+# thread stack 0x2000_0000-0x2000_5000). Its `--info` figures need a
+# Pico 1, as the full profile's.
+# Raised on 2026-12-03 by ADR 0015 step 2: +8 B, as pico_static_bytes.
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 25,880 -> 25,764 (-116).
+pico_tethered_static_bytes = 25764
+pico_tethered_thread_stack_min = 20480
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 15,996 -> 15,880 (-116).
+pico_ram_code_bytes = 15880
+# Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 15,996 -> 15,880 (-116).
+pico_tethered_ram_code_bytes = 15880
+# Not measured: needs a Pico 1 (rp2040js, an emulator, read 79,616 and
+# 11,176 on M6 step 7's firmware; not a budget).
+pico_gc_free_after_boot_min = 0
+pico_rust_heap_idle_bytes = 0

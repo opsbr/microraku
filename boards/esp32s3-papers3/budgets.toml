@@ -1,0 +1,146 @@
+[flash]
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 1,055,791 -> 1,055,971 (+180).
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run), less the PaperS3's merged refused-pin ranges (`esp_logic::boards`, GPIO16 and GPIO46 refused): 1,055,971 -> 1,056,063 (+92).
+microraku_esp32s3_papers3_bytes = 1056063
+
+[gc.esp32s3-papers3]
+# The M5Stack PaperS3 (ESP32-S3R8 at 240 MHz, the S3 firmware with its GC
+# heap in internal RAM: 216,656 B, 152,208 B free after boot), first
+# recorded 2026-12-04 by M9 step 10 (ADR 0018 status notes, "Step 10"):
+# four `just test-hw` runs of one firmware (the boot grace, board-pull by
+# pin names, gc-idle's `gc-free 200000`), as [gc.pico2]: each budget the
+# worst of the four runs + 25%, a `_min` the measurement / 1.25, set by
+# hand (noisy: `--ratchet` never writes them). t/hw/gc-idle.raku needs
+# more GC heap free than this board has (`gc-free`), so idle_share_pct_min
+# and idle_overruns_max have no key here.
+# Measured: with 100 KB live (t/hw/gc.raku) pause 2,186-2,415 us, mark
+# 2,157-2,410, sweep 29; with 40 KB live (t/hw/gc-40k.raku) pause
+# 1,302-1,310, mark 1,273-1,281, sweep 28-29 (the sweep is the rest of
+# a pending lazy sweep).
+max_pause_us = 3020
+max_pause_40k_us = 1640
+max_mark_us = 3020
+max_sweep_us = 37
+max_mark_40k_us = 1610
+max_sweep_40k_us = 37
+# The latency-gc loads' MMU(10 ms) 68-69% and 77-80% (D10 asked >= 45%),
+# their longest allocation search 509-531 and 331-607 us.
+mmu_10ms_pct_min = 54
+mmu_10ms_40k_pct_min = 61
+alloc_max_us = 670
+alloc_max_40k_us = 760
+# t/hw/gc-idle-40k.raku (run on the S3 since M9 step 10's `chip
+# rp2040|esp32c3|esp32s3`, with its ticks stamped as Ints): 22 of 22
+# collections at idle (100%) and no overrun in three runs on 2026-12-04.
+idle_share_40k_pct_min = 80
+idle_overruns_40k_max = 0
+
+[hw.esp32s3-papers3]
+# Tier 2 on the M5Stack PaperS3 (ESP32-S3R8, 240 MHz, code in flash
+# through the S3's cache, the USB-Serial-JTAG console), first
+# recorded 2026-12-04 by M9 step 10 from the same four runs as
+# [gc.esp32s3-papers3], with [hw.pico2]'s conventions: each budget the
+# worst of the four runs + 25% (a `_min`: the measurement / 1.25), set by
+# hand, never ratcheted; microseconds unless named otherwise. Not
+# measured on this board: edge_mmio_* and edge_pwm_* (t/hw/mmio-edges.raku
+# is `chip rp2350`), edge_storm_elapsed_ms (the edge-storm programs are
+# the RP2 chips'), gc_idle_timer_late_max_us (t/hw/gc-idle.raku,
+# `gc-free`), const_read_ram_us (the 4096-entry table's image is over
+# this board's max_ram_image).
+# Edge latency (TEST0 = GPIO1's pull flipped every 10 ms, as on the Pico
+# 2): idle median 1,324-1,346, max 1,418-1,438, lag max 1,270-1,274;
+# under GC (100 KB live) median 2,138-2,259, max 6,697-6,776, lag max
+# 1,262-1,297, idle 9.9-10.3%; with 40 KB live median 1,767-1,810, max
+# 5,630-5,870, lag max 1,182-1,361, idle 17.9-18.0%. The idle lag (the
+# `.pull` call to the edge's stamp) is about twice the Pico 2's; where
+# the time goes is not attributed (UNVERIFIED).
+edge_idle_latency_median_us = 1690
+edge_idle_latency_max_us = 1800
+edge_idle_lag_max_us = 1600
+edge_gc_latency_median_us = 2830
+edge_gc_latency_max_us = 8470
+edge_gc_lag_max_us = 1630
+edge_gc_idle_pct_min = 7.9
+edge_gc_40k_latency_median_us = 2270
+edge_gc_40k_latency_max_us = 7340
+edge_gc_40k_lag_max_us = 1710
+edge_gc_40k_idle_pct_min = 14.3
+# Timers (t/hw/timers.raku): tick lateness 632-678, drift 10-29 (the
+# program fails at 1,000; 500 as on the Pico 2), `sleep 0.01` overshoot
+# median 761-779, max 1,596-1,633.
+timer_jitter_max_us = 850
+timer_drift_us = 500
+sleep_overshoot_median_us = 980
+sleep_overshoot_max_us = 2050
+# The longest gap in t/hw/gc.raku's loop 3,415-3,435, t/hw/gc-40k.raku's
+# 2,493-2,510; t/hw/idle.raku's share in WFI 95.8% in every run.
+gc_stall_max_us = 4300
+gc_40k_stall_max_us = 3140
+idle_pct_min = 76.6
+# t/hw/gc-idle-40k.raku's latest tick (three runs, 2026-12-04): 382-405.
+gc_idle_40k_timer_late_max_us = 510
+# The standalone REPL on the USB-Serial-JTAG console (tools/run-hw checks
+# 3 and 4): line median 10,396-10,444, max 62,841-63,048; compile max 15,417-15,427, the constant line
+# 29,265; the Rust heap a compile took 12,582, its peak since boot
+# 35,802, the deepest compile's stack 38,469 (of 65,536), the same in
+# every run. + 25%, as the Pico 2's; programs_stack_peak_bytes the
+# measurement itself (20,485 in every run: a stack peak is
+# deterministic, as [hw.pico2]'s).
+repl_line_us_median = 13060
+repl_line_us_max = 78810
+repl_compile_us_max = 19290
+repl_const_compile_us_max = 36590
+repl_heap_peak_bytes = 15728
+repl_rust_heap_peak_bytes = 44753
+repl_stack_peak_bytes = 48087
+programs_stack_peak_bytes = 20485
+# Num (t/hw/num-bench.raku; the LX7's doubles are compiler-builtins'
+# soft float, ADR 0018 D8): base assign 3.23-3.27, Int add 3.54, add
+# 8.72-8.74, mul 8.65-8.66, div 9.41, cmp 8.36-8.37, sqrt 106.2-106.3,
+# sin 920.1-920.6, to_str 238.6-238.7.
+num_base_assign_us = 4.09
+num_base_int_add_us = 4.43
+num_add_us = 10.93
+num_mul_us = 10.83
+num_div_us = 11.77
+num_cmp_us = 10.47
+num_sqrt_us = 133
+num_sin_us = 1151
+num_to_str_us = 299
+# Constant tables installed (t/hw/install/const-table.raku): reads from
+# flash 9.73-9.74 us, from a heap copy 9.02-9.03; built at run time 93.3
+# ms; the first line after `:run` 1,204-1,208 us; the GC heap at the start
+# 208 B for both tables (delta 0; ADR 0016's 16 B bound, as the Pico 2);
+# ten 256-entry REPL table lines keep 18,667 B of Rust heap (exact, the
+# Pico 2's figure too).
+const_read_flash_us = 12.18
+const_read_heap_us = 11.29
+const_table_runtime_build_us = 116700
+const_table_gc_heap_delta_bytes = 16
+const_table_first_line_us = 1510
+repl_const_tables_rust_heap_bytes = 18667
+
+[ram]
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 51,348 -> 51,364 (+16).
+esp32s3_papers3_static_bytes = 51364
+esp32s3_papers3_thread_stack_min = 65536
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 216,672 -> 216,656 (-16).
+esp32s3_papers3_gc_heap_min = 216656
+esp32s3_papers3_ram_code_bytes = 26516
+# The PaperS3's after-boot keys, first recorded 2026-12-04 by M9 step 10
+# (tools/run-hw test 2 on the board, ADR 0018 status notes "Step 10"):
+# heap-free-boot 152,208 B in the four runs of [hw.esp32s3-papers3]
+# (152,144 B is the figure t/hw/expected-skips.txt and t/hw/gc-idle.raku
+# record for this board the same day; the floor takes the lower), and
+# the Rust heap a booted VM keeps, 12,232 B (the Pico 2's).
+esp32s3_papers3_gc_free_after_boot_min = 152144
+esp32s3_papers3_rust_heap_idle_bytes = 12232

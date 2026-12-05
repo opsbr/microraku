@@ -1,0 +1,23 @@
+[flash]
+# esp32s3-qemu's `gc-psram` build, first recorded 2026-12-04 by M9 step 7
+# (tier 1's `esp32s3 psram` lane, tools/test-qemu-esp; built and measured
+# under MICRORAKU_REQUIRE_ESP=1 as the other S3 firmwares).
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 1,063,555 -> 1,063,655 (+100).
+microraku_esp32s3_qemu_psram_bytes = 1063655
+# Raised on 2026-12-04 by M9 step 7: the board has an `LED` now (GPIO21,
+# a plain output, for tier 1's lane) and the definition its `emulated`
+# field: 1,059,507 -> 1,059,543 (+36).
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 1,059,543 -> 1,059,643 (+100).
+microraku_esp32s3_qemu_bytes = 1059643
+
+[ram]
+esp32s3_qemu_static_bytes = 50804
+esp32s3_qemu_thread_stack_min = 65536
+esp32s3_qemu_gc_heap_min = 217216
+esp32s3_qemu_ram_code_bytes = 26631
+# Its `gc-psram` build (M9 step 7, as microraku_esp32s3_qemu_psram_bytes).
+esp32s3_qemu_psram_static_bytes = 54308
+esp32s3_qemu_psram_thread_stack_min = 65536
+esp32s3_qemu_psram_ram_code_bytes = 29528
+esp32s3_qemu_gc_free_after_boot_min = 152752
+esp32s3_qemu_rust_heap_idle_bytes = 12232

@@ -1,0 +1,21 @@
+[flash]
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 1,056,867 -> 1,057,047 (+180).
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 1,057,047 -> 1,057,147 (+100).
+microraku_esp32s3_xiao_bytes = 1057147
+
+[ram]
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 51,348 -> 51,364 (+16).
+esp32s3_xiao_static_bytes = 51364
+esp32s3_xiao_thread_stack_min = 65536
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 216,672 -> 216,656 (-16).
+esp32s3_xiao_gc_heap_min = 216656
+esp32s3_xiao_ram_code_bytes = 26516

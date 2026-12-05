@@ -1,0 +1,39 @@
+[flash]
+# Raised on 2026-12-04 by the M9a review fixes, as
+# microraku_esp32c3_rust_bytes (no hardware backstop code on this board):
+# 935,578 -> 936,068 (+490); app image 938,176 -> 938,416 B.
+# Raised on 2026-12-04 by M9 step 6 (ADR 0018 status notes): after every
+# flash write the touched pages' MMU entries are rewritten before the
+# cache invalidation (`refresh_in_ram`; Espressif QEMU's cache model
+# copies a page only when its MMU entry changes, so an install was refused
+# there): 936,068 -> 936,198 (+130).
+# Raised on 2026-12-04 by M9 step 7: the board has an `LED` now (GPIO7, a
+# plain output, so tier 1's lanes run blink and the packages test), and
+# the board definition its `emulated` field: 936,198 -> 936,240 (+42).
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 936,240 -> 936,368 (+128).
+microraku_esp32c3_qemu_bytes = 936368
+
+[ram]
+# Raised on 2026-12-04 by the M9a review fixes, as
+# esp32c3_rust_static_bytes: 33,280 -> 34,056 (+776).
+# Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
+# and the MMU entry writes in .rwtext): 34,056 -> 34,136 (+80).
+esp32c3_qemu_static_bytes = 34136
+esp32c3_qemu_thread_stack_min = 58368
+# Lowered on 2026-12-04 by the M9a review fixes, as
+# esp32c3_rust_gc_heap_min: 220,672 -> 219,888 (-784).
+# Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
+# and the MMU entry writes in .rwtext): 219,888 -> 219,808 (-80).
+esp32c3_qemu_gc_heap_min = 219808
+# Raised on 2026-12-04 by the M9a review fixes, as
+# esp32c3_rust_ram_code_bytes: 19,012 -> 19,126 (+114).
+# Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
+# and the MMU entry writes in .rwtext): 19,126 -> 19,204 (+78).
+esp32c3_qemu_ram_code_bytes = 19204
+# The after-boot keys of the two QEMU boards, first recorded 2026-12-04 by
+# M9 step 7 from tier 1's firmware lanes on Espressif's QEMU
+# (tools/test-qemu-esp: run-hw's test 2, `--info` right after the first
+# boot; the same in two C3 runs): the GC heap free after the prelude
+# loaded and the Rust heap a booted VM keeps (the Pico 2's 12,232 too).
+esp32c3_qemu_gc_free_after_boot_min = 155312
+esp32c3_qemu_rust_heap_idle_bytes = 12232

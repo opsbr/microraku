@@ -10,8 +10,8 @@
 # run, not what an earlier phase left in the heap. And it must not
 # saturate the CPU, or the median measures a growing queue instead of the
 # event path: tools/run-hw reads the share of the run the CPU slept from
-# `--info` and checks it against budgets.toml [hw.<board>] (a run with no sleep
-# at all fails):
+# `--info` and checks it against boards/<board>/budgets.toml [hw.<board>]
+# (a run with no sleep at all fails):
 #
 # hw-info-metric: hw.edge_gc_idle_pct_min idle-pct
 #
@@ -19,11 +19,12 @@
 # 0015 D9): its minimum mutator utilisation at 10 ms
 # (gc.mmu_10ms_pct_min, computed here from the trace as `xtask mmu`
 # does) and the longest allocation search (gc.alloc_max_us) go to
-# budgets.toml [gc.<board>]. A phase of its own, so the latency above is
-# measured without the trace's clock reads (two per allocation off the
-# free lists).
+# boards/<board>/budgets.toml [gc.<board>]. A phase of its own, so the
+# latency above is measured without the trace's clock reads (two per
+# allocation off the free lists).
 #
-# Prints TAP and `# metric hw.KEY VALUE` lines (budgets.toml [hw.<board>]).
+# Prints TAP and `# metric hw.KEY VALUE` lines (boards/<board>/budgets.toml
+# [hw.<board>]).
 use Test;
 use Board;
 use GC;

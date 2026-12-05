@@ -50,8 +50,8 @@ local_runners_file() {
 
 # config_files: the files toml_get and toml_subtables read, one per line:
 # for runners.toml, the machine's untracked runners.local.toml first
-# (local_runners_file), so its values win; for any other $config
-# (budget_of reads budgets.toml), that file alone.
+# (local_runners_file), so its values win; for any other $config, that
+# file alone.
 config_files() {
     local local_file
     local_file="$(local_runners_file)"
@@ -98,6 +98,17 @@ toml_get_in() {
             exit
         }
         END { exit !found }' "$1"
+}
+
+# budget_of BOARD TABLE.KEY: its value in boards/BOARD/budgets.toml, else in
+# the root budgets.toml ("" if absent; ADR 0024 D2); TABLE may be dotted
+# (`hw.pico2.KEY`: KEY in [hw.pico2]).
+budget_of() {
+    local f
+    for f in "$root/boards/$1/budgets.toml" "$root/budgets.toml"; do
+        [[ -f $f ]] && toml_get_in "$f" "${2%.*}" "${2##*.}" && return 0
+    done
+    return 0
 }
 
 # toml_subtables PREFIX: prints NAME for every [PREFIX.NAME] table of

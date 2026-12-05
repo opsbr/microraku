@@ -7,8 +7,8 @@
 # double routines (compiler-builtins on the FPU-less double path) run
 # them; on a Pico the boot ROM's add/sub/mul/div (ADR 0014 D4), so the
 # two boards' tables differ by design. tools/run-hw checks each
-# `# metric hw.num_*` line against budgets.toml [hw.<board>] (the worst
-# of four runs plus 25%, as the other timings).
+# `# metric hw.num_*` line against boards/<board>/budgets.toml [hw.<board>]
+# (the worst of four runs plus 25%, as the other timings).
 #
 # Every operand goes through a variable, so the compiler folds nothing.
 use Test;

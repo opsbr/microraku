@@ -1,5 +1,6 @@
 //! `xtask budgets`: measure the ratchet metrics and diff them against
-//! `budgets.toml`.
+//! `budgets.toml` and each board's `boards/<board>/budgets.toml` (ADR
+//! 0024 D2: a key lives in the file of its owner, [`owner_of`]).
 //!
 //! Direction is taken from the key: `*_min` must not fall below its budget,
 //! everything else (`*_max`, `[qemu]` per-benchmark instruction counts) must
@@ -293,30 +294,143 @@ pub fn exit_code(rows: &[Row]) -> i32 {
     i32::from(rows.iter().any(|r| r.status == Status::Regressed))
 }
 
-/// Ratchets `budgets.toml`: writes measured values for improved metrics and
-/// for metrics without a budget. `cycle.*` timings and the board's
-/// (`crate::hwlog::ratchets`) are noisy and never written automatically.
-pub fn ratchet(text: &str, rows: &[Row]) -> String {
-    let mut text = text.to_string();
-    for r in rows {
-        let Some(v) = r.measured else { continue };
-        if r.key.starts_with("cycle.")
-            || !crate::hwlog::ratchets(&r.key)
-            || !matches!(r.status, Status::Improved | Status::NoBudget)
-        {
-            continue;
+/// What `--ratchet` writes ([`set_values`]): measured values for improved
+/// metrics and for metrics without a budget. `cycle.*` timings and the
+/// board's (`crate::hwlog::ratchets`) are noisy and never written
+/// automatically.
+pub fn ratchet(rows: &[Row]) -> Vec<(String, Value)> {
+    rows.iter()
+        .filter(|r| {
+            !r.key.starts_with("cycle.")
+                && crate::hwlog::ratchets(&r.key)
+                && matches!(r.status, Status::Improved | Status::NoBudget)
+        })
+        .filter_map(|r| {
+            let v = r.measured?;
+            let value = if v.fract() == 0.0 {
+                Value::Int(v as i64)
+            } else {
+                Value::Float(v)
+            };
+            Some((r.key.clone(), value))
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owner {
+    Root,
+    Board(&'static str),
+}
+
+impl Owner {
+    pub fn path(self) -> String {
+        match self {
+            Owner::Root => String::from("budgets.toml"),
+            Owner::Board(b) => format!("boards/{b}/budgets.toml"),
         }
-        let Some((table, key)) = r.key.split_once('.') else {
-            continue;
-        };
-        let value = if v.fract() == 0.0 {
-            Value::Int(v as i64)
-        } else {
-            Value::Float(v)
-        };
-        text = toml::set_value(&text, table, key, &value);
     }
-    text
+}
+
+pub fn owner_of(key: &str) -> Owner {
+    let by_prefix = |name: &str| {
+        board::all()
+            .into_iter()
+            .map(board::Board::name)
+            .filter(|b| {
+                name.strip_prefix(b.replace('-', "_").as_str())
+                    .is_some_and(|rest| rest.starts_with('_'))
+            })
+            .max_by_key(|b| b.len())
+    };
+    let by_table = |table: &str| {
+        std::iter::once(table)
+            .chain(
+                ["-tethered", "-psram"]
+                    .iter()
+                    .filter_map(|s| table.strip_suffix(s)),
+            )
+            .find_map(board::by_name)
+            .map(board::Board::name)
+    };
+    let board = match key.split_once('.') {
+        Some(("flash", name)) => name.strip_prefix("microraku_").and_then(by_prefix),
+        Some(("ram", name)) => by_prefix(name),
+        Some(("hw" | "gc", name)) => name.split_once('.').and_then(|(t, _)| by_table(t)),
+        _ => None,
+    };
+    board.map_or(Owner::Root, Owner::Board)
+}
+
+pub fn read_budgets(root: &Path) -> Result<toml::Doc, String> {
+    if let Ok(dirs) = fs::read_dir(root.join("boards")) {
+        for dir in dirs.filter_map(Result::ok).filter(|d| d.path().is_dir()) {
+            let name = dir.file_name().to_string_lossy().into_owned();
+            if board::by_name(&name).is_none() {
+                return Err(format!(
+                    "boards/{name}: no board of that name (xtask board)"
+                ));
+            }
+        }
+    }
+    let owners = std::iter::once(Owner::Root)
+        .chain(board::all().into_iter().map(|b| Owner::Board(b.name())));
+    let mut doc = toml::Doc::default();
+    for owner in owners {
+        let path = owner.path();
+        let text = match fs::read_to_string(root.join(&path)) {
+            Ok(text) => text,
+            Err(e) if owner != Owner::Root && e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{path}: {e}")),
+        };
+        let file = toml::parse(&text).map_err(|e| format!("{path}: {e}"))?;
+        for e in file.entries {
+            let key = format!("{}.{}", e.table, e.key);
+            let home = owner_of(&key);
+            if home != owner {
+                return Err(format!("{path}: {key} belongs in {}", home.path()));
+            }
+            doc.entries.push(e);
+        }
+        for t in file.tables {
+            if !doc.tables.contains(&t) {
+                doc.tables.push(t);
+            }
+        }
+    }
+    Ok(doc)
+}
+
+pub fn set_values(root: &Path, values: &[(String, Value)]) -> Result<Vec<String>, String> {
+    let mut owners: Vec<Owner> = Vec::new();
+    for (key, _) in values {
+        let owner = owner_of(key);
+        if !owners.contains(&owner) {
+            owners.push(owner);
+        }
+    }
+    let mut changed = Vec::new();
+    for owner in owners {
+        let rel = owner.path();
+        let path = root.join(&rel);
+        let old = util::read_optional(&path)
+            .map_err(|e| format!("{rel}: {e}"))?
+            .unwrap_or_default();
+        let mut text = old.clone();
+        for (key, value) in values.iter().filter(|(k, _)| owner_of(k) == owner) {
+            if let Some((table, name)) = key.rsplit_once('.') {
+                text = toml::set_value(&text, table, name, value);
+            }
+        }
+        if text != old {
+            if let Some(dir) = path.parent() {
+                fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            }
+            fs::write(&path, text).map_err(|e| format!("{rel}: {e}"))?;
+            changed.push(rel);
+        }
+    }
+    Ok(changed)
 }
 
 // ---------------------------------------------------------------------------
@@ -1213,17 +1327,45 @@ mod tests {
     }
 
     #[test]
-    fn ratchet_writes_improvements() {
-        let doc = toml::parse(BUDGETS).unwrap();
+    fn ratchet_writes_each_key_into_its_owners_file() {
+        use crate::util::testutil::TempDir;
+        let t = TempDir::new("ratchet");
+        t.write("budgets.toml", BUDGETS);
+        t.write(
+            "boards/pico2/budgets.toml",
+            "[ram]\n# exact\npico2_static_bytes = 100  # .data + .bss\n",
+        );
+        let doc = read_budgets(t.path()).unwrap();
         let m = vec![
             Measurement::value("roast.passing_min", 12.0, ""),
             Measurement::value("flash.vm_bytes_max", 1200.0, ""),
             Measurement::value("heap.peak_bytes_max", 4096.0, ""),
             Measurement::value("qemu.sieve", 900.0, ""),
             Measurement::value("cycle.incremental_test_seconds_max", 3.5, ""),
+            Measurement::value("ram.pico2_static_bytes", 96.0, ""),
+            Measurement::value("ram.esp32c6_nesso_static_bytes", 35632.0, ""),
+            Measurement::value("hw.esp32c6-nesso.idle_pct_min", 90.0, ""),
         ];
-        let out = ratchet(BUDGETS, &compare(&doc, &m));
-        let d = toml::parse(&out).unwrap();
+        let mut changed = set_values(t.path(), &ratchet(&compare(&doc, &m))).unwrap();
+        changed.sort();
+        assert_eq!(
+            changed,
+            [
+                "boards/esp32c6-nesso/budgets.toml",
+                "boards/pico2/budgets.toml",
+                "budgets.toml"
+            ]
+        );
+        let read = |rel: &str| fs::read_to_string(t.path().join(rel)).unwrap();
+        assert_eq!(
+            read("boards/pico2/budgets.toml"),
+            "[ram]\n# exact\npico2_static_bytes = 96  # .data + .bss\n"
+        );
+        assert_eq!(
+            read("boards/esp32c6-nesso/budgets.toml"),
+            "[ram]\nesp32c6_nesso_static_bytes = 35632\n"
+        );
+        let d = toml::parse(&read("budgets.toml")).unwrap();
         assert_eq!(d.get("roast", "passing_min"), Some(&Value::Int(12)));
         assert_eq!(
             d.get("flash", "vm_bytes_max"),
@@ -1236,6 +1378,101 @@ mod tests {
             d.get("cycle", "incremental_test_seconds_max"),
             Some(&Value::Int(10))
         );
+        assert_eq!(d.get("ram", "esp32c6_nesso_static_bytes"), None);
+        let merged = read_budgets(t.path()).unwrap();
+        let get = |key: &str| merged.get("ram", key).cloned();
+        assert_eq!(get("pico2_static_bytes"), Some(Value::Int(96)));
+        assert_eq!(get("esp32c6_nesso_static_bytes"), Some(Value::Int(35632)));
+        assert_eq!(merged.get("hw.esp32c6-nesso", "idle_pct_min"), None);
+        let again = set_values(t.path(), &ratchet(&compare(&merged, &m))).unwrap();
+        assert!(again.is_empty(), "{again:?}");
+    }
+
+    #[test]
+    fn misplaced_keys_and_unknown_boards_fail_to_load() {
+        use crate::util::testutil::TempDir;
+        const ROOT: &str = "[roast]\npassing_min = 1\n\n[ram]\n# key meanings\n";
+        const PICO2: &str = "[ram]\npico2_static_bytes = 1\n";
+        let tree = |files: &[(&str, &str)]| {
+            let t = TempDir::new("budgets-load");
+            t.write("budgets.toml", ROOT);
+            t.write("boards/pico2/budgets.toml", PICO2);
+            for (rel, text) in files {
+                t.write(rel, text);
+            }
+            let r = read_budgets(t.path());
+            (t, r)
+        };
+        let (_t, ok) = tree(&[]);
+        let pico2 = ok.unwrap().get("ram", "pico2_static_bytes").cloned();
+        assert_eq!(pico2, Some(Value::Int(1)));
+
+        let (_t, twice) = tree(&[("budgets.toml", &format!("[roast]\n{PICO2}"))]);
+        let e = twice.unwrap_err();
+        assert!(e.contains("ram.pico2_static_bytes"), "{e}");
+
+        for (board, text) in [
+            ("pico", "[ram]\npico2_thread_stack_min = 1\n"),
+            ("pico", "[flash]\nmicroraku_pico2_bytes = 1\n"),
+            ("pico2", "[ram]\npico_static_bytes = 1\n"),
+            ("esp32s3-devkitc", "[hw.esp32s3-devkitc-v10]\nx = 1\n"),
+            ("esp32s3-devkitc-v10", "[ram]\nesp32s3_devkitc_x = 1\n"),
+            ("pico2", "[qemu]\nhello = 1\n"),
+        ] {
+            let rel = format!("boards/{board}/budgets.toml");
+            let (_t, misplaced) = tree(&[(&rel, text)]);
+            let e = misplaced.unwrap_err();
+            let named = e.starts_with(&rel) && e.contains(" belongs in ");
+            assert!(named, "{rel}: {e}");
+        }
+
+        let (_t, unknown) = tree(&[("boards/pico3/budgets.toml", "[ram]\n")]);
+        assert!(unknown.unwrap_err().contains("boards/pico3"));
+        let (_t, empty_dir) = tree(&[("boards/nope/README.md", "")]);
+        assert!(empty_dir.unwrap_err().contains("boards/nope"));
+    }
+
+    #[test]
+    fn a_board_key_belongs_to_the_longest_board_name_it_starts_with() {
+        use Owner::{Board, Root};
+        for (key, owner) in [
+            ("ram.pico_static_bytes", Board("pico")),
+            ("ram.pico_tethered_thread_stack_min", Board("pico")),
+            ("ram.pico2_static_bytes", Board("pico2")),
+            ("ram.pico2_tethered_ram_code_bytes", Board("pico2")),
+            ("flash.microraku_pico_bytes", Board("pico")),
+            ("flash.microraku_pico2_tethered_bytes", Board("pico2")),
+            ("ram.nano_rp2040_gc_free_after_boot_min", Board("nano-rp2040")),
+            ("ram.esp32s3_devkitc_static_bytes", Board("esp32s3-devkitc")),
+            ("ram.esp32s3_devkitc_psram_static_bytes", Board("esp32s3-devkitc")),
+            ("ram.esp32s3_devkitc_v10_static_bytes", Board("esp32s3-devkitc-v10")),
+            ("flash.microraku_esp32s3_devkitc_tethered_bytes", Board("esp32s3-devkitc")),
+            ("flash.microraku_esp32s3_devkitc_v10_bytes", Board("esp32s3-devkitc-v10")),
+            ("flash.microraku_esp32s3_qemu_psram_bytes", Board("esp32s3-qemu")),
+            ("ram.esp32s3_nano_rust_heap_idle_bytes", Board("esp32s3-nano")),
+            ("hw.pico.idle_pct_min", Board("pico")),
+            ("gc.pico2.max_pause_us", Board("pico2")),
+            ("hw.esp32s3-devkitc-v10.idle_pct_min", Board("esp32s3-devkitc-v10")),
+            ("hw.esp32s3-papers3-psram.idle_pct_min", Board("esp32s3-papers3")),
+            ("gc.esp32s3-devkitc-tethered.max_pause_us", Board("esp32s3-devkitc")),
+            ("flash.vm_bytes_max", Root),
+            ("flash.microraku_qemu_suite_bytes", Root),
+            ("ram.picoo_static_bytes", Root),
+            ("hw.idle_pct_min", Root),
+            ("hw.pico3.idle_pct_min", Root),
+            ("qemu.heap-free-boot-v6m_min", Root),
+            ("roast.passing_min", Root),
+        ] {
+            assert_eq!(owner_of(key), owner, "{key}");
+        }
+    }
+
+    #[test]
+    fn the_checked_in_budgets_load_with_each_key_in_its_owners_file() {
+        let doc = read_budgets(&util::repo_root()).unwrap();
+        assert!(doc.get("roast", "passing_min").is_some());
+        assert!(doc.get("ram", "pico2_static_bytes").is_some());
+        assert!(doc.get("hw.esp32c6-nesso", "idle_pct_min").is_some());
     }
 
     #[test]

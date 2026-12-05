@@ -1,0 +1,679 @@
+[flash]
+# Raised on 2026-12-03 to 359,856 (M3 hw-events): HEAD 578d4a4 measured
+# 358,384 (+1,384 over the M2 value); M3 adds +1,472: `Pin.pull`
+# (prelude +400 B), the edge task's lost-edge check, the faster XIP setup
+# after flash writes, the WFI time counter and `pin_pull` (.text +1,016).
+# ADR 0011 adds +11,584 B on top (the VM growth above; 371,440 measured
+# by the first tools/run-hw of the merged tree), and this round (board-mmio,
+# 2026-12-03) +76 B: the allow-list's PWM slices and IRQOVER rule, a pin
+# re-selecting SIO at every configure, the output latch read from SIO.
+# Raised on 2026-12-03 by +1,732 B (m3-fix): the VM growth of
+# vm_bytes_max (+1,496) and the edge tasks' shared re-arm budget
+# (rp2_logic::edgebudget, an embassy-time wait in the edge task), which
+# keeps a listened pin driven at MHz rates from starving the board.
+# Raised on 2026-12-03 to 608,244 (+235,000; M4, ADR 0012): the parser,
+# the compiler and the standalone REPL, as for the tether firmware
+# (release build of ports/rp2350 with its 60,528-byte prelude).
+# Raised on 2026-12-03 by +112 B to 608,356 (M4 verified on a Pico 2):
+# the board fixes of vm_compiler_bytes_max, and pins that stay configured
+# after a job (stop listening only; forgotten when a program starts).
+# Raised on 2026-12-03 by +2,616 B to 610,972 (m4-fix): the review fixes
+# of vm_compiler_bytes_max (+2,576).
+# Raised on 2026-12-03 by +25,644 B to 636,616 (M5, ADR 0013; first measured
+# after phase 1, which did not rebuild this firmware). +25,644 B is what
+# a release build measured, not a sum of parts: the same code as
+# vm_compiler_bytes_max (the board compiler's imports and the REPL's `use`
+# hook, +26,224 there) plus the prelude blob's Test/Board renames (+688),
+# less LTO and layout differences between the two firmwares.
+# Raised on 2026-12-03 by +3,656 B to 640,272 (m5-fix; release build of
+# ports/rp2350): the same review fixes as vm_compiler_bytes_max.
+# Renamed on 2026-12-03 from microraku_rp2350_bytes, same value (ADR 0014
+# D1, M6 step 2): ports/rp2350 became ports/rp2, cargo names every board's
+# build microraku-rp2, and tools/run-hw copies the Pico 2's to
+# microraku-pico2.elf, which this key measures.
+# Raised on 2026-12-03 by +80 B to 640,352 (M6 step 2, ADR 0014; release
+# build of ports/rp2 --features board-pico2, the same prelude blob):
+# .text +64, .rodata +16. The heap regions' take-once flags in critical
+# sections instead of AtomicBool::swap, which ARMv6-M lacks (+24 B,
+# measured by putting the swap back), the per-board Config fields
+# (stack margin, EVAL_STACK) and the MMIO allow-list as a per-chip table
+# (MmioMap; -34 B against the old check). A first build was +252 B: the
+# whole BoardDef constant landed in .rodata from a field read in a
+# function; the firmware now reads it through `const` items.
+# Raised on 2026-12-03 by +14,756 B to 655,108 (M6 step 4, ADR 0014 D3 and
+# D4; release build by tools/run-hw of the merged tree): .rodata +8,532
+# (the natives' static tables and builtins::NAMES), .text +4,312
+# (`Vm::root`'s error exits, the name tables' lookup, the blob's name
+# table check), the prelude blob +2,224 (its name table), .data -312
+# (the RAM-placed loop got smaller). It buys ~35.5 KB of Rust heap at
+# boot: `--info` rust-heap-used after boot 47,704 -> 12,235 on the Pico 2.
+# Raised on 2026-12-03 by +520 B to 655,628 (M6 step 3; release build by
+# tools/run-hw): the VM's stack check and the board runtime's VM floor,
+# and the `heap-free-boot` INFO figure (the TEST request and the QEMU
+# board's safe boot are not in this firmware).
+# Raised on 2026-12-03 by +4,160 B to 659,788 (M6 step 6, ADR 0014 D6,
+# D7; release build by tools/run-hw): the VM's growth of vm_bytes_max
+# (the board natives, the `?mmio` check, the link note), the board
+# runtime's `HELLO`/`INFO` fields and `?abi` banner line as in
+# vm_compiler_bytes_max, the Pico 2's board identity (`Board::name()`,
+# `Board::chip()`, pin names from the board definition) and the prelude
+# blob +416 (Board.raku).
+# Raised on 2026-12-03 by +352 B to 660,140 (M6 review fixes): the
+# formatter and `INFO` pages as vm_compiler_bytes_max, the chip helpers
+# safe boot now calls (`debugger_attached`, `reset_reached_the_peripherals`).
+# Raised on 2026-12-03 (ADR 0015 "metrics first"): microraku_pico2 +5,664
+# B to 665,804, microraku_pico +5,640 to 694,572, microraku_pico_tethered
+# +6,160 to 426,856: the VM's part of vm_bytes_max, `--info`'s GC keys and
+# (in the full profiles) the prelude blob's fourth image.
+# Raised on 2026-12-03 (ADR 0015 step 1, "cheap stop-the-world fixes"): microraku_pico2 +3,288 B to 669,092,
+# microraku_pico +1,068 to 695,640, microraku_pico_tethered +1,048 to
+# 427,904: the VM's part of vm_bytes_max (ARMv6-M code grows less).
+# Raised on 2026-12-03 by ADR 0015 step 2: +6,488 B to 675,580: as vm_bytes_max.
+# Raised on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark): +12,760 B to 688,340: as
+# vm_bytes_max.
+# Raised on 2026-12-03 by +6,136 B to 666,276 (M7 steps 1-2, ADR 0016;
+# `just budgets`): the VM and compiler growth of vm_compiler_bytes_max and
+# the prelude blob's +768.
+# Raised on 2026-12-03 by +12,160 B to 678,436 (M7 steps 3-5, ADR 0016): as
+# vm_compiler_bytes_max.
+# Raised on 2026-12-03 by +464 B to 699,160 (M7 step 8, ADR 0016 D8): as
+# vm_compiler_bytes_max.
+# Re-based on 2026-12-04 at the M7 tracks' merge: 727,064 B, 296 B below the
+# sum of both tracks' raises (see vm_bytes_max).
+# Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check: 727064 -> 727644 (+580).
+# Lowered on 2026-12-04 by M8 step 2 (ADR 0017 D1): the install commit shared by `LOAD_END` and `install_source` (`commit_install`, out of line), `busy()` counting a pending REPL input, the last program's outcome for `take_outcome`; `run_source` and `install_source` themselves are not linked into a firmware (nothing calls them there): 727644 -> 727388 (-256).
+# Raised on 2026-12-04 by the reset fix (the `--reset` failures of tier 2, ADR 0017's M8 status notes): the USB transmit task confirms its last packet with a zero-length one before a reset (`usb::flushed`, `usb::drain`), and the runtime's `drain_tx` waits for `Transport::flushed`: 727388 -> 727668 (+280).
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 727,668 -> 727,864 (+196).
+# Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): the shared board schema (port_common::board: pin names with TEST0/TEST1, the `:bootsel` sentence from the board), port_common::safeboot over ResetKind (two more banner arms) and the INFO `console-dropped` hook: 727,864 -> 728,080 (+216).
+# Raised on 2026-12-04 by M9 step 5 (the ESP firmware, ADR 0018 D6): the program store asks `Flash::mapped_shows` before it commits an install (default true; the ESP flash checks the slot's CRC through its cache) and `StoreError::StaleCache` adds its message: 728,080 -> 728,168 (+88).
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 728,168 -> 728,224 (+56).
+# Raised on 2026-12-04 by the RP2040 first-silicon fixes (the edge decoder's
+# order, the input Schmitt trigger re-enabled at a pin's first claim, the
+# RP2040 HardFault classifier; the RP2350 shares the first two): 728,224 ->
+# 728,280 (+56).
+microraku_pico2_bytes = 728280  # [357000]
+# The Pico 2's tethered-only profile (`tools/build-rp2 pico2 tethered`,
+# ADR 0014 D3), first recorded 2026-12-04 (the M7 review: measured, never
+# budgeted); exact. tools/run-hw runs the full profile only.
+# Raised on 2026-12-04 by the reset fix, as microraku_pico2_bytes (`tools/build-rp2 pico2 tethered` at HEAD and with the fix: .text +272): 444684 -> 444956 (+272).
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 444,956 -> 446,596 (+1640).
+microraku_pico2_tethered_bytes = 446596
+
+[gc.pico2]
+# Per board definition since 2026-12-03 (M6 step 7, ADR 0014 D8): today's
+# [gc] and [hw] are the Pico 2's, moved here with their values unchanged;
+# tools/run-hw prints `# metric gc.pico2.KEY` for a run on a Pico 2.
+# Tier 2: the longest collection on a Pico 2 (RP2350 A4, 150 MHz) with
+# 100 KB live in the 384 KiB heap: t/hw/gc.raku, read from the board's
+# `gc-max-pause-us` by tools/run-hw (`xtask budgets --hw-log`). First
+# measured 2026-12-03: 22,726-22,732 µs over four runs (23,660 inside the
+# react of t/hw/latency.raku, now latency-gc.raku); budget = 22,732 + 25%. The same collection
+# is 2.24M instructions on tier 1 (qemu.react-blink-gc-max-pause), so the
+# board runs it at about 1.5 cycles per instruction.
+# Since M4 (ADR 0012) the heap is 320 KiB; tier 1's react-blink pause fell
+# 11% (2.25M -> 2.00M instructions). Measured on a Pico 2 on 2026-12-03
+# (M4, five runs): 20,649-20,650 (was 22,732; -9%). The budget stays:
+# a board budget is never lowered by a ratchet run.
+# Re-based on 2026-12-03 (ADR 0015 step 1, "cheap stop-the-world fixes", four runs of one firmware on a Pico 2,
+# `just test-hw`): pause 4,570-4,573 (was 19,534-19,541), of it the
+# longest mark 4,258-4,260 and sweep 312-313; with 40 KB live pause
+# 3,536-3,539, mark 3,186-3,189, sweep 349-350 (was 16,510-16,516). The
+# table sweep skips words of FREE and TAIL blocks, so the sweep no longer
+# scales with the heap (7,595 -> 313); the mark lost the overflow rescan
+# (no overflow left) and runs at opt-level 3. ADR 0015 D10 asked <= 10 ms
+# (ESTIMATE 8.1). Against tier 1's react-blink (mark 540,244, sweep 29,143
+# instructions; same live size, a different program, so an ESTIMATE):
+# about 7.9 ns per instruction for the mark and 10.7 for the sweep.
+# Lowered by hand to worst + 25%, as the keys below.
+# Re-based on 2026-12-03 (ADR 0015 step 2, lazy sweep; three `just
+# test-hw` runs of one firmware on a Pico 2): the pause is the mark, 4,309
+# us in every run (mark 4,300, sweep 9: the rest of a pending sweep), 40 KB
+# live 3,236-3,237 (mark 3,227-3,228, sweep 9). D10 asked <= 7 ms
+# (ESTIMATE 6.3). Worst + 25%, here and below.
+# Re-based on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark; four `just test-hw` runs of one firmware on a Pico 2):
+# pause 2,696-2,701 us (mark 2,686-2,691, sweep 10), 40 KB live
+# 1,617-1,624 (mark 1,608-1,614): the boot set (50 KB) is sealed and no
+# longer marked. D10 asked <= 5 ms (ESTIMATE 4.2). Worst + 25%, here and
+# below.
+max_pause_us = 3380       # tier 2
+# The same with 40 KB live (t/hw/gc-40k.raku, every board: ADR 0014 D3's
+# live set for the Pico; first measured 2026-12-03, M6 step 7, four
+# runs: 17,452-17,455 µs, the sweep of the whole 320 KiB heap dominating;
+# 100 KB live takes 20.4 ms). Worst + 25%.
+max_pause_40k_us = 2030
+# ADR 0015 D9 (step "metrics first", 2026-12-03, five runs on a Pico 2):
+# the phases of the longest collections, read from `--info`
+# (`gc-max-mark-us`: roots, drain and overflow rescan; `gc-max-sweep-us`)
+# after t/hw/gc.raku and t/hw/gc-40k.raku. Measured: max_mark 11,939-11,946
+# and max_sweep 7,595 with 100 KB live (the pause itself 19,534-19,539, was
+# 20,649-20,650 at M4; the budget above stays); max_mark_40k 8,049-8,107,
+# max_sweep_40k 8,467 (pause 16,510-16,516; five runs). Worst + 25%. Against tier
+# 1's react-blink (100 KB live: mark 1,043,730, sweep 875,858
+# instructions) that is about 11.4 ns per instruction for the mark and
+# 8.7 for the sweep, not the one 10.33 ns factor ADR 0015 used (an
+# ESTIMATE: different programs; step 2 of the plan settles it).
+max_mark_us = 3365
+max_sweep_us = 12
+max_mark_40k_us = 2020
+max_sweep_40k_us = 12
+# ADR 0015 step 2 (2026-12-03, three runs): new keys.
+# - idle_share_pct_min, idle_overruns_max: t/hw/gc-idle.raku (GC::idle on,
+#   a 50 ms tick dropping 8 KB next to 100 KB live): 100% of its
+#   collections at idle and no overrun in every run. The share's budget
+#   is D10's 90%; the overruns' 0 leaves the key unchecked here
+#   (0 = not set), the program's own TAP test fails on any overrun.
+# - mmu_10ms_pct_min, mmu_10ms_40k_pct_min: MMU(10 ms) of the
+#   latency-gc load (its second, traced phase), 51-52% and 58-63% (D10
+#   asked >= 25%). Worst / 1.25.
+# - alloc_max_us, alloc_max_40k_us: the longest allocation search in that
+#   phase (`alloc-max-us`), 279-376 and 291-349 us. D10 asked <= 300 us:
+#   not met in the worst run (ADR 0015 status notes). Worst + 25%.
+# Re-based by ADR 0015 step 3 (2026-12-03, four runs): MMU(10 ms) 64-66%
+# and 72-75% (D10 asked >= 45%), worst / 1.25; alloc max 270-312 and
+# 230-303 us, within the budgets (step 3 does not target it).
+idle_share_pct_min = 90
+idle_overruns_max = 0
+mmu_10ms_pct_min = 51
+mmu_10ms_40k_pct_min = 57
+alloc_max_us = 470
+alloc_max_40k_us = 440
+
+[hw.pico2]
+# Tier 2 measurements on a Pico 2 (RP2350 A4, 150 MHz, XIP at 75 MHz),
+# printed by the board-only programs in t/hw as `# metric hw.KEY VALUE`
+# and checked by tools/run-hw (`xtask budgets --hw-log LOG` reads a saved
+# log). Board timings are noisy, so `--ratchet` never writes them: each
+# budget is the worst of four runs on 2026-12-03 plus 25% (a `_min`: the
+# measurement / 1.25), set by hand. Microseconds unless named otherwise.
+#
+# Edge latency (t/hw/latency-idle.raku, t/hw/latency-gc.raku): a timer
+# body flips the pull of a floating GPIO 2 every 10 ms, 200 edges.
+# `latency` is Edge.at to `now` at the start of the whenever body; `lag`
+# is `now` before the `.pull` call to Edge.at. Measured: idle median
+# 1,369-1,393, max 1,633-1,751 (hw-events); 1,566-1,575 and 1,901-1,958 on
+# 2026-12-03 after the reviews' fixes (m3-fix, four runs; the same with
+# the edge budget's wait compiled out, and the VM's instruction counts on
+# the M33 are unchanged, so it is the new build's flash layout).
+# Re-based on 2026-12-03 (ADR 0015 step 1, "cheap stop-the-world fixes", four runs; ADR 0015 D3): idle median
+# 1,056-1,059 (was 1,542-1,548), max 1,330-1,364, lag max 586-594. The
+# pump of `.edges` no longer builds a List per event nor calls `Edge.new`
+# with named arguments (a Hash), and a native that blocks no longer pushes
+# a recall frame (a frame and two Lists per wait): 112 -> 48 net bytes per
+# `.edges` event on the host. Worst + 25%.
+edge_idle_latency_median_us = 1330
+edge_idle_latency_max_us = 1710
+edge_idle_lag_max_us = 750
+# `gc`: in its own program (a fresh VM) since 2026-12-03 (m3-fix); a
+# second timer drops a 1.6 KB array every 4.7 ms next to 100 KB of live
+# data, so collections (~23 ms) delay what is queued behind them.
+# Lowered on 2026-12-03 from 14,200 / 35,500 / 2,460 (m3-fix): those
+# measured something else. Run after the idle phase in one program, this
+# phase kept the CPU ~100% busy (8 collections instead of 5): the idle
+# phase's `done` had left its whenever body, with everything it captured,
+# reachable through the VM's backtrace of the caught CX::Done (fixed in
+# unwind); and a 5 ms churn period, which divides the 10 ms stimulus,
+# always put the churn bodies at the same place against the edges.
+# Measured (five runs): median 1,700-1,708, max 24,779-24,806, lag max
+# 845-895. The m3-hw firmware's 4.4-8.0 ms and ADR 0011's 9.9-11.3 ms
+# medians were that saturation, not the event path.
+# Raised on 2026-12-03 from 2,140 (M6 step 3, ADR 0014 D8): the step's
+# firmware measured 2,934-3,154 in eight runs (HEAD 58b6bc3: 1,671), and
+# the same program's idle share fell from 10.8-11.8% to 7.4-8.6%, with
+# the VM's instruction counts unchanged on the M33 (`[qemu]`: +0.01%).
+# Bisected on the Pico 2, one A/B build per step: the vm-core stack check
+# and the board runtime's VM floor leave it at 1,725-1,739; adding the
+# `heap-free-boot` INFO figure (one `stats()` call when a VM boots, ~200 B
+# of code that runs once per program) takes it to 2,951, also with the
+# figure kept outside `Runtime`; the stack check, polled from the second
+# level of a recursion, costs ~1% of idle on top. The phase keeps the CPU
+# ~90% busy, so its median is mostly a queue, and moving code in XIP flash
+# (the effect recorded for edge_gc_idle_pct_min) shifts it by that much.
+# Worst + 25%.
+# Corrected 2026-12-03 (M6 review): the bisection's cause does not hold.
+# The figure is bimodal on one firmware, before and after that code: M6
+# step 2 measured the M5 firmware itself at 2,977, 2,944, 1,906 and 1,955;
+# step 6 read 1,802, and step 7's two runs 2,873 and 1,806. So the raise
+# covers a mode that was there before M6 (two modes near 1.8 and 2.9-3.0
+# ms, the phase keeping the CPU ~90% busy, so its median is a queue whose
+# length depends on where the collections fall), not a regression of
+# step 3; the budget stays at the upper mode's worst + 25%, and the M6
+# milestone row names this key and edge_gc_idle_pct_min among its
+# re-bases. Finding which mode a run takes is open.
+# Re-based on 2026-12-03 (ADR 0015 step 1, "cheap stop-the-world fixes", four runs): median 1,124-1,169, max
+# 3,796-4,890, lag max 555-607, idle 25.7-25.9% (the CPU is no longer
+# saturated, so the median is no longer a queue). The program pre-sizes
+# its stimulus times now: two runs before that change (same firmware)
+# read max 7,876-7,878, median 1,114-1,156, and on latency-gc-40k a lag
+# of 4,286-4,292 µs, one whole collection landing between `now` and the
+# pull because the array of stimulus times grew there (the base firmware,
+# 491a6cc, read max 24,127 in this session). ADR 0015 D10 asked `.edges`
+# under GC max <= 14 ms. Worst + 25% (the idle share / 1.25).
+edge_gc_latency_median_us = 1470
+# Raised on 2026-12-03 by ADR 0015 step 2 (lazy sweep): bimodal, max 4,997-5,032
+# or 7,789-7,948 us over ten runs of the final firmware (three `just
+# test-hw`, eight of the idle-collection A/B with GC::idle on and off,
+# traced and untraced; ADR 0015 step 1 read 3,796-4,890). The lower mode
+# is step 1's plus ~0.1 ms; the upper one ~3 ms above it, on and off
+# alike: where it comes from is open (status notes). D10 asked <= 12 ms.
+# Worst + 25%.
+# Re-based on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark; four `just test-hw` runs of one firmware on a Pico 2):
+# 6,158-6,225 us, no longer bimodal (D10 asked <= 10 ms); median
+# 1,107-1,206. Worst + 25%.
+edge_gc_latency_max_us = 7790
+edge_gc_lag_max_us = 760
+# The share of latency-gc.raku's run the CPU slept (`# hw-info-metric`,
+# from `--info` before and after; first measured 2026-12-03, m3-fix):
+# 13.8-13.9% with the 4.7 ms churn (16.1-16.4% with 5 ms). A saturated
+# phase, whose median measures a queue, has ~0 and fails here.
+# Lowered on 2026-12-03 from 11 (M4 on a Pico 2, ADR 0012): measured
+# 10.6-11.5% (four runs), and 10.1-10.3% (four runs) after M4's board
+# fixes moved the code by ~100 bytes; the M3 firmware (HEAD 2589d39)
+# 12.7-12.9% the same day. Two causes, separated with an A/B build of
+# the M4 firmware with the old 384 KiB GC heap: (1) the 320 KiB GC heap collects 8 times in
+# this program instead of 5 (pauses 21.4 instead of 23.2 ms: less heap
+# to sweep), the split's accepted cost (ADR 0012 R14); (2) with the same
+# heap the M4 firmware sleeps less (9.4-9.5% vs 12.7-12.9%, 5
+# collections, same pauses) although the VM's instruction counts are
+# unchanged: +235 KB of code moves what runs from XIP flash (the same
+# effect as m3-fix's above), not profiled further.
+# Lowered on 2026-12-03 from 8 (M6 step 3): 7.4-7.8% in five runs of the
+# step's firmware (one 15.7%), 10.8-11.8% with HEAD 58b6bc3; the cause is
+# the code move bisected under edge_gc_latency_median_us. The measurement
+# / 1.25, as above.
+edge_gc_idle_pct_min = 20.5
+# repr('MMIO') edges (t/hw/mmio-edges.raku, first measured 2026-12-03,
+# five runs). `mmio_lag`: `now` before one register write (the XOR
+# alias of PADS_BANK0 GPIO2, swapping its pulls; an instance, so the
+# dynamic path) to Edge.at; measured median 223-225, max 294-342
+# (Pin.pull's lag above is ~400: a register write is cheaper than the
+# prelude method and its native).
+# `pwm_*`: PWM slice 1 drives GPIO 2 at 100 Hz, so nothing in Raku times
+# the edges and the CPU sleeps between them. `latency` as above, for
+# `.rising` (no Edge object): idle median 787-824, max 1,051-1,360; gc
+# (latency.raku's load, a 5 ms churn) median 719-846, max 24,132-24,697 (one
+# collection). `stamp_jitter`: the spread of Edge.at against the PWM's
+# exact 10 ms schedule, measured idle 19-75, gc 45-140: collections never
+# delay the stamp, the edge task preempts them. Worst + 25% would be 95
+# and 175 µs for these, below what one badly placed USB interrupt and a
+# few flash-cache misses add, so they are 250: still two orders of
+# magnitude below a collection, which is what they guard against.
+# Raised on 2026-12-04 at the merge of ADR 0015's and ADR 0016's tracks (M7, four `just test-hw` runs of one firmware on a Pico 2):
+# 288-293 us (the GC track's 282; the constants track's own firmware 222):
+# see edge_gc_40k_latency_max_us. Worst + 25%.
+# Correction (2026-12-04, the M7 review): this rise came with the GC track
+# (M6 223-225 -> its 282, +26%), not with ADR 0016's image branches as
+# edge_gc_40k_latency_max_us says of the `.edges` figures. Found, not
+# fixed: its cause on the register-write path (the store check, or
+# layout) is not known (UNVERIFIED). The review fixes' firmware reads
+# median 304-307 in five runs, within the budget.
+edge_mmio_lag_median_us = 370
+# Raised on 2026-12-04 by the M7 review fixes (six `just test-hw` runs of one firmware on a Pico 2):
+# the max 363-437 us (merge: within 430), a single slowest register write
+# of 30, while the median did not move (304-307 against 288-293); the
+# fixes touch nothing on this path, and the same firmware's Num and timer
+# figures moved with the layout (num_add_us). Worst + 25%.
+edge_mmio_lag_max_us = 546
+# Re-based on 2026-12-03 (ADR 0015 step 1, "cheap stop-the-world fixes", four runs of t/hw/mmio-edges.raku,
+# unchanged): PWM `.rising` idle median 767-782, max 1,247-1,334; under GC
+# median 809-869, max 6,813-7,658 (was 29,727-30,566: lower by more than
+# the pause, as ADR 0015 D10 asked). Worst + 25%; the stamp jitters stay.
+edge_pwm_idle_latency_median_us = 980
+edge_pwm_idle_latency_max_us = 1670
+edge_pwm_idle_stamp_jitter_us = 250
+# Raised on 2026-12-03 from 1,060 (m3-fix): the gc load's churn period is
+# now 4.7 ms; at 5 ms it divided the PWM's 10 ms, so the median was
+# 0.9-1.0 or 2.8-2.9 ms depending on how the two schedules lined up (six
+# runs). Measured with 4.7 ms (eight runs): median 1,350-1,627, max
+# 24,328-26,301.
+# Raised on 2026-12-03 from 1,950 (M4 on a Pico 2, ADR 0012): measured
+# 1,996-2,116 (four runs), 2,283-2,389 (four runs, after M4's board fixes
+# moved the code by ~100 bytes); the M3 firmware 1,580-1,654 the same
+# day. The 320 KiB GC heap collects more often (more edges land in a
+# collection; see edge_gc_idle_pct_min above); with the old 384 KiB heap
+# the M4 firmware measured 1,840-1,939. That a ~100-byte change moves it
+# by 10% is the flash layout again (XIP cache).
+edge_pwm_gc_latency_median_us = 1090
+# Raised on 2026-12-03 from 30,900 (m4-fix, the M4 review: `just test-hw`
+# failed on it 3 runs in 10): M3 measured 24,328-26,301 (above); the M4
+# firmware 30,087-31,482 in ten runs (the board agent's five, the
+# hardware review's four, this round's first), about 5 ms more although
+# the collection pause itself got shorter (20.6 ms, was 23.2). Not
+# attributed further: the 320 KiB GC heap collects 8 times instead of 5
+# under this load, so the worst edge is likelier to meet a collection
+# right after its handler was queued, and the larger firmware moved the
+# hot code in the XIP cache (see edge_gc_idle_pct_min and the median
+# above, re-based for the same two causes). Worst + 25%, as the other M4
+# budgets; ADR 0012 "What the RAM split cost on the board" records it.
+# Re-based by ADR 0015 step 3 (2026-12-03, four runs): 3,692-3,804 us (step
+# 2: 4,817). Worst + 25%.
+# Raised on 2026-12-04 at the merge of ADR 0015's and ADR 0016's tracks (M7, four `just test-hw` runs of one firmware on a Pico 2):
+# 4,859-5,222 us (the GC track's 4,180): see edge_gc_40k_latency_max_us.
+# Worst + 25%.
+# Raised on 2026-12-04 by the M7 review fixes (six runs of one firmware):
+# 3,516-6,736 us, the edge that meets a collection (pause 2,685-2,691 us,
+# unchanged); its median 873-886 did not move. Layout, as edge_mmio_lag_max_us;
+# ADR 0015 D10's 10 ms bound still holds. Worst + 25%.
+edge_pwm_gc_latency_max_us = 8420
+edge_pwm_gc_stamp_jitter_us = 250
+# An edge storm (t/hw/edge-storm.raku, first measured 2026-12-03, m3-fix):
+# PWM drives a listened GPIO 2 at 1 MHz during a 0.5 s react. Before the
+# edge tasks' shared re-arm budget (rp2_logic::edgebudget) thread mode
+# never ran again and the watchdog reset the board after 8 s; now the
+# react ends on time: 517-538 ms measured (five runs), and a 10 s storm
+# ended after 10,040 ms with the board's uptime intact.
+edge_storm_elapsed_ms = 680
+# Timers (t/hw/timers.raku): Supply.interval(0.01) for 3 s, lateness of
+# each tick above the earliest (measured 619-689) and the drift of its
+# absolute schedule (1-16; the program itself fails at 1,000); `sleep
+# 0.01` overshoot (median 371-384, max 870-892).
+timer_jitter_max_us = 870
+timer_drift_us = 500
+# Raised on 2026-12-04 by the M7 review fixes (six `just test-hw` runs of one firmware on a Pico 2):
+# the `sleep 0.01` overshoot median 500-507 us in six runs (merge: 439-448). The review
+# fixes touch no timer or scheduler code (the constant writer, the free
+# lists' range check, `.cache`, the REPL's statistics), and tier 1's
+# react and timer programs count the same; the Num benchmarks moved
+# together with it (see num_add_us): XIP layout again (UNVERIFIED: no
+# cache counters). Worst + 25%.
+sleep_overshoot_median_us = 634
+sleep_overshoot_max_us = 1120
+# The longest gap between two iterations of t/hw/gc.raku's loop, a
+# collection seen from Raku (measured 23,922-23,976).
+# Re-based on 2026-12-03 (ADR 0015 step 1, "cheap stop-the-world fixes", four runs): 5,654-5,664 and, with 40
+# KB live, 4,552-4,571 (the pause plus a loop iteration). Worst + 25%.
+# Re-based by ADR 0015 step 3 (2026-12-03, four runs): 3,964-3,976 and,
+# with 40 KB live, 2,820-2,831. Worst + 25%.
+gc_stall_max_us = 4970
+# The same for t/hw/gc-40k.raku (40 KB live; M6 step 7, four runs:
+# 18,681-18,698). Worst + 25%.
+gc_40k_stall_max_us = 3540
+# ADR 0015 step 2 (2026-12-03): t/hw/gc-idle.raku's latest 50 ms tick
+# against its schedule, as timer_jitter_max_us (585-605 in the same
+# runs): 340-448 us with idle collections running between ticks; D10
+# asked no timer later than timer_jitter_max_us. Worst + 25%.
+gc_idle_timer_late_max_us = 560
+# Share of t/hw/idle.raku's run (3 s in a react with a 10 Hz timer, plus
+# sending the program and booting its VM) the CPU spent in WFI (measured
+# 93.5-93.7%). A board that polled instead would show about 0.
+idle_pct_min = 75
+# The standalone REPL on the plain USB console (ADR 0012; tools/run-hw
+# check 2: every board transcript of t/repl typed and pasted, right after
+# a flash or reboot; first measured 2026-12-03, M4 on a Pico 2, four
+# runs: line median 5,722-5,807, max 57,474-57,642; compile max
+# 14,107-14,280; heap peak 12,501; Rust heap peak 69,712; stack peak
+# 34,565). For scale, single compiles timed with `:info`: `1 + 2` 2.1 ms,
+# `my $x = 41` 3.0, a one-line sub 4.9, a 70-byte class 11.5, a dense
+# 645-byte class (8 attributes, 9 methods) 57 ms: about 5 cycles per
+# QEMU-counted instruction, the compiler running from XIP flash.
+# `repl_line_us_*`: Enter to the next prompt over USB (compile + run +
+# the link), the typed Raku lines of passing transcripts, measured by
+# the host; the median line is a short expression, the slowest
+# react.txt's `sleep 0.05` (its run time).
+# `repl_compile_us_max`: the slowest compile (parse + compile + BEGIN),
+# timed by the board (`:info`), nesting.txt's deepest input.
+# These are worst + 25%.
+# `repl_heap_peak_bytes`: the Rust heap a compile took at most (the
+# board's own count; the same on every run: a change means the compiler
+# changed), + 25%.
+# `repl_rust_heap_peak_bytes`: the whole Rust heap's peak since boot, the
+# VM's ~48 KB included: at most 131,072 - 49,152 = 81,920, where the
+# board says the session is full (the transcripts must never get near).
+# Re-based on 2026-12-03 (M6 step 4, ADR 0014 D3): the boot-RAM cuts
+# took the booted VM from ~48 KB to ~12 KB of Rust heap (`--info`
+# rust-heap-used after boot 47,704 -> 12,235), so the transcripts now
+# peak at 34,644 (first run on the merged tree); the ceiling is that
+# + 25%, like the other REPL figures, instead of the session-full limit.
+# `repl_stack_peak_bytes`: the deepest stack of any compile; at most the
+# Pico 2's 50,736-byte stack less 8 KiB, the headroom tools/test-qemu-
+# tether check 17 asks of QEMU (whose figure is [qemu] repl-stack-peak).
+repl_line_us_median = 7260
+repl_line_us_max = 72100
+# Raised on 2026-12-03 (ADR 0015 step 1, "cheap stop-the-world fixes", four runs): 18,594-18,721 (was within
+# 17,850). Not more work: tier 1's repl-compile fell by 0.17% (34,800
+# instructions). A/B in this session on the same Pico 2: the base
+# firmware (491a6cc) read 16,084, this tree with `gc` at opt-level "z"
+# 17,013, with opt-level 3 18,594-18,760; the GC pauses barely differ
+# between the two (4,573 against 4,728). So the slowest compile depends on
+# where the code lands in XIP flash (the effect recorded for the Num
+# benchmarks below), likely the RP2350's 16 KiB XIP cache (UNVERIFIED: no
+# cache counters). Kept at opt-level 3, which ADR 0015 D2 decided and
+# which saves 3-12% of tier 1's program instructions (gc-churn 216.8M ->
+# 199.3M, subs-closures 45.8M -> 40.2M). Worst + 25%.
+# Raised on 2026-12-04 at the merge of ADR 0015's and ADR 0016's tracks (M7, four `just test-hw` runs of one firmware on a Pico 2):
+# 40,758-40,921 us, the board REPL's evaluation of t/repl/constants.txt's
+# `constant @W = (^256).map(* * 2)` (ADR 0016 D7: the board computes a
+# REPL line's constants while it compiles the line; the constants track
+# never ran on a board). Worst + 25%.
+# Split on 2026-12-04 (the M7 review: one table line hid the ordinary
+# compiles' figure): the board's `:info` now reports compiles that ran
+# compile-time code as `repl-const-compile-us-max`, so
+# `repl_compile_us_max` is the others' again: 15,144-15,193 us (six
+# runs; nesting.txt's deepest input), and `repl_const_compile_us_max`
+# t/repl/constants.txt's `constant @W = (^256).map(* * 2)`,
+# 41,282-41,533 us. Worst + 25%.
+repl_compile_us_max = 18995
+repl_const_compile_us_max = 51920
+repl_heap_peak_bytes = 15630
+repl_rust_heap_peak_bytes = 43300
+repl_stack_peak_bytes = 42544
+# `programs_stack_peak_bytes`: the deepest compile of t/repl/programs*.txt
+# (ADR 0014's 50-line programs and dense class, run on a board reset for
+# them, tools/run-hw check 4), the headroom the Pico's 32 KiB thread stack
+# must give (ADR 0014 D3). First measured 2026-12-03 (M6 step 7): 19,269
+# in five runs (the board's own count). + 25%, as the REPL figures above.
+# Tightened on 2026-12-03 to the measurement, 19,269 (M6 review): a stack
+# peak is deterministic (the same in six runs, the review's firmware
+# included), and 25% let 4.8 KB of growth pass unseen.
+# Raised on 2026-12-03 by +216 to 19,485 (ADR 0015 step "metrics first",
+# two runs): the `Vm` in the firmware's main frame grew by the GC's
+# per-phase times and the heap's counters, as [qemu] repl-stack-peak
+# (+216 on the QEMU tether board too).
+# Lowered on 2026-12-03 by -744 to 18,741 (ADR 0015 step 1, "cheap stop-the-world fixes", four runs): the mark
+# stack moved from the `gc::Heap` value into the heap's region, and the
+# `Vm` (with its heap) lives in the firmware's main frame and is moved
+# through `Session::open`, so each copy is 248 B smaller.
+# Raised on 2026-12-03 by ADR 0015 step 2: +312 B to 19,053 (three runs, exact):
+# the `Vm` grew (the idle record, the heap's free lists, fit hints, sweep
+# pointer, threshold and lock) and the REPL holds it in several frames, as
+# qemu.repl-stack-peak.
+# Raised on 2026-12-03 by ADR 0015 step 3: +24 B to 19,077 (four runs,
+# exact): the `Vm` grew (the heap's seal fields, the seal's pause), as
+# qemu.repl-stack-peak.
+programs_stack_peak_bytes = 19077
+# Num micro-benchmarks (t/hw/num-bench.raku, ADR 0014 D4; first measured
+# 2026-12-03 after the M6 review, five runs): microseconds per loop
+# iteration, loop included. Measured: num_base_assign 3.40-3.43,
+# num_base_int_add 3.56-3.58, num_add 12.61-12.63, num_mul 16.73-16.75,
+# num_div 21.07-21.09, num_cmp 10.20-10.23, num_sqrt 288.8-289.0,
+# num_sin 1,116.1-1,116.6, num_to_str 612.8-614.5 (the M33's doubles are
+# compiler-builtins soft-float: its FPU is single precision). Worst + 25%.
+# Raised on 2026-12-03 (ADR 0015 step "metrics first", four runs of the
+# same firmware): num_add 23.11-23.15 (was 12.61-12.63) and num_mul
+# 22.76-22.78 (was 16.73-16.75); num_div 23.47-23.50 rose too, within its
+# budget, while num_sqrt (232-234) and num_to_str (606) got faster and
+# the loop and Int add did not move. Not more instructions: the same
+# arithmetic on tier 1 got cheaper (arith-strings -1.7%), and the
+# allocation path gained a few instructions only (the bytes-claimed
+# counter). Likely the XIP cache (the RP2350's 16 KiB, two-way): in this
+# build `Heap::alloc`, `Vm::alloc` and `Vm::new_num`, all on a boxed
+# Num's path, sit at the same cache sets (addresses equal modulo 8 KiB,
+# within 16 bytes); inlining `new_num` moved the code again and measured
+# 24.10, so it is the layout, not one function (UNVERIFIED: no cache
+# counters). Left for ADR 0015's step 1 (the `gc` crate at opt-level 3
+# moves this code); budget = worst + 25%.
+num_base_assign_us = 4.3
+num_base_int_add_us = 4.5
+# Lowered on 2026-12-03 (ADR 0015 step 1, "cheap stop-the-world fixes", four runs): num_add 14.10-14.12 and
+# num_mul 13.70-13.73 with `gc` at opt-level 3, so the step-"metrics
+# first" raise is undone (that layout is gone); worst + 25%. Still
+# layout-dependent: the base firmware built from another directory read
+# num_mul 31.85 in this session, and this tree with `gc` at "z" 23.10.
+# Raised on 2026-12-03 by ADR 0015 step 3 (four runs): num_add 21.00-21.03
+# (step 2: 12.13), while num_mul 13.10-13.12, num_div 13.81-13.82 (-13%),
+# num_sqrt and the loop did not move or got faster, and tier 1 counts
+# fewer instructions for Num arithmetic (spec-num -1.2%, arith-strings
+# -0.9%). Likely the XIP cache layout again (see the "metrics first" raise
+# above; UNVERIFIED: no cache counters). Worst + 25%.
+# The M7 merge's firmware read 13.71-13.73 (the M7 review asked for 17.2,
+# undoing the step-3 raise). Raised instead on 2026-12-04 by the M7 review
+# fixes (six runs of one firmware): num_add 28.39-28.43, num_to_str
+# 810-812 (+44%), num_mul 16.78-16.80 (+26%), num_div 17.48-17.50
+# (+24%), num_cmp unchanged, while no Num code changed and tier 1's
+# arithmetic programs count the same instructions: the layout flips this
+# benchmark between ~13 and ~28 us from build to build (12.1, 21.0, 13.7,
+# 28.4 over M7's firmwares). Not fixable by code here; a RAM-placed Num
+# path would be (later work). Worst + 25%.
+num_add_us = 35.6
+num_mul_us = 17.2
+num_div_us = 26.4
+num_cmp_us = 12.8
+num_sqrt_us = 361
+num_sin_us = 1396
+# Raised on 2026-12-04 by the M7 review fixes (six runs): 810.0-812.0 us
+# (merge: 562.7-564.3), with num_add; see num_add_us. Worst + 25%.
+num_to_str_us = 1015
+# Edge latency under GC with 40 KB live (t/hw/latency-gc-40k.raku, every
+# board; first measured 2026-12-03 after the M6 review, five runs):
+# median 1,698-1,715, max 9,838-12,633, lag max 843-899, idle 12.4-13.9%.
+# Worst + 25% (the idle share / 1.25). Its 100 KB sibling's median is
+# bimodal (edge_gc_latency_median_us); every run here took the lower mode.
+# Re-based on 2026-12-03 (ADR 0015 step 1, "cheap stop-the-world fixes", four runs, the program pre-sizing its
+# stimulus times as latency-gc.raku): median 1,112-1,125, max 6,734-6,955,
+# lag max 555-647, idle 27.3-28.1%. Worst + 25%.
+edge_gc_40k_latency_median_us = 1410
+# Re-based on 2026-12-03 by ADR 0015 step 2: 4,982-5,248 over eleven
+# runs (was 6,734-6,955 at step 1). Worst + 25%.
+# Re-based by ADR 0015 step 3 (2026-12-03, four runs): 4,642-4,657.
+# Worst + 25%.
+# Raised on 2026-12-04 at the merge of ADR 0015's and ADR 0016's tracks (M7, four `just test-hw` runs of one firmware on a Pico 2):
+# 6,821-6,906 us (the GC track's own four runs: 4,603-4,664). The GC
+# pauses did not move (max_pause_40k 1,612 against 1,617), the event path
+# did: every `.edges` figure is 10-20% slower than the GC track's (idle
+# median 1,085 -> 1,205, under GC 1,127 -> 1,350). A/B on the same Pico 2:
+# the constants track's own firmware (94fc5df, M6's GC) reads the idle
+# median 1,683 against M6's 1,566-1,575 (+7%), so the slowdown comes with
+# ADR 0016's image branches (the `kind_of`, `list_len` and `set_field`
+# tests inlined at every call site, +9-14 KB of flash; tier 1 counts only
+# +0.85% for react-idle) and where the code lands in XIP flash, not with
+# the merge itself. Not fixed here. Worst + 25%.
+edge_gc_40k_latency_max_us = 8640
+edge_gc_40k_lag_max_us = 810
+edge_gc_40k_idle_pct_min = 21.8
+# Constant tables installed (ADR 0016 D10, first recorded 2026-12-04, four
+# runs; tools/run-hw's test "constant tables installed",
+# t/hw/install/const-table.raku). 10,000 reads of the 4096-entry table at
+# scattered indices, microseconds per iteration of the loop: from flash
+# 11.62-11.63, from the same image in RAM 11.64-11.65 (XIP costs nothing
+# measurable here: the table fills the 16 KiB XIP cache, and the
+# interpreter loop runs from SRAM), from a heap copy 10.31-10.32 (the image
+# path costs ~1.3 us a read more: `Vm::image_index` is a flash function).
+# Built at run time instead, the table takes 343.7-343.9 ms. The program's
+# GC heap at its start equals the 2-entry table's (0 B in three of the
+# four runs; the M7 review found 48 B in one, hw2, where the 2-entry
+# control itself read 272 B against 320 elsewhere: a single reading
+# after one collection varies by a few blocks. ADR 0016 asks within
+# 16 B: a budget of 16). Since 2026-12-04 the program reports the least
+# of five readings; six runs then read 0 B (208 B for both tables). The time to its first line (`now` at its
+# first statement, with `:run`): 577-597 us for both table sizes (at the
+# reset, 2.6 ms with a 2-entry table and 8.9 ms with the 4096 one: USB's
+# enumeration meanwhile). Ten REPL lines declaring a 256-entry table keep
+# 18,667 B of Rust heap (1,867 B a line: its image with the table and its
+# evaluation image), the same in every run. Worst + 25%, the Rust heap
+# exact.
+const_read_flash_us = 14.54
+const_read_ram_us = 14.56
+const_read_heap_us = 12.9
+const_table_runtime_build_us = 429820
+const_table_gc_heap_delta_bytes = 16
+const_table_first_line_us = 750
+repl_const_tables_rust_heap_bytes = 18667
+
+[ram]
+# The Pico's ELF figures are measured from `tools/build-rp2 pico` (the
+# firmware builds here); its `--info` figures need a Pico 1 on the runner
+# and stay 0 (not set) until M6 records them.
+# Recorded 2026-12-03 (M6 step 7) from the main checkout: the Pico 2's
+# from `just test-hw` (.data 13,372 + .bss 9,308; the stack from the end of
+# .uninit to the top of SRAM9), the Pico's from `tools/build-rp2 pico`
+# (.data 15,744, of it 15,160 the RAM-placed loop, + .bss 9,316; the
+# thread stack 0x2000_0000-0x2000_8000).
+# Re-measured 2026-12-03 by ADR 0015's step "metrics first" on a Pico 2
+# (`just test-hw`): pico2_gc_free_after_boot_min lowered by 464 to 262,128
+# (the `GC` module's and `class VM`'s objects in the boot heap) and
+# pico2_rust_heap_idle_bytes raised by 52 to 11,228 (the prelude's fourth
+# image), the same deltas as the v6m tether lane's; the statics and the
+# stack unchanged.
+# Re-measured 2026-12-03 by ADR 0015 step 1, "cheap stop-the-world fixes" on a Pico 2: pico2_static_bytes +16
+# to 22,696 (the RAM-placed loop: the call instructions' rewind when a
+# native blocks) and the thread stack -16 with it; pico2_gc_free_after_boot_min
+# -544 to 261,584 (the mark stack's 512 B now in the GC heap's region, and
+# three natives); pico2_rust_heap_idle_bytes 11,224 (-4). The Pico's
+# statics -24 (ARMv6-M code of the same loop).
+# Re-measured on 2026-12-03 by ADR 0015 step 3 (D7) on a Pico 2 (four runs,
+# exact): pico2_static_bytes +260 to 22,956 (the RAM-placed loop: the
+# store check inlined into its heap stores) and the thread stack -256
+# with it; pico2_rust_heap_idle_bytes +952 to 12,196 (the seal's two
+# bitmaps, as RUST_HEAP_IDLE); pico2_gc_free_after_boot_min unchanged
+# (the seal sweeps nothing). The Pico's statics +252 (the same loop as
+# ARMv6-M code, `tools/build-rp2 pico`).
+# Changed on 2026-12-03 by M7 steps 4-5 (ADR 0016 D3; `just budgets`):
+# pico2_static_bytes +940 to 23,620 and so pico2_thread_stack_min -944 to
+# 50,096 (the statics come out of the stack), pico_static_bytes and
+# pico_tethered_static_bytes +628 to 25,688 and 25,672: .data holds the
+# RAM-placed interpreter loop, which grew with the image branches of
+# `kind_of` (+332 B on the Pico), `list_len` and `hash_len`/`hash_slot`,
+# and the inlined `set_field` with its release assert (+80 B for the
+# assert, +228 B for inlining it; see vm_bytes_max). The Pico's loop
+# 15,160 -> 15,788 B (ADR 0016 estimated +0.1-0.3 KB).
+# Raised on 2026-12-03 by +4 B (pico2 23,624, pico 25,692; M7 step 6):
+# `bytecode`'s builder-id counter (ADR 0016 D7: `ConstVal::Word` names its
+# builder), a static `AtomicU32` in .data; not in the tethered profile.
+# Re-based on 2026-12-04 at the M7 tracks' merge (`tools/build-rp2`):
+# pico2_static_bytes 23,900 and pico2_thread_stack_min 49,824, exactly the
+# sum of both tracks' changes; pico_static_bytes 25,900 and
+# pico_tethered_static_bytes 25,880, 36 B below it (the RAM-placed loop as
+# ARMv6-M code: step 9's `image_index` took 84 B out of it, see
+# pico_ram_code_bytes).
+# Raised on 2026-12-04 by +8 B (pico2_static_bytes 23,908; the thread
+# stack -16 to 49,808 with it): the reset fix's two flags in the rp2
+# port's USB module (`UNCONFIRMED`, `FLUSH`, ADR 0017's M8 status notes);
+# the Pico's statics unchanged (its .bss padding holds them).
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): Rust 1.95.0's code generation; the RAM-placed loop (`.data.ram_func`) grew, see pico2_ram_code_bytes: 23,908 -> 23,956 (+48).
+pico2_static_bytes = 23956
+# Lowered on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): the thread stack is what the statics leave, and they grew (pico2_static_bytes): 49,808 -> 49,760 (-48).
+pico2_thread_stack_min = 49760
+# Raised on 2026-12-03 by ADR 0015 step 2: lowered by 32 to 261,552: the two new
+# subs of GC.raku in the boot heap.
+# Lowered on 2026-12-04 by 32 to 261,520 at the M7 tracks' merge (four
+# `just test-hw` runs, exact): the constants track's two natives in the
+# boot heap (the v6m lane's -32 at its step 6).
+pico2_gc_free_after_boot_min = 261520
+# Raised on 2026-12-03 by ADR 0015 step 2: +20 to 11,244: the two new `GC`
+# subs and natives (RUST_HEAP_IDLE 11,981, the tether lanes' figure).
+# Raised on 2026-12-04 by 36 to 12,232 at the M7 tracks' merge (exact): the
+# constants track's prelude subs, their globals and inline-cache slots
+# (+36, RUST_HEAP_IDLE's step-2 figure; the `HELLO` field's +4 is not in
+# the REPL's idle figure).
+pico2_rust_heap_idle_bytes = 12232
+# The RAM-placed interpreter loop (`<board>_ram_code_bytes`: the functions
+# between `__sdata` and `__edata`, `vm::run_slice` with what is inlined
+# into it and its long-branch thunks to flash; elf_report's ram-code-bytes):
+# ADR 0016 D10's ratchet, first recorded 2026-12-04 at the M7 tracks'
+# merge (`tools/build-rp2`), the Pico 2's as v8m code and the Pico's as
+# v6m. It lives in .data, so it is part of <board>_static_bytes; exact.
+# Step 9's `INDEX` path for image tables (one cold call) took 84 B out of
+# the loop as v6m code (tier 1's v6m lane: 16,108 -> 16,024 B) and added 8 B
+# as v8m (14,296 -> 14,304).
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): Rust 1.95.0 (LLVM 22) inlines differently into `run_slice`; its flash calls are the same set except that core's slice failures are one function now, `slice_index_fail`, and `not_heap` is merged into `assert_failed_inner` (ports/rp2/ram-func-allow.txt): 14,002 -> 14,072 (+70).
+pico2_ram_code_bytes = 14072
+# The Pico 2's tethered-only profile, first recorded 2026-12-04 (the M7
+# review: measured by `xtask budgets`, never budgeted); from the ELF,
+# exact. Not run on the board (tools/run-hw runs the full profile).
+# Raised on 2026-12-04 by +8 B to 23,888 (the thread stack -16 to
+# 49,824): the reset fix's two USB flags, as pico2_static_bytes.
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): Rust 1.95.0's code generation; the RAM-placed loop (`.data.ram_func`) grew, see pico2_tethered_ram_code_bytes: 23,888 -> 23,936 (+48).
+pico2_tethered_static_bytes = 23936
+# Lowered on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): the thread stack is what the statics leave, and they grew (pico2_tethered_static_bytes): 49,824 -> 49,792 (-32).
+pico2_tethered_thread_stack_min = 49792
+# Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): as pico2_ram_code_bytes: 14,002 -> 14,072 (+70).
+pico2_tethered_ram_code_bytes = 14072

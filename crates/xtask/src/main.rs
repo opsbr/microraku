@@ -22,7 +22,8 @@ commands:
   difftest [--check-refs] [--no-cache] [--ref NAME=PATH]... [--bin PATH] [FILES...]
       compare t/diff/*.raku output with rakudo/mutsu
   budgets [--skip GROUP]... [--qemu-log FILE] [--hw-log FILE] [--ratchet] [--bin PATH]
-      measure ratchet metrics (groups: cycle roast heap flash qemu wasm) vs budgets.toml;
+      measure ratchet metrics (groups: cycle roast heap flash qemu wasm) vs budgets.toml
+      and boards/*/budgets.toml;
       --hw-log reads the boards' [hw.<board>], [gc.<board>] and [ram] measurements from a tools/run-hw log
   mmu [FILE...]
       minimum mutator utilisation (ADR 0015 D9) of every GC interval log in
@@ -58,7 +59,7 @@ commands:
       board's default profile and the extras of each chip's reference board;
       `check` builds are only type-checked
   ram ELF
-      the budgets.toml [ram] figures of a board's firmware copy
+      the [ram] budget figures of a board's firmware copy
       (microraku-<board>[-tethered].elf) that come from the ELF, as
       `ram.KEY VALUE` lines (tools/run-hw's RAM check of ESP boards)
   usb-reset MAC
@@ -210,7 +211,7 @@ fn cmd_spec(root: &Path, rest: &[String]) -> Result<i32, String> {
 
 fn cmd_test_wasm(root: &Path, rest: &[String]) -> Result<i32, String> {
     let args = Args::parse(rest, &["gate"], &["timeout", "jobs"])?;
-    let (_, doc) = read_budgets(root)?;
+    let doc = budgets::read_budgets(root)?;
     let idle = doc
         .get("ram", "pico2_rust_heap_idle_bytes")
         .and_then(|v| v.as_f64())
@@ -279,13 +280,6 @@ fn roast_options(root: &Path, binary: PathBuf, args: &Args) -> Result<roast::Roa
     })
 }
 
-fn read_budgets(root: &Path) -> Result<(String, toml::Doc), String> {
-    let path = root.join("budgets.toml");
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let doc = toml::parse(&text).map_err(|e| format!("budgets.toml: {e}"))?;
-    Ok((text, doc))
-}
-
 fn cmd_roast(root: &Path, rest: &[String]) -> Result<i32, String> {
     let args = Args::parse(rest, &["ratchet"], &["timeout", "jobs", "bin"])?;
     let binary = util::find_microraku(root, args.value("bin").map(Path::new));
@@ -293,7 +287,7 @@ fn cmd_roast(root: &Path, rest: &[String]) -> Result<i32, String> {
         println!("SKIP roast: {why}");
         return Ok(0);
     }
-    let (text, doc) = read_budgets(root)?;
+    let doc = budgets::read_budgets(root)?;
     let passing_min = doc
         .get("roast", "passing_min")
         .and_then(toml::Value::as_f64)
@@ -303,9 +297,10 @@ fn cmd_roast(root: &Path, rest: &[String]) -> Result<i32, String> {
     print!("{report}");
     let passing = i64::from(result.passing());
     if args.flag("ratchet") && code == 0 && passing > passing_min {
-        let new = toml::set_value(&text, "roast", "passing_min", &toml::Value::Int(passing));
-        std::fs::write(root.join("budgets.toml"), new).map_err(|e| e.to_string())?;
-        println!("# roast: budgets.toml passing_min set to {passing}");
+        let value = toml::Value::Int(passing);
+        for path in budgets::set_values(root, &[(String::from("roast.passing_min"), value)])? {
+            println!("# roast: {path} passing_min set to {passing}");
+        }
     }
     Ok(code)
 }
@@ -497,7 +492,7 @@ fn cmd_budgets(root: &Path, rest: &[String]) -> Result<i32, String> {
         }
     }
     let skipped = |g: &str| skip.contains(&g);
-    let (text, doc) = read_budgets(root)?;
+    let doc = budgets::read_budgets(root)?;
     let mut m = Vec::new();
     if skipped("cycle") {
         m.push(budgets::Measurement::missing(
@@ -589,10 +584,8 @@ fn cmd_budgets(root: &Path, rest: &[String]) -> Result<i32, String> {
     let rows = budgets::compare(&doc, &m);
     print!("{}", budgets::render(&rows));
     if args.flag("ratchet") {
-        let new = budgets::ratchet(&text, &rows);
-        if new != text {
-            std::fs::write(root.join("budgets.toml"), new).map_err(|e| e.to_string())?;
-            println!("# budgets: budgets.toml updated with improved measurements");
+        for path in budgets::set_values(root, &budgets::ratchet(&rows))? {
+            println!("# budgets: {path} updated with improved measurements");
         }
     }
     Ok(budgets::exit_code(&rows))

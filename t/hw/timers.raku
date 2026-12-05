@@ -11,7 +11,8 @@
 #   sleep 0.01, 50 times: how much later than asked it returns
 #     sleep_overshoot_median_us / _max_us
 #
-# tools/run-hw checks the `# metric` lines against budgets.toml [hw.<board>].
+# tools/run-hw checks the `# metric` lines against
+# boards/<board>/budgets.toml [hw.<board>].
 use Test;
 use Board;
 plan 4;

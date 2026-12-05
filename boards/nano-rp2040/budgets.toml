@@ -1,0 +1,155 @@
+[flash]
+# The Arduino Nano RP2040 Connect (`nano-rp2040`, the RP2040 with the
+# Pico's link-time part: the 768 KiB firmware region, boot2-w25q080),
+# first recorded 2026-12-04 when its board definition was added, from
+# `just firmware nano-rp2040` (`tools/build-rp2 nano-rp2040`, release,
+# thumbv6m); exact. 104 B over microraku_pico_bytes (753,152 then): its own pin table,
+# USB product string and `:bootsel` sentence. The 768 KiB slot (786,432 B)
+# holds it, 33,280 B to spare. Run on the board since 2026-12-04 (ADR
+# 0014's M6 status notes, "First RP2040 silicon").
+# Raised on 2026-12-04 by the RP2040 first-silicon fixes (the edge decoder's
+# order, the input Schmitt trigger re-enabled at a pin's first claim, the
+# RP2040 HardFault classifier; the RP2350 shares the first two): 753,152 ->
+# 753,188 (+36).
+microraku_nano_rp2040_bytes = 753188
+
+[gc.nano-rp2040]
+# The Arduino Nano RP2040 Connect (`nano-rp2040`: RP2040 rev B2 at 125
+# MHz with the Pico's RAM split, 141,120 B of GC heap, 77,824 B free after
+# boot), the first RP2040 silicon and the board that stands in for the
+# Pico 1 in M6 (ADR 0014's M6 status notes, "First RP2040 silicon"),
+# first recorded 2026-12-04 from three `just test-hw` runs of one
+# firmware (119 of 119 each), as [gc.pico2]: each budget the worst of the
+# three runs + 25%, a `_min` the measurement / 1.25, set by hand (noisy:
+# `--ratchet` never writes them). The keys are [gc.pico]'s:
+# t/hw/gc.raku and t/hw/gc-idle.raku need more GC heap free than the
+# RP2040 has (`gc-free`).
+# Measured with 40 KB live (t/hw/gc-40k.raku): pause 3,049-3,092 us, mark
+# 3,035-3,080, sweep 14-16 (the rest of a pending lazy sweep).
+max_pause_40k_us = 3870
+max_mark_40k_us = 3850
+max_sweep_40k_us = 20
+# t/hw/gc-idle-40k.raku: 1% of its collections at idle in every run, no
+# overrun. With about 78 KB free and 40 KB of it live nearly every
+# collection is an allocation's; ADR 0015's step-2 table records the
+# Pico 1's idle share and sets no target for it, so the program's test 2
+# passes on the RP2040 with "recorded, not targeted" and
+# idle_share_40k_pct_min stays 0 (not checked; `just budgets` lists the
+# measurement as above it). idle_overruns_40k_max's 0 leaves it unchecked
+# here, as [gc.pico2]'s idle_overruns_max: the program's own TAP test
+# fails on any overrun.
+idle_share_40k_pct_min = 0
+idle_overruns_40k_max = 0
+# t/hw/latency-gc-40k.raku's traced phase: MMU(10 ms) 59-60%, the longest
+# allocation search 390-419 us. Worst / 1.25 and worst + 25%.
+mmu_10ms_40k_pct_min = 47
+alloc_max_40k_us = 530
+
+[hw.nano-rp2040]
+# Tier 2 on the Nano RP2040 Connect (RP2040 rev B2, 125 MHz, code in XIP
+# flash but for the RAM-placed interpreter loop, the firmware's USB CDC
+# console), first recorded 2026-12-04 from the same three runs as
+# [gc.nano-rp2040], with [hw.pico2]'s conventions: each budget the worst
+# of the three runs + 25% (a `_min`: the measurement / 1.25), set by hand,
+# never ratcheted; microseconds unless named otherwise. The keys are
+# [hw.pico]'s (the same chip, split and `# requires:` tags, so the same
+# files run and give them).
+# Edge latency (TEST0 = GPIO25's pull flipped every 10 ms): idle median
+# 1,335-1,338, max 1,605-1,629, lag max 669-679. With 40 KB live
+# (t/hw/latency-gc-40k.raku): median 15,085-15,222, max 19,952-22,860, lag
+# max 633-671, idle 1.9-2.2%: the load keeps the RP2040 about 98% busy, so
+# that median is mostly a queue behind the churn's bodies and the
+# collections (as [hw.pico2]'s edge_gc_latency_median_us was before ADR
+# 0015 step 1; not profiled here), not the event path.
+edge_idle_latency_median_us = 1680
+edge_idle_latency_max_us = 2040
+edge_idle_lag_max_us = 850
+edge_gc_40k_latency_median_us = 19030
+edge_gc_40k_latency_max_us = 28580
+edge_gc_40k_lag_max_us = 840
+edge_gc_40k_idle_pct_min = 1.5
+# t/hw/edge-storm-rp2040.raku (PWM on TEST0 at 1 MHz during a 0.5 s
+# react): it ended after 554-561 ms.
+edge_storm_elapsed_ms = 710
+# Timers (t/hw/timers.raku): tick lateness 807-809, drift 1-4 (the
+# program fails at 1,000; 500 as on the other boards), `sleep 0.01`
+# overshoot median 417-429, max 820-1,067.
+timer_jitter_max_us = 1020
+timer_drift_us = 500
+sleep_overshoot_median_us = 540
+sleep_overshoot_max_us = 1340
+# t/hw/idle.raku's share in WFI: 90.4% in every run.
+idle_pct_min = 72.3
+# The longest gap in t/hw/gc-40k.raku's loop: 5,140-5,162.
+gc_40k_stall_max_us = 6460
+# t/hw/gc-idle-40k.raku's latest tick against its schedule: 509-565.
+gc_idle_40k_timer_late_max_us = 710
+# Num (t/hw/num-bench.raku; add, subtract, multiply and divide through the
+# boot ROM, ADR 0014 D4): base assign 8.28-8.29, Int add 8.72, add 22.69,
+# mul 22.98-22.99, div 23.48-23.49, cmp 20.20-20.21, sqrt 488.48-488.53,
+# sin 3,012.80-3,013.46, to_str 1,032.06-1,033.14.
+num_base_assign_us = 10.37
+num_base_int_add_us = 10.9
+num_add_us = 28.37
+num_mul_us = 28.74
+num_div_us = 29.37
+num_cmp_us = 25.27
+num_sqrt_us = 611
+num_sin_us = 3767
+num_to_str_us = 1292
+# The standalone REPL on the USB console (tools/run-hw checks 3 and 4):
+# line median 6,779-6,795, max 59,338-59,518; compile max 17,052-17,132,
+# the constant line 38,410-38,463; the Rust heap a compile took 8,756, its
+# peak since boot 29,770, the deepest compile's stack 26,560 (of 32,768),
+# the same in every run. + 25%, as the Pico 2's, but for
+# repl_stack_peak_bytes: 26,560 + 25% would be over the 32 KiB thread
+# stack, so its budget is the stack less the board's 2 KiB margin, 30,720
+# (the bound tools/test-qemu-tether check 17 asks of the v6m lane).
+# programs_stack_peak_bytes is the measurement itself (20,528 in every
+# run: a stack peak is deterministic, as [hw.pico2]'s).
+# handler_stack_peak_bytes: `--info`'s handler-stack-peak after the whole
+# run, 1,020 of the 4 KiB handler stack in every run (rp2040js, an
+# emulator, read 1,000); + 25%, since it depends on how the interrupts
+# nest.
+repl_line_us_median = 8500
+repl_line_us_max = 74400
+repl_compile_us_max = 21420
+repl_const_compile_us_max = 48080
+repl_heap_peak_bytes = 10945
+repl_rust_heap_peak_bytes = 37213
+repl_stack_peak_bytes = 30720
+programs_stack_peak_bytes = 20528
+handler_stack_peak_bytes = 1275
+# Constant tables installed (t/hw/install/const-table.raku): reads from
+# flash 25.77-25.78 us, from a heap copy 23.60; built at run time
+# 283,970-284,072 us; the first line after `:run` 763-766 us; the GC heap
+# at the start 208 B for both tables (delta 0; ADR 0016's 16 B bound, as
+# the Pico 2). No RAM-image reads (the 4096-entry table's image is over
+# max_ram_image, as on the Pico), and repl_const_tables_rust_heap_bytes
+# stays 0 (not measured): the REPL session fills the 64 KiB Rust heap at
+# the eighth 256-entry table line (12,940-12,942 B in use before, 26,636-
+# 26,638 after seven), as on the v6m lane, and run-hw records only the ten
+# lines' figure.
+const_read_flash_us = 32.23
+const_read_heap_us = 29.5
+const_table_runtime_build_us = 355100
+const_table_gc_heap_delta_bytes = 16
+const_table_first_line_us = 960
+repl_const_tables_rust_heap_bytes = 0
+
+[ram]
+# The Arduino Nano RP2040 Connect (`nano-rp2040`), first recorded
+# 2026-12-04 from `just firmware nano-rp2040` (exact): the Pico's split
+# and the same statics and RAM-placed loop as pico_static_bytes and
+# pico_ram_code_bytes (.data 16,468 + .bss 9,316; the thread stack
+# 0x2000_0000-0x2000_8000). The `--info` figures from its first `just
+# test-hw` runs, the first RP2040 silicon (2026-12-04, three runs of one
+# firmware, the same in each; tools/run-hw test 2, right after the
+# flash): heap-free-boot 77,824 B of the 141,120 B GC heap (the v6m QEMU
+# lane's heap-free-boot-v6m_min is its tier-1 counterpart), and the Rust
+# heap a booted VM keeps, 12,232 B (the other boards').
+nano_rp2040_static_bytes = 25784
+nano_rp2040_thread_stack_min = 32768
+nano_rp2040_ram_code_bytes = 15880
+nano_rp2040_gc_free_after_boot_min = 77824
+nano_rp2040_rust_heap_idle_bytes = 12232

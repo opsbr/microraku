@@ -22,7 +22,8 @@
 # Pico 2). The array's 10,000 slots take 40,000 B, each tick's 2,000 about
 # 8 KB (2,048 slots).
 #
-# Prints `# metric` lines (budgets.toml [gc.<board>], [hw.<board>]):
+# Prints `# metric` lines (boards/<board>/budgets.toml [gc.<board>],
+# [hw.<board>]):
 #   gc.idle_share_40k_pct_min          the share of the collections made at idle
 #   gc.idle_overruns_40k_max           idle collections that outlasted their slack
 #   hw.gc_idle_40k_timer_late_max_us   the latest tick against its schedule

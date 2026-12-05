@@ -1,0 +1,84 @@
+[flash]
+# Raised on 2026-12-04 by the M9a review fixes, as
+# microraku_esp32c6_devkitc_bytes (plus esp-hal's GPIO interrupt entry's
+# jump table in RAM): 935,612 -> 936,216 (+604); app image 938,224 ->
+# 938,496 B.
+# Raised on 2026-12-04 by M9 step 6 (ADR 0018 status notes): after every
+# flash write the touched pages' MMU entries are rewritten before the
+# cache invalidation (`refresh_in_ram`; Espressif QEMU's cache model
+# copies a page only when its MMU entry changes, so an install was refused
+# there): 936,216 -> 936,346 (+130).
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 936,346 -> 936,446 (+100).
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 936,446 -> 936,574 (+128).
+microraku_esp32c3_rust_bytes = 936574
+# Raised on 2026-12-04 by the M9a review fixes, as
+# microraku_esp32c3_rust_bytes: 582,544 -> 583,178 (+634); app image 609,088
+# -> 609,408 B.
+# Raised on 2026-12-04 by M9 step 6 (ADR 0018 status notes): after every
+# flash write the touched pages' MMU entries are rewritten before the
+# cache invalidation (`refresh_in_ram`; Espressif QEMU's cache model
+# copies a page only when its MMU entry changes, so an install was refused
+# there): 583,178 -> 583,308 (+130).
+# Raised on 2026-12-04 by M9 step 7: the board definition's new
+# `emulated` field (`esp_logic::boards::BoardDef`, kept in flash by the
+# pin bank's static): 583,308 -> 583,324 (+16).
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 583,324 -> 583,424 (+100).
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 583,424 -> 583,552 (+128).
+microraku_esp32c3_rust_tethered_bytes = 583552
+
+[ram]
+# Raised on 2026-12-04 by the M9a review fixes: the loop's jump tables and
+# esp-hal's GPIO interrupt entry's in .data, and .rwdata_dummy's shadow of
+# the larger RAM code: 34,168 -> 34,936 (+768).
+# Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
+# and the MMU entry writes in .rwtext): 34,936 -> 35,024 (+88).
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 35,024 -> 35,040 (+16).
+esp32c3_rust_static_bytes = 35040
+esp32c3_rust_thread_stack_min = 58368
+# Lowered on 2026-12-04 by the M9a review fixes, as
+# esp32c3_rust_static_bytes: 219,776 -> 219,008 (-768).
+# Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
+# and the MMU entry writes in .rwtext): 219,008 -> 218,928 (-80).
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 218,928 -> 218,912 (-16).
+esp32c3_rust_gc_heap_min = 218912
+# Raised on 2026-12-04 by the M9a review fixes, as
+# esp32c6_devkitc_ram_code_bytes: 18,880 -> 18,994 (+114).
+# Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
+# and the MMU entry writes in .rwtext): 18,994 -> 19,072 (+78).
+esp32c3_rust_ram_code_bytes = 19072
+# Raised on 2026-12-04 by the M9a review fixes, as
+# esp32c3_rust_static_bytes: 32,264 -> 33,040 (+776).
+# Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
+# and the MMU entry writes in .rwtext): 33,040 -> 33,128 (+88).
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 33,128 -> 33,144 (+16).
+esp32c3_rust_tethered_static_bytes = 33144
+esp32c3_rust_tethered_thread_stack_min = 58368
+# Lowered on 2026-12-04 by the M9a review fixes, as
+# esp32c3_rust_gc_heap_min: 221,680 -> 220,912 (-768).
+# Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
+# and the MMU entry writes in .rwtext): 220,912 -> 220,816 (-96).
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 220,816 -> 220,800 (-16).
+esp32c3_rust_tethered_gc_heap_min = 220800
+# Raised on 2026-12-04 by the M9a review fixes, as
+# esp32c3_rust_ram_code_bytes: 18,880 -> 18,994 (+114).
+# Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
+# and the MMU entry writes in .rwtext): 18,994 -> 19,072 (+78).
+esp32c3_rust_tethered_ram_code_bytes = 19072
