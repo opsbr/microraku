@@ -125,12 +125,19 @@ flash calls against `ports/qemu/ram-func-allow.txt` and
 `ports/esp/ram-func-allow-xtensa.txt` (the loop's against ports/qemu's
 and `ram-func-allow-xtensa-loop.txt`); no jump table in flash. No Xtensa
 disassembler is in the flake or the esp toolchain, so the Xtensa checks
-decode `.rwtext` themselves (`xtensa_ram_scan` in
-`tools/lib/runner.bash`): every function linearly from its symbol (16-bit
-density instructions by their op0), every `l32r` literal that holds a
-flash function's address (from IRAM a call into flash can only go through
-one), and every `jx` shortly after an `l32r` of a flash data address (a
-jump table). The esp toolchain mangles in v0, so the allow-list checks
+decode `.rwtext` themselves (`xtensa_ram_scan` and `xtensa_ram_decode` in
+`tools/lib/runner.bash`, self-tested on synthetic code by
+`tools/test-xtensa-scan`): every function linearly from its symbol
+(16-bit density instructions by their op0), xtensa-lx-rt's size-0
+assembly (`Reset`, the exception and interrupt entries) up to the next
+symbol, a decode error failing the check; every `l32r` literal that
+holds a flash function's address (from IRAM a call into flash can only
+go through one; `Reset`'s four boot calls are allowed); and every `jx`
+through a register that holds, or was loaded through, a flash data
+address (a jump table), tracked over the function's branches and loops.
+A boot-time table is allowed by a `jump-table:` line of
+`ram-func-allow-xtensa.txt` (esp-hal's `esp32_init`, which runs before
+`.data` is copied). The esp toolchain mangles in v0, so the allow-list checks
 compare inherent methods in one form (`<Type>::method` and legacy
 `module::<impl Type>::method` alike), and closures and integer const
 generics are demangled as c++filt prints them. The S3's app image must
@@ -589,7 +596,7 @@ timing. Groups for `--skip`: `cycle roast heap flash qemu`.
 | `qemu.<bench>-mmu-1m_min` | MMU at 1M instructions of virtual time, permille (a minimum), computed by `xtask budgets` (`crates/xtask/src/mmu.rs`) from the `# gc-trace` and `# gc-interval` lines `tools/run-qemu` prints for every t/qemu program that collected (ADR 0015 D9); `-mmu-1m-v6m_min` on the thumbv6m lane, `-mmu-1m-rv32_min` and `-mmu-1m-rv32imc_min` on the RISC-V lanes. `xtask mmu FILE` prints the MMU and BMU curve of a log |
 | `qemu.<bench>-alloc-max`, `-alloc-sweep-max` | react-blink and gc-churn: the longest allocation search off the fast path and the most lazy sweeping inside one allocation, in instructions, timed by the heap while the suite traces them (ADR 0015 D9) |
 | `qemu.gc-idle-idle-share_min` | permille of `t/qemu/gc-idle.raku`'s collections made at idle (`GC::idle` on), from its GC log (`-idle-share-v6m_min` on the v6m lane) |
-| `hw.<board>.*`, `gc.<board>.*` | tier 2: the `# metric TABLE.<board>.KEY VALUE` lines of a saved `tools/run-hw` log, passed as `--hw-log FILE` (`crates/xtask/src/hwlog.rs`); one table per board definition (`[hw.pico2]`, `[hw.pico]`; ADR 0014 D8); never ratcheted, board timings are noisy. A key of a board the log has no lines for reports `not measured: no pico board in LOG`: the Pico's tables are declared with 0 (not set) until a Pico 1 is on the runner |
+| `hw.<board>.*`, `gc.<board>.*` | tier 2: the `# metric TABLE.<board>.KEY VALUE` lines of a saved `tools/run-hw` log, passed as `--hw-log FILE` (`crates/xtask/src/hwlog.rs`); one table per board definition (`[hw.pico2]`, `[hw.pico]`; ADR 0014 D8) and per non-default size profile (`[hw.esp32s3-papers3-psram]`, `[hw.<board>-tethered]`: a run with `MICRORAKU_HW_SIZE_PROFILE=tethered` or `psram` prints its metrics under that name, so the full build's budgets never judge it, M9 step 10); never ratcheted, board timings are noisy. A key of a board the log has no lines for reports `not measured: no pico board in LOG`: the Pico's tables are declared with 0 (not set) until a Pico 1 is on the runner |
 | `flash.microraku_<board>[_tethered]_bytes` | the rp2 firmware ELFs, which the flash group first builds without a board (`tools/build-rp2`: the Pico 2's, and the Pico's in both size profiles) |
 | `ram.<board>[_tethered]_static_bytes`, `ram.<board>[_tethered]_thread_stack_min`, `ram.<board>[_tethered]_ram_code_bytes` | the newest `microraku-<board>[-tethered].elf` (written by `tools/build-rp2` and `tools/run-hw`) under `ports/*/target` or `$CARGO_TARGET_DIR`: `.data` + `.bss`, the thread stack from its linker symbols (`__microraku_thread_stack_bottom`/`_top`, else `_stack_end`/`_stack_start`), and the RAM-placed interpreter loop (the functions between `__sdata` and `__edata`: `vm::run_slice`, what is inlined into it, its long-branch thunks; `elf_report`'s `ram-code-bytes`; ADR 0016 D10's ratchet, the Pico 2's v8m and the Pico's v6m code); a `--hw-log`'s lines for them win |
 | `flash.microraku_<esp-board>[_tethered]_bytes`, `ram.<esp-board>[_tethered]_static_bytes`, `_thread_stack_min`, `_gc_heap_min`, `_ram_code_bytes` | the ESP firmwares (ADR 0018 D13; board names with `_` for `-`, e.g. `esp32c6_devkitc`), which the flash group first builds without a board (`tools/build-esp`: the C6, the C3-RUST in both size profiles and `esp32c3-qemu`, and under `MICRORAKU_REQUIRE_ESP=1` the S3 boards, the DevKitC also tethered and `psram`, from `<target>/xtensa`; it fails when an app image does not fit its partition): the ELF's flash sections; the statics are main RAM up to esp-hal's `_stack_end_cpu0` (on the C3 including `.rwdata_dummy`, the shadow of the RAM code), the thread stack and the GC heap are the boot-time carve's (`esp_logic::boards::carve` from that symbol), the RAM code is `.rwtext` (`_rwtext_start` .. `_rwtext_end`: `vm::run_slice` and esp-hal's and esp-rtos's RAM functions). A `psram` build (`ram.<board>_psram_*`) has no `_gc_heap_min`: its carve is the Rust heap |
@@ -609,7 +616,8 @@ reset, and run one more test of their own: the console's open and close
 leave the chip running and `--hard-reset` restarts it (docs/board.md,
 "An ESP board on the computer"). The skips by requirement tag of a run of the
 default set must be exactly the board's lines of `t/hw/expected-skips.txt`
-(ADR 0014 D8: on a Pico, the 18 files of D8's table); any other is a
+(ADR 0014 D8: on a Pico, the 18 files of D8's table; `<board>-tethered`
+and `<board>-psram` for those size profiles); any other is a
 failed runner check. The programs that need an event script or arguments
 are left out of a board run, not skipped. It
 ends with the board-only programs
@@ -625,6 +633,18 @@ per program, in a fresh VM: a phase that runs after another in the same
 program inherits its heap and timing (see docs/board.md, "Measured on a
 Pico 2"), and a load whose period divides the stimulus's always lands at
 the same place against it (`t/hw/mmio-edges.raku`).
+The idle-collection programs (ADR 0015 D5) need a heap that fills:
+`t/hw/gc-idle.raku` (`gc-free 200000`) first takes a ballast string
+that leaves 256 KiB free, just above the Pico 2's 261,520 B (which gets
+none), and `t/hw/gc-idle-40k.raku` one that leaves 160 KiB (no board
+with its GC heap in internal RAM gets one), so a `gc-psram` build's
+8 MiB heap is collected as often as an internal one and the metrics
+stay comparable. A tag has no upper bound, so gc-idle-40k is for the
+chips whose boards have less than gc-idle's 200,000 B free: `chip
+rp2040|esp32c3|esp32s3` (a `gc-psram` build runs both). Such ballasts
+(`'x' x N`, also `t/qemu/freelist-link-wrap.raku`'s of the whole heap)
+copy by doubling (`Vm::repeat`): a copy a byte at a time took 2.7 µs a
+byte on the PaperS3's PSRAM, past the 8 s watchdog for 8 MB.
 
 After the tethered REPL check, tier 2 runs packages end to end (ADR 0013,
 about 6 s): `t/pkg/app` copied to a temporary directory, `microraku pkg
@@ -657,7 +677,12 @@ path without XIP: flash minus RAM is the XIP cost, RAM minus heap the
 image path's). In the standalone REPL after it, ten lines that each
 declare a 256-entry table: the Rust heap they keep,
 `repl_const_tables_rust_heap_bytes` (their line images and evaluation
-images, ADR 0016 D7). The previous program is restored, as above.
+images, ADR 0016 D7), recorded only when all ten ran. A board whose REPL
+session has less than 32 KiB of room (`--info`'s `rust-heap-bytes` less
+`xtask board`'s `repl_heap_reserve`: the Pico's, the C3's and the C6's
+24 KiB) may fill it with these lines, as with check 5's large
+constants ("this REPL session has filled the board's RAM", `:new` asked
+for, never a reset); on any other board that fails. The previous program is restored, as above.
 
 `budgets.toml` is parsed by a small TOML subset parser (tables, `key = value`
 with integers, floats, booleans and strings, comments).
@@ -1019,12 +1044,13 @@ missing QEMU (or, for the S3, a missing esp toolchain) a bail-out.
   off read the same from an unmodelled pad. Their expected skips are in
   `t/hw/expected-skips.txt` (`esp32c3-qemu`, `esp32s3-qemu`: 18 files
   each).
-* **The `gc-psram` lane** is not a whole run-hw: Espressif's PSRAM model
-  writes about 0.6 MB/s (a 1 MB string takes 1.7 s), so
-  `t/qemu/freelist-link-wrap.raku`'s ballast of the whole 8 MiB heap is
+* **The `gc-psram` lane** is not a whole run-hw: in step 7
+  `t/qemu/freelist-link-wrap.raku`'s ballast of the whole 8 MiB heap was
   one VM step of about 14 s, past the tether's 9 s for a reply, and
-  run-hw's out-of-memory flood does not exhaust the build's 209 KiB Rust
-  heap. It checks `--info` (`heap-bytes` 8,388,608) and runs, against the
+  run-hw's `1;` flood did not exhaust the build's 209 KiB Rust heap.
+  Since M9 step 10 both are fixed (`'x' x N` copies by doubling, about
+  1 s for that program on this lane, run by hand; run-hw floods nested
+  blocks on such a heap), but the lane has not been widened. It checks `--info` (`heap-bytes` 8,388,608) and runs, against the
   host, the default set's programs whose `gc-free` the internal build
   does not have, and `examples/blink.raku`.
 * **No Xtensa core lane.** ADR 0018 D12's `-M sim -cpu esp32s3` lane
@@ -1120,7 +1146,7 @@ playground's console runs every board transcript in the gate too
 | 0 | `ports/common/runtime/tests/console.rs` (the justfile's `unit`: board-runtime built without `standalone-repl`, with the host's prelude blob in `MICRORAKU_PRELUDE_BLOB`) | the `console` transcripts (`tethered-only.txt`: typed Raku refused with one line, the tethered `:help`, `:run`; `run-none.txt`) on the tethered-only simulator, its banner, and `HELLO`/`INFO` saying `repl` tethered-only and the chip. On a board, `--repl-transcripts` runs the `console` transcripts instead of the `board` ones when `:info` says `repl: tethered-only` |
 | 1 | `tools/test-qemu-tether`, group `repl` (checks 16-19), on both lanes | the board transcripts over the QEMU board's UART (`microraku --board PORT --repl-transcripts`), typed and pasted, those whose `# requires:` the board does not meet skipped and counted; the nesting transcript at the board's `max_depth` (32, or 20 on the v6m lane: `nesting-d20.txt`) with the stack peak, which must leave 8 KiB (the board's 2 KiB stack margin on the v6m lane) unused; a session filled to its limit, a 1 KiB class near it, a 2 KiB flood three times (the heap must not grow after the second); a `constant` far larger than the Rust heap refused, a large `note` cut and a large `say` streamed (200 KB/100 KB, or 70 KB/60 KB on the Pico's split), none a reset; Ctrl-C of the installed program and the REPL in its VM; framed mode afterwards. The board runs with `-icount shift=0` (`tether_qemu_extra`; until the M4 review it never reached QEMU and the figure was host nanoseconds), so `:info`'s `repl-compile-ns` is an instruction count: `# icount repl-compile` (typed runs of the transcripts without control keys, and without `programs*.txt`, ADR 0014's 50-line programs, which run in the second pass only) and `# icount repl-stack-peak` feed `budgets.toml [qemu]`. `MICRORAKU_QEMU_TETHER_GROUPS=repl` runs only this group (about 5 s) |
 | 1 | `tools/test-qemu-esp` (the esp shell's `just test-qemu`, ADR 0018 step 7) | `tools/run-hw`'s checks 3-6 below on the real `esp32c3-qemu` and `esp32s3-qemu` firmware on Espressif's QEMU, over UART0 on a TCP port (the plain console opened as `/dev/tcp`), with the expected skips of `t/hw/expected-skips.txt`; their `hw.<board>.*` figures printed, not budgeted |
-| 2 | `tools/run-hw` checks 3-6 (2 is the `[ram]` check), before the programs (so every tethered run after them also shows framed mode working after REPL use; about 9 s) | 3: every board transcript over the Pico 2's USB CDC console (`microraku --board PORT --repl-transcripts t/repl/*.txt`), typed and pasted; `run-blink.txt` when `examples/blink.raku` is installed (`:run`, Ctrl-C in its react, the REPL in its VM with a working `$led`), `run-none.txt` on a board without a program (check 6 runs it with blink uninstalled for the moment). `t/repl/programs*.txt` (ADR 0014's 50-line programs and dense class) run apart from the others, as check 4, after the statistics are taken, on a board reset for them: their stack peak is `hw.<board>.programs_stack_peak_bytes` (the 50-line programs' headroom), the rest printed, not budgeted. Check 3's timings and the board's `:info` become `[hw.<board>]` metrics: `repl_line_us_median`/`_max` (Enter to the next prompt, USB included, typed Raku lines of passing transcripts), `repl_compile_us_max` (compiles that ran no compile-time code), `repl_const_compile_us_max` (those that did: a constant computed while the line compiles, ADR 0016), `repl_stack_peak_bytes`, `repl_heap_peak_bytes`, `repl_rust_heap_peak_bytes`; each skipped transcript is listed with its reason. 5: what needs a real board, on the console driven from bash (`stty raw`): Ctrl-C of `sleep 30`, a 300-byte line refused, typed and inside a pasted sub (the paste's rest is discarded, none of it runs), a 2 KiB flood three times (out of memory while compiling, the Rust heap the same after the third as after the second, the session goes on). 6: `microraku --board -e` and `--install` after REPL use (`blink.raku` re-installed when it is the installed program, installed and uninstalled on a board without one; another program is left alone), with `t/repl/run-none.txt` run in between while nothing is installed. On a tethered-only firmware (`--info` repl: tethered-only, `MICRORAKU_HW_SIZE_PROFILE=tethered` or a board whose default profile is tethered) 3 runs the `console` transcripts and 4 and 5 are skipped: there is no compiler on the board |
+| 2 | `tools/run-hw` checks 3-6 (2 is the `[ram]` check), before the programs (so every tethered run after them also shows framed mode working after REPL use; about 9 s) | 3: every board transcript over the Pico 2's USB CDC console (`microraku --board PORT --repl-transcripts t/repl/*.txt`), typed and pasted; `run-blink.txt` when `examples/blink.raku` is installed (`:run`, Ctrl-C in its react, the REPL in its VM with a working `$led`), `run-none.txt` on a board without a program (check 6 runs it with blink uninstalled for the moment). `t/repl/programs*.txt` (ADR 0014's 50-line programs and dense class) run apart from the others, as check 4, after the statistics are taken, on a board reset for them: their stack peak is `hw.<board>.programs_stack_peak_bytes` (the 50-line programs' headroom), the rest printed, not budgeted. Check 3's timings and the board's `:info` become `[hw.<board>]` metrics: `repl_line_us_median`/`_max` (Enter to the next prompt, USB included, typed Raku lines of passing transcripts), `repl_compile_us_max` (compiles that ran no compile-time code), `repl_const_compile_us_max` (those that did: a constant computed while the line compiles, ADR 0016), `repl_stack_peak_bytes`, `repl_heap_peak_bytes`, `repl_rust_heap_peak_bytes`; each skipped transcript is listed with its reason. 5: what needs a real board, on the console driven from bash (`stty raw`): Ctrl-C of `sleep 30`, a 300-byte line refused, typed and inside a pasted sub (the paste's rest is discarded, none of it runs), a 2 KiB flood three times (out of memory while compiling, the Rust heap the same after the third as after the second, the session goes on; the REPL's input limit is 2 KiB, so on a Rust heap above the Pico 2's 128 KiB, a `gc-psram` build's, the flood is nested blocks, `{{1}};`, about twice the heap per byte of `1;` statements), constants of 1,000-19,000 bytes (refused or compiled, never a reset; only a board with less than 32 KiB of REPL session room may fill its session with them). 6: `microraku --board -e` and `--install` after REPL use (`blink.raku` re-installed when it is the installed program, installed and uninstalled on a board without one; another program is left alone), with `t/repl/run-none.txt` run in between while nothing is installed. On a tethered-only firmware (`--info` repl: tethered-only, `MICRORAKU_HW_SIZE_PROFILE=tethered` or a board whose default profile is tethered) 3 runs the `console` transcripts and 4 and 5 are skipped: there is no compiler on the board |
 
 `repl-compile` is not exactly reproducible and grows with the host's
 load (118.6M-126.0M alone, 129.5M-136.8M with four boards at once, 166.6M

@@ -1,8 +1,10 @@
 # Flash functions that RAM code (`.rwtext`) of the S3 (Xtensa) ESP firmware
-# may call, beyond ports/qemu/ram-func-allow.txt (ADR 0018 D12).
+# may call, beyond ports/qemu/ram-func-allow.txt (ADR 0018 D12), and the
+# RAM functions that may dispatch through a jump table in flash.
 #
-# tools/check-esp-elf decodes every function in `.rwtext`
-# (tools/lib/runner.bash, xtensa_ram_scan: no Xtensa disassembler is at
+# tools/check-esp-elf decodes every function in `.rwtext`, xtensa-lx-rt's
+# assembly (`Reset`, the exception and interrupt entries) among them
+# (tools/lib/runner.bash, xtensa_ram_decode: no Xtensa disassembler is at
 # hand, so it reads the `l32r` literals each RAM function loads; from IRAM
 # every call into flash goes through one) and fails on a flash function
 # that neither list names. The interpreter loop (`vm::run_slice`) calls the
@@ -85,6 +87,15 @@ esp_rtos::task::trigger_scheduler
 <esp_rtos::task::TaskQueue<esp_rtos::task::TaskTimerQueueElement>>::push
 <esp_rtos::timer::TimeDriver>::arm_next_wakeup
 
+# ---- xtensa-lx-rt's `Reset` ------------------------------------------------
+# The reset entry (assembly in `.rwtext`) calls the start-up hooks and then
+# `main`, all in flash, once at boot: the flash cache is on (the ROM
+# bootloader maps the app), and nothing has written flash yet.
+default_mem_hook
+__init_data
+__post_init
+main
+
 # ---- xtensa-lx-rt's default handlers ----------------------------------------
 # xtensa-lx-rt keeps its default exception and interrupt handlers in
 # `.rwtext`; they panic with the formatted frame (never reached here: the
@@ -107,3 +118,18 @@ microraku_esp::safeboot::crash
 esp_rtos::fmt::__unwrap_failed::<esp_rtos::fmt::NoneError>
 core::option::unwrap_failed
 ?core::result::unwrap_failed
+
+# ---- Jump tables in flash (check 4) -----------------------------------------
+# `jump-table: NAME` lets the RAM function NAME dispatch through a jump
+# table in flash `.rodata` (xtensa_ram_decode's `tables`). Only for code
+# that runs once at boot, before anything writes flash; the interpreter
+# loop's and every run-time path's tables go to RAM (ports/esp/build.rs,
+# `rwdata_hook.x`).
+#
+# esp-hal's `esp32_init` (`.rwtext` on the S3, called by `__pre_init` from
+# `Reset`) configures the CPU caches through the ROM and then sets up the
+# interrupts (`setup_interrupts`, inlined), whose loop dispatches through
+# a table in flash; the read comes after `Cache_Resume_DCache`, with the
+# flash cache on (the ROM bootloader runs the app from it). It runs before
+# `.data` is copied, so the table cannot move into `.data` (rwdata_hook.x).
+jump-table: esp_hal::soc::xtensa::esp32_init

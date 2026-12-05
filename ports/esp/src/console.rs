@@ -19,7 +19,17 @@
 //!   50 ms while output waits (no host reads: the USJ cannot tell an open
 //!   port on the C3 and S3), the console drops output and counts it
 //!   (`INFO`'s `console-dropped`), and says so once a host reads again.
-//!   The VM never waits on USB.
+//!   Except in the boot grace (`txdrain::BOOT_GRACE_US`, 3 s from the
+//!   first drain): then a stalled FIFO never enters drop mode, so the
+//!   banner and an autorun program's first lines wait for the host to
+//!   reopen the port after a reset. On the C3 and S3, where `connected`
+//!   is SOF-based (true while the board is enumerated, with or without a
+//!   terminal), a program that fills the 1 KiB ring and the runtime's
+//!   8 KiB console queue (`board_runtime::console::TX_MAX`) in that window
+//!   waits, until the grace ends and the drain enters drop mode or until
+//!   `HOST_STALL_US` (2 s) passes without progress; on the C6 the host's
+//!   DTR gates output first (low: discarded, never waits). Past the grace
+//!   the VM waits on USB only within the 50 ms stall.
 //! - **Connected**: on the C6 (`cfg(console_dtr)`), the host's DTR
 //!   (`USB_SERIAL_JTAG_CHIP_RST_REG.USB_SERIAL_JTAG_DTR`, C6 TRM §32.3.2),
 //!   as the Picos' CDC: while it is low, output is discarded. On the C3 the

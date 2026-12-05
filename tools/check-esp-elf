@@ -14,8 +14,9 @@
 #    on RISC-V disassembled with llvm-objdump (tools/lib/runner.bash,
 #    riscv_ram_targets), on the S3 (Xtensa) decoded from their bytes for
 #    the `l32r` literals every call into flash goes through
-#    (xtensa_ram_scan: no Xtensa disassembler is at hand); every call into
-#    flash must be allow-listed in ports/qemu/ram-func-allow.txt (the
+#    (xtensa_ram_scan: no Xtensa disassembler is at hand; it fails, and so
+#    does this check, when a RAM function does not decode); every call
+#    into flash must be allow-listed in ports/qemu/ram-func-allow.txt (the
 #    loop's slow paths, shared with every lane) or
 #    ports/esp/ram-func-allow-<arch>.txt (`rv32`, `xtensa`: the ESP
 #    firmware's own, the float helpers among them). Names no longer called
@@ -28,7 +29,10 @@
 #    cannot hide behind them.
 # 4. **No jump table in flash** (docs/design.md, "Interpreter placement"):
 #    no RAM function dispatches through a table in a flash window
-#    (riscv_flash_jump_tables; on the S3 xtensa_ram_scan's `tables`). The
+#    (riscv_flash_jump_tables; on the S3 xtensa_ram_scan's `tables`, which
+#    tracks the table's address through the registers), except one that
+#    ports/esp/ram-func-allow-<arch>.txt names on a `jump-table:` line
+#    (code that runs once at boot, before anything writes flash). The
 #    loop's tables (and on the S3 Embassy's `__pender`'s) go to RAM
 #    through ports/esp/build.rs's `rwdata_hook.x`.
 # 5. **No atomics on the C3** (`riscv32imc`): no AMO, LR or SC instruction
@@ -101,15 +105,23 @@ $quiet || echo "# float-helpers: compiler-builtins"
 # 2. RAM placement.
 report="$(mktemp "${TMPDIR:-/tmp}/check-esp-elf.XXXXXX")"
 allow="$(mktemp "${TMPDIR:-/tmp}/check-esp-allow.XXXXXX")"
-trap 'rm -f "$report" "$allow"' EXIT
+calls_allow="$(mktemp "${TMPDIR:-/tmp}/check-esp-calls.XXXXXX")"
+trap 'rm -f "$report" "$allow" "$calls_allow"' EXIT
+readelf_cmd=()
+find_readelf || die "no readelf, llvm-readelf or Rust llvm-tools readobj"
+# The ESP list's call names; its `jump-table:` lines are check 4's.
+grep -Ev '^[[:space:]]*jump-table:' "$esp_allow" >"$calls_allow" || true
+if [[ $arch == xtensa ]] && ! xtensa_ram_scan "$elf" calls >/dev/null; then
+    die "the Xtensa RAM-placement check cannot run: no .rwtext, or a RAM function did not decode"
+fi
 if $quiet; then
     report_firmware "$elf" >"$report"
 else
     report_firmware "$elf" | tee "$report"
 fi
-cat "$root/ports/qemu/ram-func-allow.txt" "$esp_allow" "$root/$loop_allow" >"$allow"
+cat "$root/ports/qemu/ram-func-allow.txt" "$calls_allow" "$root/$loop_allow" >"$allow"
 mapfile -t unexpected < <(unexpected_ram_calls "$report" "$allow")
-mapfile -t stale < <(stale_ram_calls "$report" "$esp_allow")
+mapfile -t stale < <(stale_ram_calls "$report" "$calls_allow")
 if [[ ${#stale[@]} -gt 0 ]] && ! $quiet; then
     printf "# not called by this build (ports/esp/ram-func-allow-$arch.txt): %s\n" "${stale[@]}"
 fi
@@ -119,11 +131,10 @@ if [[ ${#unexpected[@]} -gt 0 ]]; then
 fi
 
 # 3. The loop's own calls.
-readelf_cmd=()
-find_readelf || die "no readelf, llvm-readelf or Rust llvm-tools readobj"
 if [[ $arch == xtensa ]]; then
     loop_calls="$(xtensa_ram_scan "$elf" calls 'vm9run_slice' | demangle_report all |
-        sed 's/^/# ram-func-flash-call: /')" || die "no .rwtext: the Xtensa RAM-placement check cannot run"
+        sed 's/^/# ram-func-flash-call: /')" ||
+        die "the Xtensa RAM-placement check cannot run: no .rwtext, or a RAM function did not decode"
 else
     loop_calls="$(riscv_ram_targets "$elf" 'vm9run_slice' | demangle_report all |
         sed 's/^/# ram-func-flash-call: /')" || die "no llvm-objdump: the RISC-V RAM-placement check cannot run"
@@ -139,15 +150,39 @@ $quiet || echo "# loop-flash-calls: $(grep -c . <<<"$loop_calls")"
 
 # 4. Jump tables.
 if [[ $arch == xtensa ]]; then
-    mapfile -t tables < <(xtensa_ram_scan "$elf" tables | demangle_report all)
+    tables_found="$(set -o pipefail; xtensa_ram_scan "$elf" tables | demangle_report all)" ||
+        die "the Xtensa jump-table check cannot run: no .rwtext, or a RAM function did not decode"
 else
-    mapfile -t tables < <(riscv_flash_jump_tables "$elf" | demangle_report all)
+    tables_found="$(set -o pipefail; riscv_flash_jump_tables "$elf" | demangle_report all)" ||
+        die "no llvm-objdump: the RISC-V jump-table check cannot run"
+fi
+# FOUND-or-ALLOWED: `<` lines are tables found and not allowed, `>` lines
+# allowed tables this build no longer has.
+table_diff="$(awk "$ram_name_norm"'
+    FILENAME == ARGV[1] {
+        if (!sub(/^[ \t]*jump-table:[ \t]*/, "")) next
+        sub(/(^|[ \t])#.*/, ""); gsub(/^[ \t]+|[ \t]+$/, "")
+        if ($0 != "") allowed[norm($0)] = $0
+        next
+    }
+    $0 != "" { found[norm($0)] = 1; if (!(norm($0) in allowed)) print "< " $0 }
+    END { for (a in allowed) if (!(a in found)) print "> " allowed[a] }' "$esp_allow" <(echo "$tables_found"))"
+mapfile -t tables < <(sed -n 's/^< //p' <<<"$table_diff")
+if ! $quiet; then
+    sed -n 's/^> //p' <<<"$table_diff" |
+        while read -r t; do echo "# no jump table in flash in this build (ports/esp/ram-func-allow-$arch.txt): $t"; done
 fi
 if [[ ${#tables[@]} -gt 0 ]]; then
     printf '# dispatches through a jump table in flash: %s\n' "${tables[@]}"
-    die "${#tables[@]} RAM function(s) read a jump table through the flash cache (ports/esp/build.rs, rwdata_hook.x)"
+    die "${#tables[@]} RAM function(s) read a jump table through the flash cache (ports/esp/build.rs, rwdata_hook.x; or a boot-only one on a jump-table: line of ports/esp/ram-func-allow-$arch.txt)"
 fi
-$quiet || echo "# flash-jump-tables: 0"
+if ! $quiet; then
+    if [[ -n $tables_found ]]; then
+        echo "# flash-jump-tables: 0 (allowed: ${tables_found//$'\n'/, })"
+    else
+        echo "# flash-jump-tables: 0"
+    fi
+fi
 
 # 5. No atomic instructions on an `imc` target (the C3 has no A
 # extension: an AMO, LR or SC would trap; portable-atomic's single-core

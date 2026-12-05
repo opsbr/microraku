@@ -81,9 +81,12 @@ test-host: unit spec roast difftest image-lists wasm-spec run-hw-selftest
 # /dev/serial/by-id, sysfs and runners.local.toml; the Picos, and the ESP
 # boards by MAC, ADR 0018 D12), about 4 s. In the gate since M9 step 8 (M9a
 # criterion 3); the tether client's line rules and `--board auto` against
-# a fake tty are unit tests of crates/tether (`unit`).
+# a fake tty are unit tests of crates/tether (`unit`). Then
+# tools/test-xtensa-scan: the S3 post-link scanner (tools/check-esp-elf)
+# on synthetic Xtensa code.
 run-hw-selftest:
     tools/test-run-hw
+    tools/test-xtensa-scan
 
 # Unit tests: the root workspace, then the port workspaces' host-testable
 # crates (ports/common: tether protocol, program store with its power-loss

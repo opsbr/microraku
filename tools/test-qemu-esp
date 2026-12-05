@@ -274,10 +274,13 @@ echo "# test-qemu-esp: $board ($size_profile) on $qemu_bin ${qemu_machine[*]}${i
 # program of run-hw's default set that asks for more GC heap than the
 # internal-RAM build has free (`# requires: gc-free N` above it: the files
 # the full lane skips) plus examples/blink.raku. Not the whole run-hw:
-# Espressif's PSRAM model writes about 0.6 MB/s (a 1 MB string takes
-# 1.7 s), so t/qemu/freelist-link-wrap.raku's ballast of the whole heap is
-# one VM step of about 14 s, past the tether's 9 s for a reply, and the
-# REPL flood of run-hw's test 5 does not run out of a 209 KiB Rust heap.
+# step 7 found t/qemu/freelist-link-wrap.raku's ballast of the whole heap
+# one VM step of about 14 s, past the tether's 9 s for a reply, and
+# run-hw's test-5 flood not running out of this build's 209 KiB Rust
+# heap. Both are fixed since M9 step 10 (`'x' x N` copies by doubling:
+# that program takes about 1 s here now, checked by hand; the flood is
+# nested blocks on a Rust heap above 128 KiB), but this check has not
+# been widened yet.
 psram_check() {
     local n=0 failed=0 info rel host_status board_status internal_free need
     local -a progs=()

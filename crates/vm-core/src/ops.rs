@@ -1496,16 +1496,21 @@ impl Vm {
             return Err(self.oom());
         }
         // Built in place on the GC heap: a too-large result is a clean OOM.
+        // One copy of the operand, then the result doubles itself, so an
+        // 8 MB `'x' x 8_000_000` is 23 copies, not 8 million calls (on an
+        // ESP32-S3 with its heap in PSRAM the calls took 2.7 µs a byte,
+        // past the 8 s watchdog).
         let mark = self.heap.save();
         self.root(s.0)?;
-        let r = self
-            .new_str_zeroed(len as usize, chars as usize)
-            .inspect(|&d| {
-                let mut at = 0;
-                for _ in 0..count {
-                    at = self.str_copy_into(d, at, s);
-                }
-            });
+        let len = len as usize;
+        let r = self.new_str_zeroed(len, chars as usize).inspect(|&d| {
+            let mut at = self.str_copy_into(d, 0, s);
+            while at < len {
+                let k = at.min(len - at);
+                self.str_copy_within(d, 0, at, k);
+                at += k;
+            }
+        });
         self.heap.restore(mark);
         r
     }

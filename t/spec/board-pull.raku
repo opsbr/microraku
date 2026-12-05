@@ -2,15 +2,16 @@
 # use Board: `$pin.pull` changes an input's pull while it keeps listening
 # (HAL `pin_pull`). A floating input follows its pull, so pulling it the
 # other way is an edge: on the host and QEMU a simulated level, on a
-# Pico 2 the real pad and GPIO interrupt (tools/run-hw runs this file there
-# too; GPIO 2 and 3 must be unconnected). Espressif's QEMU models no pad
-# (`pads`, ADR 0018 D12). Every react ends when what it
-# waits for has arrived, since on a board the bodies take real time.
+# board the real pad and GPIO interrupt (tools/run-hw runs this file there
+# too; its named test pins TEST0 and TEST1 must be unconnected: TEST1 is
+# an output, then an input). Espressif's QEMU models no pad (`pads`, ADR
+# 0018 D12). Every react ends when what it waits for has arrived, since
+# on a board the bodies take real time.
 use Test;
 use Board;
 plan 12;
 
-my $p = Pin.new(2, :in, :pull-down);
+my $p = Pin.new('TEST0', :in, :pull-down);
 nok $p.read, 'pulled down: low';
 is $p.pull('up'), $p, '.pull returns the pin';
 ok $p.read, 'pulled up: high';
@@ -61,6 +62,9 @@ is $p.dropped - $d0, 8, '.dropped counts the rest';
 
 throws-like { $p.pull('sideways') }, X::AdHoc, message => "a pull is 'up', 'down' or 'none', not 'sideways'",
     'an unknown pull';
-throws-like { Pin.new(25, :out).pull('up') }, X::AdHoc,
+# A plain GPIO output (not `LED`: on a board whose LED is a WS2812 or
+# active low, the LED pin has no pull at all, a different error).
+throws-like { Pin.new('TEST1', :out).pull('up') }, X::AdHoc,
     message => 'cannot change the pull of pin: pin is not configured for this operation', 'outputs have no pull to change';
-ok Pin.new(3, :in, :pull-up).pull('down').read == False, 'a fresh input too';
+# Configuring TEST1 as an input again makes it one.
+ok Pin.new('TEST1', :in, :pull-up).pull('down').read == False, 'a fresh input too';

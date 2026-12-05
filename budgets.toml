@@ -164,7 +164,8 @@ passing_min = 0            # never decreases
 # Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check: 369788 -> 371052 (+1264).
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 371,052 -> 365,756 (-5296).
 # Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): the QEMU board's pin names now resolve through port_common::board::RunTime::pin (TEST0, TEST1, PinName; pin_named 118 -> 182 B), and the machine outliner re-partitions around it: 365,756 -> 365,836 (+80).
-vm_bytes_max = 365836  # [293716]
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 365,836 -> 365,940 (+104).
+vm_bytes_max = 365940  # [293716]
 # The same firmware built for thumbv6m-none-eabi (the tier-1 v6m lane,
 # ADR 0014 D8: ARMv6-M code, the RP2040's instruction set), first
 # recorded 2026-12-03 (M6 step 3) from `just budgets`: +14,460 B (+4.5%)
@@ -191,15 +192,18 @@ vm_bytes_max = 365836  # [293716]
 # Raised on 2026-12-04 by the M7 review fixes: the constant writer's visited set and children-first order, `&__const-copy`'s memo, `&__const-prep`'s element cap, `.cache` of a pending list, the free lists' range check: 385984 -> 387244 (+1260).
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 387,244 -> 380,532 (-6712).
 # Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): as vm_bytes_max: the shared pin names (TEST0, TEST1): 380,532 -> 380,612 (+80).
-vm_bytes_v6m_max = 380612
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 380,612 -> 380,716 (+104).
+vm_bytes_v6m_max = 380716
 # The same firmware on the RISC-V lanes (ADR 0018 D12, D13; ports/qemu-esp
 # on QEMU's virt, `microraku-qemu-esp`), first recorded 2026-12-04 (M9
 # step 4): rv32imac (the C6's ISA) and rv32imc (the C3's). RV32 code is
 # about 19% larger than the M33's here (365,836 B): the VM, builtins and
 # HAL compile to more bytes, as ADR 0018's measurement row found for the
 # core crates (+23%).
-vm_bytes_rv32_max = 436904
-vm_bytes_rv32imc_max = 436928
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 436,904 -> 437,032 (+128).
+vm_bytes_rv32_max = 437032
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 436,928 -> 437,056 (+128).
+vm_bytes_rv32imc_max = 437056
 # VM + builtins + board runtime + parser + compiler: the QEMU tether
 # firmware (`microraku-qemu-tether`), which carries the on-board compiler
 # since M4 (ADR 0012). Measured by `xtask budgets` from tools/test-qemu-tether's
@@ -343,7 +347,8 @@ vm_bytes_rv32imc_max = 436928
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 696,152 -> 686,800 (-9352).
 # Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): the tether firmware: the shared pin names (TEST0, TEST1; pin_named +64 B), port_common::safeboot's decision over ResetKind (parse 40 -> 44 B, the Overflow and BrownOut arms), BoardInfo's `:bootsel` sentence and the INFO `console-dropped` hook: 686,800 -> 686,912 (+112).
 # Raised on 2026-12-04 by M9 step 5 (the ESP firmware, ADR 0018 D6): the program store asks `Flash::mapped_shows` before it commits an install (default true; the ESP flash checks the slot's CRC through its cache) and `StoreError::StaleCache` adds its message: 686,912 -> 687,000 (+88).
-vm_compiler_bytes_max = 687000  # [307200 provisional]
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 687,000 -> 687,088 (+88).
+vm_compiler_bytes_max = 687088  # [307200 provisional]
 # The tether firmware built for thumbv6m-none-eabi with the Pico's RAM
 # split (ADR 0014 D8), first recorded 2026-12-03 (M6 step 3): +26,656 B
 # (+4.3%) over the M33 build; besides Thumb-1 code, the v6m build adds
@@ -379,14 +384,17 @@ vm_compiler_bytes_max = 687000  # [307200 provisional]
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 725,888 -> 710,132 (-15756).
 # Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): as vm_compiler_bytes_max: 710,132 -> 710,244 (+112).
 # Raised on 2026-12-04 by M9 step 5 (the ESP firmware, ADR 0018 D6): the program store asks `Flash::mapped_shows` before it commits an install (default true; the ESP flash checks the slot's CRC through its cache) and `StoreError::StaleCache` adds its message: 710,244 -> 710,332 (+88).
-vm_compiler_bytes_v6m_max = 710332
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 710,332 -> 710,436 (+104).
+vm_compiler_bytes_v6m_max = 710436
 # The tether firmware on the RISC-V lanes (`microraku-qemu-esp-tether`,
 # the C6's and the C3's settings), first recorded 2026-12-04 (M9 step 4):
 # 827,308 B on both, against the M33's 686,912 (+20%).
 # Raised on 2026-12-04 by M9 step 5 (the ESP firmware, ADR 0018 D6): the program store asks `Flash::mapped_shows` before it commits an install (default true; the ESP flash checks the slot's CRC through its cache) and `StoreError::StaleCache` adds its message; on RV32 LLVM also inlines and outlines the runtime's service path differently around it: 827,308 -> 827,804 (+496).
-vm_compiler_bytes_rv32_max = 827804
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 827,804 -> 827,932 (+128).
+vm_compiler_bytes_rv32_max = 827932
 # Raised on 2026-12-04 by M9 step 5 (the ESP firmware, ADR 0018 D6): the program store asks `Flash::mapped_shows` before it commits an install (default true; the ESP flash checks the slot's CRC through its cache) and `StoreError::StaleCache` adds its message; on RV32 LLVM also inlines and outlines the runtime's service path differently around it: 827,308 -> 827,804 (+496).
-vm_compiler_bytes_rv32imc_max = 827804
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 827,804 -> 827,932 (+128).
+vm_compiler_bytes_rv32imc_max = 827932
 # Per-ELF flash, first recorded 2026-12-03 (M2). pico2 (was rp2350) and
 # tether are the board firmwares (VM + board runtime + tether server + chip
 # HAL); pico2 includes the 60,048-byte prelude blob linked at the prelude partition,
@@ -467,7 +475,8 @@ vm_compiler_bytes_rv32imc_max = 827804
 # table of boards gained `playground => 'rp2350'` (the browser playground's
 # board name); measured by M8 step 6's first full `just budgets`.
 # Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): the suite firmware's pin names through port_common::board (TEST0, TEST1): 557,648 -> 557,664 (+16).
-microraku_qemu_suite_bytes = 557664  # [66272]
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 557,664 -> 557,776 (+112).
+microraku_qemu_suite_bytes = 557776  # [66272]
 # Raised on 2026-12-03 by +688 B (M5 phase 1, ADR 0013): the prelude's
 # Test and Board export their symbols as `&Test::EXPORT::DEFAULT::ok`,
 # `Board::EXPORT::DEFAULT::Pin` (+ `?mod Test`, `?mod Board`), and their
@@ -539,7 +548,8 @@ microraku_qemu_prelude_bytes = 66320  # [60048]
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 696,152 -> 686,800 (-9352).
 # Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): as vm_compiler_bytes_max: 686,800 -> 686,912 (+112).
 # Raised on 2026-12-04 by M9 step 5 (the ESP firmware, ADR 0018 D6): the program store asks `Flash::mapped_shows` before it commits an install (default true; the ESP flash checks the slot's CRC through its cache) and `StoreError::StaleCache` adds its message: 686,912 -> 687,000 (+88).
-microraku_qemu_tether_bytes = 687000  # [310616]
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 687,000 -> 687,088 (+88).
+microraku_qemu_tether_bytes = 687088  # [310616]
 # Raised on 2026-12-03 to 359,856 (M3 hw-events): HEAD 578d4a4 measured
 # 358,384 (+1,384 over the M2 value); M3 adds +1,472: `Pin.pull`
 # (prelude +400 B), the edge task's lost-edge check, the faster XIP setup
@@ -627,7 +637,8 @@ microraku_qemu_tether_bytes = 687000  # [310616]
 # Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 727,668 -> 727,864 (+196).
 # Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): the shared board schema (port_common::board: pin names with TEST0/TEST1, the `:bootsel` sentence from the board), port_common::safeboot over ResetKind (two more banner arms) and the INFO `console-dropped` hook: 727,864 -> 728,080 (+216).
 # Raised on 2026-12-04 by M9 step 5 (the ESP firmware, ADR 0018 D6): the program store asks `Flash::mapped_shows` before it commits an install (default true; the ESP flash checks the slot's CRC through its cache) and `StoreError::StaleCache` adds its message: 728,080 -> 728,168 (+88).
-microraku_pico2_bytes = 728168  # [357000]
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 728,168 -> 728,224 (+56).
+microraku_pico2_bytes = 728224  # [357000]
 # The Pico (RP2040, ADR 0014 D5: a 768 KiB firmware region), first
 # recorded 2026-12-03 (M6 step 7) from the main checkout's `tools/build-rp2
 # pico` and `tools/build-rp2 pico tethered` (release, thumbv6m): firmware
@@ -662,7 +673,8 @@ microraku_pico2_bytes = 728168  # [357000]
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 759,424 -> 752,636 (-6788).
 # Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): as microraku_pico2_bytes: 752,636 -> 752,900 (+264).
 # Raised on 2026-12-04 by M9 step 5 (the ESP firmware, ADR 0018 D6): the program store asks `Flash::mapped_shows` before it commits an install (default true; the ESP flash checks the slot's CRC through its cache) and `StoreError::StaleCache` adds its message: 752,900 -> 752,980 (+80).
-microraku_pico_bytes = 752980
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 752,980 -> 753,048 (+68).
+microraku_pico_bytes = 753048
 # Raised on 2026-12-03 by ADR 0015 step 2: +7,268 B to 435,172: as vm_bytes_max.
 # Raised on 2026-12-03 by ADR 0015 step 3 (D7, boot objects out of the mark): +14,192 B to 449,364: as
 # vm_bytes_max.
@@ -678,7 +690,8 @@ microraku_pico_bytes = 752980
 # Tightened on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 465,516 -> 463,228 (-2288).
 # Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): as microraku_pico2_bytes: 463,228 -> 463,460 (+232).
 # Raised on 2026-12-04 by M9 step 5 (the ESP firmware, ADR 0018 D6): the program store asks `Flash::mapped_shows` before it commits an install (default true; the ESP flash checks the slot's CRC through its cache) and `StoreError::StaleCache` adds its message: 463,460 -> 463,540 (+80).
-microraku_pico_tethered_bytes = 463540
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 463,540 -> 463,608 (+68).
+microraku_pico_tethered_bytes = 463608
 # The Pico 2's tethered-only profile (`tools/build-rp2 pico2 tethered`,
 # ADR 0014 D3), first recorded 2026-12-04 (the M7 review: measured, never
 # budgeted); exact. tools/run-hw runs the full profile only.
@@ -703,7 +716,12 @@ microraku_pico2_tethered_bytes = 446596
 # cache invalidation (`refresh_in_ram`; Espressif QEMU's cache model
 # copies a page only when its MMU entry changes, so an install was refused
 # there): 940,108 -> 940,210 (+102).
-microraku_esp32c6_devkitc_bytes = 940210
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 940,210 -> 940,310 (+100).
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 940,310 -> 940,438 (+128).
+microraku_esp32c6_devkitc_bytes = 940438
 # Raised on 2026-12-04 by the M9a review fixes, as
 # microraku_esp32c6_devkitc_bytes (plus esp-hal's GPIO interrupt entry's
 # jump table in RAM): 935,612 -> 936,216 (+604); app image 938,224 ->
@@ -713,7 +731,12 @@ microraku_esp32c6_devkitc_bytes = 940210
 # cache invalidation (`refresh_in_ram`; Espressif QEMU's cache model
 # copies a page only when its MMU entry changes, so an install was refused
 # there): 936,216 -> 936,346 (+130).
-microraku_esp32c3_rust_bytes = 936346
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 936,346 -> 936,446 (+100).
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 936,446 -> 936,574 (+128).
+microraku_esp32c3_rust_bytes = 936574
 # Raised on 2026-12-04 by the M9a review fixes, as
 # microraku_esp32c3_rust_bytes: 582,544 -> 583,178 (+634); app image 609,088
 # -> 609,408 B.
@@ -725,7 +748,12 @@ microraku_esp32c3_rust_bytes = 936346
 # Raised on 2026-12-04 by M9 step 7: the board definition's new
 # `emulated` field (`esp_logic::boards::BoardDef`, kept in flash by the
 # pin bank's static): 583,308 -> 583,324 (+16).
-microraku_esp32c3_rust_tethered_bytes = 583324
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 583,324 -> 583,424 (+100).
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 583,424 -> 583,552 (+128).
+microraku_esp32c3_rust_tethered_bytes = 583552
 # Raised on 2026-12-04 by the M9a review fixes, as
 # microraku_esp32c3_rust_bytes (no hardware backstop code on this board):
 # 935,578 -> 936,068 (+490); app image 938,176 -> 938,416 B.
@@ -737,7 +765,8 @@ microraku_esp32c3_rust_tethered_bytes = 583324
 # Raised on 2026-12-04 by M9 step 7: the board has an `LED` now (GPIO7, a
 # plain output, so tier 1's lanes run blink and the packages test), and
 # the board definition its `emulated` field: 936,198 -> 936,240 (+42).
-microraku_esp32c3_qemu_bytes = 936240
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 936,240 -> 936,368 (+128).
+microraku_esp32c3_qemu_bytes = 936368
 # The S3 firmwares (ADR 0018 step 6, D13), built by `xtask budgets` only
 # under MICRORAKU_REQUIRE_ESP=1 in `nix develop .#esp` (otherwise "not
 # measured: skipped"): esp 1.97.0.0, `-Zbuild-std=core,alloc`,
@@ -750,25 +779,57 @@ microraku_esp32c3_qemu_bytes = 936240
 # and its gc-psram build 1,067,632, of 2,031,616. Exact, measured
 # 2026-12-04; built, not run on an S3 (esp32s3-qemu boots on Espressif's
 # QEMU).
-microraku_esp32s3_devkitc_bytes = 1063415
-microraku_esp32s3_devkitc_tethered_bytes = 657663
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 1,063,415 -> 1,063,595 (+180).
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 1,063,595 -> 1,063,695 (+100).
+microraku_esp32s3_devkitc_bytes = 1063695
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 657,663 -> 657,843 (+180).
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 657,843 -> 657,951 (+108).
+microraku_esp32s3_devkitc_tethered_bytes = 657951
 # Raised on 2026-12-04 by M9 step 7: the board definition's new
 # `emulated` field (`esp_logic::boards::BoardDef`): 1,067,523 -> 1,067,539
 # (+16).
-microraku_esp32s3_devkitc_psram_bytes = 1067539
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 1,067,539 -> 1,067,719 (+180).
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 1,067,719 -> 1,067,819 (+100).
+microraku_esp32s3_devkitc_psram_bytes = 1067819
 # esp32s3-qemu's `gc-psram` build, first recorded 2026-12-04 by M9 step 7
 # (tier 1's `esp32s3 psram` lane, tools/test-qemu-esp; built and measured
 # under MICRORAKU_REQUIRE_ESP=1 as the other S3 firmwares).
-microraku_esp32s3_qemu_psram_bytes = 1063555
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 1,063,555 -> 1,063,655 (+100).
+microraku_esp32s3_qemu_psram_bytes = 1063655
 # Raised on 2026-12-04 by M9 step 7, as
 # microraku_esp32s3_devkitc_psram_bytes: 1,063,459 -> 1,063,475 (+16).
-microraku_esp32s3_devkitc_v10_bytes = 1063475
-microraku_esp32s3_xiao_bytes = 1056867
-microraku_esp32s3_papers3_bytes = 1055791
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 1,063,475 -> 1,063,655 (+180).
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 1,063,655 -> 1,063,755 (+100).
+microraku_esp32s3_devkitc_v10_bytes = 1063755
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 1,056,867 -> 1,057,047 (+180).
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 1,057,047 -> 1,057,147 (+100).
+microraku_esp32s3_xiao_bytes = 1057147
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 1,055,791 -> 1,055,971 (+180).
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run), less the PaperS3's merged refused-pin ranges (`esp_logic::boards`, GPIO16 and GPIO46 refused): 1,055,971 -> 1,056,063 (+92).
+microraku_esp32s3_papers3_bytes = 1056063
 # Raised on 2026-12-04 by M9 step 7: the board has an `LED` now (GPIO21,
 # a plain output, for tier 1's lane) and the definition its `emulated`
 # field: 1,059,507 -> 1,059,543 (+36).
-microraku_esp32s3_qemu_bytes = 1059543
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run): 1,059,543 -> 1,059,643 (+100).
+microraku_esp32s3_qemu_bytes = 1059643
 
 [heap]
 peak_bytes_max = 0         # 0 = not measured yet
@@ -1345,6 +1406,123 @@ const_table_gc_heap_delta_bytes = 0
 const_table_first_line_us = 0
 repl_const_tables_rust_heap_bytes = 0
 
+[gc.esp32s3-papers3]
+# The M5Stack PaperS3 (ESP32-S3R8 at 240 MHz, the S3 firmware with its GC
+# heap in internal RAM: 216,656 B, 152,208 B free after boot), first
+# recorded 2026-12-04 by M9 step 10 (ADR 0018 status notes, "Step 10"):
+# four `just test-hw` runs of one firmware (the boot grace, board-pull by
+# pin names, gc-idle's `gc-free 200000`), as [gc.pico2]: each budget the
+# worst of the four runs + 25%, a `_min` the measurement / 1.25, set by
+# hand (noisy: `--ratchet` never writes them). t/hw/gc-idle.raku needs
+# more GC heap free than this board has (`gc-free`), so idle_share_pct_min
+# and idle_overruns_max have no key here.
+# Measured: with 100 KB live (t/hw/gc.raku) pause 2,186-2,415 us, mark
+# 2,157-2,410, sweep 29; with 40 KB live (t/hw/gc-40k.raku) pause
+# 1,302-1,310, mark 1,273-1,281, sweep 28-29 (the sweep is the rest of
+# a pending lazy sweep).
+max_pause_us = 3020
+max_pause_40k_us = 1640
+max_mark_us = 3020
+max_sweep_us = 37
+max_mark_40k_us = 1610
+max_sweep_40k_us = 37
+# The latency-gc loads' MMU(10 ms) 68-69% and 77-80% (D10 asked >= 45%),
+# their longest allocation search 509-531 and 331-607 us.
+mmu_10ms_pct_min = 54
+mmu_10ms_40k_pct_min = 61
+alloc_max_us = 670
+alloc_max_40k_us = 760
+# t/hw/gc-idle-40k.raku (run on the S3 since M9 step 10's `chip
+# rp2040|esp32c3|esp32s3`, with its ticks stamped as Ints): 22 of 22
+# collections at idle (100%) and no overrun in three runs on 2026-12-04.
+idle_share_40k_pct_min = 80
+idle_overruns_40k_max = 0
+
+[hw.esp32s3-papers3]
+# Tier 2 on the M5Stack PaperS3 (ESP32-S3R8, 240 MHz, code in flash
+# through the S3's cache, the USB-Serial-JTAG console), first
+# recorded 2026-12-04 by M9 step 10 from the same four runs as
+# [gc.esp32s3-papers3], with [hw.pico2]'s conventions: each budget the
+# worst of the four runs + 25% (a `_min`: the measurement / 1.25), set by
+# hand, never ratcheted; microseconds unless named otherwise. Not
+# measured on this board: edge_mmio_* and edge_pwm_* (t/hw/mmio-edges.raku
+# is `chip rp2350`), edge_storm_elapsed_ms (the edge-storm programs are
+# the RP2 chips'), gc_idle_timer_late_max_us (t/hw/gc-idle.raku,
+# `gc-free`), const_read_ram_us (the 4096-entry table's image is over
+# this board's max_ram_image).
+# Edge latency (TEST0 = GPIO1's pull flipped every 10 ms, as on the Pico
+# 2): idle median 1,324-1,346, max 1,418-1,438, lag max 1,270-1,274;
+# under GC (100 KB live) median 2,138-2,259, max 6,697-6,776, lag max
+# 1,262-1,297, idle 9.9-10.3%; with 40 KB live median 1,767-1,810, max
+# 5,630-5,870, lag max 1,182-1,361, idle 17.9-18.0%. The idle lag (the
+# `.pull` call to the edge's stamp) is about twice the Pico 2's; where
+# the time goes is not attributed (UNVERIFIED).
+edge_idle_latency_median_us = 1690
+edge_idle_latency_max_us = 1800
+edge_idle_lag_max_us = 1600
+edge_gc_latency_median_us = 2830
+edge_gc_latency_max_us = 8470
+edge_gc_lag_max_us = 1630
+edge_gc_idle_pct_min = 7.9
+edge_gc_40k_latency_median_us = 2270
+edge_gc_40k_latency_max_us = 7340
+edge_gc_40k_lag_max_us = 1710
+edge_gc_40k_idle_pct_min = 14.3
+# Timers (t/hw/timers.raku): tick lateness 632-678, drift 10-29 (the
+# program fails at 1,000; 500 as on the Pico 2), `sleep 0.01` overshoot
+# median 761-779, max 1,596-1,633.
+timer_jitter_max_us = 850
+timer_drift_us = 500
+sleep_overshoot_median_us = 980
+sleep_overshoot_max_us = 2050
+# The longest gap in t/hw/gc.raku's loop 3,415-3,435, t/hw/gc-40k.raku's
+# 2,493-2,510; t/hw/idle.raku's share in WFI 95.8% in every run.
+gc_stall_max_us = 4300
+gc_40k_stall_max_us = 3140
+idle_pct_min = 76.6
+# t/hw/gc-idle-40k.raku's latest tick (three runs, 2026-12-04): 382-405.
+gc_idle_40k_timer_late_max_us = 510
+# The standalone REPL on the USB-Serial-JTAG console (tools/run-hw checks
+# 3 and 4): line median 10,396-10,444, max 62,841-63,048; compile max 15,417-15,427, the constant line
+# 29,265; the Rust heap a compile took 12,582, its peak since boot
+# 35,802, the deepest compile's stack 38,469 (of 65,536), the same in
+# every run. + 25%, as the Pico 2's; programs_stack_peak_bytes the
+# measurement itself (20,485 in every run: a stack peak is
+# deterministic, as [hw.pico2]'s).
+repl_line_us_median = 13060
+repl_line_us_max = 78810
+repl_compile_us_max = 19290
+repl_const_compile_us_max = 36590
+repl_heap_peak_bytes = 15728
+repl_rust_heap_peak_bytes = 44753
+repl_stack_peak_bytes = 48087
+programs_stack_peak_bytes = 20485
+# Num (t/hw/num-bench.raku; the LX7's doubles are compiler-builtins'
+# soft float, ADR 0018 D8): base assign 3.23-3.27, Int add 3.54, add
+# 8.72-8.74, mul 8.65-8.66, div 9.41, cmp 8.36-8.37, sqrt 106.2-106.3,
+# sin 920.1-920.6, to_str 238.6-238.7.
+num_base_assign_us = 4.09
+num_base_int_add_us = 4.43
+num_add_us = 10.93
+num_mul_us = 10.83
+num_div_us = 11.77
+num_cmp_us = 10.47
+num_sqrt_us = 133
+num_sin_us = 1151
+num_to_str_us = 299
+# Constant tables installed (t/hw/install/const-table.raku): reads from
+# flash 9.73-9.74 us, from a heap copy 9.02-9.03; built at run time 93.3
+# ms; the first line after `:run` 1,204-1,208 us; the GC heap at the start
+# 208 B for both tables (delta 0; ADR 0016's 16 B bound, as the Pico 2);
+# ten 256-entry REPL table lines keep 18,667 B of Rust heap (exact, the
+# Pico 2's figure too).
+const_read_flash_us = 12.18
+const_read_heap_us = 11.29
+const_table_runtime_build_us = 116700
+const_table_gc_heap_delta_bytes = 16
+const_table_first_line_us = 1510
+repl_const_tables_rust_heap_bytes = 18667
+
 [ram]
 # The boards' RAM (ADR 0014 D8), deterministic, so exact: a budget is the
 # measured value, `xtask budgets --ratchet` writes improvements, and any
@@ -1488,13 +1666,21 @@ pico_rust_heap_idle_bytes = 0
 # 35,560 (+696).
 # Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
 # and the MMU entry writes in .rwtext): 35,560 -> 35,616 (+56).
-esp32c6_devkitc_static_bytes = 35616
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 35,616 -> 35,632 (+16).
+esp32c6_devkitc_static_bytes = 35632
 esp32c6_devkitc_thread_stack_min = 58896
 # Lowered on 2026-12-04 by the M9a review fixes: the carve starts after the
 # statics (esp32c6_devkitc_static_bytes): 350,160 -> 349,456 (-704).
 # Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
 # and the MMU entry writes in .rwtext): 349,456 -> 349,408 (-48).
-esp32c6_devkitc_gc_heap_min = 349408
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 349,408 -> 349,392 (-16).
+esp32c6_devkitc_gc_heap_min = 349392
 # Raised on 2026-12-04 by the M9a review fixes: the MMU map and cache
 # invalidation run from RAM (`map_in_ram`, `invalidate_in_ram`): 18,334 ->
 # 18,390 (+56).
@@ -1506,13 +1692,21 @@ esp32c6_devkitc_ram_code_bytes = 18438
 # the larger RAM code: 34,168 -> 34,936 (+768).
 # Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
 # and the MMU entry writes in .rwtext): 34,936 -> 35,024 (+88).
-esp32c3_rust_static_bytes = 35024
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 35,024 -> 35,040 (+16).
+esp32c3_rust_static_bytes = 35040
 esp32c3_rust_thread_stack_min = 58368
 # Lowered on 2026-12-04 by the M9a review fixes, as
 # esp32c3_rust_static_bytes: 219,776 -> 219,008 (-768).
 # Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
 # and the MMU entry writes in .rwtext): 219,008 -> 218,928 (-80).
-esp32c3_rust_gc_heap_min = 218928
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 218,928 -> 218,912 (-16).
+esp32c3_rust_gc_heap_min = 218912
 # Raised on 2026-12-04 by the M9a review fixes, as
 # esp32c6_devkitc_ram_code_bytes: 18,880 -> 18,994 (+114).
 # Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
@@ -1522,13 +1716,21 @@ esp32c3_rust_ram_code_bytes = 19072
 # esp32c3_rust_static_bytes: 32,264 -> 33,040 (+776).
 # Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
 # and the MMU entry writes in .rwtext): 33,040 -> 33,128 (+88).
-esp32c3_rust_tethered_static_bytes = 33128
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 33,128 -> 33,144 (+16).
+esp32c3_rust_tethered_static_bytes = 33144
 esp32c3_rust_tethered_thread_stack_min = 58368
 # Lowered on 2026-12-04 by the M9a review fixes, as
 # esp32c3_rust_gc_heap_min: 221,680 -> 220,912 (-768).
 # Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
 # and the MMU entry writes in .rwtext): 220,912 -> 220,816 (-96).
-esp32c3_rust_tethered_gc_heap_min = 220816
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 220,816 -> 220,800 (-16).
+esp32c3_rust_tethered_gc_heap_min = 220800
 # Raised on 2026-12-04 by the M9a review fixes, as
 # esp32c3_rust_ram_code_bytes: 18,880 -> 18,994 (+114).
 # Moved on 2026-12-04 by M9 step 6, as the flash keys (`refresh_in_ram`
@@ -1557,29 +1759,81 @@ esp32c3_qemu_ram_code_bytes = 19204
 # so about 214 KB, not D7's 236,792 B. The stack is the 64 KiB asked (the
 # S3's guard needs no 8 KiB alignment). A gc-psram build's carve is its
 # Rust heap: no `_gc_heap_min`. Exact, measured 2026-12-04.
-esp32s3_devkitc_static_bytes = 53796
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 53,796 -> 53,812 (+16).
+esp32s3_devkitc_static_bytes = 53812
 esp32s3_devkitc_thread_stack_min = 65536
-esp32s3_devkitc_gc_heap_min = 214224
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 214,224 -> 214,208 (-16).
+esp32s3_devkitc_gc_heap_min = 214208
 esp32s3_devkitc_ram_code_bytes = 26516
-esp32s3_devkitc_tethered_static_bytes = 51872
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 51,872 -> 51,888 (+16).
+esp32s3_devkitc_tethered_static_bytes = 51888
 esp32s3_devkitc_tethered_thread_stack_min = 65536
-esp32s3_devkitc_tethered_gc_heap_min = 216160
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 216,160 -> 216,144 (-16).
+esp32s3_devkitc_tethered_gc_heap_min = 216144
 esp32s3_devkitc_tethered_ram_code_bytes = 26516
-esp32s3_devkitc_psram_static_bytes = 57300
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 57,300 -> 57,316 (+16).
+esp32s3_devkitc_psram_static_bytes = 57316
 esp32s3_devkitc_psram_thread_stack_min = 65536
 esp32s3_devkitc_psram_ram_code_bytes = 29413
-esp32s3_devkitc_v10_static_bytes = 53796
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 53,796 -> 53,812 (+16).
+esp32s3_devkitc_v10_static_bytes = 53812
 esp32s3_devkitc_v10_thread_stack_min = 65536
-esp32s3_devkitc_v10_gc_heap_min = 214224
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 214,224 -> 214,208 (-16).
+esp32s3_devkitc_v10_gc_heap_min = 214208
 esp32s3_devkitc_v10_ram_code_bytes = 26516
-esp32s3_xiao_static_bytes = 51348
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 51,348 -> 51,364 (+16).
+esp32s3_xiao_static_bytes = 51364
 esp32s3_xiao_thread_stack_min = 65536
-esp32s3_xiao_gc_heap_min = 216672
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 216,672 -> 216,656 (-16).
+esp32s3_xiao_gc_heap_min = 216656
 esp32s3_xiao_ram_code_bytes = 26516
-esp32s3_papers3_static_bytes = 51348
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 51,348 -> 51,364 (+16).
+esp32s3_papers3_static_bytes = 51364
 esp32s3_papers3_thread_stack_min = 65536
-esp32s3_papers3_gc_heap_min = 216672
+# Re-based on 2026-12-04 by M9 step 10: the console's boot grace
+# (board-runtime `txdrain`: output waits up to `BOOT_GRACE_US` after boot
+# for the host to reopen the port, found by the PaperS3's first tier-2 run):
+# 216,672 -> 216,656 (-16).
+esp32s3_papers3_gc_heap_min = 216656
 esp32s3_papers3_ram_code_bytes = 26516
+# The PaperS3's after-boot keys, first recorded 2026-12-04 by M9 step 10
+# (tools/run-hw test 2 on the board, ADR 0018 status notes "Step 10"):
+# heap-free-boot 152,208 B in the four runs of [hw.esp32s3-papers3]
+# (152,144 B is the figure t/hw/expected-skips.txt and t/hw/gc-idle.raku
+# record for this board the same day; the floor takes the lower), and
+# the Rust heap a booted VM keeps, 12,232 B (the Pico 2's).
+esp32s3_papers3_gc_free_after_boot_min = 152144
+esp32s3_papers3_rust_heap_idle_bytes = 12232
 esp32s3_qemu_static_bytes = 50804
 esp32s3_qemu_thread_stack_min = 65536
 esp32s3_qemu_gc_heap_min = 217216
@@ -2253,7 +2507,8 @@ react-blink-event-poll-max-v6m = 3566
 react-idle-event-poll-max-v6m = 3556
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 21091 -> 21099 (+8).
 # Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 21,099 -> 21,116 (+17).
-react-idle-event-latency-max-v6m = 21116
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run), which moves the v6m suite's code: 21,116 -> 21,122 (+6).
+react-idle-event-latency-max-v6m = 21122
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 25867 -> 25917 (+50).
 # Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 25,917 -> 25,931 (+14).
 react-blink-event-latency-max-v6m = 25931
@@ -2506,7 +2761,8 @@ gc-idle-gc-overflows-v6m = 0
 # Raised on 2026-12-04 by the M7 review fixes: the free lists' range check that cannot wrap (one compare more per list pop, ADR 0015 D4 R3) and layout: 29818 -> 29819 (+1).
 # Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 29,819 -> 30,221 (+402).
 # Tightened on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): as gc-churn-v6m: 30,221 -> 30,218 (-3).
-react-blink-alloc-max-v6m = 30218
+# Re-based on 2026-12-04 by M9 step 10: string repetition by doubling (vm-core `Vm::repeat` copies the operand once and doubles the result with `str_copy_within`, found by the PaperS3's `gc-psram` run), which moves the v6m suite's code: 30,218 -> 30,221 (+3).
+react-blink-alloc-max-v6m = 30221
 # Raised on 2026-12-04 by M9 step 0 (Rust 1.95.0, ADR 0018 D1): compiled by Rust 1.95.0 (LLVM 22) instead of 1.90.0 (LLVM 20), which generates, inlines and lays out code differently (the step's other changes are lint fixes): 54,768 -> 55,774 (+1006).
 # Raised on 2026-12-04 by M9 step 2 (shared board code, ADR 0018 D3): as gc-churn-v6m: 55,774 -> 55,776 (+2).
 react-blink-alloc-sweep-max-v6m = 55776

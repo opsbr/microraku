@@ -619,6 +619,23 @@ out (C3 TRM §30.4). Decision, in `board-runtime`:
 * On the C6, DTR low gates output exactly as on the Pico, and the timeout
   is the second line of defence.
 
+Amended by M9 step 10 (2026-12-04, the PaperS3's first tier-2 run): a
+**boot grace**. For `BOOT_GRACE_US` (3 s, `board_runtime::txdrain`) from
+the drain's first call (boot), a stalled FIFO does not enter drop mode.
+After a reset the USJ comes back before the host has reopened the port
+(the PaperS3's host reopened it about 1 s after the reset), and the
+50 ms rule dropped the banner and an autorun program's first line
+(run-hw's packages test: 39 blink lines of 40, no banner). So "the VM
+never waits on USB" no longer holds in that window: on the C3 and S3,
+where `connected()` is SOF-based (true whenever the board is enumerated,
+with or without a terminal), a program that fills the 1 KiB ring and
+then the runtime's 8 KiB console queue (`console::TX_MAX`) in the first
+3 s waits, until the grace ends and the drain enters drop mode, or until
+the runtime's `HOST_STALL_US` (2 s without progress) drops the queue. On
+the C6, DTR gates output first: with the port closed, output is
+discarded and never waits. Past the grace the rules above apply
+unchanged (the VM waits at most for one 50 ms stall).
+
 ### The host side
 
 * **Finding a board.** USJ strings are fixed, so the
@@ -2787,7 +2804,13 @@ step):
   `call8` cannot reach flash, so every flash call goes through one), and a
   `jx` within 8 instructions of an `l32r` of a flash data address is a
   jump table. D12 planned to read every aligned word of `.rwtext`; reading
-  only `l32r` literals gives no spurious entries. Found: Embassy's
+  only `l32r` literals gives no spurious entries. (Changed in step 10's
+  review: the 8-instruction window missed a table address hoisted out of
+  a loop, so the scan now tracks registers over branches and loops,
+  decodes the size-0 assembly (`Reset`, the exception entries) and fails
+  on a decode error; it found esp-hal's boot-time `esp32_init` table in
+  flash, allowed by a `jump-table:` line of `ram-func-allow-xtensa.txt`,
+  and `Reset`'s four boot calls.) Found: Embassy's
   `__pender` (esp-rtos, `#[ram]`) dispatches through a jump table in flash
   on the S3 (not on RISC-V): its `.rodata.__pender` joins
   `rwdata_hook.x`. The loop calls the same 75 slow paths as every lane
@@ -2861,7 +2884,9 @@ step):
     3, charge state 4, USB detection 5, the power-off line 44 (UART0's RX
     pad). `TEST0`/`TEST1` G1/G2 (the expansion port), `LED` GPIO0 lit when
     high, no BOOT button read. UNVERIFIED: GPIO16's and GPIO43's wiring,
-    the LED's polarity, whether the board has a BOOT button.
+    the LED's polarity, whether the board has a BOOT button. (Corrected
+    in step 10: M5GFX's panel wiring makes 16 the pixel clock, 45 the
+    output enable and 46 the panel's power; 16 and 46 are refused too.)
   * The XIAO's `D0`-`D10` names (step 3 left them to step 6) are still
     missing: they need aliases in `port_common::board::Pins`, a change to
     the Picos' shared code; `GPIO<n>` works.
@@ -3048,3 +3073,161 @@ touched):
   fraction of a second at real PSRAM speed by arithmetic: not run); the program-run stack peaks and the
   margin on Xtensa; macOS for the `/dev/tcp` console (bash's, Linux
   only checked).
+
+**Step 10, the S3 on silicon (PaperS3)** (2026-12-04; `just test-hw`
+through `tools/run-hw`'s espflash runner on the user's M5Stack PaperS3,
+board `esp32s3-papers3`: ESP32-S3R8 v0.2, 16 MB flash, 8 MB Octal PSRAM;
+the full firmware, its tethered build and its `gc-psram` build; no C6 or
+C3 board yet):
+
+* **The PaperS3 is not one of D14's gating boards**: criterion 7 names an
+  ESP32-S3-DevKitC-1 (D12's boards to buy), and D3's table does not list
+  the PaperS3. These runs show the S3 firmware on S3 silicon; they do not
+  close M9b for the S3 (below).
+* **First run** (step 7's firmware): 115 of 118, and a runner check
+  (the board had no expected skips yet). Each failure was fixed:
+  * The packages test: after the reset the banner and the autorun's
+    first blink line were missing (39 of 40). The USJ comes back before
+    the host reopens the port (about 1 s here), and the 50 ms rule had
+    dropped them. Fixed by the console's **boot grace** (3 s, D5's
+    amendment above).
+  * `t/spec/board-pull.raku` used the Pico's pin numbers (GPIO 2, 3 and
+    25; "cannot configure pin: invalid pin number" for 25 on the S3): it
+    now uses `TEST0` and `TEST1` (an output, then an input; not `LED`,
+    which is a WS2812 or active low on some boards).
+  * `t/hw/gc-idle.raku` ran out of memory (line 42) with 152,224 B free
+    after boot: its `gc-free 134000` was too low. Measured with
+    `microraku --heap-limit`: below about 153 KB free after boot its
+    100 KB live set and the ticks' arrays run out of memory, and its
+    idle share needs about 200 KB free on the host; it now requires
+    `gc-free 200000` and is an expected skip here.
+  * `t/hw/expected-skips.txt` gains `esp32s3-papers3` (24 files in these
+    runs: the RP2 chips' maps, pins, names and board programs, the
+    depth-20 transcripts, and five `gc-free` files; this step's test
+    fixes change the list).
+* **Runs 2-5, one firmware with the fixes**: run 2 117 of 118, failing
+  only run-hw's RAM test (the grace's code: statics +16 B, the GC heap
+  -16 B; 26 ESP budgets re-based with dated comments); runs 3-5 **118 of
+  118** each, with exactly the expected skips, 130 s a run.
+* **The tethered build**: 118 of 118 tests, but a runner check failed:
+  `esp32s3-papers3-tethered` had no expected skips (9 files skipped by
+  tag); this step adds them and the `gc-psram` build's
+  (`esp32s3-papers3-psram`), not yet run against.
+* **The `gc-psram` build: 104 of 118.** It boots with the GC heap on
+  the real Octal PSRAM at 40 MHz: 8,388,608 B, 8,198,432 free after boot
+  (the boot seal 10.1 ms against 2.9 ms in internal RAM), the Rust heap
+  213,152 B (12,232 in use idle); `t/spec/big-strings.raku`,
+  `limits.raku` and `recursion.raku`, which the internal heap skips,
+  pass; installs (test 6, packages, the constant tables) pass with the
+  heap in PSRAM. The failures:
+  * `t/qemu/freelist-link-wrap.raku` **reset the board by the watchdog**
+    during its 8 MB ballast: `'x' x N` copied the operand once per
+    repetition, so a one-byte operand was 8 million calls at about
+    2.7 µs a byte on PSRAM, about 22 s against the 8 s watchdog.
+    Reproduced by hand: `--info` afterwards said "restarted after a
+    hang: watchdog" (safe boot's report across a watchdog reset, on
+    silicon). The 11 programs after it failed while the board
+    re-enumerated. **Fixed in vm-core**: `Vm::repeat` copies the operand
+    once and then doubles the result in place (`str_copy_within`):
+    about log2(n) copies, 23 for 8 MB. Step 7's "a fraction of a second
+    at real PSRAM speed by arithmetic" was wrong: the cost was the
+    per-repetition calls, not PSRAM's bandwidth.
+  * Test 5's out-of-memory flood: no out-of-memory error, and its last
+    line was not read, on the 213 KB Rust heap (step 7's UNVERIFIED on
+    QEMU). `t/hw/gc-idle.raku`: "the heap filled up and was collected"
+    failed, as 8 MiB never filled in the program's time. Both are the
+    tests' assumptions about a small heap, fixed in the tests in this
+    step. On this build `t/hw/gc-40k.raku` and `gc.raku` ran no
+    collection at all (pause 0), so its GC figures measure nothing.
+  * Re-run after the fixes (below): 118 of 118.
+* **The deliberate overflow** (run-hw's test 10, a `test-commands`
+  firmware, every run): the board reset and came back with safe boot's
+  "restarted after a stack overflow" (run-hw checks that report). Which
+  of the two armed mechanisms stopped it, DBREAK0 on the guard's top
+  word (a synchronous debug exception, so likely the first) or the
+  ASSIST_DEBUG region monitor (an interrupt), was not read: the crash
+  record keeps only the cause, and a console capture during
+  `--test-overflow` (by hand, after the runs) caught the banner after the
+  reset but not the line said before it (UNVERIFIED). The overflow to a board that answers again:
+  11,594-11,601 ms in the internal-heap runs, 10,548 ms in the
+  `gc-psram` run. The region monitor and the SP-monitor probe were not
+  exercised.
+* **The console** (run-hw's test 9): three opens and closes of the tty
+  leave the board running (uptime goes on), `--hard-reset` restarts it
+  (uptime 743 ms after); `HELLO` names the board.
+* **Measured** (runs 2-5; microseconds unless named; budgets.toml
+  `[hw.esp32s3-papers3]` and `[gc.esp32s3-papers3]`, worst + 25%):
+  * Num: base assign 3.23-3.27, Int add 3.54, add 8.72-8.74, mul
+    8.65-8.66, div 9.41, cmp 8.36-8.37, sqrt 106.2-106.3, sin
+    920.1-920.6, to_str 238.6-238.7 (compiler-builtins' soft float, D8).
+  * Timers: tick lateness 632-678, drift 10-29; `sleep 0.01` overshoot
+    median 761-779, max 1,596-1,633. `t/hw/idle.raku`: 95.8% in WFI.
+  * GC (216,656 B heap): 100 KB live pause 2,186-2,415 (mark
+    2,157-2,410, sweep 29), 40 KB live 1,302-1,310; the loop's longest
+    gap 3,415-3,435 and 2,493-2,510; MMU(10 ms) 68-69% and 77-80%;
+    the longest allocation 509-531 and 331-607.
+  * Edges on `TEST0` (GPIO1's pull): idle latency median 1,324-1,346,
+    max 1,418-1,438, lag max 1,270-1,274 (about twice the Pico 2's,
+    not attributed); under GC median 2,138-2,259, max 6,697-6,776; with
+    40 KB live median 1,767-1,810, max 5,630-5,870.
+  * The standalone REPL: line median 10,396-10,444, max 62,841-63,048;
+    compile max 15,417-15,427 (the constant line 29,265). The compile
+    stack peak 38,469 B (QEMU 38,341), the 50-line programs' 20,485
+    (QEMU 20,357), the same in every run: 64 KiB less the peak and the
+    8 KiB margin leaves 18,875 B. The S3 stack and margin are not
+    changed by this step.
+  * Constant tables: 9.73-9.74 a read from flash, 9.02-9.03 from a heap
+    copy; built at run time 93.3 ms.
+  * After boot: GC heap free 152,144-152,208 B, the Rust heap 12,232 B
+    in use of 73,728 (the REPL's peak 35,802).
+* **Corrected**: the PaperS3's GPIO16 (the panel's pixel clock CL) and
+  GPIO46 (the panel's power) are refused as `Why::Board` (M5GFX's
+  `wiring::papers3`: CL 16, OE 45, PWR 46); step 6 left them to programs.
+  `TEST0`/`TEST1` (G1, G2) must be left unconnected for `t/hw`, as on
+  every board (the board's docs had said a jumper).
+* **The idle-collection program on a small heap.** With
+  `t/hw/gc-idle-40k.raku` now run on the S3 (`chip
+  rp2040|esp32c3|esp32s3`), 20 of 23 collections came at idle (87%,
+  below its 90%) in every run. Not ADR 0015 D5's rule: every collection
+  was at idle until about tick 180, then none was, and the host showed
+  the same at `--heap-limit` 216,656. The program kept one `now` (a
+  heap Num) per tick in `@t`, between the ticks' 8 KB arrays, so its own
+  bookkeeping fragmented the 88 KB left free until an 8 KB array no
+  longer fitted in one run and the allocation collected (the collector
+  does not move objects). Both idle programs now
+  keep each tick's time as an Int of microseconds (no heap object):
+  22 of 22 collections at idle on the board, 44 of 44 in a 400-tick run
+  on the host. A rule that collected at idle before a burst could no
+  longer fit was tried and reverted: it did not address the cause.
+* **Metrics per size profile.** A run with
+  `MICRORAKU_HW_SIZE_PROFILE=tethered` or `psram` prints its `hw`/`gc`
+  metrics under `<board>-tethered` / `<board>-psram` (tools/run-hw's
+  `board_key`), as its expected skips and `[ram]` keys already were, so
+  the full build's budgets never judge another build (the `gc-psram` run
+  had failed the full build's `programs_stack_peak_bytes`).
+* **Final runs** (2026-12-04, the tree as committed with this note):
+  the internal-heap firmware 118 of 118 three times, the tethered build
+  118 of 118, the `gc-psram` build 118 of 118 (8 MiB GC heap; the 8 MB
+  ballast now built in well under the watchdog's 8 s), each with exactly
+  its expected skips; `[gc.esp32s3-papers3]` gains the 40 KB idle keys
+  (100% at idle, no overrun; the latest tick 382-405 us).
+* **M9b on the PaperS3**, criterion by criterion (none closes, since the
+  board is not D14's): 7 the internal-heap firmware passes `just test-hw`
+  with exactly its expected skips, and so do the tethered build and the
+  `gc-psram` build (the final runs below); 8 `examples/blink.raku` installs (run-hw's test 6) and
+  an installed program that blinks `LED` autoruns after a reset (the
+  packages test), on a plain GPIO LED, not the WS2812 the DevKitC has; 9 the overflow ends in a reset that safe boot
+  reports (which mechanism fired: not read), a crash loop stopping autorun was not exercised;
+  10 the console's open and close, `--hard-reset` and `HELLO` work, and
+  safe boot reported a watchdog reset (by hand, above); there is no
+  separate re-install cache test in run-hw (D6), though every install
+  of a different program into the slot ran its program, never the old
+  one; 11 `[hw]`, `[gc]` and the after-boot `[ram]` keys are recorded
+  for this board, D7's PSRAM acceptance is not decided.
+* UNVERIFIED on S3 silicon: the WS2812 `LED` over the RMT (DevKitC), the
+  region monitor and the SP-monitor probe (D9), a crash loop stopping
+  autorun, D6's re-install test as written, which overflow mechanism
+  fires first on silicon (DBREAK0 or the region monitor), the XIAO's
+  active-low LED,
+  the DevKitC's Quad flash and PSRAM part, the PaperS3's GPIO43 and LED
+  polarity (no one looked at the LED). Nothing has run on a C6 or a C3.

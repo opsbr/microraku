@@ -974,11 +974,15 @@ is too slow to hit a window of a few µs often enough to tell); idle
 current; safe boot after real crashes; behaviour with things attached to
 GPIO 2/3 (the t/hw programs then fail: they need those pins floating).
 
-## ESP32 boards (M9, in progress: nothing has run on an ESP chip)
+## ESP32 boards (M9, in progress: the S3 firmware has run on a PaperS3; nothing on a C6 or C3)
 
 ADR 0018 adds an ESP port (`ports/esp`) for the ESP32-C6, the ESP32-S3
-and the ESP32-C3. **No ESP board has been tested**: the firmware is
-built, linked and sized only. Since M9 steps 5 and 6 the C6, C3 and S3
+and the ESP32-C3. **Only the S3 firmware has run on silicon**, on the
+user's M5Stack PaperS3 (M9 step 10, ADR 0018's status notes: `just
+test-hw` passes 118 of 118 with the GC heap in internal RAM; the
+`gc-psram` build does not pass yet); the C6 and C3 firmware is built,
+linked and sized only, and the S3 DevKitC and XIAO definitions have run
+on no board. Since M9 steps 5 and 6 the C6, C3 and S3
 firmware is the full board runtime (the console, the tether protocol, the
 standalone REPL, installs and autorun, pins, timers, the LED, MMIO, safe
 boot); the two QEMU boards run on Espressif's QEMU (`esp32c3` and
@@ -1067,13 +1071,20 @@ S3 DevKitC 1,063,520 B (tethered 662,240, `gc-psram` 1,067,632), v1.0
 1,063,568, XIAO 1,056,976, PaperS3 1,055,904, `esp32s3-qemu` 1,059,616,
 of 2,031,616.
 
-What the ESP firmware does with the chip (ADR 0018 D5-D11; all
-UNVERIFIED on silicon):
+What the ESP firmware does with the chip (ADR 0018 D5-D11; UNVERIFIED on
+silicon except where the PaperS3's runs are named):
 
 * **Console**: the USB-Serial-JTAG (`303a:1001`, serial number = MAC). Its
   TX ring drops output (and counts it: `INFO`'s `console-dropped`) when
   no host reads for 50 ms, and says `[N bytes of output dropped: no host
-  was reading]` once one reads again; the VM never waits on USB. The C6
+  was reading]` once one reads again. Except in the first 3 s after boot
+  (the boot grace, ADR 0018 D5 as amended): after a reset the board's
+  USB comes back before the host reopens the port (about 1 s on the
+  PaperS3), so the banner and an autorun program's first lines wait for
+  it instead of being dropped. A program that fills the 1 KiB ring and
+  the 8 KiB console queue in that window waits until the grace ends or
+  2 s pass with no progress; past it the VM waits on USB at most for one
+  50 ms stall. The C6
   reads the host's DTR (output is discarded while it is low, as on the
   Picos); the C3 and S3 count USB frames instead (bus activity, not an open
   port). Every USB packet the board sends holds at most 63 bytes, so a
@@ -1081,9 +1092,11 @@ UNVERIFIED on silicon):
   back until more output came. The QEMU boards use UART0 at 115200 baud.
 * **RAM**: the stack at the top of main RAM where esp-hal starts it
   (56 KiB plus the guard's rounding), an 8 KiB guard below it, and the GC
-  heap carved at boot from the end of the statics (measured: 349,408 B on
-  the C6, 218,928 B on the C3-RUST, 214,224 B on the S3 DevKitC, whose
-  RAM code takes DRAM too); the Rust heap is 64 KiB (S3: 72 KiB) of the
+  heap carved at boot from the end of the statics (budgets.toml
+  2026-12-04: 349,392 B on the C6, 218,912 B on the C3-RUST, 214,208 B on
+  the S3 DevKitC, whose RAM code takes DRAM too; 216,656 B on the
+  PaperS3, measured on the board too, with 152,144-152,208 B free once
+  the prelude has loaded); the Rust heap is 64 KiB (S3: 72 KiB) of the
   region the bootloader used. An S3 `gc-psram` build swaps them: the
   carved region is the Rust heap and all 8 MB of PSRAM, at 40 MHz, the GC
   heap; without working PSRAM it refuses to start ("this firmware needs
@@ -1094,14 +1107,18 @@ UNVERIFIED on silicon):
   the SP monitor watches) and the SP monitor. Either records "stack
   overflow", says so on UART0 and the USB console (waiting at most
   15 ms for the line to leave) and resets;
-  safe boot reports it. A chip without a third debug trigger, or whose
+  safe boot reports it (on the PaperS3, run-hw's deliberate overflow:
+  DBREAK0 caught it and the board came back reporting "restarted after a
+  stack overflow"). A chip without a third debug trigger, or whose
   trigger does not keep the values written (a debugger left it in debug
   mode: power-cycle the board), refuses to start. `esp32c3-qemu` arms
   neither backstop (Espressif's QEMU has two triggers and no
   ASSIST_DEBUG) and keeps the stack check.
 * **Watchdog and safe boot**: the RTC watchdog (8 s, system reset), fed by
   the firmware; the crash record lives in RTC FAST memory with a check
-  word. Three crash resets in a row skip autorun once, as on the Picos.
+  word (on the PaperS3, a watchdog reset was reported as "restarted
+  after a hang: watchdog"). Three crash resets in a row skip autorun
+  once, as on the Picos (UNVERIFIED on silicon).
   **Pressing BOOT during the first second after a reset** also skips
   autorun once (holding BOOT *at* reset enters the ROM's download mode
   instead: the button is a strapping pin).
@@ -1124,7 +1141,7 @@ UNVERIFIED on silicon):
 ### Per chip
 
 What differs between the three chips (ADR 0018 D2, D5, D9-D11; every
-figure is a build's, none a board's):
+figure is a build's, except the PaperS3's named as measured):
 
 * **ESP32-C6** (`esp32c6-devkitc`; RV32IMAC, the repo's stable Rust,
   160 MHz). Reserved: GPIO12-13 (USB), 24-26 and 28-30 (the module's
@@ -1133,7 +1150,7 @@ figure is a build's, none a board's):
   BOOT: GPIO9. The console reads the host's DTR (USJ `CHIP_RST.dtr`), so
   output stops while no terminal has the port open, as on a Pico. MMIO:
   the GPIO matrix, IO MUX, LEDC and SYSTIMER unit 0 (above). RAM: GC heap
-  349,456 B, stack 58,896 B, 18,390 B of RAM code. Overflow backstop:
+  349,392 B, stack 58,896 B, 18,438 B of RAM code. Overflow backstop:
   trigger 2 over the 8 KiB guard, and the SP monitor. App image 942,800
   B of 983,040.
 * **ESP32-C3** (`esp32c3-rust`, the DevKit-RUST-1; RV32IMC: no atomics;
@@ -1142,8 +1159,8 @@ figure is a build's, none a board's):
   board's WS2812 on GPIO2 is not the `LED`). BOOT: GPIO9. The USJ cannot
   sense DTR: the console counts USB frames instead (the bus is up, not
   "a terminal is open"), so output with no reader is dropped after 50 ms
-  and counted. MMIO as the C6's (its own addresses). RAM: GC heap
-  219,008 B, stack 58,368 B. The tethered profile (no compiler on the
+  (after the 3 s boot grace) and counted. MMIO as the C6's (its own
+  addresses). RAM: GC heap 218,912 B, stack 58,368 B. The tethered profile (no compiler on the
   board) is built too: 609,408 B. `esp32c3-qemu` is the same chip on
   Espressif QEMU's `esp32c3` machine with a UART0 console on GPIO21/20
   (reserved there), `LED` on GPIO7 (a plain output: the machine models
@@ -1165,37 +1182,53 @@ figure is a build's, none a board's):
   (8 MB Octal) as the GC heap is a separate `gc-psram` build at 40 MHz
   until tier 2 measures it (ADR 0018 D7). Overflow backstop: esp-hal's
   4-byte DBREAK0 on the guard's top word (a debug exception, taken at
-  level 6; it fired on Espressif's QEMU), an ASSIST_DEBUG region-write
+  level 6; it fired on Espressif's QEMU and on the PaperS3), an
+  ASSIST_DEBUG region-write
   monitor over the guard, and, only in a build with the
   `sp-monitor-probe` feature, the undocumented SP monitor (D9's tier-2
-  probe). RAM: GC heap 214,224 B, stack 64 KiB, 26,516 B of RAM code.
+  probe; neither exercised on silicon). RAM: GC heap 214,208 B on the
+  DevKitC, 216,656 B on the XIAO and the PaperS3, stack 64 KiB, 26,516 B
+  of RAM code.
   `esp32s3-qemu` (UART0 on GPIO43/44, `LED` on GPIO21, a plain output)
   runs in tier 1's `esp32s3` firmware lane on Espressif's QEMU, where
   DBREAK0 stops the deliberate overflow and the deepest compile at
   `max_depth` 32 measured 38,341 B of the 64 KiB stack (ADR 0018 step 7).
-* **M5Stack PaperS3** (`esp32s3-papers3`, the user's board): the
-  ESP32-S3R8 with 16 MB of flash and its USB-C on the chip's
-  USB-Serial-JTAG. The e-ink panel, microSD, touch, RTC, IMU, battery and
-  power circuits take most GPIOs, which the firmware refuses (as
-  "invalid pin number"): 3-15, 17-18, 38-42, 44-45, 47-48, besides the
-  S3's USB, flash and PSRAM pins; GPIO44 is the power-off line (a low
-  pulse train switches the board off). `TEST0`/`TEST1` are G1 and G2 on
-  the expansion port (HY2.0/Grove: GND, 3V3, G1, G2): a jumper between
-  them is what the `t/hw` pin tests need. `LED` is GPIO0, lit when high
-  (M5Unified's board code; GPIO0 is also the BOOT strap). No BOOT button
-  is read: download mode comes through the USB-Serial-JTAG (espflash).
-  Free for programs besides: 16, 21 (the buzzer), 43, 46. Sources:
-  M5Stack's PaperS3 page and M5Unified, not a schematic; GPIO16's and
-  GPIO43's wiring and the LED's polarity are UNVERIFIED.
+* **M5Stack PaperS3** (`esp32s3-papers3`, the user's board; the one ESP
+  board that has run this firmware): the ESP32-S3R8 with 16 MB of flash
+  and its USB-C on the chip's USB-Serial-JTAG. The e-ink panel, microSD,
+  touch, RTC, IMU, battery and power circuits take most GPIOs, which the
+  firmware refuses (as "invalid pin number"): 3-18, 38-42, 44-48,
+  besides the S3's USB, flash and PSRAM pins. Of them the panel's are
+  6-18 and 45-46 (M5GFX's `wiring::papers3`: data and strobes 6-15, the
+  pixel clock CL on 16, SPV 17, CKV 18, output enable 45, the panel's
+  power 46); GPIO44 is the power-off line (a low pulse train switches the
+  board off). `TEST0`/`TEST1` are G1 and G2 on the expansion port
+  (HY2.0/Grove: GND, 3V3, G1, G2); for `t/hw` leave them **unconnected**
+  (nothing plugged into the port): the pin tests use the pins' own pulls
+  as a wire-free edge source. `LED` is GPIO0, lit when high (M5Unified's
+  board code; GPIO0 is also the BOOT strap). No BOOT button is read:
+  download mode comes through the USB-Serial-JTAG (espflash). Free for
+  programs besides: 21 (the buzzer) and 43. Sources: M5Stack's PaperS3
+  page, M5Unified and M5GFX, not a schematic; GPIO43's wiring and the
+  LED's polarity are UNVERIFIED. Measured on the board (M9 step 10):
+  `just test-hw` 118 of 118 with the internal GC heap (216,656 B,
+  152,144-152,208 B free after boot), its tethered build's tests too;
+  the `gc-psram` build (8 MB GC heap, 8,198,432 B free after boot) 104
+  of 118 before this step's fixes, not re-run yet. Its tier-2 budgets are
+  `[hw.esp32s3-papers3]` and `[gc.esp32s3-papers3]`.
 
 The S3 needs Espressif's esp toolchain 1.97.0.0 (`nix develop .#esp`,
 ADR 0018 D1). Octal-flash S3 boards (DevKitC-1-N32R8V, N32R16V,
 WROOM-2) are not supported: esp-storage has no Octal-flash code.
 
-### An ESP board on the computer (ADR 0018 D5; none has been attached yet)
+### An ESP board on the computer (ADR 0018 D5)
 
-Everything in this section is built and tested against fake devices
-only (M9 step 8); no ESP board has been on this project's runner.
+Everything in this section was built and tested against fake devices in
+M9 step 8. Since step 10 one ESP board has been on this project's
+runner, a PaperS3 (S3, Linux): flashing with espflash, the per-board
+lock, finding the tty by MAC, opening and closing the console without a
+reset and `--hard-reset` worked there. The C6's DTR, the C3, macOS and
+`--board auto`'s probe are still untested on a board.
 
 * **Permissions**: the udev rules above (`303a:1001`: the tty for the
   console, the USB device for `xtask usb-reset`).
@@ -1233,7 +1266,8 @@ only (M9 step 8); no ESP board has been on this project's runner.
   reset and RTS=0 with DTR=1 sets its download flag. `microraku` never
   sets one line alone: Linux raises both together on open and drops both
   together on close, which does nothing to the chip (read from Linux's
-  `cdc-acm.c`, UNVERIFIED on a board), and `microraku` leaves that alone;
+  `cdc-acm.c`; on the PaperS3, run-hw's test 9 confirms it), and
+  `microraku` leaves that alone;
   on macOS it sets both to 1 after opening (whether macOS passes through
   another state first is UNVERIFIED). A terminal program that sets DTR
   or RTS alone can reset the board or leave it in download mode; one that

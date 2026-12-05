@@ -400,8 +400,24 @@ was not included in the exported draft; this list is the working version.)
   an `LED`, and `# requires: pads` marks what an unmodelled pad cannot
   run. The Xtensa `sim` lane was not built (it needs our own Xtensa
   assembly, which D1 does not allow); the `esp32s3` firmware lane carries
-  the S3's compiler check. **The ports have not run on any ESP chip
-  yet**; step 10 is next, per board as it arrives.
+  the S3's compiler check. Step 10 began on the user's M5Stack
+  PaperS3 (2026-12-04; ADR 0018's "Step 10" note): **the S3 firmware
+  passes `just test-hw` on silicon**, 118 of 118 in three runs with the
+  GC heap in internal RAM (216,656 B, 152,144-152,208 B free after boot),
+  with exactly its expected skips; its tethered build passes its tests
+  (its expected skips were missing); DBREAK0 caught the deliberate
+  overflow and safe boot reported it. The first run (115 of 118) found
+  the banner lost after a reset (fixed by a 3 s console boot grace, ADR
+  0018 D5 as amended), `t/spec/board-pull.raku` on the Pico's pin
+  numbers and `t/hw/gc-idle.raku` asking too little GC heap (now `gc-free
+  200000`). The `gc-psram` build (an 8 MB GC heap on the Octal PSRAM)
+  passed 104 of 118: the watchdog reset the board during a `'x' x N` of
+  8 MB, a byte-by-byte copy at about 2.7 µs a byte on PSRAM (fixed in
+  vm-core: the repetition doubles, log2 n copies), and two tests assumed
+  a small heap (fixed); it is not re-run yet. The review moved GPIO16 and
+  GPIO46 (the e-ink panel's clock and power) to the PaperS3's refused
+  pins. **The C6 and C3 firmware has not run on any chip yet**; the
+  rest of step 10 comes per board as it arrives.
   The M9a criteria of ADR 0018 D14, as of 2026-12-04:
   1. **Holds.** The repo is on Rust 1.95.0; every re-based budget has a
      dated reason (step 0, 112 keys).
@@ -458,7 +474,17 @@ was not included in the exported draft; this list is the working version.)
      5's `-xtensa` budgets are met by the firmware lane's figures is the
      lead's call.
 
-  **M9b ("on silicon") is UNVERIFIED for all three chips, the C6, the
-  S3 and the C3**: no ESP board is attached (only a Pico 2), so none of
-  criteria 7-11 has been tried. M10 must not publish an ESP firmware
-  while a chip's M9b is open.
+  **M9b ("on silicon") is open for all three chips, the C6, the S3 and
+  the C3.** No C6 or C3 board is attached, so none of criteria 7-11 has
+  been tried there. For the S3 the PaperS3 is not one of D14's gating
+  boards (criterion 7 names an ESP32-S3-DevKitC-1), so its runs close
+  nothing; on it criteria 7 (the internal-heap and tethered builds; not
+  `gc-psram`), 8 (blink's install, and an installed program's autorun
+  after a reset, on a plain GPIO LED, not the DevKitC's WS2812), 9 (the overflow's reset and report; not a
+  crash loop stopping autorun), 10 (open and close, `--hard-reset`,
+  `HELLO`, a watchdog reset reported; no separate re-install cache test
+  exists) and 11 (its `[hw]`, `[gc]` and after-boot `[ram]` keys; D7's
+  PSRAM acceptance undecided) hold as noted. UNVERIFIED on S3 silicon:
+  the WS2812 `LED`, the region monitor and the SP-monitor probe, the
+  `gc-psram` build's full run, the DevKitC and XIAO boards. M10 must not
+  publish an ESP firmware while a chip's M9b is open.

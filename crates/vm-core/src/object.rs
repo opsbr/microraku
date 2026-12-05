@@ -179,6 +179,20 @@ impl Vm {
         at + n
     }
 
+    /// Copies `len` bytes of the heap string `dst` from byte offset `from`
+    /// to byte offset `to`, inside `dst` (the ranges may overlap): the
+    /// doubling step of `Vm::repeat`, one copy per
+    /// doubling instead of one call per repetition. Both ranges must lie
+    /// inside the string's bytes.
+    pub fn str_copy_within(&mut self, dst: Value, from: usize, to: usize, len: usize) {
+        let r = dst.heap_ref();
+        let total = self.heap.word(r, 0) as usize;
+        debug_assert!(from + len <= total && to + len <= total);
+        self.heap
+            .payload_mut(r, 8, total)
+            .copy_within(from..from + len, to);
+    }
+
     /// Copies `bytes` (valid UTF-8, outside the GC heap) into the heap
     /// string `dst` (from [`new_str_zeroed`](Self::new_str_zeroed)) at byte
     /// offset `at`; returns the offset after them, or `None` (writing

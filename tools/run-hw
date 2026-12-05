@@ -1064,6 +1064,22 @@ info_text() {
 tethered_only=""
 [[ $(info_field "$work/info" repl) == tethered-only ]] && tethered_only=1
 
+# The board's Rust heap (`--info`'s rust-heap-bytes: a `gc-psram` build's
+# is bigger than its board definition's) and the room a REPL session has
+# in it: that less the REPL's reserve (`xtask board`'s repl_heap_reserve,
+# ADR 0018 D7). A session with less than 32 KiB of room (the Pico's, the
+# C3's and the C6's 24 KiB) may be filled by test 5's large constants and
+# test 11's table lines: the board refuses the line and asks for `:new`,
+# never a reset. On any other board (the Pico 2's 80 KiB, an S3's 32 KiB,
+# a `gc-psram` build's) a filled session fails those tests.
+rust_heap_bytes="$(info_field "$work/info" rust-heap-bytes)"
+repl_reserve="$(board_value repl_heap_reserve)"
+small_session=""
+if [[ $rust_heap_bytes =~ ^[0-9]+$ && $repl_reserve =~ ^[0-9]+$ ]] &&
+    ((rust_heap_bytes - repl_reserve < 32768)); then
+    small_session=1
+fi
+
 # Skips by requirement tag (programs and transcripts), compared with
 # t/hw/expected-skips.txt at the end.
 tag_skips=()
@@ -1083,11 +1099,14 @@ budget_of() {
 }
 
 # board_key TABLE.KEY: the key in this board's table: `hw` and `gc` have one
-# per board definition (`hw.KEY` becomes `hw.pico2.KEY`); others as given
-# (`[ram]` keys name the board themselves).
+# per board definition (`hw.KEY` becomes `hw.pico2.KEY`), and one per size
+# profile other than full (`hw.esp32s3-papers3-psram.KEY`, as the expected
+# skips' `BOARD-psram`: a tethered or gc-psram build compiles, collects
+# and reads constants differently, so the full build's budgets are not
+# its own); others as given (`[ram]` keys name the board themselves).
 board_key() {
     case $1 in
-        hw.* | gc.*) echo "${1%%.*}.$hw_board.${1#*.}" ;;
+        hw.* | gc.*) echo "${1%%.*}.$metric_board.${1#*.}" ;;
         *) echo "$1" ;;
     esac
 }
@@ -1317,7 +1336,11 @@ ram_code="$(sed -n 's/^# ram-code-bytes: //p' "$report")"
 # The tethered size profile has a RAM split of its own (ADR 0014 D3).
 # Keys use underscores (`esp32c6_devkitc_static_bytes`).
 ram_board="$hw_board"
-[[ $size_profile == tethered || $size_profile == psram ]] && ram_board="${hw_board}_$size_profile"
+metric_board="$hw_board"
+if [[ $size_profile == tethered || $size_profile == psram ]]; then
+    ram_board="${hw_board}_$size_profile"
+    metric_board="$hw_board-$size_profile"
+fi
 ram_board="${ram_board//-/_}"
 if [[ $board_port == esp ]]; then
     # An ESP board's ELF figures are the carve's (ADR 0018 D7, D13): the
@@ -1474,7 +1497,13 @@ fi
 # simulator's clock is virtual), an over-long line typed and inside a
 # pasted sub (the paste's rest is discarded), and an input too big for the
 # free Rust heap (three times: an error, never a reset, and the third try
-# leaves the heap as the second did).
+# leaves the heap as the second did). The flood is one input of 8 lines,
+# just under the REPL's 2 KiB input limit (`max_input`: a longer one is
+# refused as too long, not compiled): `1;` statements on a board with at
+# most the Pico 2's 128 KiB of Rust heap; above it (a `gc-psram` build's
+# 213,152 B) nested blocks, `{{1}};`, which need about twice the heap per
+# byte (on the simulated board; the statements' compile of all 2 KiB
+# peaked at 147,754 B on the PaperS3's `gc-psram` build and never ran out).
 n=$((n + 1))
 problems=()
 : >"$work/hw.diag"
@@ -1507,14 +1536,23 @@ elif console_open; then
     fi
     # Three floods: the first two may raise high-water marks (history,
     # queues, the allocator's free list; +242..250 bytes once, measured
-    # 2026-12-03), the third must not grow the heap.
+    # 2026-12-03), the third must not grow the heap. Each line holds
+    # about 236 bytes of the unit (above).
+    flood_unit="1;" flood_count=118
+    if [[ $rust_heap_bytes =~ ^[0-9]+$ ]] && ((rust_heap_bytes > 131072)); then
+        flood_unit="{{1}};" flood_count=39
+        echo "#     flood of nested blocks (a Rust heap of $rust_heap_bytes B)" >>"$work/hw.diag"
+    fi
+    flood_line="1);$(for ((i = 0; i < flood_count; i++)); do printf '%s' "$flood_unit"; done)("
     for pass in 1 2 3; do
         : >"$work/term"
-        # 2 KiB of statements in one block; each line ends inside a
-        # paren, so after the error the rest are inputs of their own.
+        # Statements in one block; each line ends inside a paren, so
+        # after the error the rest are inputs of their own, and the last
+        # one, `1)}`, is echoed after the primary prompt (with no error
+        # it is a continuation line of the block, so "not read").
         printf '{(\r' >&3
         for ((i = 0; i < 8; i++)); do
-            printf '1);%s(\r' "$(printf '1;%.0s' {1..118})" >&3
+            printf '%s\r' "$flood_line" >&3
         done
         printf '1)}\r' >&3
         console_wait 'Out of memory while compiling' 15 || problems+=("no out-of-memory error (pass $pass)")
@@ -1537,12 +1575,18 @@ elif console_open; then
         printf 'constant S%d = "s" x %d; constant L%d = (^(%d div 8)).list; say S%d.chars + L%d.elems\r' "$k" "$k" "$k" "$k" "$k" "$k" >&3
     done
     printf 'say "alive after constants"\r' >&3
-    # A board whose REPL session the constants filled (its Rust heap less
-    # the REPL's reserve: the C3's and C6's 24 KiB, ADR 0018 D7) refuses
-    # the line and asks for `:new`, which is not a reset either.
+    # A board whose REPL session the constants filled (small_session: less
+    # than 32 KiB of room, the C3's and C6's 24 KiB, ADR 0018 D7) refuses
+    # the line and asks for `:new`, which is not a reset either; any other
+    # board must say it is alive.
     console_wait '^alive after constants$|filled the board.s RAM' 15 || problems+=("the board did not survive large constants")
-    tr -d '\r' <"$work/term" | grep -q "filled the board's RAM" &&
-        echo "#     the constants filled this board's REPL session (\`:new\` asked for)" >>"$work/hw.diag"
+    if tr -d '\r' <"$work/term" | grep -q "filled the board's RAM"; then
+        if [[ -n $small_session ]]; then
+            echo "#     the constants filled this board's REPL session (\`:new\` asked for)" >>"$work/hw.diag"
+        else
+            problems+=("the constants filled the REPL session (only a board with less than 32 KiB of session room may)")
+        fi
+    fi
     refused=$(tr -d '\r' <"$work/term" | grep -c "too large for the board's RAM" || true)
     echo "#     constants of 1,000-19,000 bytes: $refused of 13 refused" >>"$work/hw.diag"
     printf '\003:new\r' >&3
@@ -1919,25 +1963,37 @@ else
                 console_wait '^repl-stack-peak' 5 || problems+=("no :info before the table lines")
                 used0=$(console_info rust-heap-used)
                 : >"$work/term"
-                # A board whose session these lines fill (the C3's and C6's
-                # 24 KiB, ADR 0018 D7) refuses the rest and asks for
-                # `:new`: the lines before count.
+                # A board whose session these lines fill (small_session:
+                # the C3's and C6's 24 KiB, ADR 0018 D7) refuses the rest
+                # and asks for `:new`; on any other board that fails. The
+                # metric is the Rust heap ten lines keep, so it is recorded
+                # only when all ten ran.
+                lines_run=0
                 for ((k = 1; k <= 10; k++)); do
                     printf 'constant @T%d = (^256).map(* * %d); say @T%d[255]\r' "$k" "$k" "$k" >&3
                     console_wait "^$((255 * k))\$|filled the board.s RAM" 10 || problems+=("table line $k printed no $((255 * k))")
                     console_prompt 5 || true
                     if tr -d '\r' <"$work/term" | grep -q "filled the board's RAM"; then
                         echo "#     the session filled the board's RAM at table line $k" >>"$work/hw.diag"
-                        ((k > 1)) || problems+=("the first table line filled the session")
+                        if [[ -z $small_session ]]; then
+                            problems+=("table line $k filled the REPL session (only a board with less than 32 KiB of session room may)")
+                        elif ((k == 1)); then
+                            problems+=("the first table line filled the session")
+                        fi
                         break
                     fi
+                    lines_run=$k
                 done
                 printf ':info\r' >&3
                 console_wait '^repl-stack-peak' 5 || problems+=("no :info after the table lines")
                 used1=$(console_info rust-heap-used)
                 if [[ -n $used0 && -n $used1 ]]; then
-                    echo "hw.repl_const_tables_rust_heap_bytes $((used1 - used0))" >>"$work/const.metrics"
-                    echo "#     Rust heap in use: $used0 bytes, $used1 after ten 256-entry table lines" >>"$work/hw.diag"
+                    if ((lines_run == 10)); then
+                        echo "hw.repl_const_tables_rust_heap_bytes $((used1 - used0))" >>"$work/const.metrics"
+                        echo "#     Rust heap in use: $used0 bytes, $used1 after ten 256-entry table lines" >>"$work/hw.diag"
+                    else
+                        echo "#     Rust heap in use: $used0 bytes, $used1 after $lines_run table lines (hw.repl_const_tables_rust_heap_bytes, ten lines' figure, not recorded)" >>"$work/hw.diag"
+                    fi
                 fi
                 printf '\003:new\r' >&3
                 console_wait '^\[new session\]' 5 || problems+=("no new session after the table lines")

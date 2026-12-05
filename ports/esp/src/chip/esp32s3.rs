@@ -43,7 +43,8 @@
 //! **PSRAM** (D7, `gc-psram`): [`psram_heap`] initialises the board's
 //! Octal PSRAM at esp-hal's default 40 MHz (the mode fixed, never `Auto`)
 //! after the program partition's MMU map (`crate::flash`, D6: esp-hal maps
-//! PSRAM after the last valid page, so entries 35-162), and hands all of
+//! PSRAM after the last valid page, so entries 51-178 (0x3C33_0000) with
+//! the S3 boards' 8 MiB plan), and hands all of
 //! it, zeroed, to the GC heap. No flash write reads from it
 //! (`crate::flash` refuses a PSRAM buffer).
 

@@ -612,7 +612,7 @@ report_firmware() {
     elif elf_is_xtensa "$1"; then
         targets="$(mktemp "${TMPDIR:-/tmp}/ram-targets.XXXXXX")"
         if ! xtensa_ram_scan "$1" calls >"$targets"; then
-            echo "# ram-func-flash-call: (no .rwtext: the Xtensa RAM-placement check cannot run)"
+            echo "# ram-func-flash-call: (no .rwtext, or a RAM function did not decode: the Xtensa RAM-placement check cannot run)"
         fi
     fi
     if ! (set -o pipefail; elf_report "$1" "$targets" | demangle_report); then
@@ -759,27 +759,10 @@ elf_is_xtensa() {
 # xtensa_ram_scan ELF MODE [NAME_ERE]: the RAM-placement facts of an
 # Xtensa ESP firmware (the ESP32-S3, ADR 0018 D12), from `.rwtext`'s bytes
 # alone: no disassembler for Xtensa is in the flake or the esp toolchain.
-# Every function in `.rwtext` (with NAME_ERE, only those whose mangled name
-# matches it) is decoded linearly from its symbol's start to its end (an
-# instruction's length follows from op0, its low four bits: 8-13 are the
-# 16-bit density instructions, the rest 24-bit). A call from IRAM
-# (`0x4037_0000`-`0x403E_0000`) can never reach flash code (`0x4200_0000`
-# on) directly (`call8` reaches ±512 KiB), so every call into flash loads
-# its target with an `l32r` (op0 1) from a literal pool in `.rwtext`:
-# address `((PC + 3) & ~3) + (imm16 - 65536) * 4`.
-#
-#   MODE calls:  prints (mangled, once each) every function in the flash
-#                instruction window `0x4200_0000`-`0x4400_0000` whose
-#                address such a literal holds (a call target, or a
-#                function pointer the RAM code passes on);
-#   MODE tables: prints every RAM function that dispatches through a table
-#                in flash: a `jx` (`0x0s00A0`) at most 8 instructions after
-#                an `l32r` of an address in the flash data window
-#                `0x3C00_0000`-`0x3E00_0000` (LLVM's jump tables sit in the
-#                function's `.rodata.<symbol>`, ports/esp/build.rs's
-#                `rwdata_hook.x` moves the interpreter loop's to RAM).
-#
-# Fails when `.rwtext` cannot be read (readelf_cmd set).
+# It feeds xtensa_ram_decode the FUNC symbols (riscv_ram_syms), the
+# section's address and its bytes; see there for MODE and NAME_ERE. Fails
+# when `.rwtext` cannot be read, or a RAM function does not decode
+# (readelf_cmd set).
 xtensa_ram_scan() {
     local elf="$1" mode="$2" re="${3:-.}" addr off size
     read -r addr off size < <("${readelf_cmd[@]}" --section-headers --wide "$elf" 2>/dev/null |
@@ -789,7 +772,59 @@ xtensa_ram_scan() {
         riscv_ram_syms "$elf"
         echo "base $((16#$addr))"
         od -An -v -t u1 -j "$((16#$off))" -N "$((16#$size))" "$elf"
-    } | awk -v mode="$mode" -v re="$re" '
+    } | xtensa_ram_decode "$mode" "$re"
+}
+
+# xtensa_ram_decode MODE [NAME_ERE]: the decoder behind xtensa_ram_scan
+# (tools/test-xtensa-scan feeds it synthetic code). Reads `func ADDR NAME
+# SIZE` lines, `sdata`/`edata` (the RAM code's bounds), `base ADDR` (the
+# address of the first byte), then the bytes in decimal. Every FUNC symbol
+# in the RAM code (with NAME_ERE, only those whose mangled name matches
+# it) is decoded linearly from its start to its end; a symbol of size 0
+# (xtensa-lx-rt's assembly: `Reset`, the exception and interrupt entries)
+# to the next FUNC symbol, unless a sized one shares its address. An
+# instruction's length follows from op0, its low four bits: 8-13 are the
+# 16-bit density instructions, 0-7 24-bit; 14 and 15 (FLIX, the S3's PIE)
+# are refused, as is a sized function whose last instruction overruns its
+# end or a branch into the middle of an instruction: a decode that lost
+# step would read garbage.
+#
+# A call from IRAM (`0x4037_0000`-`0x403E_0000`) can never reach flash code
+# (`0x4200_0000` on) directly (`call0`-`call12` reach ±512 KiB, `j` ±128
+# KiB), so every call into flash (`callx0`-`callx12`, or a `jx` tail call)
+# loads its target with an `l32r` (op0 1) from a literal pool in the RAM
+# code (LLVM's and the assembler's pools both sit in `.rwtext`, before
+# the code that loads them): address `((PC + 3) & ~3) + (imm16 - 65536) * 4`.
+#
+#   MODE calls:  prints (mangled, once each) every function in the flash
+#                instruction window `0x4200_0000`-`0x4400_0000` whose
+#                address such a literal holds (a call target, or a
+#                function pointer the RAM code passes on); with no
+#                NAME_ERE, also every such address in a word of the RAM
+#                code outside every decoded function that no decoded
+#                `l32r` reads (code no FUNC symbol covers, or a table of
+#                pointers in RAM);
+#   MODE tables: prints every RAM function that dispatches through a table
+#                in flash: a `jx` whose register holds a word loaded
+#                (`l32i`, `l32i.n`, `l32ai`) from an address computed from
+#                an `l32r` of an address in the flash data window
+#                `0x3C00_0000`-`0x3E00_0000` (LLVM's jump tables sit in the
+#                function's `.rodata.<symbol>`), or one holding such an
+#                address itself (a tail call into flash code is a call).
+#                The registers are tracked, not a window of instructions
+#                (LLVM hoists the table's `l32r` out of the loop around the
+#                dispatch): a forward data-flow over the function's
+#                branches, `j`s and zero-overhead loops, joining the
+#                registers' marks where paths meet; `add`, `addx2/4/8`,
+#                `addi`, `addmi` and the moves carry a mark, any other
+#                write clears it, and a call clears the registers it may
+#                clobber (`call4`: a4-a15, `call8`: a8-a15, `call12`:
+#                a12-a15, `call0`: a0 and a2-a11). An instruction no branch
+#                reaches (the arm of a jump table) starts from the marks of
+#                every `jx` of the function. ports/esp/build.rs's
+#                `rwdata_hook.x` moves the interpreter loop's tables to RAM.
+xtensa_ram_decode() {
+    awk -v mode="$1" -v re="${2:-.}" '
         $1 == "func" { n++; fa[n] = $2 + 0; fn[n] = $3; fz[n] = $4 + 0; at[$2 + 0] = $3; next }
         $1 == "sdata" { s = $2 + 0; next }
         $1 == "edata" { e = $2 + 0; next }
@@ -800,31 +835,221 @@ xtensa_ram_scan() {
             if (o < 0 || o + 4 > nb) return -1
             return by[o] + by[o + 1] * 256 + by[o + 2] * 65536 + by[o + 3] * 16777216
         }
+        function sext(v, bits) { return v >= 2 ^ (bits - 1) ? v - 2 ^ bits : v }
+        function flash_data(v) { return v >= 1006632960 && v < 1040187392 }
+        # dec(pc): the instruction at pc, into the globals L (its length; 0:
+        # undecodable), K (what the data-flow does with it: none, def, mov,
+        # cmov, add, addi, load, l32r, call, jx, j, br, loop, end), D (the
+        # register it writes; for a call, the first one the callee may
+        # clobber), S1 and S2 (the registers it reads), T (a branch target,
+        # or "") and FT (1 when it may fall through); for an l32r, V (the
+        # literal) and LA (the literal address).
+        function dec(pc,   o, b0, b1, b2, op0, op1, op2, t, s4, r, m) {
+            o = pc - base
+            b0 = by[o]; b1 = (o + 1 < nb) ? by[o + 1] : 0; b2 = (o + 2 < nb) ? by[o + 2] : 0
+            op0 = b0 % 16; t = int(b0 / 16); s4 = b1 % 16; r = int(b1 / 16)
+            K = "none"; D = -1; S1 = -1; S2 = -1; T = ""; FT = 1; V = -1; LA = -1
+            if (op0 >= 14) { L = 0; return }
+            L = op0 >= 8 ? 2 : 3
+            if (op0 == 0) {
+                op1 = b2 % 16; op2 = int(b2 / 16)
+                if (op1 == 0 && op2 == 0) {
+                    m = int(t / 4)
+                    if (r == 0 && (m == 0 || t == 8 || t == 9)) { K = "end"; FT = 0 }  # ill, ret, retw
+                    else if (r == 0 && t == 10) { K = "jx"; S1 = s4; FT = 0 }
+                    else if (r == 0 && m == 3) { K = "call"; D = (t % 4) * 4 }   # callx0-callx12
+                    else if (r == 1 || r == 6) { K = "def"; D = t }               # movsp, rsil
+                    else if (r == 3) { K = "end"; FT = 0 }                        # rfe, rfi, ...
+                } else if (op1 == 0) {
+                    if (op2 == 2 && s4 == t) { K = "mov"; D = r; S1 = s4 }        # or a, b, b: mov
+                    else if (op2 >= 8 && op2 <= 11) { K = "add"; D = r; S1 = s4; S2 = t }
+                    else if (op2 == 4) { if (r >= 14) { K = "def"; D = t } }      # nsa, nsau
+                    else if (op2 != 5 && op2 != 7) { K = "def"; D = r }           # and, or, xor, neg, abs, sub*
+                } else if (op1 == 1) {
+                    if (op2 == 6 || op2 == 15) { K = "def"; D = t }               # xsr, lict...
+                    else if (op2 != 5 && op2 != 7 && op2 != 14) { K = "def"; D = r }
+                } else if (op1 == 2) {
+                    if (op2 >= 8) { K = "def"; D = r }                            # mull, quou, rems...
+                } else if (op1 == 3) {
+                    if (op2 == 0) { K = "def"; D = t }                            # rsr
+                    else if (op2 >= 8 && op2 <= 13) { K = "cmov"; D = r; S1 = s4 } # moveqz...movt
+                    else if (op2 != 1 && op2 != 15) { K = "def"; D = r }          # sext, min, max, rur
+                } else if (op1 == 4 || op1 == 5) { K = "def"; D = r }             # extui
+                else if (op1 == 9 && op2 == 0) { K = "def"; D = t }               # l32e
+                else if (op1 == 10 && ((op2 >= 8 && op2 <= 11) || op2 == 14 || (op2 == 15 && t == 4))) {
+                    K = "def"; D = r                                              # trunc.s, rfr...
+                }
+            } else if (op0 == 1) {
+                K = "l32r"; D = t
+                LA = int((pc + 3) / 4) * 4 + (b1 + b2 * 256 - 65536) * 4
+                V = word(LA)
+            } else if (op0 == 2) {
+                if (r == 2 || r == 11) { K = "load"; D = t; S1 = s4 }             # l32i, l32ai
+                else if (r == 12 || r == 13) { K = "addi"; D = t; S1 = s4 }       # addi, addmi
+                else if (r <= 1 || r == 9 || r == 10 || r == 14) { K = "def"; D = t } # l8ui, l16*, movi, s32c1i
+            } else if (op0 == 3) {
+                if (r == 8 || r == 12) { K = "def"; D = s4 }                      # lsiu, ssiu
+            } else if (op0 == 5) {
+                K = "call"; D = (t % 4) * 4                                       # call0-call12
+            } else if (op0 == 6) {
+                m = int(t / 4)
+                if (t % 4 == 0) { K = "j"; FT = 0; T = pc + 4 + sext(m + b1 * 4 + b2 * 1024, 18) }
+                else if (t % 4 == 1) { K = "br"; T = pc + 4 + sext(r + b2 * 16, 12) }   # beqz...
+                else if (t % 4 == 2 || m >= 2 || (m == 1 && r <= 1)) { K = "br"; T = pc + 4 + sext(b2, 8) }
+                else if (m == 1 && r >= 8 && r <= 10) { K = "loop"; T = pc + 4 + b2 }   # loop*: LEND
+            } else if (op0 == 7) {
+                K = "br"; T = pc + 4 + sext(b2, 8)
+            } else if (op0 == 8) {
+                K = "load"; D = t; S1 = s4                                        # l32i.n
+            } else if (op0 == 10) {
+                K = "add"; D = r; S1 = s4; S2 = t                                 # add.n
+            } else if (op0 == 11) {
+                K = "addi"; D = r; S1 = s4                                        # addi.n
+            } else if (op0 == 12) {
+                if (t < 8) { K = "def"; D = s4 }                                  # movi.n
+                else { K = "br"; T = pc + 4 + (t % 4) * 16 + r }                  # beqz.n, bnez.n
+            } else if (op0 == 13) {
+                if (r == 0) { K = "mov"; D = t; S1 = s4 }                         # mov.n
+                else if (r == 15 && (t <= 1 || t == 6)) { K = "end"; FT = 0 }     # ret.n, retw.n, ill.n
+            }
+        }
+        # The data-flow state: one digit per register a0-a15, the sum of
+        # 1 (holds an address computed from a flash-window l32r) and 2
+        # (holds a word loaded through one).
+        function mark(st, r) { return substr(st, r + 1, 1) + 0 }
+        function put(st, r, v) { return substr(st, 1, r) v substr(st, r + 2) }
+        function or2(a, b) { return (a % 2 || b % 2) + 2 * (a >= 2 || b >= 2) }
+        function join(x, y,   i, u) {
+            if (x == y || y == "") return x
+            if (x == "") return y
+            u = ""
+            for (i = 1; i <= 16; i++) u = u or2(substr(x, i, 1) + 0, substr(y, i, 1) + 0)
+            return u
+        }
+        function xfer(j, st,   k, i) {
+            k = ik[j]
+            if (k == "l32r") return put(st, id[j], flash_data(iv[j]) ? 1 : 0)
+            if (k == "add") return put(st, id[j], (mark(st, is1[j]) % 2 || mark(st, is2[j]) % 2) ? 1 : 0)
+            if (k == "addi") return put(st, id[j], mark(st, is1[j]) % 2)
+            if (k == "mov") return put(st, id[j], mark(st, is1[j]))
+            if (k == "cmov") return put(st, id[j], or2(mark(st, id[j]), mark(st, is1[j])))
+            if (k == "load") return put(st, id[j], mark(st, is1[j]) % 2 ? 2 : 0)
+            if (k == "def") return put(st, id[j], 0)
+            if (k == "call") {
+                if (id[j] == 0) {
+                    st = put(st, 0, 0)
+                    for (i = 2; i <= 11; i++) st = put(st, i, 0)
+                } else
+                    for (i = id[j]; i <= 15; i++) st = put(st, i, 0)
+            }
+            return st
+        }
+        function bad(msg) {
+            printf "xtensa_ram_scan: %s: %s\n", name, msg > "/dev/stderr"
+            failed = 1
+        }
+        # scan(a, end, sized): decodes and checks one function.
+        function scan(a, end, sized,   pc, j, q, m, st, out, changed, jxs, hit, z) {
+            split("", ipc); split("", ilen); split("", ik); split("", id); split("", is1)
+            split("", is2); split("", it); split("", ift); split("", iv); split("", idx)
+            split("", ins); split("", pred); split("", lbeg)
+            m = 0; pc = a
+            while (pc < end && pc - base < nb) {
+                dec(pc)
+                if (L == 0) {
+                    if (sized) bad(sprintf("op0 %d (not a core instruction) at 0x%x", by[pc - base] % 16, pc))
+                    break
+                }
+                if (pc + L > end) {
+                    if (sized) bad(sprintf("the instruction at 0x%x overruns the end, 0x%x", pc, end))
+                    break
+                }
+                ipc[m] = pc; ilen[m] = L; ik[m] = K; id[m] = D; is1[m] = S1; is2[m] = S2
+                it[m] = T; ift[m] = FT; iv[m] = V; idx[pc] = m
+                if (K == "loop") lbeg[T] = pc + 3
+                if (K == "l32r") {
+                    lit[LA] = 1
+                    if (mode == "calls" && V >= 1107296256 && V < 1140850688 && (V in at) && !(V in seen)) {
+                        seen[V] = 1
+                        print at[V]
+                    }
+                }
+                m++; pc += L
+            }
+            covered[a] = pc
+            # Static predecessors: an instruction without one is reached
+            # only through a jump table.
+            pred[0] = 1
+            for (j = 0; j < m; j++) {
+                if (ift[j] && j + 1 < m) pred[j + 1] = 1
+                if (it[j] != "") {
+                    if (it[j] in idx) pred[idx[it[j]]] = 1
+                    else if (sized && it[j] >= a && it[j] < end)
+                        bad(sprintf("the branch at 0x%x targets 0x%x, inside an instruction", ipc[j], it[j]))
+                }
+                if (ift[j] && ((ipc[j] + ilen[j]) in lbeg) && (lbeg[ipc[j] + ilen[j]] in idx))
+                    pred[idx[lbeg[ipc[j] + ilen[j]]]] = 1
+            }
+            if (mode != "tables") return
+            ins[0] = "0000000000000000"
+            jxs = ""
+            do {
+                changed = 0
+                for (j = 0; j < m; j++) {
+                    if (!(j in pred) && jxs != "" && join(ins[j], jxs) != ins[j]) {
+                        ins[j] = join(ins[j], jxs); changed = 1
+                    }
+                    if (!(j in ins) || ins[j] == "") continue
+                    if (ik[j] == "jx" && join(jxs, ins[j]) != jxs) { jxs = join(jxs, ins[j]); changed = 1 }
+                    out = xfer(j, ins[j])
+                    for (z = 0; z < 3; z++) {
+                        q = -1
+                        if (z == 0 && ift[j] && j + 1 < m) q = j + 1
+                        if (z == 1 && it[j] != "" && (it[j] in idx)) q = idx[it[j]]
+                        if (z == 2 && ift[j] && ((ipc[j] + ilen[j]) in lbeg) && (lbeg[ipc[j] + ilen[j]] in idx))
+                            q = idx[lbeg[ipc[j] + ilen[j]]]
+                        if (q >= 0 && join(ins[q], out) != ins[q]) { ins[q] = join(ins[q], out); changed = 1 }
+                    }
+                }
+            } while (changed)
+            hit = 0
+            for (j = 0; j < m; j++)
+                if (ik[j] == "jx" && ins[j] != "" && mark(ins[j], is1[j]) > 0) hit = 1
+            if (hit) print name
+        }
         END {
+            # A FUNC symbol of size 0 ends at the next FUNC symbol (or the
+            # end of the RAM code), unless a sized one starts where it does.
+            for (i = 1; i <= n; i++) if (fz[i] > 0) sized[fa[i]] = 1
             for (i = 1; i <= n; i++) {
                 a = fa[i]
-                if (a < s || a >= e || a < base || fn[i] !~ re) continue
-                pc = a; end = a + fz[i]; k = 0; dwin = -100
-                while (pc < end && pc - base + 2 < nb) {
-                    b0 = by[pc - base]; op0 = b0 % 16
-                    len = (op0 >= 8 && op0 <= 13) ? 2 : 3
-                    if (op0 == 1) {
-                        imm = by[pc - base + 1] + by[pc - base + 2] * 256
-                        v = word(int((pc + 3) / 4) * 4 + (imm - 65536) * 4)
-                        if (mode == "calls" && v >= 1107296256 && v < 1140850688 && (v in at) && !(v in seen)) {
-                            seen[v] = 1
-                            print at[v]
-                        }
-                        if (v >= 1006632960 && v < 1040187392) dwin = k
+                if (a < s || a >= e || a < base || fn[i] !~ re || (a in done)) continue
+                if (fz[i] == 0 && (a in sized)) continue
+                done[a] = 1
+                end = a + fz[i]
+                if (fz[i] == 0) {
+                    end = e
+                    for (k = 1; k <= n; k++) if (fa[k] > a && fa[k] < end) end = fa[k]
+                }
+                name = fn[i]
+                scan(a, end, fz[i] > 0)
+            }
+            # Flash code addresses in RAM-code words no decoded l32r reads.
+            if (mode == "calls" && re == ".") {
+                for (a in covered) cend[a] = covered[a]
+                for (w = int((base + 3) / 4) * 4; w + 4 <= base + nb && w + 4 <= e; w += 4) {
+                    if (w < s || (w in lit)) continue
+                    inside = 0
+                    for (a in cend) if (w + 4 > a && w < cend[a]) { inside = 1; break }
+                    if (inside) continue
+                    v = word(w)
+                    if (v >= 1107296256 && v < 1140850688 && (v in at) && !(v in seen)) {
+                        seen[v] = 1
+                        print at[v]
                     }
-                    if (mode == "tables" && b0 == 160 && by[pc - base + 2] == 0 && by[pc - base + 1] < 16 &&
-                        k - dwin <= 8 && !(fn[i] in tab)) {
-                        tab[fn[i]] = 1
-                        print fn[i]
-                    }
-                    pc += len; k++
                 }
             }
+            exit failed ? 3 : 0
         }'
 }
 
