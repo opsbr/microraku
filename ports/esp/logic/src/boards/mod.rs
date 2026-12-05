@@ -415,11 +415,7 @@ const fn octal_8mb(test: [u8; 2], led: Option<Led>, bootsel: &'static str) -> Ps
     }
 }
 
-/// The ESP32-C6's values, for a C6 board to spread (`..C6_BASE`) so that
-/// no board spreads another. Not a board: its name, feature, reserved
-/// pins and test pins are unset (empty, or GPIO0 twice), so
-/// [`BoardDef::validate`] refuses a board that keeps them.
-pub const C6_BASE: BoardDef = BoardDef {
+const C6_BASE: BoardDef = BoardDef {
     name: "",
     feature: "",
     chip: Chip::Esp32c6,
@@ -437,48 +433,6 @@ pub const C6_BASE: BoardDef = BoardDef {
     debug_backstop: true,
     emulated: false,
     run: run(REPL_RV32, None, pins(30, [0, 0]), 160_000_000),
-};
-
-/// The ESP32-S3's values, as [`C6_BASE`] holds the C6's.
-pub const S3_BASE: BoardDef = BoardDef {
-    name: "",
-    feature: "",
-    chip: Chip::Esp32s3,
-    default_profile: Profile::Full,
-    link: LinkTime {
-        flash: layout::ESP_S3_8MB,
-        flash_bytes: 8 * 1024 * 1024,
-        flash_mode: FlashMode::Dio,
-        ram: RAM_S3,
-        psram: None,
-    },
-    console: Console::UsbSerialJtag { senses_dtr: false },
-    reserved: &[],
-    boot_button: None,
-    debug_backstop: true,
-    emulated: false,
-    run: run(REPL_S3, None, pins(48, [0, 0]), 240_000_000),
-};
-
-/// The ESP32-C3's values, as [`C6_BASE`] holds the C6's.
-pub const C3_BASE: BoardDef = BoardDef {
-    name: "",
-    feature: "",
-    chip: Chip::Esp32c3,
-    default_profile: Profile::Full,
-    link: LinkTime {
-        flash: layout::ESP_4MB,
-        flash_bytes: 4 * 1024 * 1024,
-        flash_mode: FlashMode::Dio,
-        ram: RAM_RV32,
-        psram: None,
-    },
-    console: Console::UsbSerialJtag { senses_dtr: false },
-    reserved: &[],
-    boot_button: None,
-    debug_backstop: true,
-    emulated: false,
-    run: run(REPL_RV32, None, pins(21, [0, 0]), 160_000_000),
 };
 
 mod esp32c3_qemu;
@@ -902,7 +856,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ten_boards_by_name() {
+    fn boards_by_name() {
         let rank = |b: &BoardDef| (Chip::ALL.iter().position(|&c| c == b.chip), b.emulated);
         for pair in BOARDS.windows(2) {
             assert!(
