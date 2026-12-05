@@ -203,6 +203,9 @@ pub struct BoardDef {
     pub usb: Usb,
     /// Run-time part.
     pub run: RunTime,
+    /// How to put the board in BOOTSEL by hand, for `tools/run-hw`'s
+    /// messages (`xtask board`'s `bootsel_how`).
+    pub bootsel_how: &'static str,
 }
 
 mod nano_rp2040;
@@ -214,7 +217,7 @@ pub use pico::PICO;
 pub use pico2::PICO2;
 
 /// Every board, in the order the tools list them.
-pub static BOARDS: [BoardDef; 3] = [PICO, PICO2, NANO_RP2040];
+pub static BOARDS: &[BoardDef] = &[PICO, PICO2, NANO_RP2040];
 
 /// Static RAM the checks leave room for: the Pico 2's measured `.data` +
 /// `.bss` (22,976 B) rounded up, plus the v6m RAM loop's ~1.9 KB.
@@ -507,7 +510,7 @@ mod tests {
     /// checks enforce it; this shows the margins).
     #[test]
     fn rust_heap_contract_margins() {
-        for b in &BOARDS {
+        for b in BOARDS {
             for p in Profile::ALL {
                 let heap = b.ram(p).rust_heap;
                 let left = heap - RUST_HEAP_IDLE - b.run.images.max_ram_image;
@@ -574,7 +577,7 @@ mod tests {
         assert_eq!(by_name("pico2").map(|b| b.chip), Some(Chip::Rp2350));
         assert_eq!(by_name("nano-rp2040").map(|b| b.chip), Some(Chip::Rp2040));
         assert!(by_name("pico3").is_none());
-        for b in &BOARDS {
+        for b in BOARDS {
             assert_eq!(b.feature, ["board-", b.name].concat());
         }
         assert!(!is_board_feature(b"board-pico", b"pico2"));
@@ -595,34 +598,35 @@ mod tests {
         assert_eq!(select(pico, V6).map(|b| b.name), Ok("pico"));
         let nano = with(&["board-nano-rp2040", "rp2040", "boot2-w25q080"]);
         assert_eq!(select(nano, V6).map(|b| b.name), Ok("nano-rp2040"));
+        let board = |name| by_name(name).unwrap();
         assert_eq!(
             select(with(&["board-pico", "board-nano-rp2040"]), V6),
-            Err(SelectError::TwoBoards(&BOARDS[0], &BOARDS[2]))
+            Err(SelectError::TwoBoards(board("pico"), board("nano-rp2040")))
         );
         assert_eq!(
             select(with(&["board-nano-rp2040", "rp235xa"]), V6),
-            Err(SelectError::OtherChip(&BOARDS[2], Chip::Rp2350))
+            Err(SelectError::OtherChip(board("nano-rp2040"), Chip::Rp2350))
         );
         assert_eq!(select(with(&["rp235xa"]), V8), Err(SelectError::NoBoard));
         assert_eq!(
             select(with(&["board-pico", "board-pico2"]), V8),
-            Err(SelectError::TwoBoards(&BOARDS[0], &BOARDS[1]))
+            Err(SelectError::TwoBoards(board("pico"), board("pico2")))
         );
         assert_eq!(
             select(with(&["board-pico"]), V8),
-            Err(SelectError::WrongTarget(&BOARDS[0]))
+            Err(SelectError::WrongTarget(board("pico")))
         );
         assert_eq!(
             select(with(&["board-pico2"]), V6),
-            Err(SelectError::WrongTarget(&BOARDS[1]))
+            Err(SelectError::WrongTarget(board("pico2")))
         );
         assert_eq!(
             select(with(&["board-pico2", "rp2040"]), V8),
-            Err(SelectError::OtherChip(&BOARDS[1], Chip::Rp2040))
+            Err(SelectError::OtherChip(board("pico2"), Chip::Rp2040))
         );
         assert_eq!(
             select(with(&["board-pico2", "boot2-w25q080"]), V8),
-            Err(SelectError::WrongBoot(&BOARDS[1], "boot2-w25q080"))
+            Err(SelectError::WrongBoot(board("pico2"), "boot2-w25q080"))
         );
     }
 }

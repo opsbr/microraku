@@ -25,5 +25,6 @@ mod tests {
     #[test]
     fn the_adr_table() {
         assert_eq!(ESP32S3_DEVKITC_V10.run.led, Some(Led::Ws2812 { gpio: 48 }));
+        assert_eq!(ESP32S3_DEVKITC_V10.run.bootsel, BOOTSEL);
     }
 }

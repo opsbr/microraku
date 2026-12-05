@@ -157,12 +157,7 @@ fn select_board() -> &'static BoardDef {
 /// `board.rs`: the board and size profile for the firmware (`include!`d
 /// by `main.rs`), and the board's name as a macro for `concat!`.
 fn board_rs(board: &BoardDef, profile: Profile) -> String {
-    let konst = match board.name {
-        "pico" => "PICO",
-        "pico2" => "PICO2",
-        "nano-rp2040" => "NANO_RP2040",
-        other => fail(&format!("build.rs knows no constant for board {other}")),
-    };
+    let konst = board.name.to_uppercase().replace('-', "_");
     let profile = match profile {
         Profile::Full => "Full",
         Profile::Tethered => "Tethered",

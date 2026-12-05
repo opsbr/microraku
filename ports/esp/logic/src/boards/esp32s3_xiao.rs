@@ -57,6 +57,7 @@ mod tests {
             })
         );
         assert_eq!(xiao.run.pins.test, [1, 2]);
+        assert_eq!(xiao.run.bootsel, BOOTSEL);
         assert_eq!(ESP32S3_XIAO.overflow_guard(), Some("DBREAK0"));
     }
 

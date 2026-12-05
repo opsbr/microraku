@@ -63,6 +63,7 @@ pub const PICO: BoardDef = BoardDef {
         product: "microraku-pico",
         serial: Serial::FlashUniqueId,
     },
+    bootsel_how: "hold BOOTSEL while plugging it in",
 };
 const _: () = PICO.validate();
 

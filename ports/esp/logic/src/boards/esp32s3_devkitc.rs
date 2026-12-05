@@ -41,6 +41,7 @@ mod tests {
         assert_eq!(s3.run.pins.test, [4, 5]);
         assert_eq!(s3.link.flash_bytes, 16 << 20);
         assert_eq!(s3.link.psram.map(|p| p.bytes), Some(8 << 20));
+        assert_eq!(s3.run.bootsel, BOOTSEL);
     }
 
     #[test]

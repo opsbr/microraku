@@ -415,6 +415,72 @@ const fn octal_8mb(test: [u8; 2], led: Option<Led>, bootsel: &'static str) -> Ps
     }
 }
 
+/// The ESP32-C6's values, for a C6 board to spread (`..C6_BASE`) so that
+/// no board spreads another. Not a board: its name, feature, reserved
+/// pins and test pins are unset (empty, or GPIO0 twice), so
+/// [`BoardDef::validate`] refuses a board that keeps them.
+pub const C6_BASE: BoardDef = BoardDef {
+    name: "",
+    feature: "",
+    chip: Chip::Esp32c6,
+    default_profile: Profile::Full,
+    link: LinkTime {
+        flash: layout::ESP_4MB,
+        flash_bytes: 4 * 1024 * 1024,
+        flash_mode: FlashMode::Dio,
+        ram: RAM_RV32,
+        psram: None,
+    },
+    console: Console::UsbSerialJtag { senses_dtr: true },
+    reserved: &[],
+    boot_button: None,
+    debug_backstop: true,
+    emulated: false,
+    run: run(REPL_RV32, None, pins(30, [0, 0]), 160_000_000),
+};
+
+/// The ESP32-S3's values, as [`C6_BASE`] holds the C6's.
+pub const S3_BASE: BoardDef = BoardDef {
+    name: "",
+    feature: "",
+    chip: Chip::Esp32s3,
+    default_profile: Profile::Full,
+    link: LinkTime {
+        flash: layout::ESP_S3_8MB,
+        flash_bytes: 8 * 1024 * 1024,
+        flash_mode: FlashMode::Dio,
+        ram: RAM_S3,
+        psram: None,
+    },
+    console: Console::UsbSerialJtag { senses_dtr: false },
+    reserved: &[],
+    boot_button: None,
+    debug_backstop: true,
+    emulated: false,
+    run: run(REPL_S3, None, pins(48, [0, 0]), 240_000_000),
+};
+
+/// The ESP32-C3's values, as [`C6_BASE`] holds the C6's.
+pub const C3_BASE: BoardDef = BoardDef {
+    name: "",
+    feature: "",
+    chip: Chip::Esp32c3,
+    default_profile: Profile::Full,
+    link: LinkTime {
+        flash: layout::ESP_4MB,
+        flash_bytes: 4 * 1024 * 1024,
+        flash_mode: FlashMode::Dio,
+        ram: RAM_RV32,
+        psram: None,
+    },
+    console: Console::UsbSerialJtag { senses_dtr: false },
+    reserved: &[],
+    boot_button: None,
+    debug_backstop: true,
+    emulated: false,
+    run: run(REPL_RV32, None, pins(21, [0, 0]), 160_000_000),
+};
+
 mod esp32c3_qemu;
 mod esp32c3_rust;
 mod esp32c6_devkitc;
@@ -439,7 +505,7 @@ pub use esp32s3_xiao::ESP32S3_XIAO;
 
 /// Every board, in the order the tools list them (ADR 0018 D2's chip
 /// order, each chip's QEMU board last).
-pub static BOARDS: [BoardDef; 10] = [
+pub static BOARDS: &[BoardDef] = &[
     ESP32C6_DEVKITC,
     ESP32C6_NESSO,
     ESP32S3_DEVKITC,
@@ -837,23 +903,21 @@ mod tests {
 
     #[test]
     fn ten_boards_by_name() {
-        let names: std::vec::Vec<&str> = BOARDS.iter().map(|b| b.name).collect();
-        assert_eq!(
-            names,
-            [
-                "esp32c6-devkitc",
-                "esp32c6-nesso",
-                "esp32s3-devkitc",
-                "esp32s3-devkitc-v10",
-                "esp32s3-xiao",
-                "esp32s3-papers3",
-                "esp32s3-nano",
-                "esp32s3-qemu",
-                "esp32c3-rust",
-                "esp32c3-qemu"
-            ]
-        );
-        for b in &BOARDS {
+        let rank = |b: &BoardDef| (Chip::ALL.iter().position(|&c| c == b.chip), b.emulated);
+        for pair in BOARDS.windows(2) {
+            assert!(
+                rank(&pair[0]) <= rank(&pair[1]),
+                "{} before {}",
+                pair[0].name,
+                pair[1].name
+            );
+        }
+        for (i, b) in BOARDS.iter().enumerate() {
+            assert!(BOARDS[..i].iter().all(|a| a.name != b.name), "{}", b.name);
+            for suffix in ["-tethered", "-psram"] {
+                let name = [b.name, suffix].concat();
+                assert!(by_name(&name).is_none(), "{name}");
+            }
             assert_eq!(by_name(b.name), Some(b));
             assert_eq!(b.feature, ["board-", b.name].concat());
             assert_eq!(b.default_profile, Profile::Full);
@@ -878,18 +942,20 @@ mod tests {
             .iter()
             .filter(|b| !b.name.ends_with("-qemu"))
             .all(|b| b.debug_backstop && !b.emulated));
-        for b in &BOARDS {
+        for b in BOARDS {
             assert_eq!(b.run.clock_hz, b.chip.max_clock_hz());
             assert_eq!(b.run.images.max_ram_image, 16 * 1024, "{}", b.name);
             assert_eq!(b.run.repl.max_depth, 32);
-            if b.name == "esp32s3-nano" {
-                assert_eq!(b.run.bootsel, NANO_BOOTSEL);
-            } else if b.name == "esp32c6-nesso" {
-                assert_eq!(b.run.bootsel, NESSO_BOOTSEL);
-            } else if !b.name.ends_with("-qemu") {
-                assert_eq!(b.run.bootsel, BOOTSEL);
-            } else {
+            if b.emulated {
                 assert_eq!(b.run.bootsel, NO_BOOTLOADER);
+            } else {
+                assert!(
+                    b.run
+                        .bootsel
+                        .starts_with("this board enters download mode through espflash's reset"),
+                    "{}",
+                    b.name
+                );
             }
             if let Console::Uart0 { tx, rx } = b.console {
                 assert_eq!((tx, rx), b.chip.uart0_pins(), "{}", b.name);
@@ -915,7 +981,7 @@ mod tests {
         let s3 = ESP32S3_DEVKITC.carve(statics).unwrap();
         assert_eq!(s3.stack.size, 64 * 1024);
         assert_eq!(s3.heap.size, 236_784);
-        for b in &BOARDS {
+        for b in BOARDS {
             let c = b.carve(statics).unwrap();
             let ram = b.chip.main_ram();
             assert_eq!(c.stack.end(), ram.end(), "{}", b.name);
@@ -933,7 +999,7 @@ mod tests {
     /// The Rust-heap contract with the stated idle figure, written out.
     #[test]
     fn rust_heap_contract_margins() {
-        for b in &BOARDS {
+        for b in BOARDS {
             let heap = b.link.ram.rust_heap;
             let left = heap - RUST_HEAP_IDLE - b.run.images.max_ram_image;
             assert!(left >= RUST_HEAP_LIMIT, "{}: {left}", b.name);
@@ -969,21 +1035,28 @@ mod tests {
         let q = with(&["board-esp32c3-qemu", "esp32c3"]);
         assert_eq!(select(q, IMC).map(|b| b.name), Ok("esp32c3-qemu"));
         assert_eq!(select(with(&["esp32c6"]), IMAC), Err(SelectError::NoBoard));
+        let board = |name| by_name(name).unwrap();
         assert_eq!(
             select(with(&["board-esp32c6-devkitc", "board-esp32c3-rust"]), IMAC),
-            Err(SelectError::TwoBoards(&BOARDS[0], &BOARDS[8]))
+            Err(SelectError::TwoBoards(
+                board("esp32c6-devkitc"),
+                board("esp32c3-rust")
+            ))
         );
         assert_eq!(
             select(with(&["board-esp32c3-rust"]), IMAC),
-            Err(SelectError::WrongTarget(&BOARDS[8]))
+            Err(SelectError::WrongTarget(board("esp32c3-rust")))
         );
         assert_eq!(
             select(with(&["board-esp32c6-devkitc", "esp32c3"]), IMAC),
-            Err(SelectError::OtherChip(&BOARDS[0], Chip::Esp32c3))
+            Err(SelectError::OtherChip(
+                board("esp32c6-devkitc"),
+                Chip::Esp32c3
+            ))
         );
         assert_eq!(
             select(with(&["board-esp32c6-devkitc", "gc-psram"]), IMAC),
-            Err(SelectError::NoPsram(&BOARDS[0]))
+            Err(SelectError::NoPsram(board("esp32c6-devkitc")))
         );
         let s3 = with(&["board-esp32s3-xiao", "esp32s3", "gc-psram"]);
         assert_eq!(

@@ -84,6 +84,7 @@ mod tests {
         assert_eq!(p.pin("TEST0"), Some(PinName::Gpio(1)));
         assert_eq!(p.pin("LED"), Some(PinName::Gpio(0)));
         assert_eq!(p.boot_button, None);
+        assert_eq!(p.run.bootsel, BOOTSEL);
         // The panel (M5GFX's `wiring::papers3`: data bus and strobes 6-15,
         // CL 16, SPV 17, CKV 18, OE 45, PWR 46), microSD (38-40, 47), I2C
         // (41, 42), the touch INT (48), battery ADC (3), charge state (4),

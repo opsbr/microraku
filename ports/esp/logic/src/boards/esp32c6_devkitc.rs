@@ -47,6 +47,7 @@ mod tests {
         assert_eq!(c6.boot_button, Some(9));
         assert_eq!(c6.run.clock_hz, 160_000_000);
         assert_eq!(c6.link.flash_bytes, 8 << 20);
+        assert_eq!(c6.run.bootsel, BOOTSEL);
     }
 
     #[test]

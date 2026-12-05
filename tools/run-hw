@@ -402,16 +402,6 @@ auto_serials() {
         END { if (n) { for (s in own) print s } else { for (s in any) print s } }' <<<"$2" | sort -u
 }
 
-# bootsel_how DEFINITION: how to put a board of DEFINITION in BOOTSEL by
-# hand. The Nano RP2040 Connect has no BOOTSEL button: its REC pad is the
-# flash's chip select.
-bootsel_how() {
-    case $1 in
-        nano-rp2040) echo "connect REC to GND and press RST" ;;
-        *) echo "hold BOOTSEL while plugging it in" ;;
-    esac
-}
-
 # esp_attached: one line per ESP board on USB, "MAC TTY": every USB
 # 303a:1001 device in /sys/bus/usb/devices (the chip's USB-Serial-JTAG,
 # ADR 0018 D5; its serial number is the MAC), with the tty its interface
@@ -770,7 +760,7 @@ else
         esac
     else
         die "no $hw_board board attached: none on USB running microraku (product $(board_value usb_product)) and no $(board_value chip) in BOOTSEL" \
-            "connect one (put one without microraku firmware in BOOTSEL: $(bootsel_how "$hw_board"))," \
+            "connect one (put one without microraku firmware in BOOTSEL: $(board_value bootsel_how))," \
             "or leave $hw_board out with MICRORAKU_HW_BOARDS (e.g. MICRORAKU_HW_BOARDS=$(printf '%s\n' "${defs[@]}" | grep -vxF "$hw_board" | head -n 1))"
     fi
 fi
@@ -1028,7 +1018,7 @@ flash_board() {
             [[ $usb_serial != - && $usb_serial =~ ^[0-9A-Fa-f]{16}$ ]] && pico_args+=(--ser "$usb_serial")
             if ! picotool "${pico_args[@]}" >"$flash_log" 2>&1; then
                 cat "$flash_log" >&2
-                die "no board found: picotool could not load $name" "put the $hw_board board in BOOTSEL mode ($(bootsel_how "$hw_board"))"
+                die "no board found: picotool could not load $name" "put the $hw_board board in BOOTSEL mode ($(board_value bootsel_how))"
             fi
             ;;
         espflash)

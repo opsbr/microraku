@@ -12,7 +12,8 @@
 //! `default_profile`, `elf`, `elf_tethered`, the flash plan's, the RAM
 //! split's, the REPL's and the images' limits, `clock_hz`, `watchdog_ms`
 //! and `test_pins`; each port adds its own (rp2: the probe-rs chip, the UF2
-//! family, the USB product; esp: the console, espflash's chip, flash size
+//! family, the USB product, how to put the board in BOOTSEL by hand
+//! (`bootsel_how`); esp: the console, espflash's chip, flash size
 //! and mode, the stack, guard, PSRAM, LED and BOOT button).
 
 use esp_logic::boards as esp;
@@ -256,6 +257,7 @@ fn rp2_pairs(b: &rp2::BoardDef) -> Vec<(&'static str, String)> {
         ("probe_chip", b.chip.probe_chip().to_string()),
         ("uf2_family", b.chip.uf2_family_name().to_string()),
         ("usb_product", b.usb.product.to_string()),
+        ("bootsel_how", b.bootsel_how.to_string()),
         ("default_profile", b.default_profile.name().to_string()),
         ("elf", elf_name(b.name, "full")),
         ("elf_tethered", elf_name(b.name, "tethered")),
@@ -590,6 +592,7 @@ esp32c3-qemu full
         assert_eq!(get("gc_heap"), "rest\n");
         assert_eq!(get("max_depth"), "20\n");
         assert_eq!(get("test_pins"), "25 15\n");
+        assert_eq!(get("bootsel_how"), "connect REC to GND and press RST\n");
     }
 
     #[test]
@@ -716,7 +719,7 @@ esp32c3-qemu full
             );
         }
         // The UF2 family names are ones `xtask uf2 --family` knows.
-        for b in &rp2::BOARDS {
+        for b in rp2::BOARDS {
             assert_eq!(
                 crate::uf2::family(b.chip.uf2_family_name()),
                 Ok(b.chip.uf2_family())

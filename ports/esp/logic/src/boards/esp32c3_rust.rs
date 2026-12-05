@@ -48,6 +48,7 @@ mod tests {
         );
         assert_eq!(c3.run.pins.test, [3, 4]);
         assert_eq!(c3.console, Console::UsbSerialJtag { senses_dtr: false });
+        assert_eq!(c3.run.bootsel, BOOTSEL);
         assert_eq!(ESP32C3_RUST.overflow_guard(), Some("trigger 2"));
     }
 

@@ -86,7 +86,7 @@ pub const ESP32C6_NESSO: BoardDef = BoardDef {
     feature: "board-esp32c6-nesso",
     link: LinkTime {
         flash_bytes: 16 * 1024 * 1024,
-        ..ESP32C6_DEVKITC.link
+        ..C6_BASE.link
     },
     reserved: &[
         res(3, 3, Why::Board),
@@ -102,7 +102,7 @@ pub const ESP32C6_NESSO: BoardDef = BoardDef {
         bootsel: NESSO_BOOTSEL,
         ..run(REPL_RV32, None, pins(30, [2, 6]), 160_000_000)
     },
-    ..ESP32C6_DEVKITC
+    ..C6_BASE
 };
 
 /// The Nesso N1's `:bootsel`: no BOOT or RESET button; download mode is a

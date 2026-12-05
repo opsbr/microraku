@@ -47,6 +47,7 @@ pub const PICO2: BoardDef = BoardDef {
         product: "microraku-pico2",
         serial: Serial::ChipId,
     },
+    bootsel_how: "hold BOOTSEL while plugging it in",
 };
 const _: () = PICO2.validate();
 

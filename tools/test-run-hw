@@ -23,7 +23,8 @@
 #  5. MICRORAKU_HW_BOARDS leaves that pool out; the configured board's lock
 #     is the one the run without tables took for the same board;
 #  6. no board at all, and an unknown definition in MICRORAKU_HW_BOARDS:
-#     bail-outs;
+#     bail-outs; a named rp2 pool with no board says how to put its board
+#     in BOOTSEL (xtask board's bootsel_how);
 #  7. `--list` leaves out the programs a board run cannot pass (an event
 #     script or arguments);
 #  8. ESP boards (ADR 0018 D5, D12; fake USB 303a:1001 devices whose
@@ -207,6 +208,13 @@ has "$work/out" '^Bail out! run-hw: no board found' || r=1
 dry MICRORAKU_HW_BOARDS=pico3
 [[ $rc == 2 ]] || { echo "#   exit $rc (pico3)"; r=1; }
 has "$work/out" "^Bail out! run-hw: MICRORAKU_HW_BOARDS names 'pico3'" || r=1
+dry MICRORAKU_HW_BOARDS=nano-rp2040
+[[ $rc == 2 ]] || { echo "#   exit $rc (nano-rp2040)"; r=1; }
+has "$work/out" '^Bail out! run-hw: no nano-rp2040 board attached' \
+    '^connect one \(put one without microraku firmware in BOOTSEL: connect REC to GND and press RST\),$' || r=1
+dry MICRORAKU_HW_BOARDS=pico
+[[ $rc == 2 ]] || { echo "#   exit $rc (pico)"; r=1; }
+has "$work/out" 'in BOOTSEL: hold BOOTSEL while plugging it in\),$' || r=1
 ok $r "no board, or an unknown board definition: bail-outs"
 
 # 7.

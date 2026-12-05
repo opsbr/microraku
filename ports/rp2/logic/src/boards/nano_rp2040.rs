@@ -87,6 +87,7 @@ pub const NANO_RP2040: BoardDef = BoardDef {
         product: "microraku-nano-rp2040",
         ..PICO.usb
     },
+    bootsel_how: "connect REC to GND and press RST",
 };
 const _: () = NANO_RP2040.validate();
 
