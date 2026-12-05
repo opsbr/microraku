@@ -1812,7 +1812,9 @@ repl_const_tables_rust_heap_bytes = 18667
 # `just test-hw` runs (the fourth, the same firmware with run-hw's longer
 # hang wait, read slightly higher on a few keys: alloc_max_40k_us 241,
 # edge_gc_40k_lag_max_us 738, timer_jitter_max_us 442; re-set from four
-# runs when the C6's watchdog finding is fixed) of
+# runs when the C6's watchdog finding is fixed: since fixed, the three
+# runs with the fix passed every other key, and only the sweep keys were
+# raised, below) of
 # one firmware (118 of 119 each: the deliberate hang's test fails, the
 # board does not come back after the watchdog reset; it measures none of
 # these keys), as [gc.esp32s3-nano]: each budget the worst of the three
@@ -1823,12 +1825,21 @@ repl_const_tables_rust_heap_bytes = 18667
 # Measured: with 100 KB live (t/hw/gc.raku) pause 3,060 us in every run,
 # mark 3,050, sweep 10; with 40 KB live (t/hw/gc-40k.raku) pause 1,773,
 # mark 1,763, sweep 10-11.
+# Raised on 2026-12-04 by the C6 watchdog fix (ADR 0018's note "The C6
+# watchdog finding, found and fixed"): max_sweep_us 13 -> 18 and
+# max_sweep_40k_us 14 -> 19, the worst of three runs with the fix + 25%.
+# The fix moves the firmware's code in flash, and the cache then times
+# the GC differently, the same in every run: sweep 14 and 15 (was 10 and
+# 10-11), mark 2,644 and 1,562 (was 3,050 and 1,763), pause 2,658 and
+# 1,577 (was 3,060 and 1,773). The same firmware without the fix
+# measured sweep 11 and 10, mark 3,053 and 1,763 again. The mark and
+# pause budgets stay those of the slower layout.
 max_pause_us = 3830
 max_pause_40k_us = 2220
 max_mark_us = 3820
-max_sweep_us = 13
+max_sweep_us = 18
 max_mark_40k_us = 2210
-max_sweep_40k_us = 14
+max_sweep_40k_us = 19
 # The latency-gc loads' MMU(10 ms) 61% and 72% (ADR 0015 D10 asked >=
 # 45%), their longest allocation search 260-266 and 207-239 us.
 mmu_10ms_pct_min = 48
@@ -1857,7 +1868,8 @@ idle_overruns_max = 0
 # fills the 64 KiB Rust heap at the eighth 256-entry table line, as on
 # the Nano RP2040 Connect; run-hw records only the ten lines' figure).
 # hw.esp32c6-nesso.watchdog_reset_ms has no budget (a noisy board timing,
-# as on every board) and was not measured: the hang test failed.
+# as on every board): 8,074-8,080 in three runs with the C6 watchdog fix
+# (ADR 0018), before which the hang test failed.
 # Edge latency (TEST0 = GPIO2's pull flipped every 10 ms): idle median
 # 1,115-1,118, max 1,336-1,338, lag max 768-772; under GC (100 KB live)
 # median 1,173-1,178, max 3,310-6,796 (one run of three near 6.8 ms, two

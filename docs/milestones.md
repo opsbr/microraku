@@ -459,12 +459,12 @@ was not included in the exported draft; this list is the working version.)
   by a `requires: led` tag), then four runs 118 of 119, everything but
   the new deliberate hang: the RTC watchdog resets the chip on time (the
   console leaves USB 8,065-8,075 ms after the request), but the board
-  does not come back by itself; only a host line reset (`--hard-reset`
-  over the USB-Serial-JTAG) recovers it. The cause is UNVERIFIED (a
-  stall in clock or PMU setup after an RTC-watchdog reset, or the
-  flash's VDD_SPI supply on this board not restored, are the
-  hypotheses); the PaperS3 (S3, by hand) and the Nano RP2040 Connect
-  come back from theirs. **The C3
+  did not come back by itself. Found and fixed the same day (ADR 0018's
+  note "The C6 watchdog finding, found and fixed"): the chip boots, but
+  that reset leaves the USB-Serial-JTAG's IN endpoint wedged, so no
+  reply leaves; the C6's console now re-attaches the USJ when it finds
+  it so, and the hang test passes (reset 8,076 ms, answer 8,915 ms).
+  **The C3
   firmware has not run on any chip yet**; the rest of step 10 comes per
   board as it arrives.
   The M9a criteria of ADR 0018 D14, as of 2026-12-04:

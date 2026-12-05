@@ -39,6 +39,10 @@
 //!   The frame number has 11 bits and wraps every 2.048 s, so the same
 //!   number a whole wrap later keeps the last answer for one call
 //!   (`esp_logic::usj::sof_connected`).
+//! - **A wedged IN endpoint** (the C6): after an RTC watchdog's system
+//!   reset the boot leaves the IN endpoint unable to take a byte with its
+//!   FIFO empty, for good; [`start`] then re-attaches the USJ (pull-up off,
+//!   a peripheral reset, pull-up on) before anything uses it.
 //!
 //! **UART0** (`esp32c3-qemu`, `esp32s3-qemu`; `cfg(console_uart0)`): the
 //! chip's UART0 pins (the C3's GPIO21 TX and GPIO20 RX, the S3's GPIO43
@@ -144,8 +148,43 @@ mod usj {
         });
     }
 
+    /// Re-attaches the USJ when the boot left its IN endpoint wedged
+    /// (`esp_logic::usj::in_ep1_wedged`: on the C6 after an RTC
+    /// watchdog's system reset, ADR 0018's "The C6 watchdog finding"):
+    /// with D+'s pull-up off (the host sees the device leave), the
+    /// peripheral is reset through PCR, which no other way clears (resetting
+    /// the CDC IN async FIFO and `WR_DONE` were tried and did not), and the
+    /// reset's defaults put the pull-up back, so the host enumerates a fresh
+    /// device, as after a power-on. Never otherwise: resetting a working
+    /// USJ would drop the host's session (esp-hal's driver avoids it too).
+    #[cfg(feature = "esp32c6")]
+    fn reattach_if_wedged() {
+        let r = regs!();
+        let wedged = esp_logic::usj::in_ep1_wedged(r.ep1_conf().read().bits(), r.in_ep1_st().read().bits());
+        if !wedged {
+            return;
+        }
+        let delay = esp_hal::delay::Delay::new();
+        r.conf0().modify(|_, w| {
+            w.pad_pull_override().set_bit();
+            w.dp_pullup().clear_bit()
+        });
+        delay.delay_millis(esp_logic::usj::REATTACH_DETACH_MS);
+        let pcr = esp_hal::peripherals::PCR::regs();
+        pcr.usb_device_conf().modify(|_, w| w.usb_device_rst_en().set_bit());
+        pcr.usb_device_conf().modify(|_, w| w.usb_device_rst_en().clear_bit());
+        // The reset restored CONF0's defaults (pull-up on, no override);
+        // say so explicitly in case the reset leaves CONF0 alone.
+        r.conf0().modify(|_, w| {
+            w.dp_pullup().set_bit();
+            w.pad_pull_override().clear_bit()
+        });
+    }
+
     /// Sets up the USB-Serial-JTAG and starts [`tx_task`].
     pub fn start(usb: USB_DEVICE<'static>, spawner: SendSpawner) -> Usj {
+        #[cfg(feature = "esp32c6")]
+        reattach_if_wedged();
         let mut usj = UsbSerialJtag::new(usb);
         usj.set_interrupt_handler(InterruptHandler::new(on_rx, Priority::Priority1));
         usj.listen_rx_packet_recv_interrupt();

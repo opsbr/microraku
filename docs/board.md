@@ -464,9 +464,10 @@ told to hang (`microraku --board PORT --test-hang`) must be reset between
 `watchdog_ms`, timed by the console leaving USB; on an RP2040 the
 doubled `LOAD` of erratum RP2040-E1 gives the same 8 s), then answer
 within 30 s more, saying `(restarted after a hang: watchdog)`. Measured:
-the Nano RP2040 Connect resets at 8.07 s and answers at 8.6 s. **On the
-Arduino Nesso N1 (ESP32-C6) the reset comes on time but the board does
-not come back by itself** (its section under "Per chip").
+the Nano RP2040 Connect resets at 8.07 s and answers at 8.6 s; the
+Arduino Nesso N1 (ESP32-C6) resets at 8.08 s and answers at 8.9 s, since
+its console re-attaches the USB-Serial-JTAG that the watchdog's reset
+leaves wedged (its section under "Per chip").
 
 ## Connect
 
@@ -1117,8 +1118,8 @@ the C6 on the user's Arduino Nesso N1, the first C6 silicon and the C6's
 gating board for M9b (2026-12-04: 113 of 118 on its first run, the five
 failures all programs that blink `LED`, which the board lacks, now
 skipped by their `requires: led` tag; then 118 of 119 in four runs, all
-but the deliberate hang: **after a watchdog reset the Nesso does not
-come back without a host line reset** (a power cycle untried); below). The C3 firmware is built, linked
+but the deliberate hang, whose cause, a USB-Serial-JTAG that the
+watchdog's reset leaves wedged, was then found and fixed; below). The C3 firmware is built, linked
 and sized only, and the C6 DevKitC and the S3 DevKitC and XIAO
 definitions have run on no board. Since M9 steps 5 and 6 the C6, C3 and S3
 firmware is the full board runtime (the console, the tether protocol, the
@@ -1262,9 +1263,8 @@ runs are named):
   the firmware; the crash record lives in RTC FAST memory with a check
   word (on the PaperS3, a watchdog reset was reported as "restarted
   after a hang: watchdog"; run-hw's test 11 hangs every board on purpose
-  and times the reset against the 8 s; on the Nesso N1, a C6, the reset
-  comes on time but the board does not come back without a host line
-  reset (a power cycle untried): its section below). Three crash resets in a row skip autorun
+  and times the reset against the 8 s; on the Nesso N1, a C6, the
+  console re-attaches the USB-Serial-JTAG after it: its section below). Three crash resets in a row skip autorun
   once, as on the Picos (on the Nano ESP32, three deliberate overflows in
   a row with blink installed: the third boot said "safe boot: autorun
   skipped after 3 crash resets; `microraku --board PORT --uninstall`
@@ -1358,21 +1358,18 @@ figure is a build's, except the boards' named as measured):
   the REPL's line median 6.5 ms. Its budgets are `budgets.toml`'s
   `[hw.esp32c6-nesso]`, `[gc.esp32c6-nesso]`, `esp32c6_nesso_*` in
   `[ram]` and `microraku_esp32c6_nesso_bytes`.
-  **Caveat: after a watchdog reset the board does not come back by
-  itself.** The watchdog resets the chip on time (8.07 s after run-hw's
-  deliberate hang, `--test-hang`), but then the board neither answers
-  nor enters download mode; it stays that way (42 s in one run, until
-  run-hw stepped in). Only a host line reset, `microraku --board PORT
-  --hard-reset` (which run-hw does when a board does not answer), was
-  shown to bring it back (a power cycle was not tried, UNVERIFIED). A Raku program that loops never reaches
-  the watchdog (Ctrl-C and `--uninstall` stop it); what does is a hang
-  below Raku (a firmware bug), and on the Nesso that leaves the board
-  dead until the host resets it (or, UNVERIFIED, its power is cycled); a host reset
-  restarts safe boot's crash count, so safe boot does not catch a hang
-  that repeats. The cause is UNVERIFIED (ADR 0018's note "First C6 silicon": a
-  boot that stalls in clock or PMU setup after an RTC-watchdog reset, or
-  the board's flash supply, VDD_SPI on GPIO27, not restored by it); the
-  PaperS3 (S3) and the Nano RP2040 Connect come back from theirs. Not
+  **After a watchdog reset** the chip boots, but its USB-Serial-JTAG's
+  CDC IN endpoint comes up wedged (`SERIAL_IN_EP_DATA_FREE` clear with
+  the FIFO empty, at the firmware's first instruction; after a host
+  reset it is free, and a power-on boots with a working console), so no
+  reply would ever leave. The
+  console's start checks for that on the C6 and then re-attaches the
+  USJ (D+'s pull-up off for 100 ms, a peripheral reset, the pull-up
+  back): the host sees the board leave once more and enumerate again,
+  and it answers (run-hw's test 11: the reset at 8.08 s, the answer at
+  8.9 s, saying "restarted after a hang: watchdog"). What leaves the
+  endpoint so (the ROM or the second-stage bootloader) is UNVERIFIED
+  (ADR 0018's note "The C6 watchdog finding, found and fixed"). Not
   shown on the C6 yet: a crash loop stopping autorun. Sources: Arduino's
   Nesso N1 user manual, full pinout, schematic and block diagram,
   M5Stack's Arduino Nesso N1 page, arduino-esp32's `arduino_nesso_n1`
