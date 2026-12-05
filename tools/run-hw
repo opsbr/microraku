@@ -53,14 +53,14 @@
 # takes `microraku-board-default.lock`, the M5 runner's. An ESP board's
 # lock is its definition and MAC (in capitals), so the tty's new name after
 # a reset never matters.
-# Without ELF, each pool builds the host `microraku` and ports/rp2 for its
-# board definition and its default size profile (whose build bakes the
-# prelude compiled by that host tool into the ELF), copies cargo's
-# `microraku-rp2` to `microraku-<board>.elf` (and writes
-# `microraku-<board>.uf2`) next to it; an ESP pool builds with
-# tools/build-esp (`microraku-<board>.elf`, its post-link checks and its
-# app image, checked against the app partition); an ELF given runs on one
-# pool only.
+# Without ELF, each pool builds the host `microraku` and its board
+# definition's firmware in its default size profile (whose build bakes the
+# prelude compiled by that host tool into the ELF): an rp2 pool with
+# tools/build-rp2 (`microraku-<board>.elf` and `microraku-<board>.uf2`),
+# an ESP pool with tools/build-esp (`microraku-<board>.elf`, its post-link
+# checks and its app image, checked against the app partition), each in
+# the board's own target directory under its build lock (ADR 0024 D4); an
+# ELF given runs on one pool only.
 # Without programs, runs the tier-1 set (`tools/run-qemu --list`:
 # t/qemu/*.raku and the spec files t/qemu/spec-list.txt selects, examples
 # included) minus those that need an event script or extra arguments,
@@ -242,7 +242,6 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/runner.bash"
 pick_runner picotool probe-rs picotool espflash none
 timeout_s="$(tier_env TIMEOUT || setting timeout 60)"
 program_timeout="${MICRORAKU_HW_PROGRAM_TIMEOUT:-$(setting program_timeout 60)}"
-profile="$(tier_env PROFILE || setting profile release)"
 lock_dir="$(setting lock_dir /tmp)"
 lock_wait="$(setting lock_wait 600)"
 by_id="${MICRORAKU_HW_BY_ID:-/dev/serial/by-id}"
@@ -616,20 +615,15 @@ board_info="$(cd "$root" && cargo run --quiet -p xtask -- board --port "$board_p
 board_value() {
     sed -n "s/^$1 //p" <<<"$board_info"
 }
-triple="$(board_value target)"
-board_feature="$(board_value feature)"
 # The board's default size profile (ADR 0014 D3): the full firmware, or
 # the tethered one without the compiler; MICRORAKU_HW_SIZE_PROFILE picks
-# one.
+# one. tools/build-rp2 and tools/build-esp build it.
 size_profile="${MICRORAKU_HW_SIZE_PROFILE:-$(board_value default_profile)}"
 case $size_profile in
-    full) build_features=(--features "$board_feature"); board_elf="$(board_value elf)" ;;
-    tethered) build_features=(--no-default-features --features "$board_feature"); board_elf="$(board_value elf_tethered)" ;;
+    full | tethered) ;;
     psram)
         [[ $(board_value psram_bytes) =~ ^[1-9] ]] ||
             die "board $hw_board: no PSRAM, so no psram size profile (full or tethered)"
-        build_features=(--features "$board_feature,gc-psram")
-        board_elf="$(board_value elf_psram)"
         ;;
     *) die "board $hw_board: unknown size profile '$size_profile' (full or tethered)" ;;
 esac
@@ -811,6 +805,10 @@ if [[ -n $dry_run ]]; then
         fi
     done
     [[ -n $auto_board && $hw_board == pico2 ]] && echo "# dry-run: $hw_board also lock $lock_dir/microraku-board-default.lock"
+    # Where tools/build-rp2 or tools/build-esp builds this board's firmware,
+    # and the build lock it holds there (ADR 0024 D4).
+    board_target_dir "$port_dir" "$hw_board" "$(board_value chip)" "$(board_value toolchain)"
+    echo "# dry-run: $hw_board build ${board_dir#"$root"/} lock $(build_lock_file "${board_dir#"$root"/}")"
     exit 0
 fi
 
@@ -839,16 +837,19 @@ if [[ -z $elf && $board_port == esp ]]; then
     [[ -n $bin ]] || die "tools/build-esp printed no app image"
     elf="$root/${bin%.bin}.elf"
 elif [[ -z $elf ]]; then
-    # The firmware's build.rs compiles the prelude with this host tool.
-    MICRORAKU_BIN="$mr" build_port "$port_dir" microraku-rp2 "$triple" "$profile" \
-        "${build_features[@]}"
-    # One binary name for every board: the copy names the board (and is
-    # what `xtask budgets` measures as flash.microraku_<board>_bytes), with
-    # its UF2 next to it for BOOTSEL drag-and-drop.
-    cp "$elf" "$(dirname "$elf")/$board_elf"
-    elf="$(dirname "$elf")/$board_elf"
-    (cd "$root" && cargo run --quiet -p xtask -- uf2 "$elf" --board "$hw_board" \
-        --out "${elf%.elf}.uf2" >/dev/null) || die "xtask uf2 failed for $elf"
+    # tools/build-rp2 (the firmware's build.rs compiles the prelude with
+    # this host tool): the board's copy `microraku-<board>[-tethered].elf`
+    # (what `xtask budgets` measures as flash.microraku_<board>_bytes) in
+    # the board's target directory, with its UF2 next to it for BOOTSEL
+    # drag-and-drop; its last line names the UF2. Its size report is the
+    # one below.
+    rp2_build="$(MICRORAKU_BIN="$mr" "$root/tools/build-rp2" "$hw_board" "$size_profile")" || {
+        printf '%s\n' "$rp2_build"
+        die "tools/build-rp2 $hw_board $size_profile failed"
+    }
+    uf2="$(sed -n 's/^# uf2: //p' <<<"$rp2_build")"
+    [[ -n $uf2 ]] || die "tools/build-rp2 printed no UF2"
+    elf="$root/${uf2%.uf2}.elf"
 fi
 require flock timeout cmp
 [[ $runner == none ]] || require "$runner"
@@ -2278,13 +2279,16 @@ else
             die "tools/build-esp --test-commands $hw_board $size_profile failed"
         fi
     else
-        run_elf="$elf"
-        MICRORAKU_BIN="$mr" build_port "$port_dir" "microraku-$board_port" "$triple" "$profile" \
-            "${build_features[@]}" --features test-commands
-        # Not `.elf`: `xtask budgets` measures every `microraku-*.elf` copy.
-        test_elf="$(dirname "$elf")/${board_elf%.elf}.overflow-test"
-        cp "$elf" "$test_elf"
-        elf="$run_elf"
+        # tools/build-rp2 --test-commands (the board's profile):
+        # `microraku-<board>[-tethered].overflow-test` (not `.elf`: `xtask
+        # budgets` measures every `microraku-*.elf` copy) and its UF2.
+        if test_build="$(MICRORAKU_BIN="$mr" "$root/tools/build-rp2" --test-commands "$hw_board" "$size_profile" 2>"$work/test-build.err")"; then
+            test_elf="$root/$(sed -n 's/^# uf2: //p' <<<"$test_build")"
+            test_elf="${test_elf%.uf2}"
+        else
+            { sed 's/^/# /' "$work/test-build.err"; grep -v '^# ' <<<"$test_build" | sed 's/^/# /'; } | tail -20
+            die "tools/build-rp2 --test-commands $hw_board $size_profile failed"
+        fi
     fi
     case $(board_value chip) in
         # The HardFault with SP at the MPU guard (ADR 0014, M6 step 7), or

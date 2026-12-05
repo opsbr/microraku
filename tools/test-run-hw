@@ -43,7 +43,12 @@
 #     says how to name it (and how to put each RP2040 board in BOOTSEL);
 #     a pool named by MICRORAKU_HW_BOARDS takes it, or a board of its own
 #     definition on its console before it; when it would be the board of
-#     two named pools, a bail-out that says to name it.
+#     two named pools, a bail-out that says to name it;
+# 14. where tools/build-rp2 and tools/build-esp build a pool's firmware
+#     (ADR 0024 D4): the board's own target directory by default, the
+#     chip's or the port's (the S3's in its `xtensa`) by
+#     MICRORAKU_TARGET_SPLIT, and the build lock in it; an unknown split is
+#     a bail-out.
 set -uo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -53,7 +58,7 @@ trap 'rm -rf "$work"' EXIT
 
 n=0
 failed=0
-plan=13
+plan=14
 echo "1..$plan"
 
 # ok STATUS NAME: one TAP line, passing when STATUS is 0.
@@ -343,5 +348,41 @@ dry MICRORAKU_HW_BOARDS=pico
 [[ $rc == 0 ]] || { echo "#   exit $rc (the Pico's pool)"; r=1; }
 has "$work/out" '^# dry-run: pico board pico lock .*/microraku-board-pico-E6614103E7000000\.lock$' || r=1
 ok $r "an RP2040 in BOOTSEL names no board: run only when named, a console board of the pool first"
+
+# 14.
+# The port's target directory as a regex: CARGO_TARGET_DIR (from the
+# environment, as agents set it) replaces it.
+rp2='ports/rp2/target' esp='ports/esp/target'
+[[ -z ${CARGO_TARGET_DIR:-} ]] || rp2='.+' esp='.+'
+r=0
+setup
+console microraku-pico2 AAAA1111
+dry MICRORAKU_TARGET_SPLIT=
+[[ $rc == 0 ]] || { echo "#   exit $rc (board)"; r=1; }
+has "$work/out" "^# dry-run: pico2 build $rp2/board/pico2 lock $rp2/board/pico2/\.microraku-build\.lock$" || r=1
+dry MICRORAKU_TARGET_SPLIT=chip
+[[ $rc == 0 ]] || { echo "#   exit $rc (chip)"; r=1; }
+has "$work/out" "^# dry-run: pico2 build $rp2/chip/rp2350 lock $rp2/chip/rp2350/\.microraku-build\.lock$" || r=1
+dry MICRORAKU_TARGET_SPLIT=port
+[[ $rc == 0 ]] || { echo "#   exit $rc (port)"; r=1; }
+has "$work/out" "^# dry-run: pico2 build $rp2 lock $rp2/\.microraku-build\.lock$" || r=1
+dry MICRORAKU_TARGET_SPLIT=crate
+[[ $rc == 2 ]] || { echo "#   exit $rc (unknown split)"; r=1; }
+has "$work/out" "^Bail out! run-hw: MICRORAKU_TARGET_SPLIT must be board, chip or port, got 'crate'" || r=1
+setup
+esp F4:12:FA:00:00:05 ttyACM5
+cat >"$work/local.toml" <<'EOF2'
+[hw.boards.s3-a]
+board = "esp32s3-papers3"
+usb_serial = "F4:12:FA:00:00:05"
+EOF2
+dry MICRORAKU_TARGET_SPLIT=
+[[ $rc == 0 ]] || { echo "#   exit $rc (S3 board)"; r=1; }
+has "$work/out" "^# dry-run: esp32s3-papers3 build $esp/board/esp32s3-papers3 lock $esp/board/esp32s3-papers3/\.microraku-build\.lock$" || r=1
+dry MICRORAKU_TARGET_SPLIT=chip
+has "$work/out" "^# dry-run: esp32s3-papers3 build $esp/chip/esp32s3 lock " || r=1
+dry MICRORAKU_TARGET_SPLIT=port
+has "$work/out" "^# dry-run: esp32s3-papers3 build $esp/xtensa lock $esp/xtensa/\.microraku-build\.lock$" || r=1
+ok $r "build directories: the board's by default, the chip's or the port's by MICRORAKU_TARGET_SPLIT, each with its build lock"
 
 [[ $failed -eq 0 ]] || { echo "# test-run-hw: $failed of $n checks FAILED"; exit 1; }

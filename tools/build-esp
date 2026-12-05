@@ -40,9 +40,16 @@
 # The RISC-V boards build with the repo's stable Rust. The S3 boards
 # (`toolchain esp` in `xtask board`) build through tools/esp-cargo, which
 # refuses anything but Espressif's esp toolchain 1.97.0.0 (ADR 0018 D1: nix
-# develop .#esp, or espup), with `-Zbuild-std=core,alloc`, into
-# `<target dir>/xtensa` (a different compiler must not share the stable
-# builds' artifacts).
+# develop .#esp, or espup), with `-Zbuild-std=core,alloc`.
+#
+# Every board builds in its own cargo target directory (tools/lib/
+# runner.bash's board_target_dir: `<port target>/board/<board>`, or by
+# MICRORAKU_TARGET_SPLIT `chip/<chip>`, or the port's target directory
+# with the S3's in its `xtensa`; a different compiler never shares the
+# stable builds' artifacts, ADR 0024 D4). The build, the copy, the
+# post-link checks and the app image run under that directory's build
+# lock, so builds of different boards run in parallel and two builds of
+# one board one after the other.
 #
 # Environment: MICRORAKU_HW_PROFILE / MICRORAKU_PROFILE (cargo profile,
 # default release), MICRORAKU_BIN (host microraku to use instead of
@@ -103,29 +110,31 @@ fi
 mr="$(realpath "$mr")"
 
 target="$(board_value target)"
+board_target_dir "$port_dir" "$board" "$(board_value chip)" "$toolchain"
 case $toolchain in
     stable)
-        MICRORAKU_BIN="$mr" build_port "$port_dir" microraku-esp "$target" "$profile" \
-            "${features[@]}"
+        MICRORAKU_BIN="$mr" build_board "$port_dir" "$board_dir" microraku-esp "$copy" \
+            "$target" "$profile" "${features[@]}"
         ;;
     esp)
-        # tools/esp-cargo: the esp toolchain by name (RUSTC/RUSTDOC), its own
-        # target directory, RUSTFLAGS and RUSTC_WRAPPER cleared; exit 3 and
-        # one sentence when the compiler is missing or another version.
-        target_dir="$(port_target_dir "$port_dir")/xtensa"
+        # tools/esp-cargo: the esp toolchain by name (RUSTC/RUSTDOC), the
+        # board's target directory, RUSTFLAGS and RUSTC_WRAPPER cleared;
+        # exit 3 and one sentence when the compiler is missing or another
+        # version.
+        build_lock "$board_dir"
         profile_dir="$profile"
         [[ $profile == dev ]] && profile_dir=debug
-        (cd "$port_dir" && MICRORAKU_BIN="$mr" MICRORAKU_ESP_TARGET_DIR="$target_dir" \
+        (cd "$port_dir" && unlock_children && MICRORAKU_BIN="$mr" MICRORAKU_ESP_TARGET_DIR="$board_dir" \
             "$root/tools/esp-cargo" build --quiet --profile "$profile" \
             -Zbuild-std=core,alloc --target "$target" "${features[@]}" >&2) ||
             die "tools/esp-cargo build failed in ports/esp (board $board)"
-        elf="$target_dir/$target/$profile_dir/microraku-esp"
+        elf="$board_dir/$target/$profile_dir/microraku-esp"
+        cp "$elf" "$(dirname "$elf")/$copy"
+        elf="$(dirname "$elf")/$copy"
         ;;
     *) die "board $board: unknown toolchain '$toolchain'" ;;
 esac
 
-cp "$elf" "$(dirname "$elf")/$copy"
-elf="$(dirname "$elf")/$copy"
 bin="${elf%.elf}.bin"
 
 if $quiet; then

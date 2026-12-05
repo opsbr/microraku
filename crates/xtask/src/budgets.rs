@@ -589,7 +589,8 @@ pub fn build_esp_firmwares(root: &Path) -> Vec<Measurement> {
 /// Measures flash usage from firmware ELFs: the newest per budget key among
 /// `ports/*/target/<triple>/{size,release}/` and, when `CARGO_TARGET_DIR`
 /// is set (as AGENTS.md asks agents to do), `$CARGO_TARGET_DIR/<triple>/
-/// {size,release}/`. Newest, not largest: a stale ELF left in one target
+/// {size,release}/`, and the same under each one's `xtensa`, `board/*` and
+/// `chip/*` (the firmware builds' target directories). Newest, not largest: a stale ELF left in one target
 /// directory must not shadow the build that was just made in another.
 /// `measure_qemu`'s `# flash-bytes` line, when present, supersedes this
 /// (see [`supersede`]).
@@ -614,10 +615,23 @@ pub fn measure_flash_in(root: &Path, target_dir: Option<&Path>) -> Vec<Measureme
         dirs.extend(ports.into_iter().map(|p| p.join("target")));
     }
     dirs.extend(target_dir.map(Path::to_path_buf));
-    // The esp toolchain's builds (tools/esp-cargo, tools/build-esp) have a
-    // target directory of their own inside each (`<target>/xtensa`).
-    let xtensa: Vec<PathBuf> = dirs.iter().map(|d| d.join("xtensa")).collect();
-    dirs.extend(xtensa);
+    // Inside each: the esp toolchain's target directory of the port split
+    // (`<target>/xtensa`), and the firmware builds' per-board and per-chip
+    // ones (`<target>/board/<board>`, `<target>/chip/<chip>`: tools/build-rp2
+    // and tools/build-esp, ADR 0024 D4).
+    let mut inner: Vec<PathBuf> = Vec::new();
+    for d in &dirs {
+        inner.push(d.join("xtensa"));
+        for split in ["board", "chip"] {
+            if let Ok(children) = fs::read_dir(d.join(split)) {
+                let mut children: Vec<PathBuf> =
+                    children.filter_map(|e| e.ok().map(|e| e.path())).collect();
+                children.sort();
+                inner.extend(children);
+            }
+        }
+    }
+    dirs.extend(inner);
 
     // (key, bytes, source, modified)
     let mut best: Vec<(String, u64, String, std::time::SystemTime)> = Vec::new();
@@ -1434,6 +1448,40 @@ mod tests {
         fs::write(esp.join("microraku-esp"), elf_of(650)).unwrap();
         let m = measure_flash_in(t.path(), None);
         assert!(m.iter().all(|m| !m.key.contains("esp_bytes")));
+
+        // A board's own target directory (ADR 0024 D4) and a chip's: their
+        // copies are measured, and the newest copy of a board wins over an
+        // older one in the port's target directory.
+        fs::write(esp.join("microraku-esp32c3-rust.elf"), elf_of(660)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let board = t
+            .path()
+            .join("ports/esp/target/board/esp32c3-rust/riscv32imc-unknown-none-elf/release");
+        fs::create_dir_all(&board).unwrap();
+        fs::write(board.join("microraku-esp"), elf_of(661)).unwrap();
+        fs::write(board.join("microraku-esp32c3-rust.elf"), elf_of(662)).unwrap();
+        fs::write(board.join("microraku-esp32c3-rust.overflow-test"), elf_of(663)).unwrap();
+        let chip = t
+            .path()
+            .join("ports/rp2/target/chip/rp2040/thumbv6m-none-eabi/release");
+        fs::create_dir_all(&chip).unwrap();
+        fs::write(chip.join("microraku-nano-rp2040.elf"), elf_of(670)).unwrap();
+        let m = measure_flash_in(t.path(), None);
+        let c3 = m
+            .iter()
+            .find(|m| m.key == "flash.microraku_esp32c3_rust_bytes")
+            .unwrap();
+        assert_eq!(c3.value, Some(662.0));
+        assert_eq!(
+            c3.note,
+            "ports/esp/target/board/esp32c3-rust/riscv32imc-unknown-none-elf/release/microraku-esp32c3-rust.elf"
+        );
+        let nano = m
+            .iter()
+            .find(|m| m.key == "flash.microraku_nano_rp2040_bytes")
+            .unwrap();
+        assert_eq!(nano.value, Some(670.0));
+        assert!(m.iter().all(|m| !m.key.contains("esp_bytes") && !m.key.contains("overflow")));
     }
 
     #[test]

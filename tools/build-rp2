@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
-# tools/build-rp2 BOARD [full|tethered]: builds the rp2 firmware for one
-# board definition (ports/rp2/logic, `cargo run -p xtask -- board --port rp2`) and
-# size profile (default: the board's), without a board attached:
+# tools/build-rp2 [--test-commands] BOARD [full|tethered]: builds the rp2
+# firmware for one board definition (ports/rp2/logic, `cargo run -p xtask --
+# board --port rp2`) and size profile (default: the board's), without a
+# board attached:
 #
 #   tools/build-rp2 pico2              # Pico 2 (RP2350), standalone REPL
 #   tools/build-rp2 pico               # Pico (RP2040)
 #   tools/build-rp2 pico tethered      # Pico, without the compiler
+#
+# --test-commands adds board-runtime's `test-commands` (the deliberate
+# stack overflow tools/run-hw's test 10 asks for; never a release build)
+# and names the copy `microraku-<board>[-tethered].overflow-test` (not
+# `.elf`: `xtask budgets` measures every `microraku-*.elf`), its UF2
+# `….overflow-test.uf2`.
 #
 # It builds the host `microraku` (the firmware's build.rs compiles the
 # prelude with it), then ports/rp2 for the board's target and feature,
@@ -17,8 +24,15 @@
 # 0xe48bff59), and prints the size report as TAP comments (flash-bytes,
 # ram-static-bytes, ram-code-bytes, sections). Then it checks the
 # RAM-placed interpreter loop's flash calls against
-# ports/rp2/ram-func-allow.txt, as tools/run-hw does. The last line names
-# the UF2.
+# ports/rp2/ram-func-allow.txt. The last line names the UF2 (tools/run-hw
+# reads the firmware's path from it).
+#
+# It builds in the board's own cargo target directory (tools/lib/
+# runner.bash's board_target_dir: `<port target>/board/<board>`, or by
+# MICRORAKU_TARGET_SPLIT `chip/<chip>` or the port's target directory;
+# ADR 0024 D4), and the build, the copy and the UF2 run under that
+# directory's build lock, so builds of different boards run in parallel
+# and two builds of one board one after the other.
 #
 # Environment: MICRORAKU_HW_PROFILE / MICRORAKU_PROFILE (cargo profile,
 # default release, as tools/run-hw), MICRORAKU_BIN (host microraku to use
@@ -30,7 +44,16 @@ runner_tier=hw
 # shellcheck source=lib/runner.bash source-path=SCRIPTDIR
 source "$(dirname "${BASH_SOURCE[0]}")/lib/runner.bash"
 
-[[ $# -ge 1 && $# -le 2 ]] || die "usage: tools/build-rp2 BOARD [full|tethered]"
+usage="usage: tools/build-rp2 [--test-commands] BOARD [full|tethered]"
+test_commands=false
+while [[ ${1:-} == -* ]]; do
+    case $1 in
+        --test-commands) test_commands=true ;;
+        *) die "$usage" ;;
+    esac
+    shift
+done
+[[ $# -ge 1 && $# -le 2 ]] || die "$usage"
 board="$1"
 require cargo
 board_info="$(cd "$root" && cargo run --quiet -p xtask -- board --port rp2 "$board")" ||
@@ -44,6 +67,10 @@ case $size_profile in
     tethered) features=(--no-default-features --features "$(board_value feature)"); copy="$(board_value elf_tethered)" ;;
     *) die "size profile must be full or tethered, got '$size_profile'" ;;
 esac
+if $test_commands; then
+    features+=(--features test-commands)
+    copy="${copy%.elf}.overflow-test"
+fi
 profile="$(tier_env PROFILE || setting profile release)"
 port_dir="$root/ports/rp2"
 
@@ -57,10 +84,9 @@ fi
 [[ -x $mr ]] || die "no host microraku at $mr"
 mr="$(realpath "$mr")"
 
-MICRORAKU_BIN="$mr" build_port "$port_dir" microraku-rp2 "$(board_value target)" "$profile" \
-    "${features[@]}"
-cp "$elf" "$(dirname "$elf")/$copy"
-elf="$(dirname "$elf")/$copy"
+board_target_dir "$port_dir" "$board" "$(board_value chip)"
+MICRORAKU_BIN="$mr" build_board "$port_dir" "$board_dir" microraku-rp2 "$copy" \
+    "$(board_value target)" "$profile" "${features[@]}"
 uf2="${elf%.elf}.uf2"
 (cd "$root" && cargo run --quiet -p xtask -- uf2 "$elf" --board "$board" --out "$uf2" >/dev/null) ||
     die "xtask uf2 failed for $elf"

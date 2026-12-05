@@ -1,6 +1,6 @@
 # shellcheck shell=bash disable=SC2154,SC2034
-# (SC2154/SC2034: runner_name, runner_tier, runner, elf and target_dir are
-# shared with the caller.)
+# (SC2154/SC2034: runner_name, runner_tier, runner, elf, target_dir and
+# board_dir are shared with the caller.)
 #
 # Shared helpers for the tier runners (tools/run-qemu, tools/run-hw).
 # Source it; it defines functions and a few variables and runs nothing.
@@ -195,11 +195,82 @@ build_port() {
     # replace the port's target flags, so port builds never inherit it.
     # The target is always passed: ports/rp2 has no default target (one
     # workspace, two chips: ADR 0014).
-    if ! (cd "$port_dir" && env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS \
+    if ! (cd "$port_dir" && unlock_children && env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS \
         CARGO_TARGET_DIR="$target_dir" cargo build --quiet --profile "$profile" --target "$target" "$@" >&2); then
         die "cargo build failed in ${port_dir#"$root"/}"
     fi
     elf="$target_dir/$target/$profile_dir/$bin"
+}
+
+# board_target_dir PORT_DIR BOARD CHIP [TOOLCHAIN]: sets `board_dir` to the
+# cargo target directory of one board's firmware builds (ADR 0024 D4), by
+# MICRORAKU_TARGET_SPLIT (anything else dies, so it is not called in a
+# command substitution):
+#   board (the default)  <port target>/board/BOARD: boards build in parallel
+#   chip                 <port target>/chip/CHIP: the boards of a chip share
+#                        one directory (and its lock)
+#   port                 <port target> as before ADR 0024; the esp
+#                        toolchain's builds (TOOLCHAIN esp) in its `xtensa`
+# where <port target> is port_target_dir's. The S3 is a chip of its own, so
+# the esp toolchain's artifacts never share a directory with the stable
+# compiler's in any split.
+board_target_dir() {
+    local port_dir="$1" board="$2" chip="$3" toolchain="${4:-stable}" base
+    base="$(port_target_dir "$port_dir")"
+    case ${MICRORAKU_TARGET_SPLIT:-board} in
+        board) board_dir="$base/board/$board" ;;
+        chip) board_dir="$base/chip/$chip" ;;
+        port)
+            board_dir="$base"
+            [[ $toolchain != esp ]] || board_dir="$base/xtensa"
+            ;;
+        *) die "MICRORAKU_TARGET_SPLIT must be board, chip or port, got '${MICRORAKU_TARGET_SPLIT}'" ;;
+    esac
+}
+
+# unlock_children: in a subshell that runs cargo, closes the build lock's
+# file descriptor (build_lock), so no daemon cargo starts (an sccache
+# server) inherits it and holds the lock after the build; the shell that
+# took the lock still holds it.
+unlock_children() {
+    [[ -z ${build_lock_fd:-} ]] || exec {build_lock_fd}>&-
+}
+
+# build_lock_file DIR: the build lock of the target directory DIR.
+build_lock_file() {
+    echo "$1/.microraku-build.lock"
+}
+
+# build_lock DIR: waits for the build lock of the target directory DIR
+# (build_lock_file, flock) and holds it until this shell exits:
+# the build, the copy of cargo's one binary name to the board's, and the
+# checks and images made from that copy run under it, so two builds that
+# share DIR (two runs of one board, or two boards of a chip under
+# MICRORAKU_TARGET_SPLIT=chip) never copy each other's ELF. Taking the lock
+# of the directory already held is a no-op.
+build_lock() {
+    local dir="$1"
+    [[ ${build_lock_dir:-} == "$dir" ]] && return 0
+    [[ -z ${build_lock_dir:-} ]] || die "build_lock: already holding $build_lock_dir"
+    require flock
+    mkdir -p "$dir"
+    exec {build_lock_fd}>>"$(build_lock_file "$dir")"
+    flock "$build_lock_fd" || die "flock $(build_lock_file "$dir") failed"
+    build_lock_dir="$dir"
+}
+
+# build_board PORT_DIR TARGET_DIR BIN COPY TARGET PROFILE [CARGO_ARG...]:
+# build_port into TARGET_DIR (board_target_dir's) under its build lock, then
+# copies cargo's BIN to COPY next to it (the board's file name, which `xtask
+# budgets` measures); sets `elf` to the copy and `target_dir`. The lock
+# stays held until the shell exits (build_lock).
+build_board() {
+    local port_dir="$1" dir="$2" bin="$3" copy="$4"
+    shift 4
+    build_lock "$dir"
+    CARGO_TARGET_DIR="$dir" build_port "$port_dir" "$bin" "$@"
+    cp "$elf" "$(dirname "$elf")/$copy"
+    elf="$(dirname "$elf")/$copy"
 }
 
 # sysroot_llvm_tool NAME: prints the path of the Rust toolchain's llvm-NAME

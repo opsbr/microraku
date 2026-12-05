@@ -177,6 +177,48 @@ M6 step 7), and rp2040js stays later work as a tier-1 smoke test (it has
 no flash writes, and its USB model needed fixes to run embassy-usb;
 ADR 0014 "M6 status notes").
 
+**Where firmware is built (ADR 0024 D4).** `tools/build-rp2` and
+`tools/build-esp` are the only firmware builds: `just firmware`,
+`just firmware-esp`, `just check`'s ESP lines, `xtask budgets` and
+`tools/run-hw` (its firmware and its overflow test's, `--test-commands`
+on both) all call them. Each board builds in a cargo target directory of
+its own, `<port target>/board/<board>/` (`<port target>` is
+`ports/<port>/target`, or `$CARGO_TARGET_DIR`), so builds of different
+boards never wait for each other's cargo lock and can run at the same
+time. The build, the copy of cargo's one binary name (`microraku-rp2`,
+`microraku-esp`) to the board's (`microraku-<board>[-profile].elf`), the
+UF2, the post-link checks and the app image all run under that
+directory's `flock` (`.microraku-build.lock`), so two builds of one
+board run one after the other and never copy each other's ELF.
+`MICRORAKU_TARGET_SPLIT` picks the directories: `board` (the default),
+`chip` (`<port target>/chip/<chip>/`: less disk and one cold build of
+esp-hal per chip, the boards of a chip then build one at a time) or
+`port` (`<port target>`, with the S3's in its `xtensa`, as before ADR
+0024). `MICRORAKU_TARGET_SPLIT=port` restores the old paths for tools that
+expect them; `tools/run-hw`'s dry run prints the directory and lock of
+each pool (`tools/test-run-hw` check 14). `xtask budgets` measures the
+newest copy of each board under every one of these directories. The
+`cargo check` lines of `just check` for the rp2 boards and the C6's
+`test-commands` build stay in the port's target directory (they write no
+ELF); `tools/check-xtensa`'s `esp-core-check` stays in
+`ports/esp/target/xtensa`. A firmware `build.rs` looks for the host
+`microraku` under `CARGO_TARGET_DIR` first: the tools always pass
+`MICRORAKU_BIN`, so a hand-run `CARGO_TARGET_DIR=… cargo build` in a
+port should too.
+
+Measured when the default was chosen (16 cores, the default shell, every
+other build warm, `just check`'s five RISC-V ESP builds one after
+another; each new directory builds esp-hal and the core crates again, no
+compiler cache): with `board`, `just check` took 124 s cold and 21.3 s
+warm, its four directories 3.3 GB (about 0.8 GB per board); with `chip`
+113 s and 21.5 s, two directories, 1.7 GB; with `port` 21.3 s warm. The
+warm gate is the same in all three, so `board` is the default. In the
+esp shell (`MICRORAKU_REQUIRE_ESP=1`) the six S3 boards' directories add
+about 0.8 GB each; `just check` took 365 s with all of them cold, 33 s warm.
+Four boards built at once from cold (`tools/build-esp esp32c6-devkitc`,
+`esp32c6-nesso`, `tools/build-rp2 pico`, `nano-rp2040`, each with its
+own esp-hal or Embassy build) took 69 s.
+
 **Speed.** The gate takes about 10 s on a warm build (16 cores); keep it
 there. With `cargo-nextest` on `PATH` (the flake has it), `just unit` runs
 the root workspace's tests through `tools/nextest-libtest`: every test of
@@ -598,8 +640,8 @@ timing. Groups for `--skip`: `cycle roast heap flash qemu`.
 | `qemu.gc-idle-idle-share_min` | permille of `t/qemu/gc-idle.raku`'s collections made at idle (`GC::idle` on), from its GC log (`-idle-share-v6m_min` on the v6m lane) |
 | `hw.<board>.*`, `gc.<board>.*` | tier 2: the `# metric TABLE.<board>.KEY VALUE` lines of a saved `tools/run-hw` log, passed as `--hw-log FILE` (`crates/xtask/src/hwlog.rs`); one table per board definition (`[hw.pico2]`, `[hw.pico]`; ADR 0014 D8) and per non-default size profile (`[hw.esp32s3-papers3-psram]`, `[hw.<board>-tethered]`: a run with `MICRORAKU_HW_SIZE_PROFILE=tethered` or `psram` prints its metrics under that name, so the full build's budgets never judge it, M9 step 10); never ratcheted, board timings are noisy. A key of a board the log has no lines for reports `not measured: no pico board in LOG`: the Pico's tables are declared with 0 (not set) until a Pico 1 is on the runner, the Nano RP2040 Connect's (`[hw.nano-rp2040]`, `[gc.nano-rp2040]`) until its first run |
 | `flash.microraku_<board>[_tethered]_bytes` | the rp2 firmware ELFs, which the flash group first builds without a board (`tools/build-rp2`: the Pico 2's, the Pico's in both size profiles, and the Nano RP2040 Connect's full one) |
-| `ram.<board>[_tethered]_static_bytes`, `ram.<board>[_tethered]_thread_stack_min`, `ram.<board>[_tethered]_ram_code_bytes` | the newest `microraku-<board>[-tethered].elf` (written by `tools/build-rp2` and `tools/run-hw`) under `ports/*/target` or `$CARGO_TARGET_DIR`: `.data` + `.bss`, the thread stack from its linker symbols (`__microraku_thread_stack_bottom`/`_top`, else `_stack_end`/`_stack_start`), and the RAM-placed interpreter loop (the functions between `__sdata` and `__edata`: `vm::run_slice`, what is inlined into it, its long-branch thunks; `elf_report`'s `ram-code-bytes`; ADR 0016 D10's ratchet, the Pico 2's v8m and the Pico's v6m code); a `--hw-log`'s lines for them win |
-| `flash.microraku_<esp-board>[_tethered]_bytes`, `ram.<esp-board>[_tethered]_static_bytes`, `_thread_stack_min`, `_gc_heap_min`, `_ram_code_bytes` | the ESP firmwares (ADR 0018 D13; board names with `_` for `-`, e.g. `esp32c6_devkitc`), which the flash group first builds without a board (`tools/build-esp`: the C6, the C3-RUST in both size profiles and `esp32c3-qemu`, and under `MICRORAKU_REQUIRE_ESP=1` the S3 boards, the DevKitC also tethered and `psram`, from `<target>/xtensa`; it fails when an app image does not fit its partition): the ELF's flash sections; the statics are main RAM up to esp-hal's `_stack_end_cpu0` (on the C3 including `.rwdata_dummy`, the shadow of the RAM code), the thread stack and the GC heap are the boot-time carve's (`esp_logic::boards::carve` from that symbol), the RAM code is `.rwtext` (`_rwtext_start` .. `_rwtext_end`: `vm::run_slice` and esp-hal's and esp-rtos's RAM functions). A `psram` build (`ram.<board>_psram_*`) has no `_gc_heap_min`: its carve is the Rust heap |
+| `ram.<board>[_tethered]_static_bytes`, `ram.<board>[_tethered]_thread_stack_min`, `ram.<board>[_tethered]_ram_code_bytes` | the newest `microraku-<board>[-tethered].elf` (written by `tools/build-rp2`, which `tools/run-hw` runs) under `ports/*/target` or `$CARGO_TARGET_DIR` (and their `board/*`, `chip/*` and `xtensa`): `.data` + `.bss`, the thread stack from its linker symbols (`__microraku_thread_stack_bottom`/`_top`, else `_stack_end`/`_stack_start`), and the RAM-placed interpreter loop (the functions between `__sdata` and `__edata`: `vm::run_slice`, what is inlined into it, its long-branch thunks; `elf_report`'s `ram-code-bytes`; ADR 0016 D10's ratchet, the Pico 2's v8m and the Pico's v6m code); a `--hw-log`'s lines for them win |
+| `flash.microraku_<esp-board>[_tethered]_bytes`, `ram.<esp-board>[_tethered]_static_bytes`, `_thread_stack_min`, `_gc_heap_min`, `_ram_code_bytes` | the ESP firmwares (ADR 0018 D13; board names with `_` for `-`, e.g. `esp32c6_devkitc`), which the flash group first builds without a board (`tools/build-esp`: the C6, the C3-RUST in both size profiles and `esp32c3-qemu`, and under `MICRORAKU_REQUIRE_ESP=1` the S3 boards, the DevKitC also tethered and `psram`, each in its board's target directory, `<target>/board/<board>`; it fails when an app image does not fit its partition): the ELF's flash sections; the statics are main RAM up to esp-hal's `_stack_end_cpu0` (on the C3 including `.rwdata_dummy`, the shadow of the RAM code), the thread stack and the GC heap are the boot-time carve's (`esp_logic::boards::carve` from that symbol), the RAM code is `.rwtext` (`_rwtext_start` .. `_rwtext_end`: `vm::run_slice` and esp-hal's and esp-rtos's RAM functions). A `psram` build (`ram.<board>_psram_*`) has no `_gc_heap_min`: its carve is the Rust heap |
 | `ram.<board>_gc_free_after_boot_min`, `ram.<board>_rust_heap_idle_bytes` | a `--hw-log`: `--info`'s `heap-free-boot` and `rust-heap-idle` right after the flash (`tools/run-hw` test 2). `[ram]` figures are deterministic, so their budgets are the measured values and `--ratchet` writes them |
 
 Tier 2 (`just test-hw`, `tools/run-hw`) runs once per board definition
