@@ -1,3 +1,11 @@
+# The Arduino Nesso N1 (`esp32c6-nesso`)
+
+An ESP32-C6 board of the ESP firmware (`ports/esp`). Its definition is
+[`esp32c6_nesso.rs`](../../ports/esp/logic/src/boards/esp32c6_nesso.rs),
+and `cargo run -p xtask -- board esp32c6-nesso` prints its values.
+[docs/board.md](../../docs/board.md) says how to build, flash and test a
+board. Its "Per chip" section says what the ESP32-C6 boards share.
+
 * **Arduino Nesso N1** (`esp32c6-nesso`, TPX00227, made with M5Stack;
   the user's board, the C6's tier-2 board and the first C6 silicon this
   firmware ran on): M5Stack's LoRa C6 module, which holds the QFN40

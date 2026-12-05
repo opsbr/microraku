@@ -39,7 +39,7 @@
 //! VM, the tether server, the watchdog feed). The timestamp is the task's, a few tens of
 //! microseconds after the pad changed (on a Pico 2, `now` before a
 //! `__pin-pull` native to `Edge.at` is 66-75 µs, of which the `now` and the
-//! native call take about 50: docs/board.md, "Measured on a Pico 2"). The
+//! native call take about 50: boards/pico2/README.md). The
 //! task never allocates and never runs Raku.
 
 use core::cell::RefCell;

@@ -7,7 +7,7 @@ programs, and make one start at power-up. The design behind it is in
 > **Status (2026-12-03).** Runs on a Pico 2 (RP2350 A4): the console,
 > the tethered REPL, programs, installs with autorun (M2), and the event
 > path from real pin edges and timers to `whenever`, measured (M3: see
-> "Measured on a Pico 2"). `just test-hw` passes 71/71. Steps still
+> [boards/pico2/README.md](../boards/pico2/README.md)). `just test-hw` passes 71/71. Steps still
 > marked **(unverified)** need a Debug Probe, a button or another OS.
 > The standalone REPL (M4, "The standalone REPL") is implemented and
 > tested on the host simulator, the QEMU board and a Pico 2 (`just
@@ -34,13 +34,14 @@ runs at every power-up, also without a computer.
 
 The firmware (`ports/rp2`) is built per board; each board's values are a
 definition in `ports/rp2/logic/src/boards/<board>.rs` (ADR 0014 D6), printed by
-`cargo run -p xtask -- board NAME`:
+`cargo run -p xtask -- board NAME`. Each board's name links to
+`boards/<board>/README.md`, the notes that apply to that board alone:
 
 | Board | Chip | Flash | RAM split (full profile) | REPL `max_depth` | Standalone REPL |
 | --- | --- | --- | --- | --- | --- |
-| `pico2`: Raspberry Pi Pico 2 | RP2350A (Cortex-M33, 150 MHz) | 4 MiB | GC heap 320 KiB, Rust heap 128 KiB, the stack the rest (~49.6 KiB) | 32 | yes |
-| `pico`: Raspberry Pi Pico (built since M6 step 5; not run on a Pico 1 yet) | RP2040 (Cortex-M0+, 125 MHz) | 2 MiB | thread stack 32 KiB, handler stack 4 KiB + 1 KiB guard, Rust heap 64 KiB, the GC heap the rest: 141,840 B (79,648 B free after boot on the rp2040js emulator; UNVERIFIED on a board) | 20 | yes, if a Pico 1 meets ADR 0014's acceptance |
-| `nano-rp2040`: Arduino Nano RP2040 Connect (run on the board since 2026-12-04: 119 of 119 in three runs; see "The Arduino Nano RP2040 Connect") | RP2040, as the Pico | 16 MB, of which the Pico's 2 MiB plan is used | the Pico's | 20 | as the Pico |
+| [`pico2`](../boards/pico2/README.md): Raspberry Pi Pico 2 | RP2350A (Cortex-M33, 150 MHz) | 4 MiB | GC heap 320 KiB, Rust heap 128 KiB, the stack the rest (~49.6 KiB) | 32 | yes |
+| [`pico`](../boards/pico/README.md): Raspberry Pi Pico (built since M6 step 5; not run on a Pico 1 yet) | RP2040 (Cortex-M0+, 125 MHz) | 2 MiB | thread stack 32 KiB, handler stack 4 KiB + 1 KiB guard, Rust heap 64 KiB, the GC heap the rest: 141,840 B (79,648 B free after boot on the rp2040js emulator; UNVERIFIED on a board) | 20 | yes, if a Pico 1 meets ADR 0014's acceptance |
+| [`nano-rp2040`](../boards/nano-rp2040/README.md): Arduino Nano RP2040 Connect (run on the board since 2026-12-04: 119 of 119 in three runs) | RP2040, as the Pico | 16 MB, of which the Pico's 2 MiB plan is used | the Pico's | 20 | as the Pico |
 
 Num is a double on both chips. On the RP2040, add, subtract, multiply
 and divide go through its boot ROM (ADR 0014 D4, with the RP2040 chip
@@ -254,7 +255,8 @@ a firmware update (if its bytecode format still fits the new VM).
 
 The Pico (RP2040) runs the same firmware with these differences (ADR
 0014; built and unit-tested, **not yet run on a Pico 1**; the same
-firmware, with its own pins, runs on the Nano RP2040 Connect, above):
+firmware, with its own pins, runs on the Nano RP2040 Connect, described in
+[boards/nano-rp2040/README.md](../boards/nano-rp2040/README.md)):
 
 | Part | Pico |
 | --- | --- |
@@ -316,7 +318,8 @@ output-disabled), whatever MMIO wrote to `GPIOn_CTRL` or the pad
 before. A `FUNCSEL` (or PWM, or pad) change that a program leaves behind
 stays until the next `Pin.new` of that pin or a reset: a finished program
 does not undo its register writes. `t/hw/mmio.raku` checks all of this on
-the board, `t/hw/mmio-edges.raku` uses it for edges (below), and
+the board, `t/hw/mmio-edges.raku` uses it for edges
+([boards/pico2/README.md](../boards/pico2/README.md)), and
 `examples/mmio-blink.raku` blinks the LED through SIO alone.
 
 ### Safe boot
@@ -362,7 +365,7 @@ within 30 s more, saying `(restarted after a hang: watchdog)`. Measured:
 the Nano RP2040 Connect resets at 8.07 s and answers at 8.6 s; the
 Arduino Nesso N1 (ESP32-C6) resets at 8.08 s and answers at 8.9 s, since
 its console re-attaches the USB-Serial-JTAG that the watchdog's reset
-leaves wedged (its section under "Per chip").
+leaves wedged (see [boards/esp32c6-nesso/README.md](../boards/esp32c6-nesso/README.md)).
 
 ## Connect
 
@@ -805,7 +808,7 @@ First run on a new board, in order (each step narrows down what broke):
    interrupt and the firmware does not debounce, so contact bounce
    (1-10 ms) usually shows as extra lines: expected, not a bug. Debounce
    in Raku (ignore edges within 20 ms of the last) or with an RC filter.
-7. `MICRORAKU_HW_RUNNER=none tools/run-hw`: the whole suite. It ends with the board-only programs in `t/hw` (`TEST0` and `TEST1`, GPIO 2 and 3 on the Picos, GPIO25 and GPIO15 on the Nano RP2040 Connect, must be unconnected), which measure the event path (see "Measured on a Pico 2").
+7. `MICRORAKU_HW_RUNNER=none tools/run-hw`: the whole suite. It ends with the board-only programs in `t/hw` (`TEST0` and `TEST1`, GPIO 2 and 3 on the Picos, GPIO25 and GPIO15 on the Nano RP2040 Connect, must be unconnected), which measure the event path (see [boards/pico2/README.md](../boards/pico2/README.md)).
 8. RAM: `--info` after step 7 shows `rust-heap-peak` well below
    `rust-heap-bytes` (90112); `--install` of a 3000-line program
    (`for i in $(seq 3000); do echo "say \"line $i\";"; done`) succeeds
@@ -840,7 +843,8 @@ gating board for M9b (2026-12-04: 113 of 118 on its first run, the five
 failures all programs that blink `LED`, which the board lacks, now
 skipped by their `requires: led` tag; then 118 of 119 in four runs, all
 but the deliberate hang, whose cause, a USB-Serial-JTAG that the
-watchdog's reset leaves wedged, was then found and fixed; below). The C3 firmware is built, linked
+watchdog's reset leaves wedged, was then found and fixed; see
+[boards/esp32c6-nesso/README.md](../boards/esp32c6-nesso/README.md)). The C3 firmware is built, linked
 and sized only, and the C6 DevKitC and the S3 DevKitC and XIAO
 definitions have run on no board. Since M9 steps 5 and 6 the C6, C3 and S3
 firmware is the full board runtime (the console, the tether protocol, the
@@ -853,20 +857,21 @@ tier-1 programs against the host, installs and autorun, packages,
 constant tables and, on the S3, the deliberate overflow (docs/testing.md,
 "Tier 1: the ESP firmware lanes"). The boards are definitions in
 `ports/esp/logic/src/boards/<board>.rs`, printed by `cargo run -p xtask -- board
-NAME` (`--port esp` lists them):
+NAME` (`--port esp` lists them). Each board's name links to
+`boards/<board>/README.md`, the notes that apply to that board alone:
 
 | Board | Chip | Console | `LED` | `TEST0`, `TEST1` | BOOT | Flash, PSRAM |
 | --- | --- | --- | --- | --- | --- | --- |
-| `esp32c6-devkitc`: ESP32-C6-DevKitC-1-N8 v1.2 | ESP32-C6 (RV32IMAC, 160 MHz) | USB-Serial-JTAG (senses DTR) | WS2812 on GPIO8 | GPIO2, GPIO3 | GPIO9 | 8 MB |
-| `esp32c6-nesso`: Arduino Nesso N1 (TPX00227; M5Stack's LoRa C6 module, the QFN40 ESP32-C6) | ESP32-C6 | USB-Serial-JTAG (its USB-C; senses DTR) | none (the green LED is an I/O expander's pin) | GPIO2, GPIO6 (HAT `D2`, `D3`) | none (download mode: a long press of the power button) | 16 MB (external) |
-| `esp32s3-devkitc`: ESP32-S3-DevKitC-1-N16R8 v1.1 | ESP32-S3 (Xtensa LX7, 240 MHz) | USB-Serial-JTAG | WS2812 on GPIO38 | GPIO4, GPIO5 | GPIO0 | 16 MB, 8 MB Octal |
-| `esp32s3-devkitc-v10`: the same board, v1.0 | ESP32-S3 | USB-Serial-JTAG | WS2812 on GPIO48 | GPIO4, GPIO5 | GPIO0 | 16 MB, 8 MB Octal |
-| `esp32s3-xiao`: Seeed XIAO ESP32S3 | ESP32-S3 | USB-Serial-JTAG | GPIO21, lit when low | GPIO1, GPIO2 (`D0`, `D1`) | GPIO0 | 8 MB, 8 MB Octal |
-| `esp32s3-papers3`: M5Stack PaperS3 (ESP32-S3R8) | ESP32-S3 | USB-Serial-JTAG (its USB-C) | GPIO0, lit when high | G1, G2 (the expansion port) | none | 16 MB, 8 MB Octal |
-| `esp32s3-nano`: Arduino Nano ESP32 (NORA-W106-10B: ESP32-S3R8) | ESP32-S3 | USB-Serial-JTAG (its USB-C) | GPIO48 (`D13`), lit when high | GPIO5, GPIO6 (`D2`, `D3`) | GPIO0, the B1 pin (no button) | 16 MB (Quad, on the board), 8 MB Octal |
-| `esp32s3-qemu`: Espressif QEMU's `esp32s3` machine | ESP32-S3 | UART0 (GPIO43 TX, GPIO44 RX) | GPIO21 (no LED there; the machine models no pad) | GPIO4, GPIO5 | none | 8 MB image (`-m 8M`, octal, for `gc-psram`) |
-| `esp32c3-rust`: ESP32-C3-DevKit-RUST-1 | ESP32-C3 (RV32IMC, 160 MHz) | USB-Serial-JTAG | GPIO7 | GPIO3, GPIO4 | GPIO9 | 4 MB |
-| `esp32c3-qemu`: Espressif QEMU's `esp32c3` machine | ESP32-C3 | UART0 (GPIO21 TX, GPIO20 RX) | GPIO7, as the RUST-1 (no LED there) | GPIO3, GPIO4 | none | 4 MB image |
+| [`esp32c6-devkitc`](../boards/esp32c6-devkitc/README.md): ESP32-C6-DevKitC-1-N8 v1.2 | ESP32-C6 (RV32IMAC, 160 MHz) | USB-Serial-JTAG (senses DTR) | WS2812 on GPIO8 | GPIO2, GPIO3 | GPIO9 | 8 MB |
+| [`esp32c6-nesso`](../boards/esp32c6-nesso/README.md): Arduino Nesso N1 (TPX00227; M5Stack's LoRa C6 module, the QFN40 ESP32-C6) | ESP32-C6 | USB-Serial-JTAG (its USB-C; senses DTR) | none (the green LED is an I/O expander's pin) | GPIO2, GPIO6 (HAT `D2`, `D3`) | none (download mode: a long press of the power button) | 16 MB (external) |
+| [`esp32s3-devkitc`](../boards/esp32s3-devkitc/README.md): ESP32-S3-DevKitC-1-N16R8 v1.1 | ESP32-S3 (Xtensa LX7, 240 MHz) | USB-Serial-JTAG | WS2812 on GPIO38 | GPIO4, GPIO5 | GPIO0 | 16 MB, 8 MB Octal |
+| [`esp32s3-devkitc-v10`](../boards/esp32s3-devkitc-v10/README.md): the same board, v1.0 | ESP32-S3 | USB-Serial-JTAG | WS2812 on GPIO48 | GPIO4, GPIO5 | GPIO0 | 16 MB, 8 MB Octal |
+| [`esp32s3-xiao`](../boards/esp32s3-xiao/README.md): Seeed XIAO ESP32S3 | ESP32-S3 | USB-Serial-JTAG | GPIO21, lit when low | GPIO1, GPIO2 (`D0`, `D1`) | GPIO0 | 8 MB, 8 MB Octal |
+| [`esp32s3-papers3`](../boards/esp32s3-papers3/README.md): M5Stack PaperS3 (ESP32-S3R8) | ESP32-S3 | USB-Serial-JTAG (its USB-C) | GPIO0, lit when high | G1, G2 (the expansion port) | none | 16 MB, 8 MB Octal |
+| [`esp32s3-nano`](../boards/esp32s3-nano/README.md): Arduino Nano ESP32 (NORA-W106-10B: ESP32-S3R8) | ESP32-S3 | USB-Serial-JTAG (its USB-C) | GPIO48 (`D13`), lit when high | GPIO5, GPIO6 (`D2`, `D3`) | GPIO0, the B1 pin (no button) | 16 MB (Quad, on the board), 8 MB Octal |
+| [`esp32s3-qemu`](../boards/esp32s3-qemu/README.md): Espressif QEMU's `esp32s3` machine | ESP32-S3 | UART0 (GPIO43 TX, GPIO44 RX) | GPIO21 (no LED there; the machine models no pad) | GPIO4, GPIO5 | none | 8 MB image (`-m 8M`, octal, for `gc-psram`) |
+| [`esp32c3-rust`](../boards/esp32c3-rust/README.md): ESP32-C3-DevKit-RUST-1 | ESP32-C3 (RV32IMC, 160 MHz) | USB-Serial-JTAG | GPIO7 | GPIO3, GPIO4 | GPIO9 | 4 MB |
+| [`esp32c3-qemu`](../boards/esp32c3-qemu/README.md): Espressif QEMU's `esp32c3` machine | ESP32-C3 | UART0 (GPIO21 TX, GPIO20 RX) | GPIO7, as the RUST-1 (no LED there) | GPIO3, GPIO4 | none | 4 MB image |
 
 Pins are named `GPIO<n>` (numbers work too). Each board refuses (as
 "invalid pin number") its USB pins, its module's flash pins (on the S3
@@ -985,7 +990,8 @@ runs are named):
   word (on the PaperS3, a watchdog reset was reported as "restarted
   after a hang: watchdog"; run-hw's test 11 hangs every board on purpose
   and times the reset against the 8 s; on the Nesso N1, a C6, the
-  console re-attaches the USB-Serial-JTAG after it: its section below). Three crash resets in a row skip autorun
+  console re-attaches the USB-Serial-JTAG after it: see
+  [boards/esp32c6-nesso/README.md](../boards/esp32c6-nesso/README.md)). Three crash resets in a row skip autorun
   once, as on the Picos (on the Nano ESP32, three deliberate overflows in
   a row with blink installed: the third boot said "safe boot: autorun
   skipped after 3 crash resets; `microraku --board PORT --uninstall`
@@ -1013,13 +1019,14 @@ runs are named):
 ### Per chip
 
 What differs between the three chips (ADR 0018 D2, D5, D9-D11; every
-figure is a build's, except the boards' named as measured):
+figure is a build's; each board's README has what was measured on it):
 
-* **ESP32-C6** (`esp32c6-devkitc`, `esp32c6-nesso`; RV32IMAC, the repo's stable Rust,
+* **ESP32-C6** (RV32IMAC, the repo's stable Rust,
   160 MHz). Reserved: GPIO12-13 (USB), 24-26 and 28-30 (the module's
   flash). Strapping: 4, 5, 8, 9, 15. On the DevKitC `TEST0`/`TEST1`:
   GPIO2, GPIO3 (UNVERIFIED against the board's schematic), `LED` the
-  WS2812 on GPIO8, BOOT GPIO9 (the Nesso N1's: below). The console reads the host's DTR (USJ `CHIP_RST.dtr`), so
+  WS2812 on GPIO8, BOOT GPIO9 (the Nesso N1's: see
+  [boards/esp32c6-nesso/README.md](../boards/esp32c6-nesso/README.md)). The console reads the host's DTR (USJ `CHIP_RST.dtr`), so
   output stops while no terminal has the port open, as on a Pico. MMIO:
   the GPIO matrix, IO MUX, LEDC and SYSTIMER unit 0 (above). RAM: GC heap
   349,392 B, stack 58,896 B, 18,438 B of RAM code. Overflow backstop:
@@ -1040,8 +1047,7 @@ figure is a build's, except the boards' named as measured):
   (`tools/test-qemu-esp esp32c3`). Espressif's machine has no stack
   guard that can stop a Rust overflow (two triggers, no NAPOT match),
   so its overflow test is skipped.
-* **ESP32-S3** (`esp32s3-devkitc`, `esp32s3-devkitc-v10`,
-  `esp32s3-xiao`, `esp32s3-papers3`, `esp32s3-nano`, `esp32s3-qemu`; Xtensa LX7,
+* **ESP32-S3** (Xtensa LX7,
   Espressif's esp toolchain, 240 MHz; since step 6). Reserved: GPIO19-20
   (USB), 26-32 (flash), 33-37 (Octal PSRAM), GPIO45 as an output (a
   strapping pin that sets the flash voltage); GPIO22-25 do not exist.

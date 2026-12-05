@@ -16,7 +16,10 @@ floor) and ADR 0013 (two more image metadata globals, `?abi` and
 (`ResetKind`) move to `port-common`; the LED capability gains a WS2812
 and an active-low kind; boards gain the test pins `TEST0`/`TEST1`;
 `examples/blink.raku` uses `'LED'`; pin names get a board-defined
-prefix; `HELLO`'s chip gains `esp32c6` and `esp32c3`.
+prefix; `HELLO`'s chip gains `esp32c6` and `esp32c3`. Amended by ADR 0024
+(2026-12-05): each board's definition (D6) is a file of its own,
+`ports/rp2/logic/src/boards/<board>.rs`, and its budgets and expected
+skips (D8) live in `boards/<board>/`.
 
 ## Context
 
@@ -836,6 +839,8 @@ and this ADR (`?abi`, `?mmio`, the appended `HELLO` fields, messages by
 direction, no chip field in the header).
 
 ## D8. Testing tiers for the RP2040
+
+*Since ADR 0024: a board's expected skips are `boards/<board>/expected-skips.txt`, and its budget tables and keys are in `boards/<board>/budgets.toml`.*
 
 ### Requirement tags
 

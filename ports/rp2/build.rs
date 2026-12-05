@@ -3,7 +3,7 @@
 //!
 //! **Board.** `rp2_logic::boards` holds the board definitions (ADR 0014
 //! D6). The build's Cargo features must select exactly one board
-//! (`board-pico2`, `board-pico`, `board-nano-rp2040`), be built for its
+//! (`board-<name>`, one of `boards::BOARDS`), be built for its
 //! chip's target, and carry no other chip's or boot block's feature;
 //! anything else fails here with one sentence. `board.rs` in `OUT_DIR`
 //! (included by `main.rs`) names the board and the size profile

@@ -8,13 +8,13 @@ description = "MicroRaku firmware for the ESP boards: ESP32-C6, ESP32-C3 and ESP
 publish = false
 
 # One port for three chips (ADR 0018 D3): every build selects exactly one
-# board (`board-<name>`), which implies its chip, and passes the chip's
-# target (`.cargo/config.toml` has the aliases `cargo c6`, `cargo c3`,
-# `cargo c3-qemu`, `cargo s3`, ...); `build.rs` refuses any other
-# combination with one sentence. No rust-toolchain.toml: the C6 and C3
-# build with the repo's stable Rust, the S3 with Espressif's esp toolchain
-# and `-Zbuild-std=core,alloc`, which tools/esp-cargo selects by name
-# (ADR 0018 D1). A standalone workspace, as ports/rp2.
+# board (`board-<name>`, one of `boards::BOARDS`), which implies its chip,
+# and passes the chip's target (`.cargo/config.toml` has the aliases
+# `cargo c6`, `cargo c3`, `cargo c3-qemu`, `cargo s3`, ...); `build.rs`
+# refuses any other combination with one sentence. No rust-toolchain.toml:
+# the C6 and C3 build with the repo's stable Rust, the S3 with Espressif's
+# esp toolchain and `-Zbuild-std=core,alloc`, which tools/esp-cargo selects
+# by name (ADR 0018 D1). A standalone workspace, as ports/rp2.
 #
 # Steps 5 and 6 of ADR 0018's plan: the board runtime on esp-hal for the
 # C6, the C3 and the S3 (console, flash with the MMU map, the carve and its
@@ -48,7 +48,8 @@ standalone-repl = ["board-runtime/standalone-repl"]
 # overflow and watchdog checks. Never in a release build.
 test-commands = ["board-runtime/test-commands"]
 
-# Boards: exactly one per build. Each implies its chip.
+# Boards: exactly one per build, one of `boards::BOARDS`. Each implies its
+# chip.
 board-esp32c6-devkitc = ["esp32c6"]
 board-esp32c6-nesso = ["esp32c6"]
 board-esp32c3-rust = ["esp32c3"]

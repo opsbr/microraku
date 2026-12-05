@@ -724,7 +724,7 @@ bound; 0 is not set); a leading `# hw-info-metric: TABLE.KEY
 FIELD` comment adds a metric from `microraku --board --info` after the
 run (`idle-pct`: the share of the run the CPU slept). Measure one effect
 per program, in a fresh VM: a phase that runs after another in the same
-program inherits its heap and timing (see docs/board.md, "Measured on a
+program inherits its heap and timing (see boards/pico2/README.md, "Measured on a
 Pico 2"), and a load whose period divides the stimulus's always lands at
 the same place against it (`t/hw/mmio-edges.raku`).
 The idle-collection programs (ADR 0015 D5) need a heap that fills:

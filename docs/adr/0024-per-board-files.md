@@ -1,9 +1,8 @@
 # ADR 0024: Per-board files and target directories
 
-Status: proposed (2026-12-04). Steps 0 and 1 of the plan below are done;
-steps 2-6 are in progress. Step 6 sets the status to accepted and adds
-one-line pointers from ADR 0014 D8 and ADR 0018 D13, which name the
-single files this ADR splits.
+Status: accepted (2026-12-05; proposed 2026-12-04). Steps 0-6 of the plan
+below are done. "Implementation notes", after the plan, says where the
+implementation departs from the plan's text.
 
 ## Context
 
@@ -229,6 +228,31 @@ directories.
   - 3 lines in `boards/mod.rs`;
   - 1 row in `docs/board.md`.
 - That branch passes `just gate`, and its first `just budgets --ratchet` creates `boards/<fake>/budgets.toml`.
+
+## Implementation notes
+
+Where the implementation departs from the plan's text. The steps above
+stay as planned.
+
+- **Step 2.** `xtask board --builds` prints `BOARD PROFILE[+FEATURE...] [check]` lines, so an extra build's features are part of its profile (`full+test-commands`).
+- **Step 2.** The rp2 lines of the gate are derived from `BOARDS` too, as `check` lines: `tools/build-rp2` and `tools/build-esp` take a trailing `check`, which runs `cargo check` without a prelude in the port's target directory.
+- **Step 2.** Warm `just check` took 14.1 s with the default `MICRORAKU_FW_JOBS=2`, against 20.6 s before the step and 10.0 s with 4 jobs.
+- **Step 3.** `C6_BASE`, private to `boards`, is the only chip base, because the Nesso N1 was the only board that spread another board.
+- **Step 3.** The DevKitC V1.0 still spreads the DevKitC.
+- **Step 3.** The property test has no `-v…` check: `esp32s3-devkitc-v10` is the DevKitC's name plus `-v10`, and step 4's longest-prefix routing tells their keys apart.
+- **Step 3.** The rp2 port has no chip base: the Nano RP2040 Connect takes the Pico's `link` and spreads its `run` and `usb`.
+- **Step 4.** The merged `Doc` records no source file per entry: every file is checked for keys it does not own, and that check also finds a key in two files, since one copy is always misplaced.
+- **Step 4.** `budget_of` takes the board: `budget_of BOARD TABLE.KEY`.
+- **Step 4.** `xtask budgets` does not sort its rows: they keep the files' order, the root's first and then each board's in `xtask board` order, and the step's baseline comparison sorted both sides.
+- **Step 4.** The step landed as one commit, not as a pure move and then the code: the new loader alone fails the tier-0 load test on the old root file, and the moved keys alone leave the old `xtask budgets` and `budget_of` reading the root file only.
+- **Step 5.** A board without expected skips has no `expected-skips.txt` (five of the thirteen boards), not an empty one.
+- **Step 6.** `docs/board.md` has two board tables, one per port, and each gives every board of its port one row.
+- **Step 6.** Five READMEs hold moved text (`pico2`, `nano-rp2040`, `esp32c6-nesso`, `esp32s3-papers3`, `esp32s3-nano`) and eight only the header every README opens with; in the moved text the Nano RP2040 Connect's heading became its README's title, and four lines that pointed "above", "below" or to a section of `docs/board.md` now name that file.
+- **Step 6.** The chip bullets of `docs/board.md`'s "Per chip" no longer list their boards, since the board tables do.
+- **Step 6.** `just budgets` passes its arguments to `xtask budgets`: it took none before, so the exit's `just budgets --ratchet` could not run.
+- **Step 6.** `xtask board`'s `todays_build_lists` test compared the esp gate list whole, so a new C6 board failed it; it now keeps today's boards' lines of that list, as it already did for the other two.
+- **Step 6.** An rp2 board changes the `BOARDS` line instead of adding one, since rustfmt keeps that array on one line.
+- **Step 6.** The exit's ratchet ran on the firmware groups only (`--skip cycle --skip roast --skip heap --skip qemu --skip wasm`), and the checklist in `AGENTS.md` says to commit only the new board's file: every firmware image embeds the checkout's absolute source paths, so at another path the other boards' flash sizes move off their budgets, and the ratchet exits 1 and rewrites the ones that shrank.
 
 ## What stays shared, and why
 

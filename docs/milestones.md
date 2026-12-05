@@ -68,7 +68,7 @@ was not included in the exported draft; this list is the working version.)
   edge task's lost-edge recovery, safe boot after real crashes, the
   `IRQOVER` hang the allow-list prevents, idle current. Open: while an
   edge storm keeps the event ring full, timer ticks are dropped too
-  (docs/board.md, "Edge storms"); react/supply paths cost 3-4% more
+  (boards/pico2/README.md, "Edge storms"); react/supply paths cost 3-4% more
   instructions than before ADR 0011 (not profiled).
 - **M4:** implemented on 2026-12-03 (ADR 0012), on the host simulator,
   the QEMU board and a Pico 2. The whole parser and compiler are on the

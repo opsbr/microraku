@@ -510,18 +510,20 @@ esp32c3-rust tethered
 esp32c3-qemu full
 ";
         let board_of = |l: &str| l.split(' ').next().unwrap().to_string();
-        for (list, pinned) in [("gate", gate), ("budgets", budgets)] {
-            let todays_boards: Vec<String> = pinned.lines().map(board_of).collect();
-            let listed: String = list_builds(list, None, None)
-                .unwrap()
+        let todays_boards: Vec<String> = gate.lines().map(board_of).collect();
+        let of_todays_boards = |listed: String| -> String {
+            listed
                 .lines()
                 .filter(|l| todays_boards.contains(&board_of(l)))
                 .map(|l| format!("{l}\n"))
-                .collect();
+                .collect()
+        };
+        for (list, pinned) in [("gate", gate), ("budgets", budgets)] {
+            let listed = of_todays_boards(list_builds(list, None, None).unwrap());
             assert_eq!(listed, pinned, "--builds {list}");
         }
         assert_eq!(
-            list_builds("gate", Some("esp"), Some("stable")).unwrap(),
+            of_todays_boards(list_builds("gate", Some("esp"), Some("stable")).unwrap()),
             "esp32c6-devkitc full\nesp32c6-devkitc full+test-commands check\n\
              esp32c6-nesso full\nesp32c3-rust full\nesp32c3-rust tethered\nesp32c3-qemu full\n"
         );

@@ -3,8 +3,9 @@
 //! scripts (ADR 0018 D3).
 //!
 //! **Board.** `esp_logic::boards` holds the board definitions. The build's
-//! Cargo features must select exactly one board (`board-<name>`), be built
-//! for its chip's target, carry no other chip's feature, and ask for
+//! Cargo features must select exactly one board (`board-<name>`, one of
+//! `boards::BOARDS`), be built for its chip's target, carry no other
+//! chip's feature, and ask for
 //! `gc-psram` only on a board with PSRAM; anything else fails here with one
 //! sentence. `board.rs` in `OUT_DIR` (included by `main.rs`) names the
 //! board definition, the size profile (`standalone-repl` on: `full`; off:

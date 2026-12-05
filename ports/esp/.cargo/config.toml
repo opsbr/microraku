@@ -1,6 +1,8 @@
 # Tier-2 firmware for the ESP boards (ADR 0018): one build per board and
 # size profile, each for its chip's target. There is no `[build] target`: a
-# build names the target and the board, as the aliases do.
+# build names the target and the board (`--features board-<name>`, one of
+# `boards::BOARDS`), as the aliases do. A board added since ADR 0024 gets no
+# alias.
 #
 #   cargo c6           # ESP32-C6-DevKitC-1 (riscv32imac), release
 #   cargo c6-nesso     # Arduino Nesso N1 (ESP32-C6)

@@ -35,6 +35,10 @@ When implemented it amends:
 The bytecode format, the value tags, the tether protocol (1) and
 PROFILE.md do not change. Num stays f64 on every board.
 
+Amended by ADR 0024 (2026-12-05): each board's definition is a file of
+its own, `ports/esp/logic/src/boards/<board>.rs`, and its budgets (D13)
+and expected skips live in `boards/<board>/`.
+
 ## Context
 
 The request, condensed: decide the toolchain (esp-hal 1.2 needs Rust
@@ -1375,6 +1379,8 @@ esp-storage, the carve, the guard, watchdog, crash record, USJ), so two
   C6 silicon" in the status notes).
 
 ## D13. Budgets
+
+*Since ADR 0024: a board's keys and tables below are in `boards/<board>/budgets.toml`; the root `budgets.toml` keeps the `vm_*` and `[qemu]` keys.*
 
 * `[flash]`: `microraku_esp32c6_devkitc_bytes`, `microraku_esp32c3_rust_bytes`,
   `microraku_esp32s3_devkitc_bytes` (and `_psram`), the `ports/qemu-esp`

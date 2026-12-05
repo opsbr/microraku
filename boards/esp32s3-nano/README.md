@@ -1,3 +1,11 @@
+# The Arduino Nano ESP32 (`esp32s3-nano`)
+
+An ESP32-S3 board of the ESP firmware (`ports/esp`). Its definition is
+[`esp32s3_nano.rs`](../../ports/esp/logic/src/boards/esp32s3_nano.rs),
+and `cargo run -p xtask -- board esp32s3-nano` prints its values.
+[docs/board.md](../../docs/board.md) says how to build, flash and test a
+board. Its "Per chip" section says what the ESP32-S3 boards share.
+
 * **Arduino Nano ESP32** (`esp32s3-nano`, ABX00083; the user's board,
   the S3's gating board for M9b since 2026-12-04, ADR 0018 D14 as
   amended):
@@ -38,7 +46,7 @@
   before it flashes, a chip waiting in download mode answers nothing, and
   run-hw bails out ("does not answer microraku --board --info") without
   flashing. Flash with espflash by hand (`tools/build-esp esp32s3-nano`,
-  then as below, `--flash-size 16mb`). After this first flash espflash's
+  then as in docs/board.md, `--flash-size 16mb`). After this first flash espflash's
   reset leaves the chip in download mode (Arduino's instructions say to
   press RST once after the first upload): press **RST** once, or let
   `espflash monitor --port …`'s reset boot it, and the banner comes. From
@@ -57,7 +65,7 @@
   118 in three runs with the internal GC heap (216,656 B, 152,208 B free
   after boot) and with exactly its expected skips, and so its tethered
   and `gc-psram` builds; the deliberate overflow stopped by the region
-  monitor (above), a crash loop stopping autorun (above). Its tier-2
+  monitor, a crash loop stopping autorun (both in docs/board.md). Its tier-2
   budgets are `[hw.esp32s3-nano]` and `[gc.esp32s3-nano]`.
   Sources: Arduino's datasheet, schematic (V0.3) and full pinout,
   Arduino's help-center articles on the B0/B1 pins and on resetting the

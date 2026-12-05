@@ -8,8 +8,8 @@ description = "MicroRaku tier-2 firmware for the rp2 boards: Raspberry Pi Pico (
 publish = false
 
 # One port for both chips (ADR 0014 D1): every build selects exactly one
-# board (`board-pico2`, `board-pico`, `board-nano-rp2040`), which implies
-# its chip and boot block, and passes the chip's target
+# board (`board-<name>`, one of `boards::BOARDS`), which implies its
+# chip and boot block, and passes the chip's target
 # (`.cargo/config.toml` has the aliases `cargo pico2`, `cargo pico` and
 # `cargo nano-rp2040`); `build.rs` refuses any other
 # combination with one sentence. A standalone workspace: linker scripts
@@ -37,13 +37,13 @@ bench = false
 default = ["standalone-repl"]
 standalone-repl = ["board-runtime/standalone-repl"]
 
-# Boards: exactly one per build. Each implies its chip and boot block.
+# Boards: exactly one per build, one of `boards::BOARDS`. Each implies
+# its chip and boot block.
 board-pico2 = ["rp235xa"]
 # The RP2040 (M6 step 5; not run on a Pico 1 yet: UNVERIFIED on silicon).
 board-pico = ["rp2040", "boot2-w25q080"]
 # The Arduino Nano RP2040 Connect (an RP2040 with 16 MB of flash: the
 # W25Q080 boot2, as pico-sdk's board header; rp2_logic::boards::NANO_RP2040).
-# Not run on silicon yet: UNVERIFIED.
 board-nano-rp2040 = ["rp2040", "boot2-w25q080"]
 
 # Chips: exactly one, implied by the board.

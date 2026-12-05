@@ -1,3 +1,11 @@
+# The M5Stack PaperS3 (`esp32s3-papers3`)
+
+An ESP32-S3 board of the ESP firmware (`ports/esp`). Its definition is
+[`esp32s3_papers3.rs`](../../ports/esp/logic/src/boards/esp32s3_papers3.rs),
+and `cargo run -p xtask -- board esp32s3-papers3` prints its values.
+[docs/board.md](../../docs/board.md) says how to build, flash and test a
+board. Its "Per chip" section says what the ESP32-S3 boards share.
+
 * **M5Stack PaperS3** (`esp32s3-papers3`, the user's board; the first ESP
   board that ran this firmware): the ESP32-S3R8 with 16 MB of flash
   and its USB-C on the chip's USB-Serial-JTAG. The e-ink panel, microSD,

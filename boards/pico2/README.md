@@ -1,3 +1,12 @@
+# The Raspberry Pi Pico 2 (`pico2`)
+
+An RP2350 board of the rp2 firmware (`ports/rp2`). Its definition is
+[`pico2.rs`](../../ports/rp2/logic/src/boards/pico2.rs), and `cargo run
+-p xtask -- board pico2` prints its values.
+[docs/board.md](../../docs/board.md) says how to build, flash and test a
+board. Its "What the firmware does with the chip" section says what the
+RP2350 boards share.
+
 ## Measured on a Pico 2
 
 Pico 2, RP2350 A4, 150 MHz, 2026-12-03, firmware of this checkout

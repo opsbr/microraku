@@ -212,24 +212,25 @@ test-hw:
     tools/run-hw
 
 # An rp2 firmware without a board: ELF, UF2 and size report for a board
-# definition (pico2, pico, nano-rp2040) and size profile (full, tethered;
-# default: the board's), e.g. `just firmware pico tethered`.
+# of `xtask board --port rp2` and size profile (full, tethered; default:
+# the board's), e.g. `just firmware pico tethered`.
 firmware board profile="":
     tools/build-rp2 {{board}} {{profile}}
 
 # An ESP firmware without a board (ADR 0018): ELF, the post-link checks
 # (float helpers, RAM placement), the app image espflash flashes and its
-# fit in the app partition, for a board definition (esp32c6-devkitc,
-# esp32c6-nesso, esp32c3-rust, esp32c3-qemu; the S3's esp32s3-devkitc,
-# -devkitc-v10, -xiao, -papers3, -nano and -qemu need Espressif's esp
-# toolchain: nix develop .#esp) and size profile (full, tethered, or
-# psram: an S3 board's gc-psram build), e.g. `just firmware-esp esp32c3-rust tethered`.
+# fit in the app partition, for a board of `xtask board --port esp` (an S3
+# board needs Espressif's esp toolchain: nix develop .#esp) and size
+# profile (full, tethered, or psram: an S3 board's gc-psram build), e.g.
+# `just firmware-esp esp32c3-rust tethered`.
 firmware-esp board profile="":
     tools/build-esp {{board}} {{profile}}
 
-# Measure ratchet metrics and diff against budgets.toml.
-budgets:
-    cargo run --quiet -p xtask -- budgets
+# Measure ratchet metrics and diff against budgets.toml and
+# boards/*/budgets.toml; arguments go to xtask budgets (--ratchet, --skip
+# GROUP, --hw-log FILE).
+budgets *args:
+    cargo run --quiet -p xtask -- budgets {{args}}
 
 # What every harness hook calls.
 gate: check test-host

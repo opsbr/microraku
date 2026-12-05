@@ -1,4 +1,11 @@
-### The Arduino Nano RP2040 Connect (`nano-rp2040`)
+# The Arduino Nano RP2040 Connect (`nano-rp2040`)
+
+An RP2040 board of the rp2 firmware (`ports/rp2`). Its definition is
+[`nano_rp2040.rs`](../../ports/rp2/logic/src/boards/nano_rp2040.rs), and
+`cargo run -p xtask -- board nano-rp2040` prints its values.
+[docs/board.md](../../docs/board.md) says how to build, flash and test a
+board. Its "What the firmware does with the chip" section says what the
+RP2040 boards share.
 
 The RP2040's tier-2 board (`rp2_logic::boards::NANO_RP2040`, ABX00053;
 the user's board): an RP2040 with 16 MB of flash, a u-blox NINA-W102
@@ -71,7 +78,7 @@ with exactly its 20 expected skips.
     then remove the wire (Arduino's datasheet and technical reference;
     not tried yet).
 
-  picotool needs the udev rule for `2e8a:0003` above.
+  picotool needs the udev rule for `2e8a:0003` in docs/board.md.
 * **The first flash** (2026-12-04 on the user's board): first save
   Arduino's flash in BOOTSEL, `picotool save -a
   target/hw-backup/nano-rp2040-factory-<SERIAL>.bin` (all of the flash;
@@ -80,7 +87,7 @@ with exactly its 20 expected skips.
   `picotool load -v -x ports/rp2/target/thumbv6m-none-eabi/release/microraku-nano-rp2040.uf2`
   (or copy the UF2 to `RPI-RP2`), or `MICRORAKU_HW_BOARDS=nano-rp2040
   just test-hw` with the board in BOOTSEL: an RP2040 in BOOTSEL names no
-  board (the Pico's chip), so a run has to name it ("Which boards").
+  board (the Pico's chip), so a run has to name it (docs/board.md, "Which boards").
   In BOOTSEL its boot ROM reports a USB serial of its own (12 hex
   digits), not the flash unique ID the firmware's console reports and
   `picotool --ser` matches; `tools/run-hw` takes the console's serial
