@@ -1,9 +1,12 @@
-# ADR 0020: a Renesas RA port
+# ADR 0023: a Renesas RA port
 
-Status: Proposed (2026-12-04; revised after review the same day). It
-**proposes** a milestone **M11 "Renesas RA"**. Whether M11 is approved
-and where it goes (after M10 Distribution, ADR 0019, or interleaved with
-it) is the user's decision (open question 7): the standing go-ahead
+Status: Proposed (2026-12-04; revised after review the same day;
+renumbered the same day from ADR 0020 and M11, which PR #1's ADRs
+0020-0022 and milestones M11-M14 had taken). It
+**proposes** a milestone **M15 "Renesas RA"**. Whether M15 is approved
+and where it goes (after M10 Distribution, ADR 0019, after or among PR
+#1's M11-M14, or interleaved with M10) is the user's decision (open
+question 7): the standing go-ahead
 covers the approved plan only up to M10. Until that decision, nothing
 here starts except, if the user allows it, step 1 of the plan (a
 measurement in a throwaway worktree with its own toolchain, no
@@ -29,7 +32,7 @@ made here and edited in when the code lands, not before:
   The `ports/qemu` row does not change (D14 adds no lane).
 * **`rust-toolchain.toml` targets and the core crates' target list**
   (AGENTS.md "must build for", the justfile's `embedded_targets`): **no
-  change for M11's boards**. They use `thumbv8m.main-none-eabihf`, a
+  change for M15's boards**. They use `thumbv8m.main-none-eabihf`, a
   target already pinned and checked. `thumbv7em-none-eabihf` joins both
   lists only if a `thumbv7em` firmware enters the repository (D5: the
   optional RA4M1 smoke firmware of D2, or a later Cortex-M4 RA board),
@@ -58,8 +61,8 @@ made here and edited in when the code lands, not before:
   run again on a `SimFlash` with 128-byte ECC units.
 * **`port_common::safeboot`**: no change. D12 maps every RA reset flag
   onto an existing `ResetKind`.
-* **ADR 0019**: **no change by M11.** RA boards do not join its release
-  matrix until a later amendment of ADR 0019, triggered by M11b closing.
+* **ADR 0019**: **no change by M15.** RA boards do not join its release
+  matrix until a later amendment of ADR 0019, triggered by M15b closing.
   That amendment needs, at least: an artifact format (ELF or Intel hex
   plus the prelude region), `microraku flash` through probe-rs (an
   external tool, like espflash), `doctor` and udev entries for the
@@ -187,9 +190,9 @@ Constraints, as in ADRs 0014 and 0018:
 | --- | --- | --- | --- |
 | D1 | Can today's design run on the RA4M1? (a), (b) or (c)? | **No, and (a).** The RA4M1 misses on flash and on RAM, each independently. Flash is the binding limit, and the RAM cuts cost flash. The primary target is the **RA6M5** (Cortex-M33, the Pico 2's target triple). The RA4M1 is **never** a MicroRaku board under this design; only a separate ADR with a measured trigger could reopen it | smallest firmware 446,596 B vs 245,760 B usable (1.82×; an upper bound for an RA build, step 1 measures); boot GC set 60,592 B vs 32,768 B SRAM (1.85×) |
 | D2 | What the Uno R4 WiFi gets | Not a MicroRaku board. **Optional** (the user's call): a peripheral smoke firmware with no VM, linked at `0x4000` behind the Arduino bootloader. It brings up code the RA6 parts share (SCI, ICU, GPT, pins) and the probe-rs path before an RA6M5 arrives, under a probe-rs command allow-list and a backup of both flashes. The board's ESP32-S3 is not repurposed by default | 0 B written at `0x0`-`0x3FFF` |
-| D3 | Chips and boards in M11 | **RA6M5 on the EK-RA6M5** (primary; a purchase, with a USB-UART adapter). FPB-RA6E1 (RA6E1, 256 KiB SRAM) is an optional second board. RA8 and the M4 parts come later | 512 KiB SRAM, 2 MiB flash |
+| D3 | Chips and boards in M15 | **RA6M5 on the EK-RA6M5** (primary; a purchase, with a USB-UART adapter). FPB-RA6E1 (RA6E1, 256 KiB SRAM) is an optional second board. RA8 and the M4 parts come later | 512 KiB SRAM, 2 MiB flash |
 | D4 | Port shape | One workspace `ports/ra` with one chip feature and one board definition per build. `ra-logic` holds every chip's tables and is host-tested. The shapes of ADR 0014 D1 and ADR 0018 D3 | |
-| D5 | Toolchain, targets, TrustZone | The repo's stable Rust; no nightly. M11's boards use `thumbv8m.main-none-eabihf`, already pinned. One flat secure image. `rfp-cli` (outside the flake) does the kit's one-time boundary setup and its recovery, under a written procedure that never requests a DLM transition | +0 targets for M11 |
+| D5 | Toolchain, targets, TrustZone | The repo's stable Rust; no nightly. M15's boards use `thumbv8m.main-none-eabihf`, already pinned. One flat secure image. `rfp-cli` (outside the flake) does the kit's one-time boundary setup and its recovery, under a written procedure that never requests a DLM transition | +0 targets for M15 |
 | D6 | Dependencies | **No new crate.** No PAC and no HAL: register addresses are `const` tables in `ra-logic` (tier-0 tested); the device vector table is the port's own; the Embassy crates are those of `ports/rp2`. The time driver runs a GPT32 at PCLKD/64 and converts exactly to embassy-time's 1 MHz | 1.5625 MHz counter, µs = ticks × 16 / 25 |
 | D7 | Console | **SCI0 on Pmod 2 (P411 TX, P410 RX) through an external USB-UART**: the Raspberry Pi Debug Probe's UART that `docs/board.md` already lists. 921,600 baud if the adapter sustains it, else 115,200. `txdrain` used as a ring only. RX overruns counted. `--board PORT` | ≈ 90 KB/s or ≈ 11.5 KB/s (ESTIMATE) |
 | D8 | Flash | `layout::RA6_2MB`: 32 KiB sectors (the large block), firmware 1 MiB, slots 2 × 256 KiB, headers 2 × 32 KiB, prelude 128 KiB, littlefs 320 KiB. A 128-byte program unit through the amended `Flash` trait. Writes run from RAM with interrupts off. The writer has an **address fence** (nothing outside slots, headers and littlefs) and a **FACI command allow-list**. FCACHE is invalidated, then the XIP CRC check (ADR 0018 D6). No image touches the option-setting memory. Linear bank mode, checked at boot | 128 B unit (read); endurance not read |
@@ -200,7 +203,7 @@ Constraints, as in ADRs 0014 and 0018:
 | D13 | Pins, MMIO, LED, edges | `ra-logic` tables: pins (`P006`, `u16` numbers, `port_common::board` widened), IRQ channels (one pin per channel), IELSR slots assigned at boot, an MMIO allow-list (PORT/PFS of free pins, GPT for PWM) on `rp2-logic`'s rule engine; `LED` (P006) and `TEST0`/`TEST1` per board | |
 | D14 | Tiers | Tier 0: `ra-logic`, including a `const` stack assertion for the EK's split, and the simulator with the board's limits; `cargo check` for every profile plus one linked build with the post-link checks. Tier 1: **no new lane**: no QEMU runs RA code, and the Pico 2's M33 lane already runs the RA6M5's VM code. Tier 2: `run-hw` with probe-rs (`R7FA6M5BH`) plus the adapter's tty | |
 | D15 | Budgets | `[flash] microraku_ek_ra6m5_bytes`, `[ram] ek_ra6m5_*`, `[hw.ek-ra6m5]`, `[gc.ek-ra6m5]`; no `[qemu]` keys | |
-| D16 | Exit criteria | Two stages, as M9: **M11a "built"** (no hardware) and **M11b "on silicon"** (an EK-RA6M5). The kit's TrustZone/DLM state is M11b's entry risk | |
+| D16 | Exit criteria | Two stages, as M9: **M15a "built"** (no hardware) and **M15b "on silicon"** (an EK-RA6M5). The kit's TrustZone/DLM state is M15b's entry risk | |
 
 ## D1. Can today's design run on the RA4M1?
 
@@ -293,7 +296,7 @@ points agree (Rust note):
    by 1.7-1.8× on flash (an upper bound for an RA build) and ≈ 3× on
    RAM, even with no room for a program. Both limits are hard and
    independent.
-2. **(a): the RA6M5 is the primary Renesas target** (D3), as M11.
+2. **(a): the RA6M5 is the primary Renesas target** (D3), as M15.
 3. **The RA4M1 is never a MicroRaku board under this design.** It is
    recorded in `docs/board.md` as "not supported, and why", with the two
    tables above. A future ADR may reopen it only with a measured
@@ -323,7 +326,7 @@ points agree (Rust note):
    as the draft claimed.
 5. If "support Renesas" means *this* board to the user, D2 and the open
    questions give the two honest paths: the board's ESP32-S3, or the
-   "Lite" research ADR. Neither is M11.
+   "Lite" research ADR. Neither is M15.
 
 ## D2. What the Uno R4 WiFi gets
 
@@ -417,7 +420,7 @@ verify failure there, Rust note).
 **Cost and status.** It costs `thumbv7em-none-eabihf` in the toolchain
 (D5; step 3 lists the changes) and a non-VM board kind in `ports/ra`.
 It also carries the risk of touching a board the user may want to keep
-stock. It is **optional and the user's call** (OQ 4), and M11's exit
+stock. It is **optional and the user's call** (OQ 4), and M15's exit
 criteria do not need it.
 
 ## D3. Chips and boards
@@ -462,7 +465,7 @@ criteria do not need it.
   bought (D8 and D9 give the method). probe-rs has single- and
   dual-bank targets for it, so the board definition names the
   linear-mode one.
-* **Later, not M11:**
+* **Later, not M15:**
   * RA8 (M85): SCI_B and ULPT variants of the IP, and hardware f64
     with `-C target-cpu=cortex-m85` in the port only; a tier-1
     stand-in would be `mps3-an547`'s M55.
@@ -540,7 +543,7 @@ ports/ra/                  own workspace, resolver 3, rust-version = "1.95"; no 
   `thumbv8m.main-none-eabihf`. That target is already in
   `rust-toolchain.toml`, already in `just check`, and already run on
   `mps2-an505` and on the Pico 2. **No target, toolchain or flake
-  change** for M11's boards, and no nightly feature anywhere in
+  change** for M15's boards, and no nightly feature anywhere in
   `ports/ra`.
 * **TrustZone: one flat secure image**, as the Pico 2's. No
   non-secure partition, and no TrustZone configuration written by the
@@ -571,7 +574,7 @@ ports/ra/                  own workspace, resolver 3, rust-version = "1.95"; no 
      manual procedure does, and only the boundary command.
 
   "A flat secure image boots and debugs under probe-rs on this kit" is
-  **M11b's entry risk** (D16), checked first in step 5a, not a closing
+  **M15b's entry risk** (D16), checked first in step 5a, not a closing
   UNVERIFIED line.
 * **`thumbv7em-none-eabihf`** (Cortex-M4F) is added to
   `rust-toolchain.toml`'s `targets` and to `embedded_targets` **only
@@ -667,7 +670,7 @@ SCI0 on Pmod 2 through an external USB-UART (read: Zephyr's dts and
 pinctrl). The draft's "one cable gives a probe and a console" was
 wrong, and this section is rewritten on that basis.
 
-| | EK-RA6M5 (M11) | Uno R4 WiFi smoke (D2) | Later |
+| | EK-RA6M5 (M15) | Uno R4 WiFi smoke (D2) | Later |
 | --- | --- | --- | --- |
 | Transport | **SCI0, P411 TX / P410 RX on Pmod 2 (J25-2/3)**, through an external USB-UART: the Raspberry Pi Debug Probe's UART port, which `docs/board.md` already lists. Bought with the kit (OQ 1) | SCI9 (P109/P110) through the ESP32-S3 bridge's CDC port | native USBFS CDC through an embassy-usb driver of our own |
 | Baud | **921,600** if the adapter and the SCI (on PCLKA, read; ≈ 100 MHz, ESTIMATE) sustain it without errors in step 5c, else **115,200**. The Debug Probe's maximum is UNVERIFIED | 115,200 | n/a |
@@ -678,7 +681,7 @@ wrong, and this section is rewritten on that basis.
 | Reserved baud rates | none known | **1200** (double reset into the bootloader) and **2400** (ROM boot mode): MicroRaku and its tools never use them. The one exception is the user's manual first upload with Arduino's `bossac` (D2) | |
 | Survives a board reset | yes: the adapter is another chip | yes: the bridge stays enumerated | no: re-enumerates |
 
-* **Why not native USB in M11.** The external adapter has the ESP
+* **Why not native USB in M15.** The external adapter has the ESP
   USJ's virtues (ADR 0018 D5): the firmware needs no USB device stack,
   and the console survives a firmware hang and resets. A USBFS driver
   for embassy-usb is about a thousand lines of new code (ESTIMATE). It
@@ -689,7 +692,7 @@ wrong, and this section is rewritten on that basis.
 * **Why not RTT** through probe-rs. RTT would need a new tether
   transport and a host that holds a probe-rs session for every console.
   `--board PORT`, the transcripts and the tether all assume a tty.
-  Rejected for M11.
+  Rejected for M15.
 * **Host side.** `--board auto` finds no RA board: the tty belongs to
   the adapter (`2e8a:000c`, UNVERIFIED), not to MicroRaku, and probing
   every Debug Probe with `HELLO` would also probe the Picos' probes. So
@@ -727,7 +730,7 @@ only probe-rs writes), and sets **page = program unit = 128 B**:
 | slot B | `0x14_0000` | 256 KiB |
 | header copies 0, 1 | `0x18_0000` | 2 × 32 KiB |
 | prelude | `0x19_0000` | 128 KiB |
-| littlefs (unused in M11, as on ESP) | `0x1B_0000` | 320 KiB |
+| littlefs (unused in M15, as on ESP) | `0x1B_0000` | 320 KiB |
 
 * **Firmware headroom.** The full firmware is the Pico 2's 728,168 B
   less its 66,320 B prelude, ≈ 662 KB of code, minus the USB stack,
@@ -826,7 +829,7 @@ ECC programs only **whole aligned 128-byte units, once per erase**.
 * **The RA4M1 smoke firmware's data-flash test** has its own fence: it
   refuses anything outside `0x4010_0000`-`0x4010_2000`, and in practice
   touches only the last 1 KiB block (D2).
-* Data flash (8 KiB, measured) is not used in M11 on the RA6M5.
+* Data flash (8 KiB, measured) is not used in M15 on the RA6M5.
 
 ## D9. RAM
 
@@ -845,10 +848,10 @@ MSP stack under `MSPLIM` at the top:
 * **The stack is checked in tier 0, settled in tier 2.** A `const`
   assertion in `ra-logic` requires the EK's stack (SRAM − GC − Rust
   heap − statics) to be at least 42,544 + 6,144 = 48,688 B. Statics
-  are an ESTIMATE until M11a, when the ELF's figure replaces them in
+  are an ESTIMATE until M15a, when the ELF's figure replaces them in
   the assertion. Tier 1 adds no lane: QEMU's statics are not the EK's,
   so a lane would not confirm the stack. Tier 2's
-  `programs_stack_peak_bytes` settles it (M11b).
+  `programs_stack_peak_bytes` settles it (M15b).
 * **All of SRAM is written once at boot, by an assembly reset
   prologue** (`global_asm!` in `src/reset.rs`, entered as the reset
   vector, then branching to cortex-m-rt's `Reset`). It uses 32-bit
@@ -913,7 +916,7 @@ a core-crate change.
   `tools/run-hw` ends every probe-rs session (the process exits)
   before the overflow and watchdog tests, and reads the result on the
   adapter's tty. If the core still stays halted after the reset,
-  M11b's criteria 9 and 10 are reported as SKIP on probe-rs with that
+  M15b's criteria 9 and 10 are reported as SKIP on probe-rs with that
   reason, and the open question is recorded. The fallback, a power
   cycle through the OB (UNVERIFIED that J-Link can switch target power
   on this kit), is tried before the skip is accepted.
@@ -1165,21 +1168,21 @@ a core-crate change.
 * `[flash]`: `microraku_ek_ra6m5_bytes` and `_tethered_bytes`. The VM
   keys (`vm_bytes_max` and the rest) are already the M33's.
 * `[ram]` (exact, with the board prefix): `ek_ra6m5_static_bytes`,
-  `_thread_stack_min` and `_ram_code_bytes` from the ELF (M11a), and
+  `_thread_stack_min` and `_ram_code_bytes` from the ELF (M15a), and
   `_gc_free_after_boot_min` and `_rust_heap_idle_bytes` from tier 2
-  (M11b). No `[qemu]` keys: D14 adds no lane.
+  (M15b). No `[qemu]` keys: D14 adds no lane.
 * `[hw.ek-ra6m5]` and `[gc.ek-ra6m5]` as ADR 0014 D8 defined them,
   plus `boot_to_first_feed_us` and the longest unfed interval (D12).
   Timings use hand-set budgets (worst of four runs + 25%) at the
   chosen baud rate (D7), never ratcheted.
 * The gate time of `ports/ra`'s linked build (D14), measured in step 2.
 
-## D16. M11 exit criteria
+## D16. M15 exit criteria
 
 As for M9 (ADR 0018 D14), there are two stages, so a milestone about a
 chip cannot close before the chip runs.
 
-**M11a "built"** (no hardware):
+**M15a "built"** (no hardware):
 
 1. `just check` checks `ports/ra` for every board definition and
    profile, and links one, with the post-link checks.
@@ -1194,13 +1197,13 @@ chip cannot close before the chip runs.
 6. Docs: AGENTS.md (done in step 2), design.md, `docs/testing.md`, and
    `docs/board.md`: an RA section with the EK-RA6M5, its USB-UART
    wiring and the `rfp-cli` procedure, and the RA4M1 "not supported,
-   and why". `docs/milestones.md` gets the M11 row.
+   and why". `docs/milestones.md` gets the M15 row.
 
-**M11b "on silicon"** (an EK-RA6M5 with a USB-UART):
+**M15b "on silicon"** (an EK-RA6M5 with a USB-UART):
 
 **Entry risk**, checked first: the kit's DLM state and TrustZone
 boundaries allow a flat secure image to boot and be debugged under
-probe-rs, after D5's `rfp-cli` procedure if needed. If not, M11b stops,
+probe-rs, after D5's `rfp-cli` procedure if needed. If not, M15b stops,
 and an amendment decides.
 
 7. `just test-hw` passes with exactly the expected skips.
@@ -1217,14 +1220,14 @@ and an amendment decides.
 
 Rules:
 
-* The FPB-RA6E1 and D2's smoke firmware do not gate M11.
+* The FPB-RA6E1 and D2's smoke firmware do not gate M15.
 * ADR 0019's releases carry no RA firmware until its own amendment
   (header).
-* A later failure reopens M11b.
+* A later failure reopens M15b.
 
-## Implementation plan (M11, in order)
+## Implementation plan (M15, in order)
 
-Nothing starts before the user approves M11 and its position (OQ 7).
+Nothing starts before the user approves M15 and its position (OQ 7).
 The one exception is step 1, if the user allows it before M10 closes.
 
 1. **Measure the RA4M1 verdict** (no hardware, no repository change, no
@@ -1307,9 +1310,9 @@ The one exception is step 1, if the user allows it before M10 closes.
      RAM-placement check that the writer makes no flash calls.
 
    Step exit: it links; the post-link checks pass; `[flash]` and the
-   ELF `[ram]` keys are recorded (M11a criteria 1-4).
-6. **Docs** (M11a criterion 6); M11a recorded.
-7. **Tier 2 on the EK-RA6M5** (M11b):
+   ELF `[ram]` keys are recorded (M15a criteria 1-4).
+6. **Docs** (M15a criterion 6); M15a recorded.
+7. **Tier 2 on the EK-RA6M5** (M15b):
    * first the entry risk (D5, D16);
    * then D11's crash-halt check;
    * then the baud rate (D7);
@@ -1321,7 +1324,7 @@ The one exception is step 1, if the user allows it before M10 closes.
 
 * **Porting today's design to the RA4M1** (D1): 1.82× its usable flash
   (an upper bound) and 3× its SRAM, with no room for a program.
-* **A "MicroRaku Lite" redesign for 32 KB as part of M11** (D1, option
+* **A "MicroRaku Lite" redesign for 32 KB as part of M15** (D1, option
   b): a second language profile, builtin set, build id and transcript
   set, with flash still short after every listed cut.
 * **Staging that redesign after the RA6M5** (D1, option c): it commits
@@ -1342,14 +1345,14 @@ The one exception is step 1, if the user allows it before M10 closes.
   image needs no partition.
 * **ra-hal and ra-metapac** (D6): LGPL-3.0-or-later (read) in firmware
   shipped as binaries; young, one maintainer, no flash module.
-* **A PAC crate in M11** (D6): a new dependency and a licence notice
+* **A PAC crate in M15** (D6): a new dependency and a licence notice
   for a dozen register blocks we can tabulate and test.
 * **Renesas FSP through C bindings** (D6): a C toolchain and a foreign
   runtime model.
 * **A 128 MHz system clock for an exact 1 MHz GPT count, or a per-port
   embassy-time tick rate** (D6): a 36% speed cost, or a tick rate that
   differs between ports.
-* **Native USBFS CDC as the M11 console** (D7): a USB stack before
+* **Native USBFS CDC as the M15 console** (D7): a USB stack before
   anything needs it, and the J-Link cable stays anyway.
 * **RTT through probe-rs as the console** (D7): a new tether transport,
   and a probe session held for every console.
@@ -1359,9 +1362,9 @@ The one exception is step 1, if the user allows it before M10 closes.
 * **An EK-RA6M5 split on the M33 QEMU lane** (D14): a fifth transcript
   run and a new cfg and lane name, to confirm nothing QEMU can confirm.
   The tier-0 stack assertion and tier 2 do it instead.
-* **`thumbv7em-none-eabihf` in the toolchain for M11's boards** (D5):
-  nothing M11 ships needs it.
-* **A data-flash header plan in M11** (D8): it needs a `FlashPlan`
+* **`thumbv7em-none-eabihf` in the toolchain for M15's boards** (D5):
+  nothing M15 ships needs it.
+* **A data-flash header plan in M15** (D8): it needs a `FlashPlan`
   change to save 64 KiB of 2 MiB.
 * **Dual-bank mode with code-flash background operation** (D8): it
   halves the usable plan and needs option-setting writes.
@@ -1373,7 +1376,7 @@ The one exception is step 1, if the user allows it before M10 closes.
   `RUST_HEAP_LIMIT` enforced by the host** (D1 lever 2, its own
   decision), it makes the 128 KB RA4M2/RA4M3/RA4E1 class boot tethered
   (D1.4, ESTIMATE).
-* **ADR 0019's RA amendment** after M11b: artifacts, `flash` through
+* **ADR 0019's RA amendment** after M15b: artifacts, `flash` through
   probe-rs, `doctor`, udev, the manifest's `usb` section, `--board
   auto`, and the verifier row (header).
 * **Native USBFS CDC** (an embassy-usb driver of our own) and M10's USB
@@ -1389,7 +1392,7 @@ The one exception is step 1, if the user allows it before M10 closes.
   blocks).
 * **`t/hw/edge-storm-ra6m5.raku`**, which closes D14's coverage gap.
 * **The MMIO rule engine moved into `port-common`**, so that `rp2-logic`,
-  `esp-logic` and `ra-logic` share one copy. It is not done in M11,
+  `esp-logic` and `ra-logic` share one copy. It is not done in M15,
   because `ports/esp` is being edited elsewhere.
 * **The RA4M1 on the Uno R4 WiFi as an I/O co-processor** of a MicroRaku
   board over a UART: an RA4M1 Arduino sketch, not MicroRaku on the
@@ -1438,7 +1441,7 @@ For the user (each is a decision this ADR cannot make):
      unverified);
    * the FPB-RA6E1 (≈ £22), as an optional second board.
 
-   Without a purchase, M11 can close M11a only, and nothing of
+   Without a purchase, M15 can close M15a only, and nothing of
    MicroRaku runs on Renesas silicon.
 2. **What "support renesas" means to you.** Either the RA family on a
    board that can run it (this ADR), or specifically the Uno R4 WiFi
@@ -1472,7 +1475,7 @@ For the user (each is a decision this ADR cannot make):
 6. **`thumbv7em` in the gate**: only with a `thumbv7em` firmware in the
    tree (D5), or now, so the core crates are checked for the M4 ahead of
    any board? Step 3 needs this answered first.
-7. **Approve M11 as a milestone, and where it goes**: after M10 (this
+7. **Approve M15 as a milestone, and where it goes**: after M10 (this
    ADR's proposal), or interleaved with it (for example before M10's
    drive work)? And may step 1, a measurement with no repository change,
    run before M10 closes?
@@ -1495,7 +1498,7 @@ Still UNVERIFIED, decided by the steps that name them:
   fallback).
 * Tools (steps 5a, 7):
   * probe-rs 0.32's RA6M5 flash algorithm with a J-Link OB;
-  * the kit's DLM state and boundaries (M11b's entry risk);
+  * the kit's DLM state and boundaries (M15b's entry risk);
   * vector catch after probe-rs's reset, and `DBGSTOPCR` (D11);
   * the USB-UART's maximum reliable baud and its USB IDs;
   * whether `rfp-cli` runs from Nix.
@@ -1555,15 +1558,15 @@ No code was built or run in review.
 | --- | --- | --- |
 | c0-1: the EK-RA6M5's J-Link OB has no VCOM; Renesas and Zephyr use SCI0 on Pmod 2 through an external USB-UART | high | D7 rewritten: SCI0 P411/P410 through the Debug Probe's UART, bought with the kit (OQ 1); two USB serials per board in `runners.local.toml`; RTT and native USB weighed again and rejected; the "one cable" argument removed from D3, D7, Rejected and Consequences; EK facts (part, crystal, LEDs, buttons) filled in from the UM and Zephyr's dts |
 | C1-01: D13's pin names and numbers do not fit `port_common::board` (`u8`, two digits, no leading zero) | high | Header: a `port_common::board` amendment (`u16` pins, the `P` + port + two-digit bit rule, the alias table); D13 restated; ADR 0019's deferred blob noted |
-| C1-02: the store and `Flash` trait assume NOR; FACI programs whole 128-byte units once per erase | high | Header and D8: `program_unit()` and the once-per-erase rule, the header record padded, a combining buffer in the store, the power-cut tests on a 128-byte-unit `SimFlash` in step 2's exit and M11a |
+| C1-02: the store and `Flash` trait assume NOR; FACI programs whole 128-byte units once per erase | high | Header and D8: `program_unit()` and the once-per-erase rule, the header record padded, a combining buffer in the store, the power-cut tests on a 128-byte-unit `SimFlash` in step 2's exit and M15a |
 | C1-03: probe-rs plus the rp2 crash policy (halt when `C_DEBUGEN`) would make criteria 9-10 unpassable | high | D11: RA never halts on a crash; `run-hw` ends the probe-rs session first; vector catch and `DBGSTOPCR` UNVERIFIED and checked first in step 7; criteria 9-10 may SKIP only with that recorded reason |
 | c0-2: the GPT cannot count at exactly 1 MHz from 200 MHz (prescaler powers of four) | medium | D6: option A (PCLKD/64 = 1.5625 MHz, µs = ticks × 16 / 25, alarms rounded up), a `ra-logic` conversion test, size re-estimated at 200-300 lines; B and C rejected with their costs |
-| c0-3: no recovery or setup tool for the RA6M5's TrustZone/DLM state | medium | D5: `rfp-cli` outside the flake, with a written read/set-flat procedure that never requests a DLM transition; the kit's state is M11b's entry risk (D16); OQ 8 |
+| c0-3: no recovery or setup tool for the RA6M5's TrustZone/DLM state | medium | D5: `rfp-cli` outside the flake, with a written read/set-flat procedure that never requests a DLM transition; the kit's state is M15b's entry risk (D16); OQ 8 |
 | c0-6: the 128 KB-class figure used a 24 KiB Rust heap, which breaks the global contract | medium | D1.4: boot objects in flash **plus** lever 2; figures under today's contract (40,851 B / 24,467 B of GC heap) next to the 24 KiB one; Later work and D3 restated |
 | c0-7: the Uno R4 safeguards covered only the ELF, not the probe-rs commands; the data-flash test overwrites EEPROM data | medium | D2: a probe-rs wrapper and command allow-list, both flashes backed up, a dry-run comparison of `0x0`-`0x3FFF`, `bossac` for the first upload, the data-flash test only on the last 1 KiB and restored; OQ 4 tells the user |
 | C1-06: the gate cost was judged against `ports/rp2`, which is only `cargo check`ed | medium | D14: `cargo check` for both profiles and `test-commands`, one linked build plus post-link checks through `tools/build-ra -q`; gate time measured and budgeted in step 2 (D15) |
-| C1-07: M11's approval and placement are the user's decision | medium | Status reworded to "proposes"; OQ 7 (approval, position, step 1 before M10) and OQ 8 (udev, `rfp-cli`, attaching the EK) |
-| C1-08: ADR 0019's matrix line ignored the artifact, flash tool, udev, `--board auto` and verifier gaps | medium | Header: RA stays out of ADR 0019's matrix until a later amendment triggered by M11b, with the needed items listed; Later work |
+| C1-07: M15's approval and placement are the user's decision | medium | Status reworded to "proposes"; OQ 7 (approval, position, step 1 before M10) and OQ 8 (udev, `rfp-cli`, attaching the EK) |
+| C1-08: ADR 0019's matrix line ignored the artifact, flash tool, udev, `--board auto` and verifier gaps | medium | Header: RA stays out of ADR 0019's matrix until a later amendment triggered by M15b, with the needed items listed; Later work |
 | C1-09: `ResetKind::Other` is "not a crash"; the table needed every row's kind and `CWSF` | medium | D12: the fault flags map to `Watchdog` (a crash below Raku) with the raw flag in `INFO`; every row has a kind (none set → `Host`, cold start → `PowerOn`); `CWSF` read in step 2; no `safeboot` change |
 | C1-10: step 5 was too large and its exit trivial; AGENTS.md and `tether::front` came too late | medium | Plan: step 5 split into 5a-5e, each with a host-testable `ra-logic` exit; AGENTS.md rows, `just check` and `tether::front`/`--chip` moved into step 2 |
 | C1-11: step 3 omitted the toolchain change and the data-flash backup; `bossac` contradicted D7 | medium | Step 3 lists the toolchain, justfile, AGENTS.md and ADR 0019 manifest changes and needs OQ 6 first; data flash backed up; `bossac` a documented exception to D7's rule (D2, D7) |
@@ -1590,7 +1593,7 @@ stays the VM evidence, D9 says tier 2 settles the stack, and the
 
 | Finding | Severity | Change |
 | --- | --- | --- |
-| C1-05: the EK split on the M33 lane needed a new cfg, a lane name, a fifth transcript run, and would not confirm the board's stack | medium | D9, D14, D15, D16: no new lane, a `ra-logic` stack assertion (≥ 48,688 B, statics from the ELF in M11a), the `-ek-ra6m5` `[qemu]` keys dropped, the Rejected entry added |
+| C1-05: the EK split on the M33 lane needed a new cfg, a lane name, a fifth transcript run, and would not confirm the board's stack | medium | D9, D14, D15, D16: no new lane, a `ra-logic` stack assertion (≥ 48,688 B, statics from the ELF in M15a), the `-ek-ra6m5` `[qemu]` keys dropped, the Rejected entry added |
 
 ### Rejected
 
