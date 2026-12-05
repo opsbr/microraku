@@ -61,27 +61,32 @@ runner_tier=hw
 # shellcheck source=lib/runner.bash source-path=SCRIPTDIR
 source "$(dirname "${BASH_SOURCE[0]}")/lib/runner.bash"
 
+usage="usage: tools/build-esp [-q] [--test-commands] BOARD [full|tethered|psram][+FEATURE...] [check]"
 quiet=false
 test_commands=false
 while [[ ${1:-} == -* ]]; do
     case $1 in
         -q) quiet=true ;;
         --test-commands) test_commands=true ;;
-        *) die "usage: tools/build-esp [-q] [--test-commands] BOARD [full|tethered|psram]" ;;
+        *) die "$usage" ;;
     esac
     shift
 done
-[[ $# -ge 1 && $# -le 2 ]] || die "usage: tools/build-esp [-q] [--test-commands] BOARD [full|tethered|psram]"
+[[ $# -ge 1 && $# -le 3 && ${3:-check} == check ]] || die "$usage"
 board="$1"
+runner_name="build-esp $*"
+check=false
+[[ $# -lt 3 ]] || check=true
 require cargo
-require espflash
+$check || require espflash
 board_info="$(cd "$root" && cargo run --quiet -p xtask -- board --port esp "$board")" ||
     die "xtask board --port esp $board failed"
 board_value() {
     sed -n "s/^$1 //p" <<<"$board_info"
 }
 toolchain="$(board_value toolchain)"
-size_profile="${2:-$(board_value default_profile)}"
+IFS=+ read -r size_profile extra_features <<<"${2:-}"
+size_profile="${size_profile:-$(board_value default_profile)}"
 case $size_profile in
     full) features=(--features "$(board_value feature)"); copy="$(board_value elf)" ;;
     tethered) features=(--no-default-features --features "$(board_value feature)"); copy="$(board_value elf_tethered)" ;;
@@ -92,12 +97,32 @@ case $size_profile in
         ;;
     *) die "size profile must be full, tethered or psram, got '$size_profile'" ;;
 esac
+if [[ -n $extra_features ]]; then
+    $check || die "+$extra_features: extra features only in a check"
+    features+=(--features "${extra_features//+/,}")
+fi
 if $test_commands; then
     features+=(--features test-commands)
     copy="${copy%.elf}.overflow-test"
 fi
 profile="$(tier_env PROFILE || setting profile release)"
 port_dir="$root/ports/esp"
+target="$(board_value target)"
+
+if $check; then
+    MICRORAKU_TARGET_SPLIT=port board_target_dir "$port_dir" "$board" "$(board_value chip)" "$toolchain"
+    cargo_cmd=(cargo)
+    build_std=()
+    if [[ $toolchain == esp ]]; then
+        cargo_cmd=("$root/tools/esp-cargo")
+        build_std=(-Zbuild-std=core,alloc)
+    fi
+    (cd "$port_dir" && MICRORAKU_PRELUDE=none RUSTFLAGS= CARGO_TARGET_DIR="$board_dir" MICRORAKU_ESP_TARGET_DIR="$board_dir" \
+        "${cargo_cmd[@]}" check --quiet --profile "$profile" "${build_std[@]}" --target "$target" "${features[@]}" 2>&1 |
+        { grep -v 'MICRORAKU_PRELUDE=none' || true; }) ||
+        die "cargo check failed in ports/esp"
+    exit 0
+fi
 
 if [[ -n ${MICRORAKU_BIN:-} ]]; then
     mr="$MICRORAKU_BIN"
@@ -109,7 +134,6 @@ fi
 [[ -x $mr ]] || die "no host microraku at $mr"
 mr="$(realpath "$mr")"
 
-target="$(board_value target)"
 board_target_dir "$port_dir" "$board" "$(board_value chip)" "$toolchain"
 case $toolchain in
     stable)

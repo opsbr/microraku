@@ -56,6 +56,7 @@ fi
 [[ $# -eq 2 ]] || die "usage: tools/check-esp-elf [-q] ELF BOARD"
 elf="$1"
 board="$2"
+runner_name="check-esp-elf ${elf##*/}"
 [[ -f $elf ]] || die "no ELF at $elf"
 board_info="$(cd "$root" && cargo run --quiet -p xtask -- board --port esp "$board")" ||
     die "xtask board --port esp $board failed"

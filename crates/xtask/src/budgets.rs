@@ -33,7 +33,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use crate::toml::{self, Value};
-use crate::{json, runner, util};
+use crate::{board, json, runner, util};
 
 /// Whether larger or smaller is better.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -458,74 +458,6 @@ pub fn ram_keys_of_flash_key(flash_key: &str) -> Vec<String> {
         .collect()
 }
 
-/// The rp2 firmwares the flash and `[ram]` budgets measure, built without
-/// a board (`tools/build-rp2 BOARD [PROFILE]`): `microraku-<board>.elf` for
-/// every board definition's default profile and the Pico's tethered one
-/// (ADR 0014 D3). Built here so `xtask budgets` never measures an ELF an
-/// earlier build left behind, or reports one "not measured" in a fresh
-/// worktree. Returns a missing measurement for each build that failed.
-pub fn build_rp2_firmwares(root: &Path) -> Vec<Measurement> {
-    let tool = root.join("tools/build-rp2");
-    if !util::is_executable(&tool) {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    for (board, profile, key) in [
-        ("pico2", None, "flash.microraku_pico2_bytes"),
-        ("pico", None, "flash.microraku_pico_bytes"),
-        ("pico", Some("tethered"), "flash.microraku_pico_tethered_bytes"),
-        ("nano-rp2040", None, "flash.microraku_nano_rp2040_bytes"),
-    ] {
-        let mut cmd = Command::new(&tool);
-        cmd.current_dir(root).arg(board);
-        if let Some(p) = profile {
-            cmd.arg(p);
-        }
-        let r = runner::run_merged(cmd, Duration::from_secs(900));
-        if !r.success() {
-            out.push(build_failure(
-                key,
-                &format!("tools/build-rp2 {board} {}", profile.unwrap_or("")),
-                &r,
-            ));
-        }
-    }
-    out
-}
-
-/// The S3 firmwares the flash and `[ram]` budgets measure (ADR 0018 D13,
-/// step 6): every S3 board's default build, the DevKitC's tethered and
-/// `gc-psram` ones, and `esp32s3-qemu`'s `gc-psram` one (tier 1's
-/// `esp32s3 psram` lane runs it, step 7). They need Espressif's esp toolchain (tools/esp-cargo),
-/// so they count only under `MICRORAKU_REQUIRE_ESP=1` ([`esp_required`]).
-pub const ESP_S3_FIRMWARES: [(&str, Option<&str>, &str); 9] = [
-    (
-        "esp32s3-devkitc",
-        None,
-        "flash.microraku_esp32s3_devkitc_bytes",
-    ),
-    (
-        "esp32s3-devkitc",
-        Some("tethered"),
-        "flash.microraku_esp32s3_devkitc_tethered_bytes",
-    ),
-    (
-        "esp32s3-devkitc",
-        Some("psram"),
-        "flash.microraku_esp32s3_devkitc_psram_bytes",
-    ),
-    ("esp32s3-devkitc-v10", None, "flash.microraku_esp32s3_devkitc_v10_bytes"),
-    ("esp32s3-xiao", None, "flash.microraku_esp32s3_xiao_bytes"),
-    ("esp32s3-papers3", None, "flash.microraku_esp32s3_papers3_bytes"),
-    ("esp32s3-nano", None, "flash.microraku_esp32s3_nano_bytes"),
-    ("esp32s3-qemu", None, "flash.microraku_esp32s3_qemu_bytes"),
-    (
-        "esp32s3-qemu",
-        Some("psram"),
-        "flash.microraku_esp32s3_qemu_psram_bytes",
-    ),
-];
-
 /// Whether the S3 budget keys count (ADR 0018 D13): only under
 /// `MICRORAKU_REQUIRE_ESP=1`, where a missing or wrong esp toolchain fails
 /// instead of skipping; otherwise they are reported as not measured, so a
@@ -534,56 +466,45 @@ pub fn esp_required() -> bool {
     std::env::var("MICRORAKU_REQUIRE_ESP").is_ok_and(|v| v == "1")
 }
 
-/// The ESP firmwares the flash and `[ram]` budgets measure (ADR 0018 D13),
-/// built without a board (`tools/build-esp BOARD [PROFILE]`, which also
-/// checks that each app image fits its partition): the RISC-V boards'
-/// default profiles and the C3-RUST's tethered one, and under
-/// `MICRORAKU_REQUIRE_ESP=1` the S3's ([`ESP_S3_FIRMWARES`]; without it
-/// those keys are "not measured: skipped"). Returns a missing measurement
-/// for each build that failed or was skipped.
-pub fn build_esp_firmwares(root: &Path) -> Vec<Measurement> {
-    let tool = root.join("tools/build-esp");
-    if !util::is_executable(&tool) {
-        return Vec::new();
+fn firmware_key(b: &board::Build) -> String {
+    let elf = board::elf_name(b.board.name(), b.profile);
+    flash_key(elf.trim_end_matches(".elf"))
+}
+
+pub fn build_firmwares(root: &Path) -> Vec<Measurement> {
+    let jobs = std::env::var("MICRORAKU_FW_JOBS")
+        .ok()
+        .and_then(|j| j.parse().ok())
+        .unwrap_or(2);
+    let builds = board::builds(board::Purpose::Budgets);
+    runner::parallel_map(&builds, jobs, |b| build_firmware(root, b))
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+fn build_firmware(root: &Path, b: &board::Build) -> Option<Measurement> {
+    let key = firmware_key(b);
+    if b.board.toolchain() == "esp" && !esp_required() {
+        return Some(Measurement::missing(
+            &key,
+            "skipped: the S3 firmware counts only under MICRORAKU_REQUIRE_ESP=1 (nix develop .#esp)",
+        ));
     }
-    let mut out = Vec::new();
-    let mut builds = vec![
-        ("esp32c6-devkitc", None, "flash.microraku_esp32c6_devkitc_bytes"),
-        ("esp32c6-nesso", None, "flash.microraku_esp32c6_nesso_bytes"),
-        ("esp32c3-rust", None, "flash.microraku_esp32c3_rust_bytes"),
-        (
-            "esp32c3-rust",
-            Some("tethered"),
-            "flash.microraku_esp32c3_rust_tethered_bytes",
-        ),
-        ("esp32c3-qemu", None, "flash.microraku_esp32c3_qemu_bytes"),
-    ];
-    if esp_required() {
-        builds.extend(ESP_S3_FIRMWARES);
-    } else {
-        for (_, _, key) in ESP_S3_FIRMWARES {
-            out.push(Measurement::missing(
-                key,
-                "skipped: the S3 firmware counts only under MICRORAKU_REQUIRE_ESP=1 (nix develop .#esp)",
-            ));
-        }
+    let tool = format!("tools/build-{}", b.board.port());
+    if !util::is_executable(&root.join(&tool)) {
+        return None;
     }
-    for (board, profile, key) in builds {
-        let mut cmd = Command::new(&tool);
-        cmd.current_dir(root).arg(board);
-        if let Some(p) = profile {
-            cmd.arg(p);
-        }
-        let r = runner::run_merged(cmd, Duration::from_secs(900));
-        if !r.success() {
-            out.push(build_failure(
-                key,
-                &format!("tools/build-esp {board} {}", profile.unwrap_or("")),
-                &r,
-            ));
-        }
-    }
-    out
+    let mut cmd = Command::new(root.join(&tool));
+    cmd.current_dir(root).args([b.board.name(), b.profile]);
+    let r = runner::run_merged(cmd, Duration::from_secs(900));
+    (!r.success()).then(|| {
+        build_failure(
+            &key,
+            &format!("{tool} {} {}", b.board.name(), b.profile),
+            &r,
+        )
+    })
 }
 
 /// Measures flash usage from firmware ELFs: the newest per budget key among
@@ -1344,6 +1265,36 @@ mod tests {
             flash_key("microraku-pico-tethered"),
             "flash.microraku_pico_tethered_bytes"
         );
+    }
+
+    #[test]
+    fn firmware_builds_measure_the_budget_keys() {
+        let keys: Vec<String> = board::builds(board::Purpose::Budgets)
+            .iter()
+            .map(firmware_key)
+            .collect();
+        for key in [
+            "flash.microraku_pico2_bytes",
+            "flash.microraku_pico_bytes",
+            "flash.microraku_pico_tethered_bytes",
+            "flash.microraku_nano_rp2040_bytes",
+            "flash.microraku_esp32c6_devkitc_bytes",
+            "flash.microraku_esp32c6_nesso_bytes",
+            "flash.microraku_esp32c3_rust_bytes",
+            "flash.microraku_esp32c3_rust_tethered_bytes",
+            "flash.microraku_esp32c3_qemu_bytes",
+            "flash.microraku_esp32s3_devkitc_bytes",
+            "flash.microraku_esp32s3_devkitc_tethered_bytes",
+            "flash.microraku_esp32s3_devkitc_psram_bytes",
+            "flash.microraku_esp32s3_devkitc_v10_bytes",
+            "flash.microraku_esp32s3_xiao_bytes",
+            "flash.microraku_esp32s3_papers3_bytes",
+            "flash.microraku_esp32s3_nano_bytes",
+            "flash.microraku_esp32s3_qemu_bytes",
+            "flash.microraku_esp32s3_qemu_psram_bytes",
+        ] {
+            assert!(keys.iter().any(|k| k == key), "{key} not built");
+        }
     }
 
     #[test]

@@ -177,9 +177,28 @@ M6 step 7), and rp2040js stays later work as a tier-1 smoke test (it has
 no flash writes, and its USB model needed fixes to run embassy-usb;
 ADR 0014 "M6 status notes").
 
+**Which firmware is built (ADR 0024 D3).** `xtask board --builds gate`
+lists the firmware builds of `just check` and `tools/check-xtensa`, and
+`xtask board --builds budgets` the ones `xtask budgets` measures, one
+`BOARD PROFILE[+FEATURE...] [check]` line each: every board's default
+profile, plus the extras of a chip's reference board (`EXTRA_BUILDS` in
+`crates/xtask/src/board.rs`: the tethered and `psram` builds, the
+`test-commands` checks). A `check` line is only type-checked: the build
+tool runs `cargo check` without a prelude in the port's target
+directory. Every rp2 line of the gate is one, as is every
+`test-commands` build. `just check` builds the host `microraku` once,
+then pipes `--builds gate --port rp2` into `tools/build-rp2` and
+`--port esp --toolchain stable` into `tools/build-esp -q`;
+`tools/check-xtensa` pipes `--toolchain esp` into `tools/build-esp -q`.
+The ESP lines run through `xargs -P`, `MICRORAKU_FW_JOBS` builds at a
+time (default 2), and `xtask budgets` builds its list on as many
+threads. A build's `Bail out!` line names it (`build-esp BOARD PROFILE`,
+`check-esp-elf ELF`), so interleaved output still says which build
+failed.
+
 **Where firmware is built (ADR 0024 D4).** `tools/build-rp2` and
 `tools/build-esp` are the only firmware builds: `just firmware`,
-`just firmware-esp`, `just check`'s ESP lines, `xtask budgets` and
+`just firmware-esp`, `just check`'s firmware lines, `xtask budgets` and
 `tools/run-hw` (its firmware and its overflow test's, `--test-commands`
 on both) all call them. Each board builds in a cargo target directory of
 its own, `<port target>/board/<board>/` (`<port target>` is
@@ -198,10 +217,9 @@ esp-hal per chip, the boards of a chip then build one at a time) or
 expect them; `tools/run-hw`'s dry run prints the directory and lock of
 each pool (`tools/test-run-hw` check 14). `xtask budgets` measures the
 newest copy of each board under every one of these directories. The
-`cargo check` lines of `just check` for the rp2 boards and the C6's
-`test-commands` build stay in the port's target directory (they write no
-ELF); `tools/check-xtensa`'s `esp-core-check` stays in
-`ports/esp/target/xtensa`. A firmware `build.rs` looks for the host
+`check` lines stay in the port's target directory (they write no ELF),
+the S3's in `ports/esp/target/xtensa` with `tools/check-xtensa`'s
+`esp-core-check`. A firmware `build.rs` looks for the host
 `microraku` under `CARGO_TARGET_DIR` first: the tools always pass
 `MICRORAKU_BIN`, so a hand-run `CARGO_TARGET_DIR=… cargo build` in a
 port should too.

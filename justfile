@@ -58,20 +58,10 @@ check:
     RUSTFLAGS= cargo check -p vm-core --features incremental --target thumbv6m-none-eabi --quiet
     cd ports/common && RUSTFLAGS= cargo check -p port-common -p board-runtime --target thumbv6m-none-eabi --quiet
     cd ports/common && RUSTFLAGS= cargo check -p board-runtime --no-default-features --target thumbv6m-none-eabi --quiet
-    cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv8m.main-none-eabihf --features board-pico2 --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
-    cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv8m.main-none-eabihf --no-default-features --features board-pico2 --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
-    cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv6m-none-eabi --features board-pico --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
-    cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv6m-none-eabi --no-default-features --features board-pico --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
-    cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv6m-none-eabi --features board-pico,test-commands --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
-    cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv6m-none-eabi --features board-nano-rp2040 --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
-    cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv6m-none-eabi --no-default-features --features board-nano-rp2040 --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
-    tools/build-esp -q esp32c6-devkitc
-    tools/build-esp -q esp32c6-nesso
-    tools/build-esp -q esp32c3-rust
-    tools/build-esp -q esp32c3-rust tethered
-    tools/build-esp -q esp32c3-qemu
-    cd ports/esp && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target riscv32imac-unknown-none-elf --features board-esp32c6-devkitc,test-commands --quiet
-    tools/check-xtensa
+    cargo run --quiet -p xtask -- board --builds gate --port rp2 | xargs -r -L1 tools/build-rp2
+    cargo build --quiet --profile test-fast -p port-host
+    cargo run --quiet -p xtask -- board --builds gate --port esp --toolchain stable | MICRORAKU_BIN="$(realpath "${CARGO_TARGET_DIR:-target}/test-fast/microraku")" xargs -r -P "${MICRORAKU_FW_JOBS:-2}" -L1 tools/build-esp -q
+    MICRORAKU_BIN="$(realpath "${CARGO_TARGET_DIR:-target}/test-fast/microraku")" tools/check-xtensa
 
 # Tier 0: unit tests + spec tests + fudged roast subset + differential tests,
 # then the spec tests and difftests again in the image-object stress mode

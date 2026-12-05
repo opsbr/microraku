@@ -54,6 +54,20 @@ impl Board {
             Board::Esp(_) => "esp",
         }
     }
+
+    pub fn toolchain(self) -> &'static str {
+        match self {
+            Board::Esp(b) if b.chip.needs_esp_toolchain() => "esp",
+            _ => "stable",
+        }
+    }
+
+    pub fn default_profile(self) -> &'static str {
+        match self {
+            Board::Rp2(b) => b.default_profile.name(),
+            Board::Esp(b) => b.default_profile.name(),
+        }
+    }
 }
 
 /// Every board, the rp2 port's first.
@@ -68,6 +82,124 @@ pub fn all() -> Vec<Board> {
 /// A board by name.
 pub fn by_name(name: &str) -> Option<Board> {
     all().into_iter().find(|b| b.name() == name)
+}
+
+const TOOLCHAINS: [&str; 2] = ["stable", "esp"];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    Gate,
+    Budgets,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lists {
+    Both,
+    Gate,
+    GateCheck,
+    Budgets,
+}
+
+impl Lists {
+    fn includes(self, purpose: Purpose) -> bool {
+        match self {
+            Lists::Both => true,
+            Lists::Gate | Lists::GateCheck => purpose == Purpose::Gate,
+            Lists::Budgets => purpose == Purpose::Budgets,
+        }
+    }
+}
+
+const EXTRA_BUILDS: [(&str, &str, Lists); 10] = [
+    ("pico", "tethered", Lists::Both),
+    ("pico", "full+test-commands", Lists::GateCheck),
+    ("pico2", "tethered", Lists::Gate),
+    ("nano-rp2040", "tethered", Lists::Gate),
+    ("esp32c3-rust", "tethered", Lists::Both),
+    ("esp32c6-devkitc", "full+test-commands", Lists::GateCheck),
+    ("esp32s3-devkitc", "tethered", Lists::Both),
+    ("esp32s3-devkitc", "psram", Lists::Both),
+    (
+        "esp32s3-devkitc",
+        "full+test-commands+sp-monitor-probe",
+        Lists::GateCheck,
+    ),
+    ("esp32s3-qemu", "psram", Lists::Budgets),
+];
+
+#[derive(Clone, Copy)]
+pub struct Build {
+    pub board: Board,
+    pub profile: &'static str,
+    pub check: bool,
+}
+
+impl Build {
+    fn line(self) -> String {
+        let check = if self.check { " check" } else { "" };
+        format!("{} {}{check}\n", self.board.name(), self.profile)
+    }
+}
+
+fn gate_links_firmware(board: Board) -> bool {
+    matches!(board, Board::Esp(_))
+}
+
+pub fn builds(purpose: Purpose) -> Vec<Build> {
+    let mut out = Vec::new();
+    for board in all() {
+        let extras = EXTRA_BUILDS
+            .iter()
+            .filter(|(name, ..)| *name == board.name())
+            .map(|&(_, profile, lists)| (profile, lists));
+        for (profile, lists) in
+            std::iter::once((board.default_profile(), Lists::Both)).chain(extras)
+        {
+            if lists.includes(purpose) {
+                out.push(Build {
+                    board,
+                    profile,
+                    check: lists == Lists::GateCheck
+                        || (purpose == Purpose::Gate && !gate_links_firmware(board)),
+                });
+            }
+        }
+    }
+    out
+}
+
+pub fn list_builds(
+    list: &str,
+    port: Option<&str>,
+    toolchain: Option<&str>,
+) -> Result<String, String> {
+    let purpose = match list {
+        "gate" => Purpose::Gate,
+        "budgets" => Purpose::Budgets,
+        _ => return Err(format!("no build list `{list}` (lists: gate, budgets)")),
+    };
+    known_port(port)?;
+    if let Some(t) = toolchain.filter(|t| !TOOLCHAINS.contains(t)) {
+        return Err(format!(
+            "no toolchain `{t}` (toolchains: {})",
+            TOOLCHAINS.join(", ")
+        ));
+    }
+    Ok(builds(purpose)
+        .into_iter()
+        .filter(|b| port.is_none_or(|p| b.board.port() == p))
+        .filter(|b| toolchain.is_none_or(|t| b.board.toolchain() == t))
+        .map(Build::line)
+        .collect())
+}
+
+fn known_port(port: Option<&str>) -> Result<(), String> {
+    match port {
+        Some(p) if !PORTS.contains(&p) => {
+            Err(format!("no port `{p}` (ports: {})", PORTS.join(", ")))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The keys and values of a board, in a stable order.
@@ -125,8 +257,8 @@ fn rp2_pairs(b: &rp2::BoardDef) -> Vec<(&'static str, String)> {
         ("uf2_family", b.chip.uf2_family_name().to_string()),
         ("usb_product", b.usb.product.to_string()),
         ("default_profile", b.default_profile.name().to_string()),
-        ("elf", elf_name(b.name, false)),
-        ("elf_tethered", elf_name(b.name, true)),
+        ("elf", elf_name(b.name, "full")),
+        ("elf_tethered", elf_name(b.name, "tethered")),
         ("flash_bytes", b.link.flash.flash_size.to_string()),
         ("firmware_bytes", b.link.flash.firmware.size.to_string()),
         ("rust_heap", full.rust_heap.to_string()),
@@ -142,7 +274,7 @@ fn rp2_pairs(b: &rp2::BoardDef) -> Vec<(&'static str, String)> {
     v
 }
 
-fn esp_pairs(b: &esp::BoardDef) -> Vec<(&'static str, String)> {
+fn esp_pairs(b: &'static esp::BoardDef) -> Vec<(&'static str, String)> {
     let ram = b.link.ram;
     let mut v = vec![
         ("port", "esp".to_string()),
@@ -152,23 +284,15 @@ fn esp_pairs(b: &esp::BoardDef) -> Vec<(&'static str, String)> {
         ("feature", b.feature.to_string()),
         ("chip_feature", b.chip.feature().to_string()),
         // `esp` when the build needs Espressif's toolchain (tools/esp-cargo).
-        (
-            "toolchain",
-            if b.chip.needs_esp_toolchain() {
-                "esp"
-            } else {
-                "stable"
-            }
-            .to_string(),
-        ),
+        ("toolchain", Board::Esp(b).toolchain().to_string()),
         ("espflash_chip", b.chip.name().to_string()),
         ("console", b.console.name().to_string()),
         ("default_profile", b.default_profile.name().to_string()),
-        ("elf", elf_name(b.name, false)),
-        ("elf_tethered", elf_name(b.name, true)),
+        ("elf", elf_name(b.name, "full")),
+        ("elf_tethered", elf_name(b.name, "tethered")),
         // The `gc-psram` build's ELF (S3 boards with PSRAM; tools/build-esp
         // BOARD psram).
-        ("elf_psram", elf_name(b.name, false).replace(".elf", "-psram.elf")),
+        ("elf_psram", elf_name(b.name, "psram")),
         // The plan's size (4 MiB on the C6 and C3, 8 MiB on the S3, ADR
         // 0018 D6) and its partition table in ports/esp (espflash
         // --partition-table), the board's flash chip (--flash-size) and
@@ -250,24 +374,19 @@ fn esp_pairs(b: &esp::BoardDef) -> Vec<(&'static str, String)> {
     v
 }
 
-/// The file the tools copy a build to: `microraku-<board>[-tethered].elf`
+/// The file the tools copy a build to: `microraku-<board>[-<profile>].elf`
 /// (cargo names every build after its port: `microraku-rp2`,
 /// `microraku-esp`).
-pub fn elf_name(board: &str, tethered: bool) -> String {
-    if tethered {
-        format!("microraku-{board}-tethered.elf")
-    } else {
-        format!("microraku-{board}.elf")
+pub fn elf_name(board: &str, profile: &str) -> String {
+    match profile {
+        "full" => format!("microraku-{board}.elf"),
+        _ => format!("microraku-{board}-{profile}.elf"),
     }
 }
 
 /// Runs the command (`--port` already split off); returns its output.
 pub fn run(port: Option<&str>, positional: &[String]) -> Result<String, String> {
-    if let Some(p) = port {
-        if !PORTS.contains(&p) {
-            return Err(format!("no port `{p}` (ports: {})", PORTS.join(", ")));
-        }
-    }
+    known_port(port)?;
     let boards: Vec<Board> = all()
         .into_iter()
         .filter(|b| port.is_none_or(|p| b.port() == p))
@@ -313,31 +432,118 @@ mod tests {
 
     #[test]
     fn lists_both_ports() {
-        assert_eq!(
-            run(Some("rp2"), &[]).unwrap(),
-            "pico rp2040\npico2 rp2350\nnano-rp2040 rp2040\n"
-        );
-        assert_eq!(
-            run(Some("esp"), &[]).unwrap(),
-            "esp32c6-devkitc esp32c6\nesp32c6-nesso esp32c6\nesp32s3-devkitc esp32s3\n\
-             esp32s3-devkitc-v10 esp32s3\nesp32s3-xiao esp32s3\nesp32s3-papers3 esp32s3\nesp32s3-nano esp32s3\nesp32s3-qemu esp32s3\n\
-             esp32c3-rust esp32c3\nesp32c3-qemu esp32c3\n"
-        );
         let listed = run(None, &[]).unwrap();
-        assert!(listed.starts_with(
-            "pico rp2040\npico2 rp2350\nnano-rp2040 rp2040\nesp32c6-devkitc esp32c6\n"
-        ));
-        assert_eq!(listed.lines().count(), 13);
+        assert_eq!(
+            listed,
+            run(Some("rp2"), &[]).unwrap() + &run(Some("esp"), &[]).unwrap()
+        );
+        assert_eq!(
+            listed.lines().count(),
+            rp2::BOARDS.len() + esp::BOARDS.len()
+        );
+        let mut names: Vec<&str> = listed
+            .lines()
+            .map(|l| l.split(' ').next().unwrap())
+            .collect();
+        for name in &names {
+            assert_eq!(
+                run(None, &s(&[name, "feature"])).unwrap(),
+                format!("board-{name}\n")
+            );
+        }
+        let n = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), n);
         assert!(run(Some("nrf"), &[])
             .unwrap_err()
             .contains("ports: rp2, esp"));
-        // A board of the other port is not found under --port.
         assert!(run(Some("rp2"), &s(&["esp32c3-rust"])).is_err());
-        // Names are unique across the ports.
-        let mut names: Vec<&str> = all().iter().map(|b| b.name()).collect();
-        names.sort_unstable();
-        names.dedup();
-        assert_eq!(names.len(), 13);
+    }
+
+    #[test]
+    fn todays_build_lists() {
+        let gate = "\
+pico full check
+pico tethered check
+pico full+test-commands check
+pico2 full check
+pico2 tethered check
+nano-rp2040 full check
+nano-rp2040 tethered check
+esp32c6-devkitc full
+esp32c6-devkitc full+test-commands check
+esp32c6-nesso full
+esp32s3-devkitc full
+esp32s3-devkitc tethered
+esp32s3-devkitc psram
+esp32s3-devkitc full+test-commands+sp-monitor-probe check
+esp32s3-devkitc-v10 full
+esp32s3-xiao full
+esp32s3-papers3 full
+esp32s3-nano full
+esp32s3-qemu full
+esp32c3-rust full
+esp32c3-rust tethered
+esp32c3-qemu full
+";
+        let budgets = "\
+pico full
+pico tethered
+pico2 full
+nano-rp2040 full
+esp32c6-devkitc full
+esp32c6-nesso full
+esp32s3-devkitc full
+esp32s3-devkitc tethered
+esp32s3-devkitc psram
+esp32s3-devkitc-v10 full
+esp32s3-xiao full
+esp32s3-papers3 full
+esp32s3-nano full
+esp32s3-qemu full
+esp32s3-qemu psram
+esp32c3-rust full
+esp32c3-rust tethered
+esp32c3-qemu full
+";
+        let board_of = |l: &str| l.split(' ').next().unwrap().to_string();
+        for (list, pinned) in [("gate", gate), ("budgets", budgets)] {
+            let todays_boards: Vec<String> = pinned.lines().map(board_of).collect();
+            let listed: String = list_builds(list, None, None)
+                .unwrap()
+                .lines()
+                .filter(|l| todays_boards.contains(&board_of(l)))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            assert_eq!(listed, pinned, "--builds {list}");
+        }
+        assert_eq!(
+            list_builds("gate", Some("esp"), Some("stable")).unwrap(),
+            "esp32c6-devkitc full\nesp32c6-devkitc full+test-commands check\n\
+             esp32c6-nesso full\nesp32c3-rust full\nesp32c3-rust tethered\nesp32c3-qemu full\n"
+        );
+        assert_eq!(
+            list_builds("gate", None, Some("esp")).unwrap(),
+            list_builds("gate", Some("esp"), None)
+                .unwrap()
+                .lines()
+                .filter(|l| l.starts_with("esp32s3-"))
+                .map(|l| format!("{l}\n"))
+                .collect::<String>()
+        );
+        assert!(list_builds("nightly", None, None)
+            .unwrap_err()
+            .contains("lists: gate, budgets"));
+        assert!(list_builds("gate", Some("nrf"), None)
+            .unwrap_err()
+            .contains("ports: rp2, esp"));
+        assert!(list_builds("gate", None, Some("nightly"))
+            .unwrap_err()
+            .contains("toolchains: stable, esp"));
+        for (name, ..) in EXTRA_BUILDS {
+            assert!(by_name(name).is_some(), "EXTRA_BUILDS names no board `{name}`");
+        }
     }
 
     #[test]

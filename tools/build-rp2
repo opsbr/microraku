@@ -44,7 +44,7 @@ runner_tier=hw
 # shellcheck source=lib/runner.bash source-path=SCRIPTDIR
 source "$(dirname "${BASH_SOURCE[0]}")/lib/runner.bash"
 
-usage="usage: tools/build-rp2 [--test-commands] BOARD [full|tethered]"
+usage="usage: tools/build-rp2 [--test-commands] BOARD [full|tethered][+FEATURE...] [check]"
 test_commands=false
 while [[ ${1:-} == -* ]]; do
     case $1 in
@@ -53,26 +53,43 @@ while [[ ${1:-} == -* ]]; do
     esac
     shift
 done
-[[ $# -ge 1 && $# -le 2 ]] || die "$usage"
+[[ $# -ge 1 && $# -le 3 && ${3:-check} == check ]] || die "$usage"
 board="$1"
+runner_name="build-rp2 $*"
+check=false
+[[ $# -lt 3 ]] || check=true
 require cargo
 board_info="$(cd "$root" && cargo run --quiet -p xtask -- board --port rp2 "$board")" ||
     die "xtask board $board failed"
 board_value() {
     sed -n "s/^$1 //p" <<<"$board_info"
 }
-size_profile="${2:-$(board_value default_profile)}"
+IFS=+ read -r size_profile extra_features <<<"${2:-}"
+size_profile="${size_profile:-$(board_value default_profile)}"
 case $size_profile in
     full) features=(--features "$(board_value feature)"); copy="$(board_value elf)" ;;
     tethered) features=(--no-default-features --features "$(board_value feature)"); copy="$(board_value elf_tethered)" ;;
     *) die "size profile must be full or tethered, got '$size_profile'" ;;
 esac
+if [[ -n $extra_features ]]; then
+    $check || die "+$extra_features: extra features only in a check"
+    features+=(--features "${extra_features//+/,}")
+fi
 if $test_commands; then
     features+=(--features test-commands)
     copy="${copy%.elf}.overflow-test"
 fi
 profile="$(tier_env PROFILE || setting profile release)"
 port_dir="$root/ports/rp2"
+
+if $check; then
+    MICRORAKU_TARGET_SPLIT=port board_target_dir "$port_dir" "$board" "$(board_value chip)"
+    (cd "$port_dir" && MICRORAKU_PRELUDE=none RUSTFLAGS= CARGO_TARGET_DIR="$board_dir" \
+        cargo check --quiet --profile "$profile" --target "$(board_value target)" "${features[@]}" 2>&1 |
+        { grep -v 'MICRORAKU_PRELUDE=none' || true; }) ||
+        die "cargo check failed in ports/rp2"
+    exit 0
+fi
 
 if [[ -n ${MICRORAKU_BIN:-} ]]; then
     mr="$MICRORAKU_BIN"

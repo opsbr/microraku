@@ -52,6 +52,11 @@ commands:
       the board definitions of both ports (ports/rp2/logic, ports/esp/logic):
       list the boards (or one port's), print a board's `KEY VALUE` lines, or
       one value (for the shell tools)
+  board --builds gate|budgets [--port rp2|esp] [--toolchain stable|esp]
+      the firmware builds of just check and tools/check-xtensa (gate) or of
+      xtask budgets, as `BOARD PROFILE[+FEATURE...] [check]` lines: every
+      board's default profile and the extras of each chip's reference board;
+      `check` builds are only type-checked
   ram ELF
       the budgets.toml [ram] figures of a board's firmware copy
       (microraku-<board>[-tethered].elf) that come from the ELF, as
@@ -61,6 +66,8 @@ commands:
       MAC (USB 303a:1001; Linux USBDEVFS_RESET, ADR 0018 D5): a wedged USJ
 
 exit status: 0 ok (or SKIP), 1 failures, 2 usage or setup error";
+
+const BOARD_USAGE: &str = "usage: board [--port PORT] [NAME [KEY]] | board --builds gate|budgets [--port PORT] [--toolchain stable|esp]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -90,8 +97,16 @@ fn run(args: &[String]) -> Result<i32, String> {
         "uf2" => cmd_uf2(rest),
         "mmu" => cmd_mmu(rest),
         "board" => {
-            let args = Args::parse(rest, &[], &["port"])?;
-            print!("{}", board::run(args.value("port"), &args.positional)?);
+            let args = Args::parse(rest, &[], &["port", "builds", "toolchain"])?;
+            let port = args.value("port");
+            let out = match (args.value("builds"), args.value("toolchain")) {
+                (Some(list), toolchain) if args.positional.is_empty() => {
+                    board::list_builds(list, port, toolchain)?
+                }
+                (None, None) => board::run(port, &args.positional)?,
+                _ => return Err(BOARD_USAGE.into()),
+            };
+            print!("{out}");
             Ok(0)
         }
         "ram" => {
@@ -537,8 +552,7 @@ fn cmd_budgets(root: &Path, rest: &[String]) -> Result<i32, String> {
     if !skipped("flash") {
         // The rp2 and ESP firmwares (no board needed), so their flash and
         // `[ram]` figures are this checkout's, not a stale ELF's.
-        let mut failed = budgets::build_rp2_firmwares(root);
-        failed.extend(budgets::build_esp_firmwares(root));
+        let failed = budgets::build_firmwares(root);
         m.extend(budgets::measure_flash(root));
         // A failed build's ELF would be a stale one: its flash key is the
         // failure (regressed, or not measured when a tool is missing), and

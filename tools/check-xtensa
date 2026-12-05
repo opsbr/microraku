@@ -36,14 +36,6 @@ xtensa=("-Zbuild-std=core,alloc" --target xtensa-esp32s3-none-elf --quiet -p esp
 cd "$here/../ports/esp"
 "$here/esp-cargo" check "${xtensa[@]}"
 "$here/esp-cargo" check "${xtensa[@]}" --no-default-features
-# The DevKitC's `test-commands` build (tools/run-hw's overflow check), with
-# the SP-monitor probe of ADR 0018 D9 (step 10's).
-MICRORAKU_PRELUDE=none "$here/esp-cargo" check --release "${xtensa[@]:0:3}" --quiet \
-    --features board-esp32s3-devkitc,test-commands,sp-monitor-probe 2>&1 |
-    { grep -v 'MICRORAKU_PRELUDE=none' || true; }
 cd "$here/.."
-for build in esp32s3-devkitc "esp32s3-devkitc tethered" "esp32s3-devkitc psram" \
-    esp32s3-devkitc-v10 esp32s3-xiao esp32s3-papers3 esp32s3-nano esp32s3-qemu; do
-    # shellcheck disable=SC2086 # board and profile
-    "$here/build-esp" -q $build
-done
+cargo run --quiet -p xtask -- board --builds gate --toolchain esp |
+    xargs -r -P "${MICRORAKU_FW_JOBS:-2}" -L1 "$here/build-esp" -q
