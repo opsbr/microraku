@@ -1,0 +1,45 @@
+# The Arduino Nano RP2040 Connect (board nano-rp2040): the Pico's lists,
+# since every requirement tag is by chip, `gc-free` or max_depth, and it
+# has the Pico's chip, RAM split and max_depth 20. Its own pins come from
+# the board: t/hw/mmio-rp2040.raku and t/hw/edge-storm-rp2040.raku take
+# their pin from `TEST0` and the LED from `LED`, so they run here (on the
+# Nano GPIO2 is the NINA-W102's boot strap, not a free pin). Exactly
+# these 20 in three runs of 119 of 119 (2026-12-04).
+nano-rp2040 t/hw/mmio.raku
+nano-rp2040 t/hw/mmio-edges.raku
+nano-rp2040 t/hw/edge-storm.raku
+nano-rp2040 t/spec/mmio.raku
+nano-rp2040 t/qemu/mmio-sio.raku
+nano-rp2040 t/repl/mmio.txt
+nano-rp2040 examples/mmio-blink.raku
+nano-rp2040 t/qemu/gc-churn.raku
+nano-rp2040 t/qemu/gc-idle.raku
+nano-rp2040 t/qemu/react-blink.raku
+nano-rp2040 t/spec/big-strings.raku
+nano-rp2040 t/spec/gather-take.raku
+nano-rp2040 t/spec/gc-alloc.raku
+nano-rp2040 t/spec/limits.raku
+nano-rp2040 t/spec/recursion.raku
+nano-rp2040 t/hw/gc.raku
+nano-rp2040 t/hw/latency-gc.raku
+nano-rp2040 t/hw/gc-idle.raku
+nano-rp2040 t/repl/limits.txt
+nano-rp2040 t/repl/nesting.txt
+
+# The Nano's tethered profile: the Pico's tethered list.
+nano-rp2040-tethered t/hw/mmio.raku
+nano-rp2040-tethered t/hw/mmio-edges.raku
+nano-rp2040-tethered t/hw/edge-storm.raku
+nano-rp2040-tethered t/spec/mmio.raku
+nano-rp2040-tethered t/qemu/mmio-sio.raku
+nano-rp2040-tethered examples/mmio-blink.raku
+nano-rp2040-tethered t/qemu/gc-churn.raku
+nano-rp2040-tethered t/qemu/gc-idle.raku
+nano-rp2040-tethered t/qemu/react-blink.raku
+nano-rp2040-tethered t/spec/big-strings.raku
+nano-rp2040-tethered t/spec/gc-alloc.raku
+nano-rp2040-tethered t/spec/limits.raku
+nano-rp2040-tethered t/spec/recursion.raku
+nano-rp2040-tethered t/hw/gc.raku
+nano-rp2040-tethered t/hw/latency-gc.raku
+nano-rp2040-tethered t/hw/gc-idle.raku

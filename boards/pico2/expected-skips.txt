@@ -1,0 +1,17 @@
+# The Pico 2 (RP2350): the max_depth 20 transcripts (it has 32), the
+# RP2040's register maps and the 40 KB idle-collection program (`chip
+# rp2040|esp32c3|esp32s3`: the boards below t/hw/gc-idle.raku's
+# `gc-free 200000`).
+pico2 t/repl/limits-d20.txt
+pico2 t/repl/nesting-d20.txt
+pico2 t/repl/mmio-rp2040.txt
+pico2 t/hw/num-rom.raku
+pico2 t/hw/mmio-rp2040.raku
+pico2 t/hw/edge-storm-rp2040.raku
+pico2 examples/mmio-blink-rp2040.raku
+pico2 t/hw/gc-idle-40k.raku
+pico2-tethered t/hw/num-rom.raku
+pico2-tethered t/hw/mmio-rp2040.raku
+pico2-tethered t/hw/edge-storm-rp2040.raku
+pico2-tethered examples/mmio-blink-rp2040.raku
+pico2-tethered t/hw/gc-idle-40k.raku

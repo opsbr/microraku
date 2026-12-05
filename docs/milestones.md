@@ -181,7 +181,7 @@ was not included in the exported draft; this list is the working version.)
   `HELLO`'s chip and REPL kind, `INFO` in pages (no key dropped),
   `Pin.new('LED')`, `Board::name()`/`Board::chip()`, the tethered
   profile's text; `tools/run-hw` with board pools, per-board budget
-  tables, `[ram]`, the expected-skip check (`t/hw/expected-skips.txt`),
+  tables, `[ram]`, the expected-skip check (`boards/<board>/expected-skips.txt`),
   the deliberate-overflow check (a `test-commands` firmware), a
   tethered-only firmware and its self-test `tools/test-run-hw`. The
   Pico 2 still passes `just test-hw` (103 tests: 7 skipped by tag,
@@ -497,7 +497,8 @@ was not included in the exported draft; this list is the working version.)
      `none`, pass the tier-1 programs through the tether, the
      transcripts, the install of `examples/blink.raku` and an installed
      program's autorun (run-hw's packages and constant-table tests), with
-     the expected skips of `t/hw/expected-skips.txt`; the software floor
+     the expected skips of `boards/<board>/expected-skips.txt`; the
+     software floor
      is the transcripts' on both; the deliberate overflow is stopped by
      DBREAK0 on the `esp32s3` lane and by nothing on the `esp32c3`
      machine (no guard Espressif's QEMU models: recorded, skipped). The

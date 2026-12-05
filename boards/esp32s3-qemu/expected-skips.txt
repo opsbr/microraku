@@ -1,0 +1,20 @@
+# Espressif QEMU's ESP32-S3 (board esp32s3-qemu, tier 1's esp32s3 firmware
+# lane): the same files as esp32c3-qemu (152,832 B free after boot).
+esp32s3-qemu examples/mmio-blink.raku
+esp32s3-qemu examples/mmio-blink-rp2040.raku
+esp32s3-qemu t/qemu/mmio-sio.raku
+esp32s3-qemu t/qemu/modules.raku
+esp32s3-qemu t/spec/board-names.raku
+esp32s3-qemu t/spec/mmio.raku
+esp32s3-qemu t/repl/board.txt
+esp32s3-qemu t/repl/mmio.txt
+esp32s3-qemu t/repl/mmio-rp2040.txt
+esp32s3-qemu t/repl/run-blink.txt
+esp32s3-qemu t/repl/limits-d20.txt
+esp32s3-qemu t/repl/nesting-d20.txt
+esp32s3-qemu t/spec/board-pull.raku
+esp32s3-qemu t/spec/modules/pkg-app/uses-packages.raku
+esp32s3-qemu t/qemu/gc-churn.raku
+esp32s3-qemu t/spec/big-strings.raku
+esp32s3-qemu t/spec/limits.raku
+esp32s3-qemu t/spec/recursion.raku

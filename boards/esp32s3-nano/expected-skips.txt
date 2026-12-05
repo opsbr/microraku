@@ -1,0 +1,79 @@
+# The Arduino Nano ESP32 (board esp32s3-nano, the NORA-W106-10B's
+# ESP32-S3R8, the S3's tier-2 board after the PaperS3), with its GC heap
+# in internal RAM: the PaperS3's carve (216,656 B, budgets.toml [ram],
+# 2026-12-04), so about 152,144 B free after boot (the PaperS3's measured
+# figure; UNVERIFIED on this board until the lead's first run). The same
+# files as the PaperS3: the RP2 chips' register maps, pins, names and
+# board programs (`chip`), the max_depth 20 transcripts (it has 32), and
+# `gc-free` above 152,144 B (big-strings, limits, recursion, gc-churn,
+# t/hw/gc-idle.raku; it runs t/hw/gc-idle-40k.raku instead). Its pads
+# are real, so `pads` is met.
+esp32s3-nano examples/mmio-blink.raku
+esp32s3-nano examples/mmio-blink-rp2040.raku
+esp32s3-nano t/hw/edge-storm.raku
+esp32s3-nano t/hw/edge-storm-rp2040.raku
+esp32s3-nano t/hw/gc-idle.raku
+esp32s3-nano t/hw/mmio-edges.raku
+esp32s3-nano t/hw/mmio.raku
+esp32s3-nano t/hw/mmio-rp2040.raku
+esp32s3-nano t/hw/num-rom.raku
+esp32s3-nano t/qemu/gc-churn.raku
+esp32s3-nano t/qemu/mmio-sio.raku
+esp32s3-nano t/qemu/modules.raku
+esp32s3-nano t/repl/board.txt
+esp32s3-nano t/repl/limits-d20.txt
+esp32s3-nano t/repl/mmio-rp2040.txt
+esp32s3-nano t/repl/mmio.txt
+esp32s3-nano t/repl/nesting-d20.txt
+esp32s3-nano t/repl/run-blink.txt
+esp32s3-nano t/spec/big-strings.raku
+esp32s3-nano t/spec/board-names.raku
+esp32s3-nano t/spec/limits.raku
+esp32s3-nano t/spec/mmio.raku
+esp32s3-nano t/spec/recursion.raku
+
+# The Nano's tethered profile (a 218,576 B carve, the PaperS3's tethered
+# one; it measured 154,096 B free after boot there, UNVERIFIED here): the
+# full profile's programs (no transcripts of the board compiler run
+# there). Still below gc-churn's 177,000 and limits' 161,000.
+esp32s3-nano-tethered examples/mmio-blink.raku
+esp32s3-nano-tethered examples/mmio-blink-rp2040.raku
+esp32s3-nano-tethered t/hw/edge-storm.raku
+esp32s3-nano-tethered t/hw/edge-storm-rp2040.raku
+esp32s3-nano-tethered t/hw/gc-idle.raku
+esp32s3-nano-tethered t/hw/mmio-edges.raku
+esp32s3-nano-tethered t/hw/mmio.raku
+esp32s3-nano-tethered t/hw/mmio-rp2040.raku
+esp32s3-nano-tethered t/hw/num-rom.raku
+esp32s3-nano-tethered t/qemu/gc-churn.raku
+esp32s3-nano-tethered t/qemu/mmio-sio.raku
+esp32s3-nano-tethered t/qemu/modules.raku
+esp32s3-nano-tethered t/spec/big-strings.raku
+esp32s3-nano-tethered t/spec/board-names.raku
+esp32s3-nano-tethered t/spec/limits.raku
+esp32s3-nano-tethered t/spec/mmio.raku
+esp32s3-nano-tethered t/spec/recursion.raku
+
+# The Nano's `gc-psram` build (MICRORAKU_HW_SIZE_PROFILE=psram, ADR 0018
+# D7: its GC heap is the module's 8 MiB of Octal PSRAM, as the PaperS3's,
+# which measured 8,198,432 B free after boot): every `gc-free` is met, so
+# only the `chip` and max_depth 20 skips of the full profile. It runs both
+# t/hw/gc-idle.raku and t/hw/gc-idle-40k.raku.
+esp32s3-nano-psram examples/mmio-blink.raku
+esp32s3-nano-psram examples/mmio-blink-rp2040.raku
+esp32s3-nano-psram t/hw/edge-storm.raku
+esp32s3-nano-psram t/hw/edge-storm-rp2040.raku
+esp32s3-nano-psram t/hw/mmio-edges.raku
+esp32s3-nano-psram t/hw/mmio.raku
+esp32s3-nano-psram t/hw/mmio-rp2040.raku
+esp32s3-nano-psram t/hw/num-rom.raku
+esp32s3-nano-psram t/qemu/mmio-sio.raku
+esp32s3-nano-psram t/qemu/modules.raku
+esp32s3-nano-psram t/repl/board.txt
+esp32s3-nano-psram t/repl/limits-d20.txt
+esp32s3-nano-psram t/repl/mmio-rp2040.txt
+esp32s3-nano-psram t/repl/mmio.txt
+esp32s3-nano-psram t/repl/nesting-d20.txt
+esp32s3-nano-psram t/repl/run-blink.txt
+esp32s3-nano-psram t/spec/board-names.raku
+esp32s3-nano-psram t/spec/mmio.raku

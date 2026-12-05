@@ -50,6 +50,9 @@
 #     chip's or the port's (the S3's in its `xtensa`) by
 #     MICRORAKU_TARGET_SPLIT, and the build lock in it; an unknown split is
 #     a bail-out.
+# 15. every boards/<board>/expected-skips.txt (ADR 0024 step 5): each
+#     line's board is the directory's name, alone or with -tethered or
+#     -psram, and each file it lists exists.
 set -uo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -59,7 +62,7 @@ trap 'rm -rf "$work"' EXIT
 
 n=0
 failed=0
-plan=14
+plan=15
 echo "1..$plan"
 
 # ok STATUS NAME: one TAP line, passing when STATUS is 0.
@@ -392,5 +395,20 @@ has "$work/out" "^# dry-run: esp32s3-papers3 build $esp/chip/esp32s3 lock " || r
 dry MICRORAKU_TARGET_SPLIT=port
 has "$work/out" "^# dry-run: esp32s3-papers3 build $esp/xtensa lock $esp/xtensa/\.microraku-build\.lock$" || r=1
 ok $r "build directories: the board's by default, the chip's or the port's by MICRORAKU_TARGET_SPLIT, each with its build lock"
+
+# 15.
+r=0
+for f in "$root"/boards/*/expected-skips.txt; do
+    [[ -f $f ]] || continue
+    b="$(basename "$(dirname "$f")")"
+    while read -r key file _; do
+        [[ -z $key || $key == \#* ]] && continue
+        [[ $key == "$b" || $key == "$b-tethered" || $key == "$b-psram" ]] ||
+            { echo "#   ${f#"$root/"}: board $key"; r=1; }
+        [[ -n $file && -e $root/$file ]] ||
+            { echo "#   ${f#"$root/"}: no file $file"; r=1; }
+    done <"$f"
+done
+ok $r "expected skips: each boards/<board>/expected-skips.txt lists its own board (or -tethered, -psram) and files that exist"
 
 [[ $failed -eq 0 ]] || { echo "# test-run-hw: $failed of $n checks FAILED"; exit 1; }

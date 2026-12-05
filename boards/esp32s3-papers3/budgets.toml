@@ -139,7 +139,7 @@ esp32s3_papers3_ram_code_bytes = 26516
 # The PaperS3's after-boot keys, first recorded 2026-12-04 by M9 step 10
 # (tools/run-hw test 2 on the board, ADR 0018 status notes "Step 10"):
 # heap-free-boot 152,208 B in the four runs of [hw.esp32s3-papers3]
-# (152,144 B is the figure t/hw/expected-skips.txt and t/hw/gc-idle.raku
+# (152,144 B is the figure expected-skips.txt and t/hw/gc-idle.raku
 # record for this board the same day; the floor takes the lower), and
 # the Rust heap a booted VM keeps, 12,232 B (the Pico 2's).
 esp32s3_papers3_gc_free_after_boot_min = 152144

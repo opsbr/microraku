@@ -37,7 +37,7 @@
 # REPL's transcripts typed and pasted on UART0, the 50-line programs, Ctrl-C,
 # over-long lines and out-of-memory while compiling, `-e` and the install
 # of examples/blink.raku, the tier-1 programs against the host (the
-# board's expected skips: t/hw/expected-skips.txt), the tethered REPL,
+# skips of the board's expected-skips.txt), the tethered REPL,
 # packages with an installed program's autorun after a reset, constant
 # tables installed, and a deliberate stack overflow (the software floor;
 # on the S3 also DBREAK0) with safe boot's report. An emulated board skips

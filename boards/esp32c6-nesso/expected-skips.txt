@@ -1,0 +1,56 @@
+# The Arduino Nesso N1 (board esp32c6-nesso, the ESP32-C6, the C6's
+# tier-2 board): 282,896 B free after boot (budgets.toml [ram], measured
+# 2026-12-04), so every `gc-free` is met. Its first run (2026-12-04,
+# 113 of 118) skipped these 19 by tag: the RP2 chips' register maps, pins,
+# names and board programs (`chip`), t/hw/gc-idle-40k.raku (`chip
+# rp2040|esp32c3|esp32s3`: it runs t/hw/gc-idle.raku) and the max_depth
+# 20 transcripts (it has 32). Its pads are real, so `pads` is met.
+esp32c6-nesso examples/mmio-blink.raku
+esp32c6-nesso examples/mmio-blink-rp2040.raku
+esp32c6-nesso t/hw/edge-storm.raku
+esp32c6-nesso t/hw/edge-storm-rp2040.raku
+esp32c6-nesso t/hw/gc-idle-40k.raku
+esp32c6-nesso t/hw/mmio-edges.raku
+esp32c6-nesso t/hw/mmio.raku
+esp32c6-nesso t/hw/mmio-rp2040.raku
+esp32c6-nesso t/hw/num-rom.raku
+esp32c6-nesso t/qemu/mmio-sio.raku
+esp32c6-nesso t/qemu/modules.raku
+esp32c6-nesso t/repl/board.txt
+esp32c6-nesso t/repl/limits-d20.txt
+esp32c6-nesso t/repl/mmio-rp2040.txt
+esp32c6-nesso t/repl/mmio.txt
+esp32c6-nesso t/repl/nesting-d20.txt
+esp32c6-nesso t/repl/run-blink.txt
+esp32c6-nesso t/spec/board-names.raku
+esp32c6-nesso t/spec/mmio.raku
+# `led` (the board has no `LED`: its green LED is an I/O expander's pin).
+# These follow the `# requires: led` tag on the programs that blink
+# `'LED'`; the first run, before that tag, failed exactly these four ("this
+# board (esp32c6-nesso) has no pin named LED"). A file newly tagged `led`
+# that runs on this board goes here too.
+esp32c6-nesso t/qemu/react-blink.raku
+esp32c6-nesso t/qemu/react-idle.raku
+esp32c6-nesso t/spec/modules/pkg-app/uses-packages.raku
+esp32c6-nesso examples/blink.raku
+
+# The Nesso's tethered profile (not run yet; its GC heap is larger, so
+# the same tags apply): the full profile's programs (no transcripts of the
+# board compiler run there).
+esp32c6-nesso-tethered examples/mmio-blink.raku
+esp32c6-nesso-tethered examples/mmio-blink-rp2040.raku
+esp32c6-nesso-tethered t/hw/edge-storm.raku
+esp32c6-nesso-tethered t/hw/edge-storm-rp2040.raku
+esp32c6-nesso-tethered t/hw/gc-idle-40k.raku
+esp32c6-nesso-tethered t/hw/mmio-edges.raku
+esp32c6-nesso-tethered t/hw/mmio.raku
+esp32c6-nesso-tethered t/hw/mmio-rp2040.raku
+esp32c6-nesso-tethered t/hw/num-rom.raku
+esp32c6-nesso-tethered t/qemu/mmio-sio.raku
+esp32c6-nesso-tethered t/qemu/modules.raku
+esp32c6-nesso-tethered t/spec/board-names.raku
+esp32c6-nesso-tethered t/spec/mmio.raku
+esp32c6-nesso-tethered t/qemu/react-blink.raku
+esp32c6-nesso-tethered t/qemu/react-idle.raku
+esp32c6-nesso-tethered t/spec/modules/pkg-app/uses-packages.raku
+esp32c6-nesso-tethered examples/blink.raku

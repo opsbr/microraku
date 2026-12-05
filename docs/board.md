@@ -250,7 +250,7 @@ Pico's in everything but the pins: the same 768 KiB firmware region and
 2 MiB flash plan (`layout::PICO`, the rest of the 16 MB is left alone),
 the W25Q080 boot2 (Arduino moved the board to it, pico-sdk PR #537, since
 a batch carries an ISSI chip instead of the AT25SF128A), the Pico's RAM
-split, `max_depth` 20, 125 MHz; `t/hw/expected-skips.txt` lists the
+split, `max_depth` 20, 125 MHz; its `expected-skips.txt` lists the
 Pico's skips for it. **Status (2026-12-04):** the first RP2040 silicon
 this firmware ran on, and the board that stands in for the Pico 1 in
 M6's criteria (the user's decision; ADR 0014's M6 status notes, "First
@@ -1346,7 +1346,7 @@ figure is a build's, except the boards' named as measured):
   that blink `LED` (t/qemu/react-blink.raku, t/qemu/react-idle.raku,
   t/spec/modules/pkg-app/uses-packages.raku, examples/blink.raku, and the
   packages test, whose package blinks it), now skipped by their
-  `requires: led` tag (`t/hw/expected-skips.txt`; run-hw installs a
+  `requires: led` tag (its `expected-skips.txt`; run-hw installs a
   counter instead of blink and the packages test blinks `TEST0`). Four
   runs since: **118 of 119** each, with exactly its 23 expected skips:
   the pin tests on the unconnected HAT pins, the GC and latency
@@ -1614,8 +1614,8 @@ still untested on a board.
   Its own test on ESP boards: three opens and closes of the console must
   leave the chip running (`--info`'s `uptime-ms` goes on), and
   `--hard-reset` must restart it with a plain banner. The overflow test
-  expects "restarted after a stack overflow" (trigger 2). The boards'
-  lines in `t/hw/expected-skips.txt` are written at their first run.
+  expects "restarted after a stack overflow" (trigger 2). Each board's
+  `boards/<board>/expected-skips.txt` is written at its first run.
 
 ## Without a board
 

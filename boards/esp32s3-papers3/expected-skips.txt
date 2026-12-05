@@ -1,0 +1,74 @@
+# The M5Stack PaperS3 (board esp32s3-papers3, ESP32-S3R8, the S3 firmware
+# with its GC heap in internal RAM: 152,144 B free after boot, measured
+# 2026-12-04): the RP2 chips' register maps, pins, names and board
+# programs (`chip`), the max_depth 20 transcripts (it has 32), and
+# `gc-free` (big-strings, limits, recursion, gc-churn, t/hw/gc-idle.raku;
+# it runs t/hw/gc-idle-40k.raku instead).
+esp32s3-papers3 examples/mmio-blink.raku
+esp32s3-papers3 examples/mmio-blink-rp2040.raku
+esp32s3-papers3 t/hw/edge-storm.raku
+esp32s3-papers3 t/hw/edge-storm-rp2040.raku
+esp32s3-papers3 t/hw/gc-idle.raku
+esp32s3-papers3 t/hw/mmio-edges.raku
+esp32s3-papers3 t/hw/mmio.raku
+esp32s3-papers3 t/hw/mmio-rp2040.raku
+esp32s3-papers3 t/hw/num-rom.raku
+esp32s3-papers3 t/qemu/gc-churn.raku
+esp32s3-papers3 t/qemu/mmio-sio.raku
+esp32s3-papers3 t/qemu/modules.raku
+esp32s3-papers3 t/repl/board.txt
+esp32s3-papers3 t/repl/limits-d20.txt
+esp32s3-papers3 t/repl/mmio-rp2040.txt
+esp32s3-papers3 t/repl/mmio.txt
+esp32s3-papers3 t/repl/nesting-d20.txt
+esp32s3-papers3 t/repl/run-blink.txt
+esp32s3-papers3 t/spec/big-strings.raku
+esp32s3-papers3 t/spec/board-names.raku
+esp32s3-papers3 t/spec/limits.raku
+esp32s3-papers3 t/spec/mmio.raku
+esp32s3-papers3 t/spec/recursion.raku
+
+# The PaperS3's tethered profile (154,096 B free after boot, measured
+# 2026-12-04): the full profile's programs (no transcripts of the board
+# compiler run there).
+esp32s3-papers3-tethered examples/mmio-blink.raku
+esp32s3-papers3-tethered examples/mmio-blink-rp2040.raku
+esp32s3-papers3-tethered t/hw/edge-storm.raku
+esp32s3-papers3-tethered t/hw/edge-storm-rp2040.raku
+esp32s3-papers3-tethered t/hw/gc-idle.raku
+esp32s3-papers3-tethered t/hw/mmio-edges.raku
+esp32s3-papers3-tethered t/hw/mmio.raku
+esp32s3-papers3-tethered t/hw/mmio-rp2040.raku
+esp32s3-papers3-tethered t/hw/num-rom.raku
+esp32s3-papers3-tethered t/qemu/gc-churn.raku
+esp32s3-papers3-tethered t/qemu/mmio-sio.raku
+esp32s3-papers3-tethered t/qemu/modules.raku
+esp32s3-papers3-tethered t/spec/big-strings.raku
+esp32s3-papers3-tethered t/spec/board-names.raku
+esp32s3-papers3-tethered t/spec/limits.raku
+esp32s3-papers3-tethered t/spec/mmio.raku
+esp32s3-papers3-tethered t/spec/recursion.raku
+
+# The PaperS3's `gc-psram` build (MICRORAKU_HW_SIZE_PROFILE=psram, ADR
+# 0018 D7: its GC heap is 8 MiB of PSRAM, 8,198,432 B free after boot,
+# measured 2026-12-04): every `gc-free` is met, so only the `chip` and
+# max_depth 20 skips of the full profile. It runs both t/hw/gc-idle.raku
+# and t/hw/gc-idle-40k.raku, each with a ballast that caps its free heap.
+esp32s3-papers3-psram examples/mmio-blink.raku
+esp32s3-papers3-psram examples/mmio-blink-rp2040.raku
+esp32s3-papers3-psram t/hw/edge-storm.raku
+esp32s3-papers3-psram t/hw/edge-storm-rp2040.raku
+esp32s3-papers3-psram t/hw/mmio-edges.raku
+esp32s3-papers3-psram t/hw/mmio.raku
+esp32s3-papers3-psram t/hw/mmio-rp2040.raku
+esp32s3-papers3-psram t/hw/num-rom.raku
+esp32s3-papers3-psram t/qemu/mmio-sio.raku
+esp32s3-papers3-psram t/qemu/modules.raku
+esp32s3-papers3-psram t/repl/board.txt
+esp32s3-papers3-psram t/repl/limits-d20.txt
+esp32s3-papers3-psram t/repl/mmio-rp2040.txt
+esp32s3-papers3-psram t/repl/mmio.txt
+esp32s3-papers3-psram t/repl/nesting-d20.txt
+esp32s3-papers3-psram t/repl/run-blink.txt
+esp32s3-papers3-psram t/spec/board-names.raku
+esp32s3-papers3-psram t/spec/mmio.raku

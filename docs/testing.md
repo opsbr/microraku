@@ -707,11 +707,12 @@ firmware for a deliberate stack overflow and a deliberate hang (checks
 10 and 11, "The deliberate overflow" and "The deliberate hang" below:
 safe boot's report after the stack guard's fault and after the
 watchdog's reset). The skips by requirement tag of a run of the
-default set must be exactly the board's lines of `t/hw/expected-skips.txt`
-(ADR 0014 D8: on a Pico, the 18 files of D8's table; `<board>-tethered`
-and `<board>-psram` for those size profiles); any other is a
-failed runner check. The programs that need an event script or arguments
-are left out of a board run, not skipped. It
+default set must be exactly the board's lines of
+`boards/<board>/expected-skips.txt` (ADR 0014 D8: on a Pico, the 18
+files of D8's table; `<board>-tethered` and `<board>-psram` for those
+size profiles); any other is a failed runner check. The programs that
+need an event script or arguments are left out of a board run, not
+skipped. It
 ends with the board-only programs
 in `t/hw/*.raku` (the board's test pins `TEST0` and `TEST1`, GPIO 2 and 3
 on the Picos, GPIO25 and GPIO15 (D2, D3) on the Nano RP2040 Connect, must
@@ -738,6 +739,19 @@ rp2040|esp32c3|esp32s3` (a `gc-psram` build runs both). Such ballasts
 (`'x' x N`, also `t/qemu/freelist-link-wrap.raku`'s of the whole heap)
 copy by doubling (`Vm::repeat`): a copy a byte at a time took 2.7 µs a
 byte on the PaperS3's PSRAM, past the 8 s watchdog for 8 MB.
+
+`boards/<board>/expected-skips.txt` lists the skips by requirement tag
+(`# requires:`, ADR 0014 D8) tools/run-hw expects on that board
+definition when it runs its default set: programs and t/repl
+transcripts. A run that skips anything else by tag, or runs one of
+these, fails a runner check, so "passes" can never be met by skipping.
+One `BOARD FILE` per line; `BOARD-tethered` for the tethered size
+profile (no transcripts of the board compiler run there at all, so only
+programs are listed), `BOARD-psram` for an ESP board's `gc-psram` build
+(MICRORAKU_HW_SIZE_PROFILE=psram). `#` comments. A board without the
+file expects no skips. `tools/test-run-hw` checks every such file: each
+line's BOARD is the directory's name, alone or with `-tethered` or
+`-psram`, and each FILE exists (ADR 0024 step 5).
 
 After the tethered REPL check, tier 2 runs packages end to end (ADR 0013,
 about 6 s): `t/pkg/app` copied to a temporary directory, `microraku pkg
@@ -1139,8 +1153,8 @@ missing QEMU (or, for the S3, a missing esp toolchain) a bail-out.
   have an `LED` (C3 GPIO7, S3 GPIO21: a plain output, nothing reads it),
   so blink and the packages test run; the files that end with the LED
   off read the same from an unmodelled pad. Their expected skips are in
-  `t/hw/expected-skips.txt` (`esp32c3-qemu`, `esp32s3-qemu`: 18 files
-  each).
+  `boards/esp32c3-qemu/expected-skips.txt` and
+  `boards/esp32s3-qemu/expected-skips.txt` (18 files each).
 * **The `gc-psram` lane** is not a whole run-hw: in step 7
   `t/qemu/freelist-link-wrap.raku`'s ballast of the whole 8 MiB heap was
   one VM step of about 14 s, past the tether's 9 s for a reply, and
@@ -1284,7 +1298,7 @@ playground's console runs every board transcript in the gate too
 | 0 | `crates/port-host/tests/repl.rs`, `board_repl_with_the_picos_limits_prints_the_transcripts` | the board transcripts once more on a simulated board with the Pico's REPL and image limits (`rp2_logic::boards::PICO`: `max_depth` 20): the `-d20` variants run there, `limits.txt`/`nesting.txt` (`# requires: max-depth 32`) on the default board |
 | 0 | `ports/common/runtime/tests/console.rs` (the justfile's `unit`: board-runtime built without `standalone-repl`, with the host's prelude blob in `MICRORAKU_PRELUDE_BLOB`) | the `console` transcripts (`tethered-only.txt`: typed Raku refused with one line, the tethered `:help`, `:run`; `run-none.txt`) on the tethered-only simulator, its banner, and `HELLO`/`INFO` saying `repl` tethered-only and the chip. On a board, `--repl-transcripts` runs the `console` transcripts instead of the `board` ones when `:info` says `repl: tethered-only` |
 | 1 | `tools/test-qemu-tether`, group `repl` (checks 16-19), on both lanes | the board transcripts over the QEMU board's UART (`microraku --board PORT --repl-transcripts`), typed and pasted, those whose `# requires:` the board does not meet skipped and counted; the nesting transcript at the board's `max_depth` (32, or 20 on the v6m lane: `nesting-d20.txt`) with the stack peak, which must leave 8 KiB (the board's 2 KiB stack margin on the v6m lane) unused; a session filled to its limit, a 1 KiB class near it, a 2 KiB flood three times (the heap must not grow after the second); a `constant` far larger than the Rust heap refused, a large `note` cut and a large `say` streamed (200 KB/100 KB, or 70 KB/60 KB on the Pico's split), none a reset; Ctrl-C of the installed program and the REPL in its VM; framed mode afterwards. The board runs with `-icount shift=0` (`tether_qemu_extra`; until the M4 review it never reached QEMU and the figure was host nanoseconds), so `:info`'s `repl-compile-ns` is an instruction count: `# icount repl-compile` (typed runs of the transcripts without control keys, and without `programs*.txt`, ADR 0014's 50-line programs, which run in the second pass only) and `# icount repl-stack-peak` feed `budgets.toml [qemu]`. `MICRORAKU_QEMU_TETHER_GROUPS=repl` runs only this group (about 5 s) |
-| 1 | `tools/test-qemu-esp` (the esp shell's `just test-qemu`, ADR 0018 step 7) | `tools/run-hw`'s checks 3-6 below on the real `esp32c3-qemu` and `esp32s3-qemu` firmware on Espressif's QEMU, over UART0 on a TCP port (the plain console opened as `/dev/tcp`), with the expected skips of `t/hw/expected-skips.txt`; their `hw.<board>.*` figures printed, not budgeted |
+| 1 | `tools/test-qemu-esp` (the esp shell's `just test-qemu`, ADR 0018 step 7) | `tools/run-hw`'s checks 3-6 below on the real `esp32c3-qemu` and `esp32s3-qemu` firmware on Espressif's QEMU, over UART0 on a TCP port (the plain console opened as `/dev/tcp`), with the expected skips of `boards/<board>/expected-skips.txt`; their `hw.<board>.*` figures printed, not budgeted |
 | 2 | `tools/run-hw` checks 3-6 (2 is the `[ram]` check), before the programs (so every tethered run after them also shows framed mode working after REPL use; about 9 s) | 3: every board transcript over the Pico 2's USB CDC console (`microraku --board PORT --repl-transcripts t/repl/*.txt`), typed and pasted; `run-blink.txt` when `examples/blink.raku` is installed (`:run`, Ctrl-C in its react, the REPL in its VM with a working `$led`), `run-none.txt` on a board without a program (check 6 runs it with blink uninstalled for the moment). `t/repl/programs*.txt` (ADR 0014's 50-line programs and dense class) run apart from the others, as check 4, after the statistics are taken, on a board reset for them: their stack peak is `hw.<board>.programs_stack_peak_bytes` (the 50-line programs' headroom), the rest printed, not budgeted. Check 3's timings and the board's `:info` become `[hw.<board>]` metrics: `repl_line_us_median`/`_max` (Enter to the next prompt, USB included, typed Raku lines of passing transcripts), `repl_compile_us_max` (compiles that ran no compile-time code), `repl_const_compile_us_max` (those that did: a constant computed while the line compiles, ADR 0016), `repl_stack_peak_bytes`, `repl_heap_peak_bytes`, `repl_rust_heap_peak_bytes`; each skipped transcript is listed with its reason. 5: what needs a real board, on the console driven from bash (`stty raw`): Ctrl-C of `sleep 30`, a 300-byte line refused, typed and inside a pasted sub (the paste's rest is discarded, none of it runs), a 2 KiB flood three times (out of memory while compiling, the Rust heap the same after the third as after the second, the session goes on; the REPL's input limit is 2 KiB, so on a Rust heap above the Pico 2's 128 KiB, a `gc-psram` build's, the flood is nested blocks, `{{1}};`, about twice the heap per byte of `1;` statements), constants of 1,000-19,000 bytes (refused or compiled, never a reset; only a board with less than 32 KiB of REPL session room may fill its session with them). 6: `microraku --board -e` and `--install` after REPL use (`blink.raku` re-installed when it is the installed program, installed and uninstalled on a board without one; another program is left alone), with `t/repl/run-none.txt` run in between while nothing is installed. On a tethered-only firmware (`--info` repl: tethered-only, `MICRORAKU_HW_SIZE_PROFILE=tethered` or a board whose default profile is tethered) 3 runs the `console` transcripts and 4 and 5 are skipped: there is no compiler on the board |
 
 `repl-compile` is not exactly reproducible and grows with the host's

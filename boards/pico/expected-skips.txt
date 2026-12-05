@@ -1,0 +1,45 @@
+# The Pico (RP2040): ADR 0014 D8's 18 files and ADR 0015 step 2's
+# t/qemu/gc-idle.raku and t/hw/gc-idle.raku (the Pico runs
+# t/hw/gc-idle-40k.raku instead). `chip rp2350` (7):
+pico t/hw/mmio.raku
+pico t/hw/mmio-edges.raku
+pico t/hw/edge-storm.raku
+pico t/spec/mmio.raku
+pico t/qemu/mmio-sio.raku
+pico t/repl/mmio.txt
+pico examples/mmio-blink.raku
+# `gc-free N` (11): more GC heap than the Pico has free after boot.
+pico t/qemu/gc-churn.raku
+pico t/qemu/gc-idle.raku
+pico t/qemu/react-blink.raku
+pico t/spec/big-strings.raku
+pico t/spec/gather-take.raku
+pico t/spec/gc-alloc.raku
+pico t/spec/limits.raku
+pico t/spec/recursion.raku
+pico t/hw/gc.raku
+pico t/hw/latency-gc.raku
+pico t/hw/gc-idle.raku
+# `max-depth 32` (2):
+pico t/repl/limits.txt
+pico t/repl/nesting.txt
+
+# The Pico's tethered profile (ADR 0014 D3's fallback; UNVERIFIED: its GC
+# heap free after boot, 91,760 B on the rp2040js emulator, lets
+# t/spec/gather-take.raku run): the programs above but gather-take.
+pico-tethered t/hw/mmio.raku
+pico-tethered t/hw/mmio-edges.raku
+pico-tethered t/hw/edge-storm.raku
+pico-tethered t/spec/mmio.raku
+pico-tethered t/qemu/mmio-sio.raku
+pico-tethered examples/mmio-blink.raku
+pico-tethered t/qemu/gc-churn.raku
+pico-tethered t/qemu/gc-idle.raku
+pico-tethered t/qemu/react-blink.raku
+pico-tethered t/spec/big-strings.raku
+pico-tethered t/spec/gc-alloc.raku
+pico-tethered t/spec/limits.raku
+pico-tethered t/spec/recursion.raku
+pico-tethered t/hw/gc.raku
+pico-tethered t/hw/latency-gc.raku
+pico-tethered t/hw/gc-idle.raku

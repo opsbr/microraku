@@ -1,0 +1,24 @@
+# Espressif QEMU's ESP32-C3 (board esp32c3-qemu, tier 1's esp32c3 firmware
+# lane, tools/test-qemu-esp; ADR 0018 D12): the RP2 chips' register maps,
+# pins and names, the max_depth 20 transcripts (it has 32), the files
+# that read a pin's level back (`pads`: the machine models no pad), and
+# `gc-free`: 155,312 B free after boot (t/hw/*.raku are skipped on an
+# emulated board, not by tag).
+esp32c3-qemu examples/mmio-blink.raku
+esp32c3-qemu examples/mmio-blink-rp2040.raku
+esp32c3-qemu t/qemu/mmio-sio.raku
+esp32c3-qemu t/qemu/modules.raku
+esp32c3-qemu t/spec/board-names.raku
+esp32c3-qemu t/spec/mmio.raku
+esp32c3-qemu t/repl/board.txt
+esp32c3-qemu t/repl/mmio.txt
+esp32c3-qemu t/repl/mmio-rp2040.txt
+esp32c3-qemu t/repl/run-blink.txt
+esp32c3-qemu t/repl/limits-d20.txt
+esp32c3-qemu t/repl/nesting-d20.txt
+esp32c3-qemu t/spec/board-pull.raku
+esp32c3-qemu t/spec/modules/pkg-app/uses-packages.raku
+esp32c3-qemu t/qemu/gc-churn.raku
+esp32c3-qemu t/spec/big-strings.raku
+esp32c3-qemu t/spec/limits.raku
+esp32c3-qemu t/spec/recursion.raku

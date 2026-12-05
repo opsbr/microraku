@@ -68,7 +68,8 @@
 # board-only programs t/hw/*.raku. `--list` prints the programs and exits.
 # The skips by requirement tag (`# requires:`, ADR 0014 D8) of a run of
 # the default set, programs and transcripts, must be exactly the board's
-# line of t/hw/expected-skips.txt (a runner check fails otherwise).
+# lines of boards/<board>/expected-skips.txt (none without one; a runner
+# check fails otherwise).
 # Steps:
 #   1. builds, prints the size report and checks the RAM-placed interpreter
 #      loop's flash calls against ports/rp2/ram-func-allow.txt (as
@@ -178,9 +179,9 @@
 # bash's /dev/tcp (no terminal settings, no modem lines: test 9 is
 # skipped). An emulated board (`xtask board`'s `emulated`: Espressif's
 # QEMU) reads no pin level and keeps no real time: it skips the programs
-# tagged `# requires: pads` (by tag, so t/hw/expected-skips.txt lists
-# them) and every t/hw/*.raku (they measure real pads and real time; not
-# by tag).
+# tagged `# requires: pads` (by tag, so the board's expected-skips.txt
+# lists them) and every t/hw/*.raku (they measure real pads and real time;
+# not by tag).
 # A board whose firmware is tethered-only (`--info` repl: tethered-only,
 # the `tethered` size profile, ADR 0014 D3) runs the `console` transcripts
 # in test 3, skips the board compiler's tests 4 and 5 (none is there) and
@@ -1179,7 +1180,7 @@ if [[ $rust_heap_bytes =~ ^[0-9]+$ && $repl_reserve =~ ^[0-9]+$ ]] &&
 fi
 
 # Skips by requirement tag (programs and transcripts), compared with
-# t/hw/expected-skips.txt at the end.
+# boards/<board>/expected-skips.txt at the end.
 tag_skips=()
 # collect_tag_skips TAP: adds the transcripts a `--repl-transcripts` run
 # skipped by requirement tag.
@@ -2432,22 +2433,25 @@ else
 fi
 
 # The skips by requirement tag must be exactly the board's expected ones
-# (ADR 0014 D8; t/hw/expected-skips.txt, keyed by board definition, and
-# `<definition>-tethered` for the tethered size profile), for a run of
-# the default set.
+# (ADR 0014 D8; boards/<board>/expected-skips.txt, keyed by board
+# definition, `<definition>-tethered` for the tethered size profile and
+# `<definition>-psram` for the gc-psram build; no file, no expected
+# skips), for a run of the default set.
 if [[ -n $default_set ]]; then
     skip_key="$hw_board"
     [[ $size_profile == tethered || $size_profile == psram ]] && skip_key="$hw_board-$size_profile"
-    expected_file="$root/t/hw/expected-skips.txt"
+    expected_name="boards/$hw_board/expected-skips.txt"
+    expected_file="$root/$expected_name"
+    [[ -f $expected_file ]] || expected_file=/dev/null
     mapfile -t skip_want < <(awk -v b="$skip_key" '!/^#/ && $1 == b { print $2 }' "$expected_file" | sort -u)
     mapfile -t skip_got < <(printf '%s\n' "${tag_skips[@]}" | sed '/^$/d' | sort -u)
     skip_extra="$(comm -13 <(printf '%s\n' "${skip_want[@]}" | sed '/^$/d') <(printf '%s\n' "${skip_got[@]}" | sed '/^$/d') | tr '\n' ' ')"
     skip_missing="$(comm -23 <(printf '%s\n' "${skip_want[@]}" | sed '/^$/d') <(printf '%s\n' "${skip_got[@]}" | sed '/^$/d') | tr '\n' ' ')"
-    echo "# skips by requirement tag: ${#skip_got[@]} files (t/hw/expected-skips.txt $skip_key: ${#skip_want[@]})"
+    echo "# skips by requirement tag: ${#skip_got[@]} files ($expected_name $skip_key: ${#skip_want[@]})"
     [[ -z $skip_extra ]] ||
-        runner_failures+=("skipped by requirement tag, not in t/hw/expected-skips.txt ($skip_key): ${skip_extra% }")
+        runner_failures+=("skipped by requirement tag, not in $expected_name ($skip_key): ${skip_extra% }")
     [[ -z $skip_missing ]] ||
-        runner_failures+=("in t/hw/expected-skips.txt ($skip_key) but not skipped: ${skip_missing% }")
+        runner_failures+=("in $expected_name ($skip_key) but not skipped: ${skip_missing% }")
 fi
 
 # The board's measurements, one line each (`xtask budgets --hw-log`).
