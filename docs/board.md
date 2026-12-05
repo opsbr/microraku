@@ -974,15 +974,16 @@ is too slow to hit a window of a few µs often enough to tell); idle
 current; safe boot after real crashes; behaviour with things attached to
 GPIO 2/3 (the t/hw programs then fail: they need those pins floating).
 
-## ESP32 boards (M9, in progress: the S3 firmware has run on a PaperS3; nothing on a C6 or C3)
+## ESP32 boards (M9, in progress: the S3 firmware has run on a PaperS3 and a Nano ESP32; nothing on a C6 or C3)
 
 ADR 0018 adds an ESP port (`ports/esp`) for the ESP32-C6, the ESP32-S3
 and the ESP32-C3. **Only the S3 firmware has run on silicon**, on the
-user's M5Stack PaperS3 (M9 step 10, ADR 0018's status notes: `just
-test-hw` passes 118 of 118 with the GC heap in internal RAM; the
-`gc-psram` build does not pass yet); the C6 and C3 firmware is built,
-linked and sized only, and the S3 DevKitC and XIAO definitions have run
-on no board. Since M9 steps 5 and 6 the C6, C3 and S3
+user's M5Stack PaperS3 and Arduino Nano ESP32 (M9 step 10, ADR 0018's
+status notes: on each, `just test-hw` passes 118 of 118 with the GC
+heap in internal RAM, and so do the tethered and `gc-psram` builds); the
+Nano is the S3's gating board for M9b (ADR 0018 D14 as amended). The
+C6 and C3 firmware is built, linked and sized only, and the S3 DevKitC
+and XIAO definitions have run on no board. Since M9 steps 5 and 6 the C6, C3 and S3
 firmware is the full board runtime (the console, the tether protocol, the
 standalone REPL, installs and autorun, pins, timers, the LED, MMIO, safe
 boot); the two QEMU boards run on Espressif's QEMU (`esp32c3` and
@@ -1044,7 +1045,7 @@ cargo c6          # target/riscv32imac-unknown-none-elf/release/microraku-esp
 cargo c3          # the ESP32-C3-DevKit-RUST-1
 cargo c3-qemu     # Espressif QEMU's esp32c3 machine
 ../../tools/esp-cargo s3          # in nix develop .#esp: target/xtensa/xtensa-esp32s3-none-elf/release/microraku-esp
-../../tools/esp-cargo s3-papers3  # the PaperS3 (s3-v10, s3-xiao, s3-qemu likewise)
+../../tools/esp-cargo s3-papers3  # the PaperS3 (s3-v10, s3-xiao, s3-nano, s3-qemu likewise)
 ../../tools/esp-cargo s3 --features gc-psram   # the GC heap in PSRAM
 ```
 
@@ -1069,10 +1070,11 @@ together); the `mr_prelude` partition stays reserved. App images
 tethered profile 609,456 B), `esp32c3-qemu` 938,464 B, of 983,040; the
 S3 DevKitC 1,063,520 B (tethered 662,240, `gc-psram` 1,067,632), v1.0
 1,063,568, XIAO 1,056,976, PaperS3 1,055,904, `esp32s3-qemu` 1,059,616,
-of 2,031,616.
+of 2,031,616; the Nano ESP32 (2026-12-04, its tier-2 runs, with the
+B1 gesture) 1,057,264 (tethered 660,208, `gc-psram` 1,061,392).
 
 What the ESP firmware does with the chip (ADR 0018 D5-D11; UNVERIFIED on
-silicon except where the PaperS3's runs are named):
+silicon except where the PaperS3's or the Nano ESP32's runs are named):
 
 * **Console**: the USB-Serial-JTAG (`303a:1001`, serial number = MAC). Its
   TX ring drops output (and counts it: `INFO`'s `console-dropped`) when
@@ -1095,8 +1097,9 @@ silicon except where the PaperS3's runs are named):
   heap carved at boot from the end of the statics (budgets.toml
   2026-12-04: 349,392 B on the C6, 218,912 B on the C3-RUST, 214,208 B on
   the S3 DevKitC, whose RAM code takes DRAM too; 216,656 B on the
-  PaperS3, measured on the board too, with 152,144-152,208 B free once
-  the prelude has loaded); the Rust heap is 64 KiB (S3: 72 KiB) of the
+  PaperS3 and the Nano ESP32, measured on the boards too, with
+  152,144-152,208 B free once the prelude has loaded); the Rust heap is 64 KiB (S3: 72 KiB) of the
+| `esp32s3-nano`: Arduino Nano ESP32 (NORA-W106-10B: ESP32-S3R8) | ESP32-S3 | USB-Serial-JTAG (its USB-C) | GPIO48 (`D13`), lit when high | GPIO5, GPIO6 (`D2`, `D3`) | GPIO0, the B1 pin (no button) | 16 MB (Quad, on the board), 8 MB Octal |
   region the bootloader used. An S3 `gc-psram` build swaps them: the
   carved region is the Rust heap and all 8 MB of PSRAM, at 40 MHz, the GC
   heap; without working PSRAM it refuses to start ("this firmware needs
@@ -1107,9 +1110,9 @@ silicon except where the PaperS3's runs are named):
   the SP monitor watches) and the SP monitor. Either records "stack
   overflow", says so on UART0 and the USB console (waiting at most
   15 ms for the line to leave) and resets;
-  safe boot reports it (on the PaperS3, run-hw's deliberate overflow:
-  DBREAK0 caught it and the board came back reporting "restarted after a
-  stack overflow"). A chip without a third debug trigger, or whose
+  safe boot reports it (run-hw's deliberate overflow on the PaperS3 and
+  the Nano ESP32: the board came back reporting "restarted after a stack
+  overflow"; on the S3 see its bullet below for which backstop fires). A chip without a third debug trigger, or whose
   trigger does not keep the values written (a debugger left it in debug
   mode: power-cycle the board), refuses to start. `esp32c3-qemu` arms
   neither backstop (Espressif's QEMU has two triggers and no
@@ -1118,7 +1121,11 @@ silicon except where the PaperS3's runs are named):
   the firmware; the crash record lives in RTC FAST memory with a check
   word (on the PaperS3, a watchdog reset was reported as "restarted
   after a hang: watchdog"). Three crash resets in a row skip autorun
-  once, as on the Picos (UNVERIFIED on silicon).
+  once, as on the Picos (on the Nano ESP32, three deliberate overflows in
+  a row with blink installed: the third boot said "safe boot: autorun
+  skipped after 3 crash resets; `microraku --board PORT --uninstall`
+  removes the program"; a `--hard-reset` then booted normally with blink
+  autorunning, as a host reset restarts the count).
   **Pressing BOOT during the first second after a reset** also skips
   autorun once (holding BOOT *at* reset enters the ROM's download mode
   instead: the button is a strapping pin).
@@ -1169,32 +1176,37 @@ figure is a build's, except the PaperS3's named as measured):
   guard that can stop a Rust overflow (two triggers, no NAPOT match),
   so its overflow test is skipped.
 * **ESP32-S3** (`esp32s3-devkitc`, `esp32s3-devkitc-v10`,
-  `esp32s3-xiao`, `esp32s3-papers3`, `esp32s3-qemu`; Xtensa LX7,
+  `esp32s3-xiao`, `esp32s3-papers3`, `esp32s3-nano`, `esp32s3-qemu`; Xtensa LX7,
   Espressif's esp toolchain, 240 MHz; since step 6). Reserved: GPIO19-20
   (USB), 26-32 (flash), 33-37 (Octal PSRAM), GPIO45 as an output (a
   strapping pin that sets the flash voltage); GPIO22-25 do not exist.
   Strapping: 0, 3, 46. `TEST0`/`TEST1`: GPIO4, GPIO5 (the XIAO: GPIO1,
-  GPIO2). `LED`: the WS2812 on GPIO38 (v1.0: GPIO48), the XIAO's GPIO21,
-  lit when low. BOOT: GPIO0. Console: the USJ without DTR (as the C3);
+  GPIO2; the Nano: GPIO5, GPIO6). `LED`: the WS2812 on GPIO38 (v1.0:
+  GPIO48), the XIAO's GPIO21, lit when low, the Nano's GPIO48, lit when
+  high. BOOT: GPIO0 (none on the PaperS3; on the Nano the B1 pin, no
+  button). Console: the USJ without DTR (as the C3);
   the USB-OTG console is M10's. MMIO: the GPIO matrix with its second
   bank (`OUT1`, `ENABLE1`, `IN1`: GPIO32-48), IO MUX, LEDC's eight
   channels and SYSTIMER unit 0. The 8 MiB flash plan (above). PSRAM
   (8 MB Octal) as the GC heap is a separate `gc-psram` build at 40 MHz
   until tier 2 measures it (ADR 0018 D7). Overflow backstop: esp-hal's
   4-byte DBREAK0 on the guard's top word (a debug exception, taken at
-  level 6; it fired on Espressif's QEMU and on the PaperS3), an
-  ASSIST_DEBUG region-write
-  monitor over the guard, and, only in a build with the
+  level 6; it stops the deliberate overflow on Espressif's QEMU, which
+  has no ASSIST_DEBUG), an ASSIST_DEBUG region-write
+  monitor over the guard (on silicon it stops the deliberate overflow
+  first: the Nano ESP32 said `microraku: stack overflow (region monitor);
+  resetting`, as a frame that steps over DBREAK0's one word is the
+  region monitor's), and, only in a build with the
   `sp-monitor-probe` feature, the undocumented SP monitor (D9's tier-2
-  probe; neither exercised on silicon). RAM: GC heap 214,208 B on the
-  DevKitC, 216,656 B on the XIAO and the PaperS3, stack 64 KiB, 26,516 B
-  of RAM code.
+  probe; not exercised on silicon). RAM: GC heap 214,208 B on the
+  DevKitC, 216,656 B on the XIAO, the PaperS3 and the Nano, stack 64 KiB,
+  26,516 B of RAM code.
   `esp32s3-qemu` (UART0 on GPIO43/44, `LED` on GPIO21, a plain output)
   runs in tier 1's `esp32s3` firmware lane on Espressif's QEMU, where
   DBREAK0 stops the deliberate overflow and the deepest compile at
   `max_depth` 32 measured 38,341 B of the 64 KiB stack (ADR 0018 step 7).
-* **M5Stack PaperS3** (`esp32s3-papers3`, the user's board; the one ESP
-  board that has run this firmware): the ESP32-S3R8 with 16 MB of flash
+* **M5Stack PaperS3** (`esp32s3-papers3`, the user's board; the first ESP
+  board that ran this firmware): the ESP32-S3R8 with 16 MB of flash
   and its USB-C on the chip's USB-Serial-JTAG. The e-ink panel, microSD,
   touch, RTC, IMU, battery and power circuits take most GPIOs, which the
   firmware refuses (as "invalid pin number"): 3-18, 38-42, 44-48,
@@ -1214,7 +1226,7 @@ figure is a build's, except the PaperS3's named as measured):
   `just test-hw` 118 of 118 with the internal GC heap (216,656 B,
   152,144-152,208 B free after boot), its tethered build's tests too;
   the `gc-psram` build (8 MB GC heap, 8,198,432 B free after boot) 104
-  of 118 before this step's fixes, not re-run yet. Its tier-2 budgets are
+  of 118 before this step's fixes, 118 of 118 after them. Its tier-2 budgets are
   `[hw.esp32s3-papers3]` and `[gc.esp32s3-papers3]`.
 
 The S3 needs Espressif's esp toolchain 1.97.0.0 (`nix develop .#esp`,
@@ -1224,10 +1236,10 @@ WROOM-2) are not supported: esp-storage has no Octal-flash code.
 ### An ESP board on the computer (ADR 0018 D5)
 
 Everything in this section was built and tested against fake devices in
-M9 step 8. Since step 10 one ESP board has been on this project's
-runner, a PaperS3 (S3, Linux): flashing with espflash, the per-board
-lock, finding the tty by MAC, opening and closing the console without a
-reset and `--hard-reset` worked there. The C6's DTR, the C3, macOS and
+M9 step 8. Since step 10 two S3 boards have been on this project's
+runner (Linux), a PaperS3 and a Nano ESP32: flashing with espflash, the
+per-board lock, finding the tty by MAC, opening and closing the console
+without a reset and `--hard-reset` worked on both. The C6's DTR, the C3, macOS and
 `--board auto`'s probe are still untested on a board.
 
 * **Permissions**: the udev rules above (`303a:1001`: the tty for the
@@ -1288,7 +1300,10 @@ reset and `--hard-reset` worked there. The C6's DTR, the C3, macOS and
      wedges). Needs the `SUBSYSTEM=="usb"` rule above.
   4. **Hold BOOT and press RESET**: the ROM's download mode, then flash
      with espflash. (BOOT pressed during the first second after a reset,
-     instead, skips autorun once: see above.)
+     instead, skips autorun once: see above.) On the Nano ESP32, which
+     has no BOOT button: a jumper from B1 to GND while pressing RST, then
+     remove it; flash with espflash (`tools/run-hw` cannot: a chip in
+     download mode does not answer `--info`) and press RST once after.
   5. Unplug and plug in again.
 * **`tools/run-hw`**: name each board by its MAC in `runners.local.toml`
   (`[hw.boards.c6-a]`, `board = "esp32c6-devkitc"`, `usb_serial =
@@ -1311,6 +1326,75 @@ reset and `--hard-reset` worked there. The C6's DTR, the C3, macOS and
 ## Without a board
 
 Everything above runs against a simulated board in the test suite
+* **Arduino Nano ESP32** (`esp32s3-nano`, ABX00083; the user's board,
+  the S3's gating board for M9b since 2026-12-04, ADR 0018 D14 as
+  amended):
+  u-blox's NORA-W106-10B module, which is the ESP32-S3R8 (8 MB Octal PSRAM
+  in the package, no flash in the module), with a 16 MB GD25B128EWIGR on
+  the board in Quad mode (GPIO27-32). Its one USB-C goes straight to the
+  chip's USB pins (no USB-UART chip), so the console is the
+  USB-Serial-JTAG, as on the PaperS3. Arduino's D and A numbers are not
+  GPIO numbers; programs use `GPIO<n>`: D0 GPIO44 (RX), D1 GPIO43 (TX,
+  through 499 Ω), D2-D7 GPIO5-10, D8 GPIO17, D9 GPIO18, D10 GPIO21, D11
+  GPIO38, D12 GPIO47, D13 GPIO48; A0-A3 GPIO1-4, A4-A7 GPIO11-14; B0
+  GPIO46 and B1 GPIO0 (strapping pins). `LED` is D13's yellow LED
+  (GPIO48 through a MOSFET, lit when high). The RGB LED (lit when low: red
+  GPIO46, green GPIO0, blue GPIO45, which the S3 refuses as an output;
+  boards of the first batch have green and blue swapped) stays usable by
+  number. `TEST0`/`TEST1` are D2 and D3 (GPIO5, GPIO6); for `t/hw` leave
+  them **unconnected**: the pin tests use the pins' own pulls as a
+  wire-free edge source. Refused besides the S3's USB, flash and PSRAM
+  pins: GPIO15-16, the 32.768 kHz crystal (on no header). The JTAG test
+  pads on the back (GPIO39-42) are free. There is no BOOT button, only
+  RST, but the BOOT strap is the B1 pin: the safe-boot gesture (skip
+  autorun once) is connecting B1 to GND within the second after releasing
+  RST (connected before RST is released, the ROM's download mode starts
+  instead). While MicroRaku runs, the RGB LED glows faintly purple
+  (GPIO45/46's reset pull-downs), as in download mode: tell them apart by
+  the USB device and the banner. **The first flash** (as it went on the user's board, 2026-12-04):
+  first save Arduino's flash, all 16 MB (its bootloader, its partition
+  table at 0x8000, its app): in download mode (below), `espflash
+  read-flash 0 0x1000000 target/hw-backup/nano-esp32-factory-<MAC>.bin`
+  (`target/` is git-ignored); `espflash write-bin 0 <file>` puts it
+  back. Arduino's own firmware runs the S3's USB-OTG (TinyUSB,
+  `2341:0070`, DFU uploads), not the USB-Serial-JTAG, so espflash cannot
+  reset it into download mode and cannot connect; put the chip in the
+  ROM's download mode by hand (Arduino's "ROM boot mode"): a jumper from
+  GND to **B1**, press **RST** while they are shorted, remove the jumper.
+  The ROM then enumerates as Espressif's `303a:1001`. **Do not start
+  with `tools/run-hw`**: it asks the board `microraku --board --info`
+  before it flashes, a chip waiting in download mode answers nothing, and
+  run-hw bails out ("does not answer microraku --board --info") without
+  flashing. Flash with espflash by hand (`tools/build-esp esp32s3-nano`,
+  then as below, `--flash-size 16mb`). After this first flash espflash's
+  reset leaves the chip in download mode (Arduino's instructions say to
+  press RST once after the first upload): press **RST** once, or let
+  `espflash monitor --port …`'s reset boot it, and the banner comes. From
+  then on the firmware's USB-Serial-JTAG lets espflash and
+  `tools/run-hw` reset and flash the board themselves (by MAC, as every
+  ESP board). Flashing replaces Arduino's bootloader and partition table
+  (its recovery image at 0xF70000 is left, unreachable); to go back to
+  Arduino, write the saved image back, or enter ROM download mode the
+  same way and, in the Arduino IDE (board "Arduino Nano ESP32", Tools >
+  Programmer > Esptool), run Tools > Burn Bootloader and then Sketch >
+  Upload Using Programmer, then press RST (Arduino's help-center article
+  "Reset the Arduino bootloader on the Nano ESP32").
+  Measured on the board (M9 step 10, ADR 0018's note "Step 10, the S3's
+  gating board"): an ESP32-S3 rev v0.2 (secure boot and flash encryption
+  off) with this firmware's console as `303a:1001`; `just test-hw` 118 of
+  118 in three runs with the internal GC heap (216,656 B, 152,208 B free
+  after boot) and with exactly its expected skips, and so its tethered
+  and `gc-psram` builds; the deliberate overflow stopped by the region
+  monitor (above), a crash loop stopping autorun (above). Its tier-2
+  budgets are `[hw.esp32s3-nano]` and `[gc.esp32s3-nano]`.
+  Sources: Arduino's datasheet, schematic (V0.3) and full pinout,
+  Arduino's help-center articles on the B0/B1 pins and on resetting the
+  bootloader, arduino-esp32's `arduino_nano_nora` variant and
+  `boards.txt`, u-blox's NORA-W10 data sheet. UNVERIFIED: which RGB LED
+  the board has (the first batch swapped green and blue), the B1
+  safe-boot gesture (built in, not tried). The NORA-W106-10B
+  is specified to +65 °C ambient without the PSRAM ECC that esp-hal does
+  not enable (85 °C with it).
 (`cargo test -p tether`, `cargo test -p port-host --test board`): the
 same runtime code with a simulated HAL (a virtual clock: `sleep` takes no
 real time) and simulated flash, reachable over TCP or a Unix socket.

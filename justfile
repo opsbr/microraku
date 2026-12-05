@@ -227,7 +227,7 @@ firmware board profile="":
 # (float helpers, RAM placement), the app image espflash flashes and its
 # fit in the app partition, for a board definition (esp32c6-devkitc,
 # esp32c3-rust, esp32c3-qemu; the S3's esp32s3-devkitc, -devkitc-v10,
-# -xiao, -papers3 and -qemu need Espressif's esp toolchain: nix develop
+# -xiao, -papers3, -nano and -qemu need Espressif's esp toolchain: nix develop
 # .#esp) and size profile (full, tethered, or psram: an S3 board's
 # gc-psram build), e.g. `just firmware-esp esp32c3-rust tethered`.
 firmware-esp board profile="":

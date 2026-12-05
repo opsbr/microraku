@@ -119,9 +119,9 @@ version) it checks the 8 core crates, `port-common` and `board-runtime`
 checks the DevKitC's `test-commands` build (with the SP-monitor probe),
 and builds every S3 firmware through `tools/build-esp -q` (ADR 0018 step
 6: `esp32s3-devkitc` in all three profiles, full, tethered and `psram`,
-the v1.0, the XIAO, the PaperS3 and `esp32s3-qemu`), each followed by
-`tools/check-esp-elf -q` as on RISC-V: the float helpers; the RAM code's
-flash calls against `ports/qemu/ram-func-allow.txt` and
+the v1.0, the XIAO, the PaperS3, the Nano ESP32 and `esp32s3-qemu`),
+each followed by `tools/check-esp-elf -q` as on RISC-V: the float
+helpers; the RAM code's flash calls against `ports/qemu/ram-func-allow.txt` and
 `ports/esp/ram-func-allow-xtensa.txt` (the loop's against ports/qemu's
 and `ram-func-allow-xtensa-loop.txt`); no jump table in flash. No Xtensa
 disassembler is in the flake or the esp toolchain, so the Xtensa checks

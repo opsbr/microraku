@@ -497,7 +497,7 @@ pub fn build_rp2_firmwares(root: &Path) -> Vec<Measurement> {
 /// `gc-psram` ones, and `esp32s3-qemu`'s `gc-psram` one (tier 1's
 /// `esp32s3 psram` lane runs it, step 7). They need Espressif's esp toolchain (tools/esp-cargo),
 /// so they count only under `MICRORAKU_REQUIRE_ESP=1` ([`esp_required`]).
-pub const ESP_S3_FIRMWARES: [(&str, Option<&str>, &str); 8] = [
+pub const ESP_S3_FIRMWARES: [(&str, Option<&str>, &str); 9] = [
     (
         "esp32s3-devkitc",
         None,
@@ -517,6 +517,7 @@ pub const ESP_S3_FIRMWARES: [(&str, Option<&str>, &str); 8] = [
     ("esp32s3-xiao", None, "flash.microraku_esp32s3_xiao_bytes"),
     ("esp32s3-papers3", None, "flash.microraku_esp32s3_papers3_bytes"),
     ("esp32s3-qemu", None, "flash.microraku_esp32s3_qemu_bytes"),
+    ("esp32s3-nano", None, "flash.microraku_esp32s3_nano_bytes"),
     (
         "esp32s3-qemu",
         Some("psram"),

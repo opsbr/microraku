@@ -10,6 +10,7 @@
 #   tools/esp-cargo s3-v10      # its v1.0 (the WS2812 on GPIO48)
 #   tools/esp-cargo s3-xiao     # Seeed XIAO ESP32S3
 #   tools/esp-cargo s3-papers3  # M5Stack PaperS3
+#   tools/esp-cargo s3-nano     # Arduino Nano ESP32
 #   tools/esp-cargo s3-qemu     # Espressif QEMU's esp32s3 machine (UART0 console)
 #   tools/esp-cargo s3 --features gc-psram   # the GC heap in PSRAM
 #
@@ -40,6 +41,7 @@ s3 = "build --release -Zbuild-std=core,alloc --target xtensa-esp32s3-none-elf --
 s3-v10 = "build --release -Zbuild-std=core,alloc --target xtensa-esp32s3-none-elf --features board-esp32s3-devkitc-v10"
 s3-xiao = "build --release -Zbuild-std=core,alloc --target xtensa-esp32s3-none-elf --features board-esp32s3-xiao"
 s3-papers3 = "build --release -Zbuild-std=core,alloc --target xtensa-esp32s3-none-elf --features board-esp32s3-papers3"
+s3-nano = "build --release -Zbuild-std=core,alloc --target xtensa-esp32s3-none-elf --features board-esp32s3-nano"
 s3-qemu = "build --release -Zbuild-std=core,alloc --target xtensa-esp32s3-none-elf --features board-esp32s3-qemu"
 
 

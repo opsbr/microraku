@@ -43,7 +43,7 @@ MICRORAKU_PRELUDE=none "$here/esp-cargo" check --release "${xtensa[@]:0:3}" --qu
     { grep -v 'MICRORAKU_PRELUDE=none' || true; }
 cd "$here/.."
 for build in esp32s3-devkitc "esp32s3-devkitc tethered" "esp32s3-devkitc psram" \
-    esp32s3-devkitc-v10 esp32s3-xiao esp32s3-papers3 esp32s3-qemu; do
+    esp32s3-devkitc-v10 esp32s3-xiao esp32s3-papers3 esp32s3-nano esp32s3-qemu; do
     # shellcheck disable=SC2086 # board and profile
     "$here/build-esp" -q $build
 done

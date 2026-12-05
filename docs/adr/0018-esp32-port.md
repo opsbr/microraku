@@ -135,7 +135,7 @@ standalone REPL and the tethered REPL print the same transcripts
 | D9 | Stack | ADR 0012's software floor stays primary. esp-rtos's and esp-hal's own watchpoints are switched off by three esp-config keys. Backstop on C3/C6: a precise NAPOT store trigger (trigger 2) over the guard plus the SP monitor. On the S3: an ASSIST_DEBUG region-write monitor over the guard, esp-hal's 4-byte DBREAK0 on the guard's top word, and a tier-2 probe of the S3's undocumented SP monitor. Xtensa gets its own stack and margin measurement | 8 KiB guard > the largest frame (4,960 B) |
 | D10 | Watchdog, safe boot | Re-arm the RTC/LP watchdog (8 s, system reset) after `esp_hal::init`; map `SocResetReason` onto the port-neutral policy; crash record in RTC FAST/LP RAM with a checksum; the safe-boot gesture is a BOOT press after the banner, never a hold at reset | GPIO9 (C3/C6), GPIO0 (S3) |
 | D11 | Pins, MMIO, PWM, LED | Per-chip allow-lists in `esp-logic`; reserved pins refused, strapping pins warned, **S3 GPIO45 refused as an output**; `FUNCy_IN_SEL_CFG` allowed per input signal, not per pin; PWM through LEDC registers in the allow-list (no `PWM` class in M9); `LED` is a logical pin: a GPIO, an active-low GPIO or a WS2812 driven through RMT (write, read, toggle); `TEST0`/`TEST1` name each board's free test pins | `examples/blink.raku` changes to `Pin.new('LED', :out)` and then runs on every board |
-| D12 | Tiers | Tier 0: `esp-logic` and the simulator per board. Tier 1: `ports/qemu-esp` on upstream QEMU `virt` (rv32imac, rv32imc, `-icount shift=8,sleep=off`) in the gate; in the esp shell, the real C3 firmware on Espressif's `esp32c3` machine and the real S3 firmware on its `esp32s3` machine (both driven by `tools/run-hw` with runner `none`), plus the VM-core suite on the Xtensa `sim` machine if it runs. Tier 2: `run-hw` gains an espflash runner and MAC selection | buy 2 S3 DevKitC-1-N16R8, 1 XIAO S3, 2 C6 DevKitC-1-N8, 1 C3 DevKit-RUST-1 |
+| D12 | Tiers | Tier 0: `esp-logic` and the simulator per board. Tier 1: `ports/qemu-esp` on upstream QEMU `virt` (rv32imac, rv32imc, `-icount shift=8,sleep=off`) in the gate; in the esp shell, the real C3 firmware on Espressif's `esp32c3` machine and the real S3 firmware on its `esp32s3` machine (both driven by `tools/run-hw` with runner `none`), plus the VM-core suite on the Xtensa `sim` machine if it runs. Tier 2: `run-hw` gains an espflash runner and MAC selection | buy 2 S3 DevKitC-1-N16R8, 1 XIAO S3, 2 C6 DevKitC-1-N8, 1 C3 DevKit-RUST-1 (amended by M9 step 10: the S3 gating board is the Arduino Nano ESP32, see D12 and D14) |
 | D13 | Budgets | Per board `[flash]` keys, `-rv32`/`-rv32imc`/`-xtensa` `[qemu]` keys, `[hw.<board>]`, `[gc.<board>]`, and `[ram]` keys with a board prefix (ADR 0014's scheme); S3 keys count as measured only under `MICRORAKU_REQUIRE_ESP=1` | |
 | D14 | Exit criteria | M9 is two stages. **M9a "built and emulated"**: every criterion that needs no board. **M9b "on silicon"**: the hardware criteria, per chip. M9 is done only when M9b holds on all three chips. M10 may start after M9a but must not publish firmware for a chip whose M9b is open; a failure found later reopens M9 | |
 
@@ -1353,6 +1353,17 @@ esp-storage, the carve, the guard, watchdog, crash record, USJ), so two
   WROOM-2). A hub with per-port power switching is suggested, not
   researched. No external debug probe is needed.
 
+  Amended by M9 step 10 (2026-12-04, the user's decision): the S3's
+  tier-2 board is the user's **Arduino Nano ESP32** (`esp32s3-nano`: the
+  ESP32-S3R8 in u-blox's NORA-W106-10B, 16 MB Quad flash on the board,
+  8 MB Octal PSRAM), not the ESP32-S3-DevKitC-1 of the S3 row above,
+  which the user does not have; one board, not two. What the DevKitC
+  would have added that the Nano lacks: the WS2812 `LED` (the Nano's is
+  a plain GPIO LED) and a BOOT button (the Nano's BOOT strap is its B1
+  pin, reached with a jumper to GND), and a second, USB-UART port. The
+  C6 and C3 rows stand ("Step 10, the S3's gating board" in the status
+  notes).
+
 ## D13. Budgets
 
 * `[flash]`: `microraku_esp32c6_devkitc_bytes`, `microraku_esp32c3_rust_bytes`,
@@ -1443,6 +1454,15 @@ ran on an S3 does not yet do.
     a watchdog reset.
 11. `[hw.<board>]`, `[gc.<board>]` and the after-boot `[ram]` keys are
     recorded; D7's PSRAM acceptance is decided for the S3.
+
+Amended by M9 step 10 (2026-12-04, the user's decision, D12 as amended):
+for the S3, criterion 7's board is the **Arduino Nano ESP32**
+(`esp32s3-nano`, internal heap and the `gc-psram` build) instead of an
+ESP32-S3-DevKitC-1, which the user does not have, and criterion 8's
+`LED` on it is a plain GPIO LED (GPIO48), since it has no WS2812. The
+DevKitC v1.1 definition then gates nothing either, as the v1.0's and the
+XIAO's (the rule below) and the PaperS3's; the WS2812 path is exercised
+by no gating board. The C6 and C3 boards are unchanged.
 
 Rules:
 
@@ -3148,7 +3168,10 @@ C3 board yet):
   ASSIST_DEBUG region monitor (an interrupt), was not read: the crash
   record keeps only the cause, and a console capture during
   `--test-overflow` (by hand, after the runs) caught the banner after the
-  reset but not the line said before it (UNVERIFIED). The overflow to a board that answers again:
+  reset but not the line said before it (UNVERIFIED). (Resolved in
+  "Step 10, the S3's gating board" below: on the Nano ESP32, the same
+  chip and firmware, a capture of the line showed the region monitor
+  stopping it; the PaperS3 itself was not captured again.) The overflow to a board that answers again:
   11,594-11,601 ms in the internal-heap runs, 10,548 ms in the
   `gc-psram` run. The region monitor and the SP-monitor probe were not
   exercised.
@@ -3231,3 +3254,143 @@ C3 board yet):
   active-low LED,
   the DevKitC's Quad flash and PSRAM part, the PaperS3's GPIO43 and LED
   polarity (no one looked at the LED). Nothing has run on a C6 or a C3.
+  (Resolved below, on the Nano ESP32: the region monitor stops the
+  deliberate overflow (one capture; DBREAK0 did not fire first), and a
+  crash loop stops autorun.)
+
+**Step 10, the S3's gating board: the Arduino Nano ESP32** (2026-12-04;
+`just test-hw` through `tools/run-hw`'s espflash runner on the user's
+Arduino Nano ESP32, board `esp32s3-nano`: the NORA-W106-10B module's
+ESP32-S3R8, rev v0.2, 16 MB Quad flash on the board, 8 MB Octal PSRAM,
+secure boot and flash encryption off; the full firmware, its tethered
+build and its `gc-psram` build; the tree as it stands with this note, the
+board definition with `boot_button: Some(0)` on B1/GPIO0 and its own
+`:bootsel` text, `NANO_BOOTSEL`):
+
+* **An amendment of D12 and D14** (both say so in place): the S3's
+  tier-2 board for M9b criterion 7 is the Nano ESP32, the user's
+  decision on 2026-12-04, replacing the ESP32-S3-DevKitC-1. Why: D14
+  named boards the user does not have (D12's "boards to buy"), and the
+  Nano is one the user has. What the DevKitC
+  would have added that the Nano lacks: the **WS2812** `LED` (the Nano's
+  `LED` is D13's yellow LED on GPIO48, a plain GPIO, as the PaperS3's)
+  and a **BOOT button** (the Nano's BOOT strap is the B1 pin, reached
+  with a jumper to GND), besides its second, USB-UART port. The C6 and
+  C3 boards of D14 are unchanged.
+* **Backup first**: the board's whole 16 MB as Arduino shipped it
+  (Arduino's bootloader, its partition table at 0x8000 with magic
+  `aa50`, its app) is in `target/hw-backup/nano-esp32-factory-<MAC>.bin`
+  (git-ignored; SHA-256 `62167024de407a47291387c587c06e13afefa68c4d16e818228eb276a748e0de`);
+  `espflash write-bin 0 <file>` puts it back.
+* **The first flash.** Arduino's firmware runs the S3's USB-OTG
+  (TinyUSB, `2341:0070`), so espflash could not connect. The ROM's
+  download mode by hand (a jumper from B1 to GND, press RST, remove the
+  jumper) gave `303a:1001`. `tools/run-hw` then bailed out ("does not
+  answer microraku --board --info"): a chip waiting in download mode
+  answers nothing, and run-hw checks the board before it flashes, so it
+  never got to flash. `espflash flash` by hand worked, but the chip
+  stayed in download mode after espflash's reset (Arduino's instructions
+  say to press RST once after the first upload); `espflash monitor`'s
+  reset booted it to the banner. From then on run-hw flashed and reset
+  the board alone (`303a:1001`, by MAC, as on the PaperS3).
+* **Runs**: three runs of the full firmware, **118 of 118** each with
+  exactly its 23 expected skips (151-153 s a run); the tethered build 118
+  of 118 with exactly its 17 (131 s); the `gc-psram` build 118 of 118
+  with exactly its 18 (289 s). The `esp32s3-nano`, `-tethered` and
+  `-psram` lines of `t/hw/expected-skips.txt`, written from the
+  PaperS3's carve before the board was on the bench, were right as
+  written. After boot (full): GC heap 216,656 B, 152,208 B free (the
+  PaperS3's figure), the Rust heap 12,232 B in use idle; tethered
+  154,096 B free; `gc-psram` 8,198,432 B free of 8 MiB.
+* **The overflow mechanism on silicon, resolved.** With a
+  `test-commands` firmware and `--test-overflow` sent through a `socat`
+  proxy that logged the tty, the board said `microraku: stack overflow
+  (region monitor); resetting` and came back with "restarted after a
+  stack overflow". So on S3 silicon the ASSIST_DEBUG **region monitor**
+  stops the deliberate overflow; DBREAK0, which watches only the guard's
+  top word, did not fire first (a frame that steps over that word is the
+  region monitor's, as `src/chip/esp32s3.rs` says). On Espressif's QEMU,
+  which has no ASSIST_DEBUG, DBREAK0 stops it (step 7). This resolves the
+  PaperS3 note's UNVERIFIED "which mechanism". Whether the monitor fires
+  before anything below the guard is hit (D9) was not read; the board
+  came back and answered each time. The overflow to a board that answers
+  again: 10,555-11,609 ms (full), 10,549 (`gc-psram`), 11,592
+  (tethered).
+* **A crash loop stops autorun** (by hand, the overflow-test firmware):
+  `examples/blink.raku` installed with autorun, then three
+  `--test-overflow` in a row. After the first and the second the board
+  line said "restarted after a stack overflow"; after the third "safe
+  boot: autorun skipped after 3 crash resets; `microraku --board PORT
+  --uninstall` removes the program". A `--hard-reset` then booted
+  normally with blink still installed and autorunning (a host reset
+  restarts the count). Then the program was uninstalled and the release
+  firmware flashed back.
+* **Measured** (the three full runs; budgets.toml `[hw.esp32s3-nano]`,
+  `[gc.esp32s3-nano]` and the after-boot `[ram]` keys, worst + 25% as
+  the PaperS3's), close to the PaperS3's (the same chip and firmware):
+  GC pause 2,218-2,355 us with 100 KB live (PaperS3 2,186-2,415),
+  1,328-1,332 with 40 KB (1,302-1,310); edges on `TEST0` (GPIO5's pull)
+  idle median 1,358-1,362 (1,324-1,346), max 1,548-1,556
+  (1,418-1,438), under GC median 2,435-2,477 (2,138-2,259); timers'
+  tick lateness 713-772 (632-678), drift 3-22; the REPL's line median
+  10,429-10,451, compile stack peak 38,485 B (38,469), the 50-line
+  programs' 20,501 (20,485); Num and the constant tables' reads within
+  0.5% of the PaperS3's, the first line after `:run` 1,255-1,263 us
+  (1,204-1,208). In the `gc-psram` run `t/hw/gc.raku` and
+  `gc-40k.raku` ran no collection in the 8 MiB heap (pause 0, as on the
+  PaperS3; the idle programs' collections came at idle, 93% and 95%),
+  and its edge latency (idle median
+  707, max 816) and tick lateness (411) were lower than the internal
+  build's; why is not attributed (UNVERIFIED). No hw keys are recorded
+  for the tethered and `gc-psram` builds (as for the PaperS3). The
+  firmware's `[flash]` key re-based for the boot-button gesture (+1,132
+  B; app image 1,057,264 B of 2,031,616); its ELF `[ram]` keys are
+  unchanged.
+* **M9b for the S3 on the Nano ESP32**, criterion by criterion (D14 as
+  amended):
+  * 7 **holds**: the internal-heap firmware passes `just test-hw` with
+    exactly its expected skips (three runs), and so does the `gc-psram`
+    build (one run); the tethered build too.
+  * 8 **holds** on the board's `LED`, a plain GPIO LED: `examples/blink.raku`
+    installs (run-hw's test 6), and an installed program that blinks
+    `LED` autoruns after a reset (the packages test: 40 blink lines of
+    40, in every run). The WS2812 path over the RMT, which the DevKitC
+    firmwares use, is exercised by no gating board and is UNVERIFIED on
+    S3 silicon.
+  * 9 **holds**: the overflow ends in a reset that safe boot reports
+    (run-hw's test 10, every run), a crash loop stops autorun (by hand,
+    above), and the backstop that fired is recorded: the region
+    monitor.
+  * 10 **holds except two items**, the re-install cache test and a
+    watchdog reset on this board: opening and closing
+    the console leaves the chip running (run-hw's test 9: uptime goes
+    on over three opens and closes), `--reset` (run-hw resets the board
+    with it for the packages and constant-table tests' consoles and
+    after the overflow test, then checks `HELLO`'s board), `--hard-reset` (uptime 69 ms
+    after) and `HELLO` work. The crash record survived the overflow's
+    resets, three counted in a row (software resets from the overflow
+    handler); a **watchdog** reset, and the record across it, was shown
+    only on the PaperS3 (the same chip and firmware code, by hand), not
+    on the Nano: no test request hangs a board on purpose (UNVERIFIED on
+    the gating board). D6's
+    **re-install cache test with the XIP CRC check** does not exist in
+    run-hw as written: every install of a different program into the
+    slot ran its own program, never the old one, on this board as on
+    the PaperS3. UNVERIFIED as D6 wrote it.
+  * 11 **holds except D7**: `[hw.esp32s3-nano]`, `[gc.esp32s3-nano]` and
+    the after-boot `[ram]` keys are recorded; **D7's PSRAM acceptance is
+    not decided**: its pause comparison has nothing to compare (in the
+    `gc-psram` run the GC programs ran no collection), run-hw prints each tier-1
+    program's time on the board only to the second, and the latency
+    p99s are not measured (only medians and maxima).
+  So the S3's M9b is met except D6's re-install cache test and a
+  watchdog reset on the Nano (criterion 10) and D7's PSRAM acceptance
+  (criterion 11), and it stays open until they are settled; M10 publishes no S3 firmware before then (D14's
+  rule).
+* UNVERIFIED on S3 silicon: the WS2812 `LED` (no board the user owns has
+  one on an S3), the SP-monitor probe (D9; no `sp-monitor-probe` build
+  was run), the B1 safe-boot gesture (D10, built into this firmware, not
+  exercised), D6's re-install cache test as written, a watchdog reset on
+  the Nano, which RGB LED this board has (the first batch swapped green
+  and blue), and why the `gc-psram` build's latencies are lower. Nothing
+  has run on a C6 or a C3.

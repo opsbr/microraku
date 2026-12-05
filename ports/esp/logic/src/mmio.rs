@@ -347,7 +347,8 @@ impl MmioMap {
 mod tests {
     use super::*;
     use crate::boards::{
-        ESP32C3_QEMU, ESP32C3_RUST, ESP32C6_DEVKITC, ESP32S3_DEVKITC, ESP32S3_PAPERS3,
+        ESP32C3_QEMU, ESP32C3_RUST, ESP32C6_DEVKITC, ESP32S3_DEVKITC, ESP32S3_NANO,
+        ESP32S3_PAPERS3,
     };
 
     const R: Access = Access::Read;
@@ -605,5 +606,14 @@ mod tests {
             Err(HalError::AccessDenied)
         );
         assert_eq!(m.check_write(gpio + 0x08, 1 << 1, 0, p), Ok(()));
+        // The Nano's 32.768 kHz crystal (GPIO15, 16) too; its D2 (GPIO5)
+        // and D13 (GPIO48, `OUT1` bit 16) are not.
+        let n = ESP32S3_NANO.mmio_reserved();
+        assert_eq!(
+            m.check_write(gpio + 0x08, 1 << 15, 0, n),
+            Err(HalError::AccessDenied)
+        );
+        assert_eq!(m.check_write(gpio + 0x08, 1 << 5, 0, n), Ok(()));
+        assert_eq!(n & (1 << 48), 0);
     }
 }

@@ -313,12 +313,12 @@ mod tests {
         assert_eq!(
             run(Some("esp"), &[]).unwrap(),
             "esp32c6-devkitc esp32c6\nesp32s3-devkitc esp32s3\nesp32s3-devkitc-v10 esp32s3\n\
-             esp32s3-xiao esp32s3\nesp32s3-papers3 esp32s3\nesp32s3-qemu esp32s3\n\
+             esp32s3-xiao esp32s3\nesp32s3-papers3 esp32s3\nesp32s3-nano esp32s3\nesp32s3-qemu esp32s3\n\
              esp32c3-rust esp32c3\nesp32c3-qemu esp32c3\n"
         );
         let listed = run(None, &[]).unwrap();
         assert!(listed.starts_with("pico rp2040\npico2 rp2350\nesp32c6-devkitc esp32c6\n"));
-        assert_eq!(listed.lines().count(), 10);
+        assert_eq!(listed.lines().count(), 11);
         assert!(run(Some("nrf"), &[])
             .unwrap_err()
             .contains("ports: rp2, esp"));
@@ -328,7 +328,7 @@ mod tests {
         let mut names: Vec<&str> = all().iter().map(|b| b.name()).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 10);
+        assert_eq!(names.len(), 11);
     }
 
     #[test]
@@ -393,6 +393,11 @@ mod tests {
         );
         assert_eq!(get("esp32s3-papers3", "test_pins"), "1 2\n");
         assert_eq!(get("esp32s3-papers3", "led"), "gpio 0\n");
+        assert_eq!(get("esp32s3-nano", "test_pins"), "5 6\n");
+        assert_eq!(get("esp32s3-nano", "led"), "gpio 48\n");
+        assert_eq!(get("esp32s3-nano", "flash_chip_bytes"), "16777216\n");
+        assert_eq!(get("esp32s3-nano", "psram_bytes"), "8388608\n");
+        assert_eq!(get("esp32s3-nano", "boot_button"), "0\n");
         assert_eq!(get("esp32s3-qemu", "console"), "uart0\n");
         assert_eq!(get("esp32s3-qemu", "flash_chip_bytes"), "8388608\n");
 

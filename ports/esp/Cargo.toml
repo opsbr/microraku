@@ -56,6 +56,7 @@ board-esp32s3-devkitc = ["esp32s3"]
 board-esp32s3-devkitc-v10 = ["esp32s3"]
 board-esp32s3-xiao = ["esp32s3"]
 board-esp32s3-papers3 = ["esp32s3"]
+board-esp32s3-nano = ["esp32s3"]
 board-esp32s3-qemu = ["esp32s3"]
 
 # The GC heap in PSRAM (ADR 0018 D7, S3 boards whose definition has

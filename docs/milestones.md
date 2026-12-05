@@ -14,7 +14,7 @@ was not included in the exported draft; this list is the working version.)
 | M6 RP2040 | `ports/rp2350` becomes `ports/rp2`, one port for the RP2040 and the RP2350 (chip features, board definitions as data, `rp2-logic` with both chips' tables); the Pico 2 still passes `just test-hw` within its M5 budgets, except keys renamed or re-based in M6 with the reason in `budgets.toml` (the per-board `[hw.pico2]`/`[gc.pico2]` tables, `microraku_pico2_bytes`, the icounts and sizes the boot-RAM cuts change, `repl_rust_heap_peak_bytes`, and `edge_gc_latency_median_us`/`edge_gc_idle_pct_min` of `[hw.pico2]`, whose figure is bimodal on the M5 firmware too); `just check` builds the core crates for `thumbv6m-none-eabi` and checks `ports/rp2` for both boards and the Pico's tethered profile; tier 1 runs thumbv6m code on `mps2-an505` with unaligned-access trapping, the Pico's RAM split and its own size, instruction-count and stack budgets; `just test-hw` passes on a Pico 1 (RP2040), chosen by `runners.local.toml` and its USB serial and run under its own lock, with exactly the expected skips of ADR 0014 D8 (18 files tagged `chip rp2350`, `gc-free` or `max-depth 32`); a deliberate stack overflow on the Pico 1 ends in a watchdog reset that safe boot reports; the Pico 1's flash, RAM (`[ram]`: static, thread stack, Rust heap after boot, GC heap free after boot, exact) and GC-pause (`[gc.pico]`) budgets recorded in `budgets.toml`; `examples/blink.raku` installs on the Pico 1 and autoruns after a reset; the Pico's default size profile is chosen by ADR 0014 D3's acceptance (≥ 48 KB of GC heap free after boot, the `t/repl` transcripts on its console including `programs-*.txt` and the depth-20 variants, a program holding 40 KB live, the overflow check): either the standalone REPL runs, or the board ships tethered-only and says so (banner, console, `HELLO`/`--info`, `docs/board.md`); Num is f64 on both chips, and on the Pico 1 `t/spec/num.raku`, `math-exact.raku`, `coercions.raku`, `int64.raku`, `num-edges.raku`, `t/diff/nums.raku` and `t/hw/num-rom.raku` pass, with the Num micro-benchmarks recorded in `[hw.pico]`; images carry `?abi` and, with MMIO, `?mmio`, and `HELLO` reports the chip and the REPL kind, with the bytecode format still 1.2 and the tether protocol still 1 (ADR 0014) |
 | M7 Real-time runtime | GC pauses (ADR 0015): the stop-the-world fixes (the `gc` crate at opt-level 3, a table-driven sweep, a resumable mark stack, no allocation per event in the runtime's own path), lazy sweep with bounded allocation, `GC` control from Raku (`collect`, `info`, `threshold`, idle collection, the GC interval log), `--print-allocs`, and boot objects out of the mark, each step within ADR 0015 D10's targets or recorded against them (Pico 2 pause <= 10, then 7, then 5 ms; the Pico 1 and the v6m lane by ratio to their M6 values); incremental SATB marking decided by a tier-1 prototype and its go/no-go gate, not shipped; constant tables (ADR 0016): bytecode format 1.3 with `LIST`, `MAP` and `PAIR` image constants read in place from flash, `constant` evaluated at compile time into the image, `constant @x = <Seq>` a List and `%`/`$` coercions as in Rakudo, immutability errors with Rakudo's messages, compile-time code refused the board's devices; the gate, GC stress, both QEMU lanes and `just test-hw` pass, budgets re-based with reasons |
 | M8 Playground | `ports/wasm` (ADR 0017): the board runtime and `hal-fake` built for `wasm32-unknown-unknown` behind a hand-written ABI, run in a Worker (sleep, `react`/`whenever` and timers without ASYNCIFY), a page (`web/`) with the board's REPL, an editor with Run/Stop/Install/Reset and a virtual board panel (the LED and the pins a program configures, outputs' duty, inputs as buttons); `just playground` builds `target/playground/` from a clean checkout in the flake, `just playground-serve` serves it locally; `just test-wasm` passes (every `t/spec` file but the three module tests, every board transcript typed and pasted, the examples, the real-time and Worker checks); the wasm within 1.125 MiB raw and 460 KiB gzip (ADR 0017 D8, raised from 1 MiB and 400 KiB on 2026-12-04) with `[wasm]` budgets recorded and no absolute paths; in Chrome and Firefox blink, button presses (mouse, touch, keyboard), mmio-blink, the REPL with history, IME and Ctrl-C, Stop of `loop { }`, Run during a running job, Install + Reset with autorun and a forced trap's power cycle work, with a keyboard-only and a screen-reader pass recorded; publishing documented, not done (the maintainer's decision) |
-| M9 Second port | `ports/esp` (ADR 0018) for the ESP32-C6, the ESP32-S3 and the ESP32-C3, in that order, on Rust 1.95 and esp-hal 1.2.3 (the S3 on Espressif's `esp` toolchain): **M9a "built and emulated"**: `just check` builds every ESP board, tier 0 tests their logic, tier 1 runs the RV32 lanes and Espressif QEMU's `esp32c3`/`esp32s3` firmware lanes (the Xtensa half after the user's toolchain run), budgets recorded; **M9b "on silicon"**, per chip: `just test-hw` on a C6-DevKitC-1, an S3-DevKitC-1 (internal heap and `gc-psram`) and a C3-DevKit-RUST-1 with the expected skips, blink installed and autorun, overflow and crash-loop safe boot, `[hw]`/`[gc]`/`[ram]` recorded (ADR 0018 D14) |
+| M9 Second port | `ports/esp` (ADR 0018) for the ESP32-C6, the ESP32-S3 and the ESP32-C3, in that order, on Rust 1.95 and esp-hal 1.2.3 (the S3 on Espressif's `esp` toolchain): **M9a "built and emulated"**: `just check` builds every ESP board, tier 0 tests their logic, tier 1 runs the RV32 lanes and Espressif QEMU's `esp32c3`/`esp32s3` firmware lanes (the Xtensa half after the user's toolchain run), budgets recorded; **M9b "on silicon"**, per chip: `just test-hw` on a C6-DevKitC-1, an Arduino Nano ESP32 for the S3 (internal heap and `gc-psram`; the S3-DevKitC-1 until D14's 2026-12-04 amendment) and a C3-DevKit-RUST-1 with the expected skips, blink installed and autorun, overflow and crash-loop safe boot, `[hw]`/`[gc]`/`[ram]` recorded (ADR 0018 D14) |
 | M10 Distribution | Releases (ADR 0019): per-board builds from the board definitions (8 boards), a flat release directory (UF2s, merged ESP images, prelude blobs, static musl hosts for x86_64 and aarch64 Linux, the playground, `manifest.json`, `SHA256SUMS`, third-party licences), versions `X.Y.Z+g<hash>` with a build id the host checks against the board, `xtask release` reproducible on one machine, a CI workflow committed disabled; `microraku doctor`, `flash`, `console` and `watch`; the USB drive ("save `main.raku` and it runs") on boards that can do it, verified on the Pico 2; signing, tagging and publishing are the maintainer's (ADR 0019 D13); no ESP firmware is published for a chip whose M9b is open |
 | M11 Checked rooting | ADR 0020 D1, D2, D5 and D3's reference update, with the maintainer's go-ahead (its step 0's measurements and prototypes are M11's first step): the `Gc` move token, branded `Local`s and scoped `Root`s, `Fresh` with its debug epoch, natives and continuations as `(vm, cx, args)`, constructors that take roots, vm-core's operations, `Args`, `Ctl` and `CallReq` without heap values, the slot visitor and the reference update over every root kind, the audited raw holders under clippy's `disallowed_methods` (run by `just check`) and `[rooting] raw_holders_max`; the incremental prototype deleted; `just spec-move` (a partial mover with quarantined, poisoned copies) passes, its subset in the gate; `.WHICH` and `Mu.Str` print stable ids in every profile; the `compile_fail` tests; the gate, and in `nix develop .#esp` `MICRORAKU_REQUIRE_ESP=1 just check` and `just test-qemu` (the Espressif QEMU lanes), `just test-wasm`, `just test-hw` on the boards attached; tier-1 instruction counts within ±1% on the whole suite (a miss goes to the maintainer, with its figures, as a re-base or a redesign); flash measured against D6; while it runs, no other code change to the core crates or the ports (M9b's hardware-only runs go on) |
 | M12 Size | ADR 0021, after M11, with the maintainer's go-ahead: step 0's measurements (feature symbols, string duplicates, the boot set's write census by object, the Rust heap's idle breakdown); the boot heap built on the host and kept in flash above the RAM arena as an entry of the prelude blob (on ESP boards moved to the `mr_prelude` partition, which `tools/run-hw`, the QEMU merged images, M10's `xtask release` and `microraku flash` then write: a prelude `.bin` per ESP board at its plan's `mr_prelude` offset (`0x20_2000` on `ESP_4MB`, `0x30_2000` on `ESP_S3_8MB`), amending ADR 0019 D2, D5 and D10), with its state record and allocation table, `make_writable` and a store into flash that panics; the section's CRC and the builder's source digest embedded in the firmware and no fallback (a mismatched section refuses to start; a stale `MICRORAKU_BIN` or a blob from other sources fails the firmware build); `pico2_gc_free_after_boot_min`, `heap-free-boot-v6m_min` and the `esp32c3`/`esp32s3` QEMU after-boot keys up by ≥ 48 KB; every ESP app image and every blob fits (the S3 lines with `MICRORAKU_REQUIRE_ESP=1` in the esp shell); tier-1 counts within +1%, a method-call-heavy program at most 5% slower on a Pico 2 and an ESP board (an ESTIMATE threshold: if missed, ADR 0021's open-question lever, the class method tables copied into RAM); the word-for-word test on every lane that exists by then; after the pre-M10 size pass, D4's `f64` parser, compressed messages and prelude without line tables (Pico 2 tethered −20 KB or more from step 1's figure); the `num-math`, `mmio` and `sprintf` features with stub natives and `HELLO`'s feature bits, their `requires` tags with expected skips for every board and variant; the RAM knobs and per-board Rust-heap limits and idle figures, with the host running `t/spec` on tier 0 under class M's Rust-heap limit and GC-heap floor; M12 does not build the class M lane: the lane, class M's budgets and its stack are M13a's (ADR 0021 step 4) |
@@ -409,8 +409,8 @@ was not included in the exported draft; this list is the working version.)
   passes `just test-hw` on silicon**, 118 of 118 in three runs with the
   GC heap in internal RAM (216,656 B, 152,144-152,208 B free after boot),
   with exactly its expected skips; its tethered build passes its tests
-  (its expected skips were missing); DBREAK0 caught the deliberate
-  overflow and safe boot reported it. The first run (115 of 118) found
+  (its expected skips were missing); the deliberate overflow reset the
+  board and safe boot reported it. The first run (115 of 118) found
   the banner lost after a reset (fixed by a 3 s console boot grace, ADR
   0018 D5 as amended), `t/spec/board-pull.raku` on the Pico's pin
   numbers and `t/hw/gc-idle.raku` asking too little GC heap (now `gc-free
@@ -418,10 +418,18 @@ was not included in the exported draft; this list is the working version.)
   passed 104 of 118: the watchdog reset the board during a `'x' x N` of
   8 MB, a byte-by-byte copy at about 2.7 µs a byte on PSRAM (fixed in
   vm-core: the repetition doubles, log2 n copies), and two tests assumed
-  a small heap (fixed); it is not re-run yet. The review moved GPIO16 and
-  GPIO46 (the e-ink panel's clock and power) to the PaperS3's refused
-  pins. **The C6 and C3 firmware has not run on any chip yet**; the
-  rest of step 10 comes per board as it arrives.
+  a small heap (fixed); re-run after the fixes, it passed 118 of 118. The
+  review moved GPIO16 and GPIO46 (the e-ink panel's clock and power) to
+  the PaperS3's refused pins. Then the user made the **Arduino Nano
+  ESP32** (`esp32s3-nano`) the S3's gating board for M9b instead of the
+  ESP32-S3-DevKitC-1, which the user does not have (ADR 0018 D12 and D14
+  as amended, and its note "Step 10, the S3's gating board"): its full
+  firmware passed 118 of 118 in three runs, and its tethered and
+  `gc-psram` builds 118 of 118, each with exactly its expected skips; a
+  capture of its console showed the ASSIST_DEBUG region monitor, not
+  DBREAK0, stopping the deliberate overflow on silicon; three overflows
+  in a row stopped autorun. **The C6 and C3 firmware has not run on any
+  chip yet**; the rest of step 10 comes per board as it arrives.
   The M9a criteria of ADR 0018 D14, as of 2026-12-04:
   1. **Holds.** The repo is on Rust 1.95.0; every re-based budget has a
      dated reason (step 0, 112 keys).
@@ -480,18 +488,27 @@ was not included in the exported draft; this list is the working version.)
 
   **M9b ("on silicon") is open for all three chips, the C6, the S3 and
   the C3.** No C6 or C3 board is attached, so none of criteria 7-11 has
-  been tried there. For the S3 the PaperS3 is not one of D14's gating
-  boards (criterion 7 names an ESP32-S3-DevKitC-1), so its runs close
-  nothing; on it criteria 7 (the internal-heap and tethered builds; not
-  `gc-psram`), 8 (blink's install, and an installed program's autorun
-  after a reset, on a plain GPIO LED, not the DevKitC's WS2812), 9 (the overflow's reset and report; not a
-  crash loop stopping autorun), 10 (open and close, `--hard-reset`,
-  `HELLO`, a watchdog reset reported; no separate re-install cache test
-  exists) and 11 (its `[hw]`, `[gc]` and after-boot `[ram]` keys; D7's
-  PSRAM acceptance undecided) hold as noted. UNVERIFIED on S3 silicon:
-  the WS2812 `LED`, the region monitor and the SP-monitor probe, the
-  `gc-psram` build's full run, the DevKitC and XIAO boards. M10 must not
-  publish an ESP firmware while a chip's M9b is open.
+  been tried there. **The S3's M9b is met except three items**, on its
+  gating board, the Arduino Nano ESP32 (ADR 0018 D14 as amended on
+  2026-12-04: the user's decision, replacing the ESP32-S3-DevKitC-1):
+  7 holds (the full firmware 118 of 118 in three runs, the `gc-psram`
+  build in one, the tethered build too, each with exactly its expected
+  skips); 8 holds on the board's plain GPIO `LED` (blink installs, an
+  installed program autoruns after a reset); 9 holds (the overflow's
+  reset reported by safe boot, a crash loop stopping autorun, the region
+  monitor recorded as the backstop that fired); 10 holds **except D6's
+  re-install cache test with the XIP CRC check**, which run-hw does not
+  have as written, **and a watchdog reset on the Nano** (open and close, `--reset`, `--hard-reset` and `HELLO`
+  work; the crash record survives the overflow's resets; a watchdog
+  reset was reported on the PaperS3, the same chip, not on the Nano);
+  11 holds **except D7's PSRAM acceptance**, not decided (the `[hw]`,
+  `[gc]` and after-boot `[ram]` keys are recorded). Until all three are
+  settled the S3's M9b stays open. UNVERIFIED on S3 silicon, outside the
+  criteria as amended: the WS2812 `LED` (no gating board has one; the
+  DevKitC firmwares use it), the SP-monitor probe, the B1 safe-boot
+  gesture, the DevKitC and XIAO boards. The PaperS3's runs gate nothing.
+  M10 must not publish an ESP firmware while a chip's M9b is open: so far
+  that is every chip, the S3 included.
 - **M11-M14:** designed on 2026-12-04 (ADR 0020 for M11 and M14, 0021
   for M12, 0022 for M13). Each ADR is accepted as a design after a
   two-critic review and a second review (PR #1); none is started. The
