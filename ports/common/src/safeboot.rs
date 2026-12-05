@@ -42,6 +42,14 @@ pub const CRASH_LIMIT: u8 = 3;
 /// Uptime after which the crash count is cleared (microseconds).
 pub const STABLE_US: u64 = 30_000_000;
 
+/// The watchdog period both firmware ports start (microseconds; ADR 0014,
+/// ADR 0018 D10): generous next to the longest thing the main loop does
+/// without feeding it (a slice, a collection, a flash sector erase). The
+/// RP2040's `LOAD` is twice this (erratum RP2040-E1), its period this.
+/// `xtask board`'s `watchdog_ms`, which tools/run-hw's deliberate hang
+/// ([`crate::proto::test::HANG`]) is timed against.
+pub const WATCHDOG_US: u32 = 8_000_000;
+
 /// Marks a record as ours (anything else: a cold boot).
 const MAGIC: u32 = 0x4D52;
 

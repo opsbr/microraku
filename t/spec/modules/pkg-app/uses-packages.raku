@@ -1,8 +1,9 @@
-# requires: pads
+# requires: pads, led
 # A project with packages (ADR 0013): `use` finds modules of the packages
 # in microraku.lock, installed in .microraku/dists/<sha256>/ (this is a
 # hand-made cache; `microraku pkg install` writes the real one). The
-# package reads the LED back after each step: `pads` (ADR 0018 D12).
+# package reads the LED back after each step: `pads` (ADR 0018 D12), on
+# the board's `LED` pin: `led`.
 use Test;
 use Board;
 use MicroRaku::Blinky:ver<0.2+>:auth<zef:microraku>;

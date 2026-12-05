@@ -1,23 +1,25 @@
-# repr('MMIO') typed at the prompt (ADR 0011) on a Pico (RP2040): the LED
-# (GPIO 25) on and off through SIO's registers and through its Pin, each
-# seeing the other, as t/repl/mmio.txt on the RP2350 (the RP2040's SIO has
-# GPIO_OUT_SET/CLR at 0x014/0x018). UNVERIFIED on a Pico 1 (M6).
+# repr('MMIO') typed at the prompt (ADR 0011) on an RP2040 board: its LED
+# on and off through SIO's registers and through its Pin, each seeing the
+# other, as t/repl/mmio.txt on the RP2350 (the RP2040's SIO has
+# GPIO_OUT_SET/CLR at 0x014/0x018). Board-aware: the LED is the board's
+# `LED` pin and its SIO bit that pin's GPIO number (`Pin.number`): GPIO 25
+# on a Pico, GPIO 6 on a Nano RP2040 Connect. UNVERIFIED on a Pico 1 (M6).
 # targets: board tethered
-# requires: chip rp2040
-> use Board; my $led = Pin.new(25, :out)
-Pin(25, :out)
+# requires: chip rp2040, led
+> use Board; my $led = Pin.new('LED', :out); my $n = $led.number; $led.read
+False
 > class SIO is repr('MMIO') is address(0xD000_0000) {
 *     has uint32 $.gpio-out     is rw is offset(0x010);
 *     has uint32 $.gpio-out-set is rw is offset(0x014);
 *     has uint32 $.gpio-out-clr is rw is offset(0x018);
-*     method led { $!gpio-out +> 25 +& 1 }
+*     method level(Int $pin) { $!gpio-out +> $pin +& 1 }
 * }
 (SIO)
-> SIO.gpio-out-set = 1 +< 25; say SIO.led, " ", $led.read
+> SIO.gpio-out-set = 1 +< $n; say SIO.level($n), " ", $led.read
 1 True
-> SIO.gpio-out-clr = 1 +< 25; say SIO.led, " ", $led.read
+> SIO.gpio-out-clr = 1 +< $n; say SIO.level($n), " ", $led.read
 0 False
-> $led.high; SIO.led
+> $led.high; SIO.level($n)
 1
-> $led.low; SIO.led
+> $led.low; SIO.level($n)
 0

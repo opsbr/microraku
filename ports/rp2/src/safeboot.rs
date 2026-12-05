@@ -7,10 +7,14 @@
 //!   `MSPLIM` at the bottom of the stack, on the RP2040 MPU no-access
 //!   regions below both stacks), so an overflow faults instead of
 //!   overwriting a heap; the chip's `HardFault` entry moves to a safe
-//!   stack and calls [`hard_fault`]. On the RP2040 an overflow locks the
-//!   core up instead (the fault's own stacking faults) until the watchdog
-//!   resets it; the next boot tells it from a hang by the stack paint
-//!   ([`board_name`]: "restarted after a stack overflow (likely)").
+//!   stack and calls [`crash_on_fault`]. The RP2350's records every
+//!   HardFault, an `MSPLIM` overflow included, as a fault; the RP2040's
+//!   records a fault with SP at a stack's guard as a stack overflow
+//!   (`rp2_logic::safeboot::fault_cause`). Should an RP2040 overflow lock
+//!   the core up instead (the fault's own stacking faulting, as ADR 0014
+//!   expected), the watchdog resets it and the next boot tells it from a
+//!   hang by the stack paint ([`board_name`]: "restarted after a stack
+//!   overflow (likely)").
 //! - **Watchdog LOAD**: the chip's (`rp2_logic::chip::Chip::watchdog_load`:
 //!   twice the period on the RP2040, erratum RP2040-E1).
 //! - **Watchdog**: started at boot with [`WATCHDOG_US`]; [`feed`] reloads
@@ -45,8 +49,9 @@ use crate::chip;
 use crate::clock;
 
 /// Watchdog period: generous next to the longest thing thread mode does
-/// without feeding it (a slice, a collection, a flash sector erase).
-pub const WATCHDOG_US: u32 = 8_000_000;
+/// without feeding it (a slice, a collection, a flash sector erase); the
+/// port-neutral one (`xtask board`'s `watchdog_ms`).
+pub const WATCHDOG_US: u32 = safeboot::WATCHDOG_US;
 
 /// The watchdog's `LOAD` for [`WATCHDOG_US`] on this chip (RP2040-E1
 /// doubles it there).
@@ -89,9 +94,10 @@ pub fn boot(psm_reset: bool) -> Decision {
 /// follows a crash or skips autorun.
 pub fn board_name(d: &Decision) -> &'static str {
     const _: () = assert!(CRASH_LIMIT == 3, "update the safe-boot banner");
-    // The RP2040 locks up on a stack overflow and only the watchdog ends
-    // it: a disturbed stack paint tells it from a hang (the RP2350's
-    // MSPLIM makes an overflow a recorded fault).
+    // An RP2040 overflow that locks the core up (not the recorded one,
+    // `LastReset::Overflow` below) ends only by the watchdog: a disturbed
+    // stack paint tells it from a hang (the RP2350's MSPLIM makes an
+    // overflow a recorded fault).
     #[cfg(feature = "rp2040")]
     if d.autorun && safeboot::likely_stack_overflow(d, chip::stack_paint_disturbed()) {
         return concat!(
@@ -110,12 +116,12 @@ pub fn board_name(d: &Decision) -> &'static str {
         (true, LastReset::Watchdog) => {
             concat!(board_name!(), " (restarted after a hang: watchdog)")
         }
-        // Neither is recorded or reported on the RP2: no overflow
-        // backstop records `Cause::Overflow` (the RP2350's is a fault),
-        // and `rp2_logic::safeboot::reset_kind` never says brown-out.
+        // The RP2040's HardFault records an overflow at a stack's guard
+        // (the RP2350's MSPLIM overflow is a fault).
         (true, LastReset::Overflow) => {
             concat!(board_name!(), " (restarted after a stack overflow)")
         }
+        // `rp2_logic::safeboot::reset_kind` never says brown-out.
         (true, LastReset::Clean | LastReset::BrownOut) => board_name!(),
     }
 }
@@ -225,12 +231,19 @@ fn crash(cause: Cause) -> ! {
     reset_with(cause)
 }
 
-/// The HardFault handler proper, entered from the chip's `HardFault`
-/// (`crate::chip`) on a safe stack.
+/// The HardFault handler proper on the RP2350, entered from the chip's
+/// `HardFault` (`crate::chip`) on a safe stack.
+#[cfg(feature = "rp235xa")]
 pub extern "C" fn hard_fault() -> ! {
+    crash_on_fault(Cause::Fault)
+}
+
+/// A HardFault, recorded as `cause` (a fault, or on the RP2040 a stack
+/// overflow), on a safe stack.
+pub fn crash_on_fault(cause: Cause) -> ! {
     #[cfg(feature = "defmt")]
     defmt::error!("HardFault");
-    crash(Cause::Fault)
+    crash(cause)
 }
 
 #[panic_handler]

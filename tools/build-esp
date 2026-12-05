@@ -5,6 +5,7 @@
 # attached (ADR 0018 steps 5 and 6):
 #
 #   tools/build-esp esp32c6-devkitc            # ESP32-C6-DevKitC-1
+#   tools/build-esp esp32c6-nesso              # Arduino Nesso N1
 #   tools/build-esp esp32c3-rust tethered      # without the compiler
 #   tools/build-esp esp32c3-qemu               # Espressif QEMU's esp32c3
 #   tools/build-esp esp32s3-devkitc            # ESP32-S3-DevKitC-1 (esp toolchain)

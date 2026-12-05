@@ -1,4 +1,4 @@
-# requires: gc-free 142000
+# requires: gc-free 142000, led
 # The tier-1 rehearsal of M2's blink: a react loop on the board's event
 # path. Supply.interval runs on a HAL timer, so every tick is the alarm
 # interrupt pushing TimerFired into the EventRing, the scheduler draining

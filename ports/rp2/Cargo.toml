@@ -4,13 +4,14 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.95"
 license = "Artistic-2.0"
-description = "MicroRaku tier-2 firmware for the rp2 boards: Raspberry Pi Pico (RP2040) and Pico 2 (RP2350) on Embassy"
+description = "MicroRaku tier-2 firmware for the rp2 boards: Raspberry Pi Pico (RP2040), Pico 2 (RP2350) and Arduino Nano RP2040 Connect on Embassy"
 publish = false
 
 # One port for both chips (ADR 0014 D1): every build selects exactly one
-# board (`board-pico2`, `board-pico`), which implies its chip and boot
-# block, and passes the chip's target (`.cargo/config.toml` has the
-# aliases `cargo pico2` and `cargo pico`); `build.rs` refuses any other
+# board (`board-pico2`, `board-pico`, `board-nano-rp2040`), which implies
+# its chip and boot block, and passes the chip's target
+# (`.cargo/config.toml` has the aliases `cargo pico2`, `cargo pico` and
+# `cargo nano-rp2040`); `build.rs` refuses any other
 # combination with one sentence. A standalone workspace: linker scripts
 # and probe-rs runners live here, away from the host workspace at the
 # repo root.
@@ -40,6 +41,10 @@ standalone-repl = ["board-runtime/standalone-repl"]
 board-pico2 = ["rp235xa"]
 # The RP2040 (M6 step 5; not run on a Pico 1 yet: UNVERIFIED on silicon).
 board-pico = ["rp2040", "boot2-w25q080"]
+# The Arduino Nano RP2040 Connect (an RP2040 with 16 MB of flash: the
+# W25Q080 boot2, as pico-sdk's board header; rp2_logic::boards::NANO_RP2040).
+# Not run on silicon yet: UNVERIFIED.
+board-nano-rp2040 = ["rp2040", "boot2-w25q080"]
 
 # Chips: exactly one, implied by the board.
 rp235xa = ["embassy-rp/rp235xa"]
@@ -47,13 +52,15 @@ rp235xa = ["embassy-rp/rp235xa"]
 # tree through static_cell) falls back to critical sections.
 rp2040 = ["embassy-rp/rp2040", "portable-atomic/critical-section"]
 
-# The RP2040's second stage bootloader for the Pico's W25Q16 flash: a
+# The RP2040's second stage bootloader for the Pico's W25Q16 flash (and
+# the Nano RP2040 Connect's, whose QE bit is set in production): a
 # Cargo feature because a build script cannot enable a dependency's
 # feature; `build.rs` checks it is the board definition's `boot`.
 boot2-w25q080 = ["embassy-rp/boot2-w25q080"]
 # Test-only tether requests (`proto::cmd::TEST`: a deliberate stack
-# overflow, ADR 0014 D8), for tools/run-hw's overflow check, which builds
-# and flashes such a firmware for that one test. Never in a release build.
+# overflow, ADR 0014 D8, and a deliberate hang), for tools/run-hw's
+# overflow and watchdog checks, which build and flash such a firmware for
+# those two tests. Never in a release build.
 test-commands = ["board-runtime/test-commands"]
 # Debug logging over RTT with defmt. Off by default: the console and the
 # tether protocol (USB CDC) never depend on it (docs/design.md, "Test

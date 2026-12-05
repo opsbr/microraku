@@ -3,6 +3,7 @@
 # build names the target and the board, as the aliases do.
 #
 #   cargo c6           # ESP32-C6-DevKitC-1 (riscv32imac), release
+#   cargo c6-nesso     # Arduino Nesso N1 (ESP32-C6)
 #   cargo c3           # ESP32-C3-DevKit-RUST-1 (riscv32imc), release
 #   cargo c3-qemu      # Espressif QEMU's esp32c3 machine (UART0 console)
 #   cargo c6 --no-default-features   # the tethered profile
@@ -35,6 +36,7 @@
 
 [alias]
 c6 = "build --release --target riscv32imac-unknown-none-elf --features board-esp32c6-devkitc"
+c6-nesso = "build --release --target riscv32imac-unknown-none-elf --features board-esp32c6-nesso"
 c3 = "build --release --target riscv32imc-unknown-none-elf --features board-esp32c3-rust"
 c3-qemu = "build --release --target riscv32imc-unknown-none-elf --features board-esp32c3-qemu"
 s3 = "build --release -Zbuild-std=core,alloc --target xtensa-esp32s3-none-elf --features board-esp32s3-devkitc"

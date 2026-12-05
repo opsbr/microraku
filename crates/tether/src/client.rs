@@ -370,12 +370,26 @@ impl<T: HostTransport> Board<T> {
     }
 
     /// A test request ([`proto::cmd::TEST`]): `code` is one of
-    /// [`proto::test`]. Only a `test-commands` firmware knows it. Its one
-    /// request (a stack overflow) resets the board, so, as for
+    /// [`proto::test`]. Only a `test-commands` firmware knows it. Each
+    /// request (a stack overflow, a hang) ends in a reset, so, as for
     /// [`reset`](Self::reset), the port going away after it was sent
     /// counts as done.
     pub fn test_command(&mut self, code: u8) -> Result<(), Error> {
         self.call_then_gone(cmd::TEST, &[code], true).map(|_| ())
+    }
+
+    /// Hangs the board on purpose ([`proto::test::HANG`], a
+    /// `test-commands` firmware only): it replies, then stops feeding its
+    /// watchdog, which resets it one period later. The request is sent at
+    /// most three times, so no copy of it can reach the board after that
+    /// reset (which would hang it again): with the default link, the last
+    /// goes 2 s after the first, well inside the 8 s period.
+    pub fn test_hang(&mut self) -> Result<(), Error> {
+        let saved = self.link.config;
+        self.link.config.retries = saved.retries.min(2);
+        let r = self.test_command(proto::test::HANG);
+        self.link.config = saved;
+        r
     }
 
     /// Returns the board to its plain console.

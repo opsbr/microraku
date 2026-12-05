@@ -52,8 +52,10 @@ SRAM5 up to `0x2004_2000`), 2 MiB QSPI flash on the Pico with a 256-byte
 second stage bootloader (boot2) at the start of flash, a Cortex-M0+
 (ARMv6-M: no `MSPLIM`, no atomic read-modify-write, no hardware 64-bit
 multiply or divide, strict alignment, an 8-region PMSAv6 MPU, no
-MemManage fault, and a fault while stacking for HardFault locks the core
-up) at 125 MHz by embassy-rp's default, no FPU, and float/double routines
+MemManage fault, and, as first read here, a fault while stacking for
+HardFault locks the core up: amended by "M6 status notes", step 7 on an
+RP2040, where a thread-stack overflow reached the HardFault handler) at
+125 MHz by embassy-rp's default, no FPU, and float/double routines
 in the boot ROM (doubles from ROM v2, i.e. B1 silicon).
 
 **No RP2040 is connected on this machine.** Every runtime number below
@@ -124,7 +126,7 @@ not regress.
 
 | # | Question | Decision | Key number |
 | --- | --- | --- | --- |
-| D1 | Port shape | One Cargo workspace `ports/rp2`, exactly one chip feature per build (`rp2040` or `rp235xa`), one board definition per build, shared code plus small chip modules; `rp2350-logic` → `rp2-logic` holding both chips' tables; on the RP2040 thread mode runs on its own stack at the bottom of SRAM (PSP), handlers on 4 KiB in SRAM5 (MSP), both behind MPU guards; an overflow there is a lockup ended by the watchdog | embassy-rp builds one chip per build (rp-pac `compile_error!`) |
+| D1 | Port shape | One Cargo workspace `ports/rp2`, exactly one chip feature per build (`rp2040` or `rp235xa`), one board definition per build, shared code plus small chip modules; `rp2350-logic` → `rp2-logic` holding both chips' tables; on the RP2040 thread mode runs on its own stack at the bottom of SRAM (PSP), handlers on 4 KiB in SRAM5 (MSP), both behind MPU guards; an overflow there is recorded by the HardFault handler (amended in M6 step 7 on an RP2040; first decided as a lockup ended by the watchdog) | embassy-rp builds one chip per build (rp-pac `compile_error!`) |
 | D2 | `just check` | Add `thumbv6m-none-eabi` to `rust-toolchain.toml` and `embedded_targets`; check `ports/common` for v6m, `board-runtime` without `standalone-repl`, and `ports/rp2` for both boards and the Pico's tethered profile | ~1 s more; no core change |
 | D3 | RP2040 RAM, standalone REPL | **The standalone REPL runs on the RP2040** (option c): a fixed split, per-board `max_depth` 20 with the real stack check as backstop, after three boot-RAM cuts; it stays the Pico's default only if a Pico 1 meets a fixed floor (≥ 48 KB GC heap free after boot, plus named programs); otherwise the `tethered` profile ships and says so everywhere | ~82 KB GC heap free with the REPL, ~94 KB tethered-only, after the cuts (ESTIMATE) |
 | D4 | Num on the RP2040 | f64 on every board (there is no f32 build); add/sub/mul/div through the boot ROM via port-local shims that send NaN, ∞ and division by zero to compiler-builtins; conversions never use the ROM; embassy-rp's `intrinsics`/`rom-v2-intrinsics` stay off | f32 would save 1–4% of a Num op and 0 B of GC heap (ESTIMATE) |
@@ -276,7 +278,12 @@ Decision for the RP2040:
   which costs 1 KiB of GC heap. Both exceed every frame of their stack
   (the thread stack's largest is 4,960 B; handler frames are checked from
   the ELF in D8).
-* **What an overflow does on the M0+.** A large frame does `sub sp, #N`
+* **What an overflow does on the M0+.** *Amended by "M6 status notes",
+  "Step 7 on an RP2040: the deliberate overflow": on silicon the
+  HardFault handler runs and records the overflow at fault time, and
+  safe boot reports "restarted after a stack overflow" about 1 s after
+  it; the lockup below did not happen, and the paint stays only as the
+  fallback for one that does.* As first decided: a large frame does `sub sp, #N`
   before its first store, so SP is already inside the guard when the
   store faults; the fault escalates to HardFault, whose entry must push
   8 words at that SP, and a fault while stacking for HardFault **locks
@@ -1021,9 +1028,11 @@ table above (7 + 9 + 2). Any other skip fails the M6 exit criterion, so
 * **What runs on the Pico 1:** the same tier-1 set, the `t/repl`
   transcripts (expected skips above), install and autorun (blink),
   packages, `t/hw`, the Num files (D4), and the deliberate overflow,
-  which must end in a lockup, a watchdog reset and safe boot's
-  "restarted after a stack overflow (likely)" line, with the watchdog
-  period measured (E1).
+  which must end in safe boot's "restarted after a stack overflow" line,
+  about 1 s after the request (amended by "M6 status notes", step 7 on
+  an RP2040: the HardFault handler records it; first decided as a
+  lockup, a watchdog reset and "(likely)", with the watchdog period
+  measured (E1), which is left to a check of its own).
 * **Budgets for the Pico 1** in per-board tables, the Pico 2's moving
   too so both read the same way: `[hw.pico2]`/`[gc.pico2]` (today's
   `[hw]`/`[gc]`) and `[hw.pico]`/`[gc.pico]`, with `# metric
@@ -1427,6 +1436,232 @@ below is UNVERIFIED on silicon):
   milestone row names it; the `tether::board_oom` test no longer fails
   under load (a repetition may raise one high-water mark of the
   simulated link's buffers; a leak grows the heap on every one).
+
+**Step 7 on an RP2040: the deliberate overflow** (2026-12-04, the first
+RP2040 run, the user's Nano RP2040 Connect, `nano-rp2040`; amends D1's
+"What an overflow does on the M0+" and D8's tier-2 overflow check):
+
+* **Found:** run-hw's overflow check (a `test-commands` firmware:
+  frames of `push` 20 B, `sub sp` 1,036 B, then `__aeabi_memclr`) came
+  back after 1,049 ms as "nano-rp2040 (restarted after a fault)": the
+  HardFault handler ran and recorded `Cause::Fault`. There was no lockup
+  and no 8 s watchdog: D1's premise, that a fault while stacking the
+  HardFault entry at a PSP inside the guard locks the M0+ up, does not
+  hold on this core. The probable reason (unconfirmed: no debugger was
+  attached) is ARMv6-M's own rule: the core locks up only for a fault
+  taken while its execution priority is already -1 or -2, inside
+  HardFault or NMI. A fault while stacking an exception entry from
+  thread mode (priority above 0) is taken as HardFault, with the stacked
+  frame invalid; so the guard most likely did block the entry's stores,
+  and D1 over-read the lockup rule. (The other reading, that the entry's
+  stores got through below SRAM, with `MPU_CTRL.HFNMIENA` off, step 5's
+  deviation 4, is less likely: that bit only matters while HardFault or
+  NMI runs, not while a thread-mode fault is being stacked.)
+* **Decided:** the overflow is recorded at fault time, as on the ESP
+  boards. The RP2040's `HardFault` entry (`chip/rp2040.rs`) passes
+  `EXC_RETURN`, MSP and PSP to the handler before it moves SP to a fresh
+  MSP; `rp2_logic::safeboot::fault_cause` (a host test) records
+  `Cause::Overflow` when the interrupted stack's pointer (PSP from thread
+  mode, else MSP) is below that stack's bottom plus 36 B (the entry's
+  frame with alignment, also the largest `push`), else `Cause::Fault`.
+  Safe boot then says "restarted after a stack overflow" (not "likely"),
+  and the reset is the watchdog's forced one, so M6's "a deliberate stack
+  overflow on the Pico 1 ends in a watchdog reset that safe boot reports"
+  holds. The stack paint and "restarted after a stack overflow (likely)"
+  stay as the fallback for an overflow that does lock the core up.
+  `tools/run-hw`'s check expects "restarted after a stack overflow" on
+  every RP2040 board, with no minimum time (it was 6 s). The Pico 2
+  (`MSPLIM`, a recorded fault) and the tier-1 v6m lane (`PSPLIM` on the
+  M33, check 20: "restarted after a fault") are unchanged: neither runs
+  the M0+'s entry.
+* **Consequence:** the overflow check no longer measures the watchdog's
+  period, so E1's doubled `LOAD` stays UNVERIFIED on silicon until a
+  check lets the watchdog time out (a `test-commands` request that stops
+  feeding it: later work). `docs/board.md` (the RP2040's "Stacks" row,
+  the "(likely)" banner), `docs/testing.md` (the deliberate overflow on
+  a Pico 1) and D1 and D8 above (marked inline) were corrected to match.
+  The new handler is built and host-tested only; a run-hw on the Nano is
+  still to confirm it. Test request `HANG` added since (`--test-hang`,
+  run-hw's test 11: the watchdog's reset timed against its 8 s period on
+  every board); E1 stays UNVERIFIED until it has run on an RP2040.
+  (Both since confirmed on the Nano: "First RP2040 silicon" below.)
+
+**The Nano RP2040 Connect's first runs: pin edges and the idle share**
+(2026-12-04, two run-hw runs on `nano-rp2040`):
+
+* **Pin edges.** `t/hw/edges.raku`'s "alternating rising and falling, in
+  order" failed in both runs with the same shape, `...rf` then `fr`
+  (`rfrfrfrfrfrfrfrffrfrf...`), and the second run's flood counted 9
+  dropped falling edges for 8: one falling edge too many, on a rise.
+  Two causes, both fixed:
+  * **The decoder.** `rp2_logic::pins::edges_since` and `decode_edges`
+    ordered a rise and a fall latched together by the level now alone
+    (high: fall, rise). From a reported low with the pad high now that is
+    a fall from a level the pin never left: the `ff`. And from a reported
+    high, a latched fall with the pad high again lost the rise back,
+    leaving the program low. Now `edges_since` counts the shortest run
+    that alternates from the level last reported, holds every latched
+    kind and ends at the level now (0-3 edges: from low, both latched
+    and high now is rise, fall, rise), and `decode_edges` emits it in
+    that order; a host test checks all 16 cases. The Pico 2 runs the
+    same code: its usual cases (one edge, or a pulse back to the same
+    level) decode as before.
+  * **The pad.** embassy-rp's `Flex::new` writes the whole pad register
+    with only `IE` set, which turns the input's Schmitt trigger off (on
+    at reset) on both chips. A pull moves the floating test pin slowly
+    through the threshold, and without hysteresis the input can toggle
+    more than once there: the likely source of the latched fall on a
+    rise. `ports/rp2/src/pins.rs` turns `SCHMITT` back on at a pin's
+    first claim (as the chip resets it; a later `Pin.new` leaves it
+    alone, as it leaves the drive and slew). UNVERIFIED until run-hw
+    runs `t/hw/edges.raku` on the Nano again. (It has since passed in
+    three runs: "First RP2040 silicon" below.)
+* **`t/hw/gc-idle-40k.raku`'s 90% idle share** failed on the Nano (1% of
+  the collections at idle; 1 of 67 on the host at its heap size): with
+  about 78 KB free after boot and 40 KB live, nearly every collection is
+  an allocation's. ADR 0015's step-2 table records the Pico 1's idle
+  share and sets no target for it, so the program asserts the 90% only
+  off the RP2040: on `Board::chip() eq 'rp2040'` test 2 passes with
+  "recorded, not targeted on the RP2040 (ADR 0015)" and its count, and
+  the `gc.idle_share_40k_pct_min` metric is printed as before.
+
+**First RP2040 silicon: the Arduino Nano RP2040 Connect** (2026-12-04;
+`just test-hw` through `tools/run-hw`'s picotool runner on the user's
+Arduino Nano RP2040 Connect, board `nano-rp2040`: RP2040 rev B2, 16 MB
+of flash, the USB serial its flash's unique ID; the full firmware of the
+tree as it stands with this note; logs of the runs were kept outside the
+repository):
+
+* **The board stands in for the Pico 1** (the user's decision): no Pico 1
+  is on this bench, and the Nano is the user's RP2040 board, so M6's
+  RP2040 criteria are read on it, an amendment of the criteria's board
+  as ADR 0018 made the Arduino Nano ESP32 the S3's gating board. What it
+  shares with a Pico 1: the chip, the firmware but for the board
+  definition's pins, USB strings and `:bootsel` text
+  (`rp2_logic::boards::NANO_RP2040`), the Pico's RAM split, `max_depth`
+  20, the W25Q080 boot2, the 2 MiB flash plan (the rest of its 16 MB is
+  left alone) and therefore the same `# requires:` tags and expected
+  skips. What it does not: the Pico's own definition (`pico`: `LED` and
+  `TEST0`/`TEST1` on GPIO 25, 2 and 3, a 2 MiB flash part) has still run
+  on no board, and the Nano has no BOOTSEL button (`docs/board.md`).
+* **Backup first**: `picotool save -a` of the whole flash as Arduino
+  shipped it, in `target/hw-backup/nano-rp2040-factory-<SERIAL>.bin`
+  (git-ignored).
+* **The first run: 113 of 118.** The five failures and their fixes, each
+  re-run since:
+  * `t/spec/board-names.raku` asserted a Pico's pins (`LED` GPIO 25,
+    `GP29` unnamed). It now reads each board's facts from tables keyed
+    by `Board::name()` (the Nano's `LED` is GPIO 6, its `GP` pins end at
+    `GP29`, its `TEST0`/`TEST1` are GPIO 25 and 15) and is tagged `led`.
+  * `examples/mmio-blink-rp2040.raku` toggled GPIO 25. It now takes the
+    board's `LED` and its `Pin.number`; since the host simulates only an
+    RP2350's registers, run-hw compares a board's output with
+    `examples/mmio-blink-rp2040.out` instead of the host's.
+  * `t/hw/edges.raku` ("alternating rising and falling, in order"), in
+    this run and the one before: the edge decoder's order and the pad's
+    Schmitt trigger ("The Nano RP2040 Connect's first runs" above).
+  * `t/hw/gc-idle-40k.raku`: its live set was not 40 KB. `@live[9_999]
+    = 0` on an empty Array doubles the capacity to 16,384 slots (64 KiB),
+    which with the ticks' arrays ran out of memory with 77,824 B free;
+    `(0 xx 625).Array` then index 9,999 makes exactly 10,000 slots
+    (40,032 B). Once it ran, its 90% idle share failed (1%), and it is
+    now skipped on the RP2040 as "recorded, not targeted" (above).
+  * The deliberate overflow came back as "restarted after a fault"
+    after 1,049 ms, not as D1's lockup and watchdog reset: the HardFault
+    handler now classifies it ("Step 7 on an RP2040: the deliberate
+    overflow" above).
+  And run-hw's BOOTSEL handling: the RP2040's boot ROM reports a USB
+  serial of its own (12 hex digits), not the flash unique ID that
+  `picotool --ser` matches and that the firmware's console reports. So
+  run-hw passes `--ser` only for a 16-digit flash ID, waits for its own
+  board's BOOTSEL by that ID, and after flashing adopts the serial of the
+  one console of the definition.
+* **Final: three runs, 119 of 119 each**, with exactly the board's 20
+  expected skips by tag (D8's 18 and ADR 0015 step 2's `t/qemu/gc-idle.raku`
+  and `t/hw/gc-idle.raku`, the Pico's list), under the board's own lock
+  (named by the definition and its USB serial). This machine has no
+  `runners.local.toml`, so the board was found without a table.
+  `t/hw/edges.raku` passed in all three, which confirms the decoder and
+  pad fixes above on silicon.
+* **The overflow and the watchdog on silicon.** The deliberate overflow
+  (run-hw's test 10) came back as "restarted after a stack overflow"
+  548-1,050 ms after the request in every run: the new HardFault
+  classification works on silicon (the step 7 note's "still to confirm").
+  The new deliberate hang (test 11, `--test-hang`: the main loop stops
+  feeding the watchdog): the console left USB 8,070-8,073 ms after the
+  request, and the board answered again at 8,585-8,595 ms, reporting
+  "restarted after a hang: watchdog". So RP2040-E1's doubled `LOAD` gives
+  the intended 8 s period, measured on silicon for the first time (E1 is
+  no longer UNVERIFIED).
+* **After boot**: 77,824 B of the 141,120 B GC heap free (the v6m QEMU
+  lane's `heap-free-boot-v6m_min` is 77,472), the Rust heap 12,232 B in
+  use idle, `repl: standalone`, `chip: rp2040`, handler stack peak 1,020
+  of 4,096 B after a whole run. Budgets (`budgets.toml`): `[ram]`'s
+  `nano_rp2040_gc_free_after_boot_min` and `nano_rp2040_rust_heap_idle_bytes`
+  exact, and `[gc.nano-rp2040]` and `[hw.nano-rp2040]` from the three
+  runs (worst + 25%, as the Pico 2's). Measured: the GC pause with 40 KB
+  live 3,049-3,092 us; the edge latency idle median 1,335-1,338 us,
+  while under the 40 KB GC load the median is 15,085-15,222 us with the
+  CPU idle only 1.9-2.2% (mostly a queue, not the event path; not
+  profiled); Num through the boot ROM add 22.69, mul 22.98-22.99, div
+  23.48-23.49 us per loop iteration; the REPL's deepest compile 26,560
+  B of the 32 KiB thread stack, the 50-line programs' 20,528 B.
+* **M6's criteria for the RP2040, on the Nano** (`docs/milestones.md`'s
+  M6 row, its RP2040 parts):
+  * `just test-hw` passes on the RP2040 board, chosen by its USB serial
+    and run under its own lock, with exactly the expected skips:
+    **holds** (three runs; 20 skips: D8's 18 and ADR 0015's two, as
+    above). It was found without `runners.local.toml`, which this
+    machine does not have.
+  * A deliberate stack overflow ends in a reset that safe boot reports:
+    **holds**, as amended by step 7 (the HardFault handler records it,
+    "restarted after a stack overflow", and the reset is the watchdog's
+    forced one); the watchdog's own timeout, with E1, holds too (the
+    hang check).
+  * Flash, RAM and GC-pause budgets recorded: **holds for the Nano's
+    tables** (`[flash] microraku_nano_rp2040_bytes`, the five
+    `nano_rp2040_*` `[ram]` keys, `[gc.nano-rp2040]`, `[hw.nano-rp2040]`
+    with the Num micro-benchmarks, `programs_stack_peak_bytes` and
+    `handler_stack_peak_bytes`). `[hw.pico]`, `[gc.pico]` and the
+    `pico_*` `--info` keys stay 0: no Pico 1 has run.
+  * `examples/blink.raku` installs and autoruns after a reset: it
+    installs (run-hw's test 6; the board had nothing installed, so it is
+    uninstalled again), and an installed program that blinks `LED`
+    (the packages test's `autorun.raku`, through `MicroRaku::Blinky`)
+    autoruns after a reset: 36-37 of its 40 blink lines on the console,
+    which run-hw opens about 1 s into the test. `examples/blink.raku` itself
+    autorunning after a reset is not a check of its own, as on the S3
+    boards.
+  * D3's acceptance: **holds**: 77,824 B (≥ 48 KB) free after boot, and
+    the Rust heap meets the contract from the boot figures (65,536 −
+    12,232 idle − 16,384 `max_ram_image` = 36,920 B ≥ the 32 KiB
+    `rust_heap_limit`; 53,304 B ≥ the 40 KiB `repl_heap_reserve`); every board transcript of `t/repl`
+    on its console, the d20 variants and `programs-*.txt` included
+    (run-hw's tests 3 and 4); 40 KB live (`t/hw/gc-40k.raku`, also
+    `gc-idle-40k.raku` and `latency-gc-40k.raku`); the overflow check.
+    So the RP2040's default size profile stays `full`, the standalone
+    REPL. The tethered profile has not run on the Nano (its expected
+    skips are written, not exercised).
+  * Num is f64, and `t/spec/num.raku`, `math-exact.raku`,
+    `coercions.raku`, `int64.raku`, `num-edges.raku`, `t/diff/nums.raku`
+    and `t/hw/num-rom.raku` pass, the micro-benchmarks recorded in
+    `[hw.nano-rp2040]`: **holds**. The boot ROM's version was not read;
+    it is v2 or later, since a v1 ROM starts no VM.
+  * `?abi`, `?mmio` and `HELLO`'s chip and REPL kind: **hold** (the
+    tether's runs and installs, `chip: rp2040`, `repl: standalone`; the
+    `chip rp2040` MMIO files `t/hw/mmio-rp2040.raku`,
+    `t/repl/mmio-rp2040.txt` and `examples/mmio-blink-rp2040.raku`
+    pass, and `t/hw/edge-storm-rp2040.raku` ends its 0.5 s react after
+    554-561 ms). The bytecode format is 1.3 since M7 (ADR 0016), the
+    tether protocol still 1.
+  * Not checked by these runs (they were listed open in M6's status):
+    the PSM-reset test of safe boot, the stack paint surviving a
+    watchdog reset (the paint's "(likely)" path, which the HardFault
+    classification now pre-empts for the deliberate overflow), a UF2
+    copied onto the BOOTSEL drive (run-hw loads the ELF with picotool),
+    and the boot ROM version. The BOOTSEL serial is **not** the flash
+    unique ID (above); `docs/board.md`'s USB row says what `--ser`
+    matches.
 
 ## Rejected
 

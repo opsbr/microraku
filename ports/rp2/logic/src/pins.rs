@@ -249,55 +249,74 @@ impl PinBank {
     }
 }
 
-/// Which edges happened since the edge task last reported `pin`, from the
-/// level it reported then (`last_level`), the edges latched since
-/// (`rose`, `fell`) and the level now.
+/// How many edges `pin` made since its edge task last reported it, from
+/// the level it reported then (`last_level`), the edges latched since
+/// (`rose`, `fell`) and the level now. A pin's edges alternate, so they
+/// are that many edges in turn from `last_level`: from low a rise first,
+/// from high a fall first ([`decode_edges`] turns them into events).
+///
+/// The count is the shortest run from `last_level` to `level_now` that
+/// holds every latched kind: an edge of the kind that leaves
+/// `last_level` makes it at least 1, one of the other kind at least 2,
+/// and a run ends at `level_now`, so it is even when the levels agree and
+/// odd when they differ (0 to 3).
 ///
 /// The latch alone can miss an edge: re-arming the interrupt clears it
 /// (embassy-rp does, so that no stale edge fires the interrupt), so an
 /// edge between the task's last read of the latch and the re-arm leaves
-/// no trace there; only the level remembers it. So a level that differs
-/// from `last_level` is an edge in its direction, and a latched edge that
-/// could not have happened from `last_level` (falling from low) means the
-/// opposite edge came first. Two edges of one direction still count as
-/// one: the latch is a bit, not a counter.
-pub fn edges_since(last_level: bool, rose: bool, fell: bool, level_now: bool) -> (bool, bool) {
-    let from_low = !last_level;
-    (
-        rose || (from_low && (level_now || fell)),
-        fell || (!from_low && (!level_now || rose)),
-    )
+/// no trace there; only the level remembers it. And it can hold more than
+/// the levels show: from low, a rise and a fall latched with the pad high
+/// now was rise, fall, rise (a pulse shorter than the interrupt latency
+/// on a rising pad, or a glitch on a slow edge: seen on a Nano RP2040
+/// Connect's pulled pin), never fall first, which would leave the
+/// program believing the pin fell from a level it never left. Two edges
+/// of one kind still count as one: the latch is a bit, not a counter.
+pub fn edges_since(last_level: bool, rose: bool, fell: bool, level_now: bool) -> u8 {
+    // The kind that leaves `last_level` and the kind that comes back.
+    let (away, back) = if last_level { (fell, rose) } else { (rose, fell) };
+    let changed = u8::from(last_level != level_now);
+    if back {
+        2 + changed
+    } else if away && changed == 0 {
+        2
+    } else {
+        changed
+    }
 }
 
-/// The events one GPIO interrupt reports for `pin`.
+/// The events of `count` edges of `pin` from `last_level` (see
+/// [`edges_since`]), oldest first: from low rising, falling, rising; from
+/// high falling, rising, falling.
 ///
-/// The RP2350 latches edges per pin in `IO_BANK0.INTR` (`EDGE_HIGH` for a
-/// rising edge, `EDGE_LOW` for a falling one) until software clears them.
-/// The firmware reads and clears the pin's two bits when its interrupt
-/// fires, then calls this with the pin's level at that moment. When both
-/// edges were latched (a pulse shorter than the interrupt latency) their
-/// order follows from the level now: high means low-high-... so the
-/// falling edge came first. Edges the program does not listen to
-/// (`wanted`) are dropped here. Both events carry `at_us`, the time the
-/// interrupt was handled.
+/// The RP2350 and the RP2040 latch edges per pin in `IO_BANK0.INTR`
+/// (`EDGE_HIGH` for a rising edge, `EDGE_LOW` for a falling one) until
+/// software clears them. The firmware reads and clears the pin's two bits
+/// when its interrupt fires, reads the pin's level, and counts the edges
+/// with [`edges_since`]. Edges the program does not listen to (`wanted`)
+/// are dropped here. Every event carries `at_us`, the time the interrupt
+/// was handled.
 pub fn decode_edges(
     pin: PinId,
-    rose: bool,
-    fell: bool,
-    level_now: bool,
+    last_level: bool,
+    count: u8,
     wanted: Edges,
     at_us: u64,
-) -> [Option<Event>; 2] {
+) -> [Option<Event>; 3] {
     let source = SourceId::pin(pin);
-    let rising = (rose && wanted.contains(Edges::RISING))
-        .then(|| Event::new(source, EventKind::PinRising, at_us));
-    let falling = (fell && wanted.contains(Edges::FALLING))
-        .then(|| Event::new(source, EventKind::PinFalling, at_us));
-    if level_now {
-        [falling, rising]
-    } else {
-        [rising, falling]
+    let mut out = [None; 3];
+    let mut rising = !last_level;
+    for slot in out.iter_mut().take(usize::from(count)) {
+        let (kind, edge) = if rising {
+            (EventKind::PinRising, Edges::RISING)
+        } else {
+            (EventKind::PinFalling, Edges::FALLING)
+        };
+        if wanted.contains(edge) {
+            *slot = Some(Event::new(source, kind, at_us));
+        }
+        rising = !rising;
     }
+    out
 }
 
 #[cfg(test)]
@@ -532,62 +551,92 @@ mod tests {
     #[test]
     fn edges_since_recovers_what_the_latch_lost() {
         // Latched and consistent with the levels: as latched.
-        assert_eq!(edges_since(false, true, false, true), (true, false));
-        assert_eq!(edges_since(true, false, true, false), (false, true));
-        assert_eq!(edges_since(false, true, true, false), (true, true));
+        assert_eq!(edges_since(false, true, false, true), 1);
+        assert_eq!(edges_since(true, false, true, false), 1);
+        assert_eq!(edges_since(false, true, true, false), 2);
+        assert_eq!(edges_since(true, true, true, true), 2);
         // Nothing latched, same level: nothing.
-        assert_eq!(edges_since(true, false, false, true), (false, false));
+        assert_eq!(edges_since(true, false, false, true), 0);
+        assert_eq!(edges_since(false, false, false, false), 0);
         // An edge cleared by the re-arm: the level tells.
-        assert_eq!(edges_since(false, false, false, true), (true, false));
-        assert_eq!(edges_since(true, false, false, false), (false, true));
+        assert_eq!(edges_since(false, false, false, true), 1);
+        assert_eq!(edges_since(true, false, false, false), 1);
         // A rise lost, then a latched fall back to low: both.
-        assert_eq!(edges_since(false, false, true, false), (true, true));
+        assert_eq!(edges_since(false, false, true, false), 2);
         // A fall lost, then a latched rise back to high: both.
-        assert_eq!(edges_since(true, true, false, true), (true, true));
-        // Decoded in order from the level now: low means rise then fall.
-        let (r, f) = edges_since(false, false, true, false);
-        assert_eq!(
-            kinds(decode_edges(2, r, f, false, Edges::BOTH, 0)),
-            [EventKind::PinRising, EventKind::PinFalling]
-        );
+        assert_eq!(edges_since(true, true, false, true), 2);
+        // A latched edge away and the level back where it was: the edge
+        // back was lost.
+        assert_eq!(edges_since(false, true, false, false), 2);
+        assert_eq!(edges_since(true, false, true, true), 2);
+        // The edge back latched and the level away: three edges.
+        assert_eq!(edges_since(false, true, true, true), 3);
+        assert_eq!(edges_since(false, false, true, true), 3);
+        assert_eq!(edges_since(true, true, true, false), 3);
+        assert_eq!(edges_since(true, true, false, false), 3);
     }
 
-    fn kinds(evs: [Option<Event>; 2]) -> Vec<EventKind> {
+    fn kinds<const N: usize>(evs: [Option<Event>; N]) -> Vec<EventKind> {
         evs.iter().flatten().map(|e| e.kind).collect()
     }
 
+    /// The events `edges_since` and `decode_edges` make together.
+    fn decode(last: bool, rose: bool, fell: bool, now: bool, wanted: Edges) -> Vec<EventKind> {
+        kinds(decode_edges(7, last, edges_since(last, rose, fell, now), wanted, 0))
+    }
+
     #[test]
-    fn edges_decode_in_plausible_order_and_filter() {
+    fn every_latch_and_level_decodes_to_an_alternating_run_that_ends_at_the_level() {
+        // All 16 cases: the events start with the edge that leaves the
+        // level last reported, alternate, end at the level now, and hold
+        // every latched kind; the replayed level is the program's.
+        for bits in 0..16u8 {
+            let (last, rose, fell, now) =
+                (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0);
+            let evs = decode(last, rose, fell, now, Edges::BOTH);
+            let mut level = last;
+            for k in &evs {
+                let up = *k == EventKind::PinRising;
+                assert_eq!(up, !level, "case {bits:04b}: {evs:?} does not alternate from {last}");
+                level = up;
+            }
+            assert_eq!(level, now, "case {bits:04b}: {evs:?} ends away from the level now");
+            assert!(!rose || evs.contains(&EventKind::PinRising), "case {bits:04b}");
+            assert!(!fell || evs.contains(&EventKind::PinFalling), "case {bits:04b}");
+            assert!(evs.len() <= 3);
+        }
+    }
+
+    #[test]
+    fn edges_decode_in_order_from_the_level_last_reported_and_filter() {
         use EventKind::{PinFalling as F, PinRising as R};
-        assert_eq!(
-            kinds(decode_edges(15, true, false, true, Edges::BOTH, 7)),
-            [R]
-        );
-        assert_eq!(
-            kinds(decode_edges(15, false, true, false, Edges::BOTH, 7)),
-            [F]
-        );
-        // A short pulse latched both edges: the level tells the order.
-        assert_eq!(
-            kinds(decode_edges(15, true, true, true, Edges::BOTH, 7)),
-            [F, R]
-        );
-        assert_eq!(
-            kinds(decode_edges(15, true, true, false, Edges::BOTH, 7)),
-            [R, F]
-        );
+        assert_eq!(decode(false, true, false, true, Edges::BOTH), [R]);
+        assert_eq!(decode(true, false, true, false, Edges::BOTH), [F]);
+        // A short pulse latched both edges and the level is back: in
+        // order from the level before it.
+        assert_eq!(decode(true, true, true, true, Edges::BOTH), [F, R]);
+        assert_eq!(decode(false, true, true, false, Edges::BOTH), [R, F]);
+        // From low, both latched and the pad high now (a Nano RP2040
+        // Connect's pulled pin on its way up, t/hw/edges.raku): rise,
+        // fall, rise. Ordered by the level now alone this was fall, rise:
+        // a fall from low, and 'ff' in the program's log.
+        assert_eq!(decode(false, true, true, true, Edges::BOTH), [R, F, R]);
+        assert_eq!(decode(true, true, true, false, Edges::BOTH), [F, R, F]);
+        // From high, a fall latched and the pad high again: the rise
+        // back is reported (it was lost before, leaving the program low).
+        assert_eq!(decode(true, false, true, true, Edges::BOTH), [F, R]);
         // Only listened edges become events.
-        assert_eq!(
-            kinds(decode_edges(15, true, true, false, Edges::FALLING, 7)),
-            [F]
-        );
-        assert!(kinds(decode_edges(15, true, false, true, Edges::FALLING, 7)).is_empty());
-        let e = decode_edges(4, false, true, false, Edges::BOTH, 42)
+        assert_eq!(decode(false, true, true, false, Edges::FALLING), [F]);
+        assert_eq!(decode(false, true, true, true, Edges::FALLING), [F]);
+        assert_eq!(decode(false, true, true, true, Edges::RISING), [R, R]);
+        assert!(decode(false, true, false, true, Edges::FALLING).is_empty());
+        let e = decode_edges(4, true, 1, Edges::BOTH, 42)
             .into_iter()
             .flatten()
             .next()
             .unwrap();
         assert_eq!(e.source, SourceId::pin(4));
+        assert_eq!(e.kind, F);
         assert_eq!(e.timestamp_us, 42);
     }
 }

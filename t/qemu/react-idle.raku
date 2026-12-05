@@ -1,3 +1,4 @@
+# requires: led
 # The tier-1 event path at its leanest: a react loop whose whenever body
 # toggles the LED (`'LED'`: GPIO 25 on the Picos and QEMU) first and allocates almost nothing, so the
 # board is idle and the heap quiet whenever the alarm interrupt fires.

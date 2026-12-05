@@ -7,7 +7,7 @@
 #   tools/run-hw [--list] [ELF] [FILE.raku...]
 #
 # Boards (ADR 0014 D8): every board has a board definition (`pico2`,
-# `pico` in ports/rp2/logic; `esp32c6-devkitc`, `esp32c3-rust`, ... in
+# `pico`, `nano-rp2040` in ports/rp2/logic; `esp32c6-devkitc`, `esp32c3-rust`, ... in
 # ports/esp/logic; read with `xtask board`). The boards of one
 # definition are a pool; a run goes through each pool selected, one after
 # the other, and takes the first free board of each:
@@ -21,7 +21,12 @@
 #     its USB product string (`microraku-pico2`, running microraku) or, in
 #     BOOTSEL, from its chip (USB 2e8a:000f is an RP2350, 2e8a:0003 an
 #     RP2040; read from /sys/bus/usb/devices, the IDs `picotool info`
-#     reports); two boards of one definition need tables. An ESP board is
+#     reports) when one definition has that chip; two boards of one
+#     definition need tables. An RP2040 in BOOTSEL names no board (the
+#     Pico and the Nano RP2040 Connect boot the same ROM): it is run only
+#     when MICRORAKU_HW_BOARDS or a table names its definition, and the
+#     run says how to name it; a pool so named takes a board on its
+#     console before one in BOOTSEL. An ESP board is
 #     never picked this way: its console is the chip's USB-Serial-JTAG,
 #     USB 303a:1001 whatever runs (ADR 0018 D5), which names no board; the
 #     run says how to name one it sees;
@@ -105,7 +110,11 @@
 #   5. one test per program: `microraku FILE` on the host and
 #      `microraku --board PORT FILE` on the board must print the same stdout
 #      and exit with the same status (a difference prints the first differing
-#      line, both statuses and the board's stderr); then the tethered REPL
+#      line, both statuses and the board's stderr); a program for a chip
+#      the host does not simulate (`# requires: chip rp2040`: the host's
+#      registers are an RP2350's) is compared with FILE.out next to it and
+#      exit status 0 instead (examples/mmio-blink-rp2040.out), and without
+#      one it fails; then the tethered REPL
 #      (one line in, the host REPL's answer out);
 #   6. t/hw/*.raku run on the board only (they measure real time and real
 #      pads, so there is no host reference): one passes when it exits 0
@@ -146,14 +155,21 @@
 #      the `test-commands` feature (never a release build) is flashed, told
 #      to overflow its stack (`microraku --board PORT --test-overflow`),
 #      and must come back with safe boot's report (the Pico 2: "restarted
-#      after a fault", its MSPLIM fault; a Pico: "restarted after a stack
-#      overflow (likely)" after the lockup and the 8 s watchdog, E1; an ESP
-#      board: "restarted after a stack overflow", trigger 2 or the S3's
-#      DBREAK0), the
+#      after a fault", its MSPLIM fault; an RP2040 board: "restarted after
+#      a stack overflow", its HardFault with SP at the MPU guard, ADR 0014's
+#      M6 step 7 note; an ESP board: "restarted after a stack overflow",
+#      trigger 2 or the S3's DBREAK0), the
 #      time to the reset printed as `# overflow-reset-ms`; then a
-#      requested reset clears it and the run's own firmware is flashed
-#      back. Skipped with runner `none`, which cannot flash, unless
-#      MICRORAKU_HW_FLASH_HOOK flashes the simulated board.
+#      requested reset clears it. Skipped with runner `none`, which cannot
+#      flash, unless MICRORAKU_HW_FLASH_HOOK flashes the simulated board;
+#  11. a deliberate hang on the same firmware (`--test-hang`: the main
+#      loop stops feeding the watchdog): the watchdog resets the board,
+#      which must answer again within [3/4 of the period, the period
+#      + 4 s] of the request (`xtask board`'s watchdog_ms) and say
+#      "restarted after a hang: watchdog"; the time printed as
+#      `# watchdog-reset-ms` and hw.<board>.watchdog_reset_ms; then the
+#      run's own firmware is flashed back. Skipped where test 10 is and
+#      on an emulated board (Espressif's QEMU resets on no watchdog).
 # A simulated board (MICRORAKU_HW_PORT=tcp:HOST:PORT, runner `none`; the
 # Espressif QEMU lanes of tools/test-qemu-esp, ADR 0018 D12) gets the
 # plain-console tests too: its console is the same TCP port, opened as
@@ -197,7 +213,7 @@
 #                         the simulated board, run as `HOOK ELF` wherever
 #                         a runner flashes (tools/test-qemu-esp --flash:
 #                         Espressif's QEMU restarted on the ELF's image,
-#                         the program store kept); test 10 then runs
+#                         the program store kept); tests 10 and 11 then run
 #   MICRORAKU_HW_BOARDS   the board definitions to run (above)
 #   MICRORAKU_BOARD       use only this [hw.boards.NAME]
 #   MICRORAKU_RUNNERS_LOCAL  the machine's runners.local.toml (default: the
@@ -338,9 +354,11 @@ is_def() {
 # HOW is `console` for a board running microraku (its USB product string
 # names the definition, /dev/serial/by-id) and `bootsel` for one in BOOTSEL
 # (its USB ID names the chip, /sys/bus/usb/devices: 2e8a:0003 RP2040,
-# 2e8a:000f RP2350; one line per definition of that chip).
+# 2e8a:000f RP2350; one line per definition of that chip), or
+# `bootsel-any` when several definitions have that chip (the RP2040's:
+# `pico`, `nano-rp2040`), so the USB ID names none of them.
 detect_attached() {
-    local f rest product serial d dev chip
+    local f rest product serial d dev chip how n
     shopt -s nullglob
     for f in "$by_id"/usb-microraku_*-if00; do
         rest="${f##*/usb-microraku_}"
@@ -360,12 +378,39 @@ detect_attached() {
             *) continue ;;
         esac
         serial="$(cat "$dev/serial" 2>/dev/null || true)"
+        n=0
         for d in "${defs[@]}"; do
-            [[ ${def_chip[$d]} == "$chip" ]] && echo "$d ${serial:--} bootsel"
+            [[ ${def_chip[$d]} == "$chip" ]] && n=$((n + 1))
+        done
+        how=bootsel
+        [[ $n -le 1 ]] || how=bootsel-any
+        for d in "${defs[@]}"; do
+            [[ ${def_chip[$d]} == "$chip" ]] && echo "$d ${serial:--} $how"
         done
     done
     shopt -u nullglob
     return 0
+}
+
+# auto_serials DEFINITION ATTACHED: the USB serials a pool of DEFINITION
+# takes without tables, from detect_attached's lines: its boards on their
+# console or in BOOTSEL by their chip; an RP2040 in BOOTSEL that another
+# definition could be too (`bootsel-any`) only when there is none of those.
+auto_serials() {
+    awk -v d="$1" '
+        $1 == d && $3 != "bootsel-any" { own[$2] = 1; n++ }
+        $1 == d && $3 == "bootsel-any" { any[$2] = 1 }
+        END { if (n) { for (s in own) print s } else { for (s in any) print s } }' <<<"$2" | sort -u
+}
+
+# bootsel_how DEFINITION: how to put a board of DEFINITION in BOOTSEL by
+# hand. The Nano RP2040 Connect has no BOOTSEL button: its REC pad is the
+# flash's chip select.
+bootsel_how() {
+    case $1 in
+        nano-rp2040) echo "connect REC to GND and press RST" ;;
+        *) echo "hold BOOTSEL while plugging it in" ;;
+    esac
 }
 
 # esp_attached: one line per ESP board on USB, "MAC TTY": every USB
@@ -446,13 +491,35 @@ if [[ -z ${_MICRORAKU_HW_GROUP:-} ]]; then
         fi
     elif [[ ${#wanted[@]} -gt 0 ]]; then
         for w in "${wanted[@]}"; do add_group "$w"; done
+        # One RP2040 in BOOTSEL is never the board of two pools (the Pico's
+        # and the Nano RP2040 Connect's firmware flashed in turn on one
+        # board): the run cannot tell which it is, so it has to be named.
+        if [[ ${#groups[@]} -gt 1 && -z ${MICRORAKU_HW_PORT:-} ]]; then
+            attached="$(detect_attached)"
+            shared="$(for g in "${groups[@]}"; do
+                auto_serials "$g" "$attached" | sed "s/\$/ $g/"
+            done | awk '{ n[$1]++; d[$1] = d[$1] (d[$1] == "" ? "" : ", ") $2 }
+                END { for (s in n) if (n[s] > 1) print s " (" d[s] ")" }' | sort)"
+            [[ -z $shared ]] ||
+                die "a board in BOOTSEL would be the board of several pools: USB serial ${shared//$'\n'/; }" \
+                    "its chip names no board: name it in runners.local.toml ([hw.boards.NAME] board = \"DEFINITION\", usb_serial = \"SERIAL\")," \
+                    "or set MICRORAKU_HW_BOARDS to its definition alone"
+        fi
     elif [[ -n ${MICRORAKU_HW_PORT:-} ]]; then
         die "MICRORAKU_HW_PORT names one board: set MICRORAKU_HW_BOARDS to its board definition (${defs[*]}) or MICRORAKU_BOARD"
     else
         attached="$(detect_attached)"
         for d in "${defs[@]}"; do
-            awk -v d="$d" '$1 == d { found = 1 } END { exit !found }' <<<"$attached" && add_group "$d"
+            awk -v d="$d" '$1 == d && $3 != "bootsel-any" { found = 1 } END { exit !found }' <<<"$attached" && add_group "$d"
         done
+        # A board in BOOTSEL whose chip several definitions share names no
+        # board: one is run only when a table or MICRORAKU_HW_BOARDS names it.
+        any_note=""
+        any_boards="$(awk '$3 == "bootsel-any" && !seen[$2]++ { printf "%s%s", sep, $2; sep = " " }' <<<"$attached")"
+        if [[ -n $any_boards ]]; then
+            any_defs="$(awk '$3 == "bootsel-any" && !seen[$1]++ { printf "%s%s", sep, $1; sep = ", " }' <<<"$attached")"
+            any_note="a board is in BOOTSEL (USB serial $any_boards) whose chip several board definitions have ($any_defs): set MICRORAKU_HW_BOARDS to its definition, or name it in runners.local.toml ([hw.boards.NAME] board = \"DEFINITION\", usb_serial = \"SERIAL\")"
+        fi
         # An ESP board's USB ID does not name its board (ADR 0018 D5): one
         # attached is run only when a table or MICRORAKU_HW_BOARDS names it.
         esp_note=""
@@ -461,9 +528,11 @@ if [[ -z ${_MICRORAKU_HW_GROUP:-} ]]; then
             esp_note="an ESP board is attached (USB 303a:1001, MAC $esp_macs): name it in runners.local.toml ([hw.boards.NAME] board = \"DEFINITION\", usb_serial = \"MAC\"; see runners.local.toml.example), or set MICRORAKU_HW_BOARDS to its definition"
         [[ ${#groups[@]} -gt 0 ]] ||
             die "no board found: no microraku board on USB and none in BOOTSEL" \
-                "connect one (hold BOOTSEL while plugging in a board without microraku firmware)," \
+                "connect one (put one without microraku firmware in BOOTSEL: hold BOOTSEL while plugging in a Pico; on a Nano RP2040 Connect connect REC to GND and press RST)," \
                 "or name the boards in runners.local.toml (see runners.local.toml.example)" \
+                ${any_note:+"$any_note"} \
                 ${esp_note:+"$esp_note"}
+        [[ -z $any_note ]] || echo "run-hw: $any_note" >&2
         [[ -z $esp_note ]] || echo "run-hw: $esp_note" >&2
     fi
     if [[ -n ${MICRORAKU_HW_PORT:-} && ${#groups[@]} -ne 1 ]]; then
@@ -499,7 +568,7 @@ if [[ -z ${_MICRORAKU_HW_GROUP:-} ]]; then
     # One TAP stream: each pool's run without its plan, its tests numbered
     # on and prefixed with its definition. A pool that bails out ends the
     # run there (exit 2).
-    per_group=$((11 + ${#programs[@]}))
+    per_group=$((12 + ${#programs[@]}))
     echo "1..$((per_group * ${#groups[@]}))"
     status=0
     off=0
@@ -567,6 +636,12 @@ esac
 # Espressif's QEMU (ADR 0018 D12): no pads, no real time (above).
 emulated=""
 [[ $(board_value emulated) == yes ]] && emulated=1
+# A board without an `LED` pin (`xtask board`'s `led none`: the Nesso N1,
+# whose LED is behind an I/O expander): the programs tagged `# requires:
+# led` are skipped, test 6 installs a counter instead of blink.raku and
+# the packages test blinks `TEST0`. An rp2 board (no `led` key) has one.
+no_led=""
+[[ $(board_value led) == none ]] && no_led=1
 flash_hook=()
 read -ra flash_hook <<<"${MICRORAKU_HW_FLASH_HOOK:-}"
 [[ ${#flash_hook[@]} -eq 0 || $runner == none ]] ||
@@ -679,8 +754,10 @@ elif [[ $board_port == esp ]]; then
             "or leave $hw_board out with MICRORAKU_HW_BOARDS"
     fi
 else
-    # No tables: the one attached board of this definition.
-    mapfile -t found < <(detect_attached | awk -v d="$hw_board" '$1 == d { print $2 }' | sort -u)
+    # No tables: the one attached board of this definition; one in
+    # BOOTSEL that another definition's chip could be too only when none
+    # names this definition (on its console, or in BOOTSEL by its chip).
+    mapfile -t found < <(auto_serials "$hw_board" "$(detect_attached)")
     if [[ ${#found[@]} -gt 1 ]]; then
         die "several $hw_board boards attached (USB serials ${found[*]})" \
             "name them in runners.local.toml ([hw.boards.NAME] board = \"$hw_board\", usb_serial = ...; see runners.local.toml.example)"
@@ -699,7 +776,7 @@ else
         esac
     else
         die "no $hw_board board attached: none on USB running microraku (product $(board_value usb_product)) and no $(board_value chip) in BOOTSEL" \
-            "connect one (hold BOOTSEL while plugging in a board without microraku firmware)," \
+            "connect one (put one without microraku firmware in BOOTSEL: $(bootsel_how "$hw_board"))," \
             "or leave $hw_board out with MICRORAKU_HW_BOARDS (e.g. MICRORAKU_HW_BOARDS=$(printf '%s\n' "${defs[@]}" | grep -vxF "$hw_board" | head -n 1))"
     fi
 fi
@@ -856,8 +933,23 @@ find_port() {
     elif [[ $board_port == esp ]]; then
         # By the MAC in sysfs: the tty's name can change on re-enumeration.
         [[ $usb_serial != - ]] && port="$(esp_tty_of "$usb_serial")"
+    elif [[ $usb_serial != - && -e $by_id/$usb_prefix$usb_serial-if00 ]]; then
+        port="$by_id/$usb_prefix$usb_serial-if00"
+    elif [[ $usb_serial != - && $usb_serial =~ ^[0-9A-Fa-f]{16}$ ]]; then
+        : # a flash unique ID whose console is not (yet) there
     elif [[ $usb_serial != - ]]; then
-        [[ -e $by_id/$usb_prefix$usb_serial-if00 ]] && port="$by_id/$usb_prefix$usb_serial-if00"
+        # An RP2040 found in BOOTSEL by its boot ROM's serial, which is not
+        # the flash unique ID its console reports (see detect_attached):
+        # once flashed, its console is the one of this definition, and its
+        # serial from then on is the console's.
+        shopt -s nullglob
+        matches=("$by_id/$usb_prefix"*-if00)
+        shopt -u nullglob
+        if [[ ${#matches[@]} -eq 1 ]]; then
+            port="${matches[0]}"
+            usb_serial="${port#"$by_id/$usb_prefix"}"
+            usb_serial="${usb_serial%-if00}"
+        fi
     else
         shopt -s nullglob
         matches=("$by_id/$usb_prefix"*-if00)
@@ -909,8 +1001,15 @@ flash_board() {
                 if exec 3<>"$port" 2>/dev/null; then
                     { stty raw -echo clocal <&3 && printf '\003bootsel\r' >&3; } 2>/dev/null || true
                 fi
+                # Wait for this board's BOOTSEL (its USB serial, the flash
+                # unique ID, is the console's): another RP2 in BOOTSEL on the
+                # bus must not end the wait.
                 for _ in $(seq 50); do
-                    picotool info >/dev/null 2>&1 && break
+                    if [[ -n ${usb_serial:-} && $usb_serial != - ]]; then
+                        picotool info --ser "$usb_serial" >/dev/null 2>&1 && break
+                    else
+                        picotool info >/dev/null 2>&1 && break
+                    fi
                     sleep 0.2
                 done
                 exec 3>&- 2>/dev/null || true
@@ -919,10 +1018,16 @@ flash_board() {
             # [device-selection]`: the file type follows the file (cargo's ELF has
             # no extension), and device selection comes last.
             pico_args=(load -v -x "$elf" -t elf)
-            [[ $usb_serial != - ]] && pico_args+=(--ser "$usb_serial")
+            # picotool's --ser matches the flash unique ID (16 hex digits),
+            # which the firmware's console and the RP2350's boot ROM report;
+            # the RP2040's boot ROM reports a 12-digit serial of its own
+            # (measured on a Nano RP2040 Connect, 2026-12-04) that --ser
+            # does not match: without it picotool takes the one RP2040 in
+            # BOOTSEL (several are refused before this, by selection).
+            [[ $usb_serial != - && $usb_serial =~ ^[0-9A-Fa-f]{16}$ ]] && pico_args+=(--ser "$usb_serial")
             if ! picotool "${pico_args[@]}" >"$flash_log" 2>&1; then
                 cat "$flash_log" >&2
-                die "no board found: picotool could not load $name" "put the $hw_board board in BOOTSEL mode (hold BOOTSEL while plugging it in)"
+                die "no board found: picotool could not load $name" "put the $hw_board board in BOOTSEL mode ($(bootsel_how "$hw_board"))"
             fi
             ;;
         espflash)
@@ -1012,9 +1117,9 @@ flash_board "$elf"
 wait_board
 
 # Tests 1-6, the programs, the tethered REPL, packages, constant tables,
-# the console's modem lines, the overflow (the multi-pool plan above
-# counts the same).
-total=$((6 + ${#programs[@]} + 5))
+# the console's modem lines, the overflow, the hang (the multi-pool plan
+# above counts the same).
+total=$((6 + ${#programs[@]} + 6))
 echo "1..$total"
 if [[ -z $info_ok ]]; then
     echo "not ok 1 - board info"
@@ -1609,7 +1714,8 @@ fi
 # alone, as tools/run-hw never replaces a user's program). Before the
 # install, with nothing installed, t/repl/run-none.txt (`:run` explains
 # that no program is installed), which the reference board, always with
-# blink.raku, can run nowhere else.
+# blink.raku, can run nowhere else. A board without an `LED` pin installs
+# a three-line counter instead of blink.raku.
 n=$((n + 1))
 problems=()
 : >"$work/hw.diag"
@@ -1636,13 +1742,24 @@ case $installed in
         if grep -Eq '^not ok|# SKIP' "$work/none.tap" || [[ $(grep -c '^ok ' "$work/none.tap") -lt $((2 * ${#none_files[@]})) ]]; then
             problems+=("${none_files[*]}: $(grep -E '^(not )?ok' "$work/none.tap" | head -4 | tr '\n' ' ')")
         fi
-        (cd "$root" && timeout -k 2 30 "$mr" --board "$port" --install examples/blink.raku) \
-            >"$work/inst.out" 2>&1 </dev/null || problems+=("--install examples/blink.raku: $(head -c 200 "$work/inst.out")")
+        # examples/blink.raku opens `LED`: a board without one installs a
+        # counter instead (and gets its blink.raku, if it had one, back).
+        inst_prog=examples/blink.raku
+        if [[ -n $no_led ]]; then
+            inst_prog="$work/count.raku"
+            printf '%s\n' '# tools/run-hw test 6: a program without the LED pin.' \
+                'for 1..3 -> $i { say "count $i" }' >"$inst_prog"
+        fi
+        (cd "$root" && timeout -k 2 30 "$mr" --board "$port" --install "$inst_prog") \
+            >"$work/inst.out" 2>&1 </dev/null || problems+=("--install ${inst_prog##*/}: $(head -c 200 "$work/inst.out")")
         timeout -k 2 10 "$mr" --board "$port" --info >"$work/info.inst" 2>/dev/null || true
-        [[ $(info_field "$work/info.inst" installed) == blink.raku ]] ||
+        [[ $(info_field "$work/info.inst" installed) == "${inst_prog##*/}" ]] ||
             problems+=("installed after --install: $(info_field "$work/info.inst" installed)")
         if [[ $installed == none ]]; then
             timeout -k 2 30 "$mr" --board "$port" --uninstall >/dev/null 2>&1 </dev/null || problems+=("--uninstall failed")
+        elif [[ ${inst_prog##*/} != blink.raku ]]; then
+            (cd "$root" && timeout -k 2 30 "$mr" --board "$port" --install examples/blink.raku) \
+                >"$work/inst.out" 2>&1 </dev/null || problems+=("re-installing examples/blink.raku: $(head -c 200 "$work/inst.out")")
         fi
         timeout -k 2 10 "$mr" --board "$port" --info >"$work/info.inst" 2>/dev/null || true
         [[ $(info_field "$work/info.inst" installed) == "$installed" ]] ||
@@ -1661,11 +1778,21 @@ esac
 # ---- programs ------------------------------------------------------------------
 # `# requires:` tags (ADR 0014 D8): the board's chip from its definition,
 # its GC heap free after boot from `--info` (programs are compiled on the
-# host, so `max-depth` does not apply to them).
+# host, so `max-depth` does not apply to them), its pads and its `LED`
+# pin from its definition (`emulated`, `led`).
 req_chip="$(board_value chip)"
 req_gc_free="$(info_field "$work/info" heap-free-boot)"
 req_pads=""
 [[ -z $emulated ]] || req_pads=no
+req_led=""
+[[ -z $no_led ]] || req_led=no
+# The chip whose registers the host simulates (an RP2350's, ADR 0014 D6):
+# a program whose `chip` tag leaves it out has no host reference, and its
+# reference is the expected stdout FILE.out next to it, with exit status 0
+# (examples/mmio-blink-rp2040.raku).
+host_chip="$(cd "$root" && timeout -k 2 30 "$mr" -e 'use Board; say Board::chip()' 2>/dev/null </dev/null)" ||
+    die "the host microraku could not name its simulated chip"
+[[ $host_chip =~ ^[a-z0-9]+$ ]] || die "the host microraku named its chip '$host_chip'"
 for rel in "${programs[@]}"; do
     n=$((n + 1))
     if [[ -n $emulated ]] && board_only "$rel"; then
@@ -1674,7 +1801,7 @@ for rel in "${programs[@]}"; do
         continue
     fi
     rc=0
-    why="$(unmet "$root/$rel" "$req_chip" "$req_gc_free" "" "$req_pads")" || rc=$?
+    why="$(unmet "$root/$rel" "$req_chip" "$req_gc_free" "" "$req_pads" "$req_led")" || rc=$?
     case $rc in
         1) echo "ok $n - $rel # SKIP $why"; tag_skips+=("$rel"); continue ;;
         2) echo "not ok $n - $rel"; echo "#     $why"; failed=$((failed + 1)); continue ;;
@@ -1690,10 +1817,23 @@ for rel in "${programs[@]}"; do
     fi
     f="$root/$rel"
     # Host: the reference. Programs run with the repository root as cwd, as
-    # `just spec` and tools/run-qemu run them.
+    # `just spec` and tools/run-qemu run them. For a chip the host does not
+    # simulate, FILE.out and exit status 0 (above).
     host_status=0
-    (cd "$root" && timeout -k 2 "$program_timeout" "$mr" "$f") >"$work/host.out" 2>"$work/host.err" ||
-        host_status=$?
+    ref=host
+    if host_why="$(unmet "$f" "$host_chip" "" "")"; then
+        (cd "$root" && timeout -k 2 "$program_timeout" "$mr" "$f") >"$work/host.out" 2>"$work/host.err" ||
+            host_status=$?
+    elif [[ -f ${f%.raku}.out ]]; then
+        ref=expected
+        cp "${f%.raku}.out" "$work/host.out"
+        : >"$work/host.err"
+    else
+        echo "not ok $n - $rel"
+        echo "#     no reference: the host cannot run it (${host_why/this board/the host}) and there is no ${rel%.raku}.out"
+        failed=$((failed + 1))
+        continue
+    fi
     start=$SECONDS
     board_status=0
     (cd "$root" && timeout -k 2 "$program_timeout" "$mr" --board "$port" "$f") \
@@ -1712,17 +1852,18 @@ for rel in "${programs[@]}"; do
     elif cmp -s "$work/host.out" "$work/board.out" && [[ $host_status -eq $board_status ]]; then
         echo "ok $n - $rel"
         echo "#     ${secs}s on the board"
+        [[ $ref == host ]] || echo "#     against ${rel%.raku}.out (${host_why/this board/the host})"
     else
         echo "not ok $n - $rel"
         line="$(cmp "$work/host.out" "$work/board.out" 2>/dev/null | sed -n 's/.* line \([0-9]*\).*/\1/p' || true)"
         if [[ -n $line ]]; then
             echo "#     first difference at line $line"
-            echo "#     host:  $(sed -n "${line}p" "$work/host.out")"
-            echo "#     board: $(sed -n "${line}p" "$work/board.out")"
+            printf '#     %-9s %s\n' "$ref:" "$(sed -n "${line}p" "$work/host.out")" \
+                board: "$(sed -n "${line}p" "$work/board.out")"
         elif ! cmp -s "$work/host.out" "$work/board.out"; then
-            echo "#     one output is a prefix of the other (host $(wc -l <"$work/host.out") lines, board $(wc -l <"$work/board.out"))"
+            echo "#     one output is a prefix of the other ($ref $(wc -l <"$work/host.out") lines, board $(wc -l <"$work/board.out"))"
         fi
-        echo "#     exit status: host $host_status, board $board_status"
+        echo "#     exit status: $ref $host_status, board $board_status"
         sed 's/^/#     board stderr: /' "$work/board.err" | head -8 || true
         failed=$((failed + 1))
     fi
@@ -1753,7 +1894,8 @@ fi
 # session (`:new`) has none of them (docs/board.md, "Programs with
 # modules"). The board ends with the program it had: blink.raku is
 # re-installed (or nothing, if nothing was); a board with another program
-# skips the install part, as test 6 does. About 10 s.
+# skips the install part, as test 6 does. The package blinks `LED`, or
+# `TEST0` on a board without an `LED` pin. About 10 s.
 n=$((n + 1))
 problems=()
 : >"$work/hw.diag"
@@ -1764,16 +1906,25 @@ pkg_env=(env MICRORAKU_PKG_OFFLINE=1 "MICRORAKU_PKG_INDEX=$pkg_reg/index.json"
     "MICRORAKU_PKG_MIRROR=$pkg_reg" "MICRORAKU_PKG_CACHE=$work/pkg-cache")
 pkg_desc="packages: pkg install (offline), the program on the board, installed with autorun, use in the REPL after it"
 mkdir -p "$pkg_app"
-cp "$root/t/pkg/app/META6.json" "$root/t/pkg/app/main.raku" "$pkg_app/"
+cp "$root/t/pkg/app/META6.json" "$pkg_app/"
+# The pin the package blinks: `LED`, or on a board without one `TEST0`
+# (every board definition names it, as the host does; a free pin).
+pkg_pin=LED
+[[ -z $no_led ]] || pkg_pin=TEST0
+sed "s/^blink('LED', /blink('$pkg_pin', /" "$root/t/pkg/app/main.raku" >"$pkg_app/main.raku"
+grep -q "^blink('$pkg_pin', " "$pkg_app/main.raku" ||
+    problems+=("t/pkg/app/main.raku has no line blink('LED', ...) to blink $pkg_pin with")
 # Long enough (about 4 s) that the console, opened once the board is back
 # on USB after the reset, sees it running: output nobody reads is dropped.
-cat >"$pkg_app/autorun.raku" <<'EOF'
+cat >"$pkg_app/autorun.raku" <<EOF
 use MicroRaku::Blinky;
 
-blink('LED', :times(20), :ms(100));
+blink('$pkg_pin', :times(20), :ms(100));
 say "done";
 EOF
-if ! command -v cargo >/dev/null 2>&1; then
+if [[ ${#problems[@]} -gt 0 ]]; then
+    tap_result "$pkg_desc"
+elif ! command -v cargo >/dev/null 2>&1; then
     echo "ok $n - $pkg_desc # SKIP no cargo to write the fixture registry (xtask pkg-fixtures)"
 elif ! (cd "$root" && cargo run --quiet -p xtask -- pkg-fixtures --out "$pkg_reg") >"$work/pkg.out" 2>&1; then
     problems+=("xtask pkg-fixtures failed: $(tail -n 3 "$work/pkg.out" | tr '\n' ' ')")
@@ -1837,7 +1988,7 @@ else
                     # No REPL to continue in: typed Raku is refused.
                     repl_expect 'use MicroRaku::Blinky' 'This board is tethered-only' "typed Raku was not refused"
                 else
-                    repl_expect "blink('LED', :times(1), :ms(1))" '^blink 1: off$' "the program's import of the package is gone"
+                    repl_expect "blink('$pkg_pin', :times(1), :ms(1))" '^blink 1: off$' "the program's import of the package is gone"
                     repl_expect 'use MicroRaku::Timing; pause-ms(1); say "timing linked"' '^timing linked$' "use of a module linked into the program failed"
                     repl_expect 'use MicroRaku::Nope' 'MicroRaku::Nope is not linked into this session' "use of a module that is not linked was not refused"
                     repl_expect 'use MicroRaku::Blinky:ver<0.2.0>' 'use takes no :ver, :auth or :api adverbs' "an adverb was not refused"
@@ -2087,26 +2238,33 @@ fi
 # board-runtime's `test-commands` (a tether request that recurses with
 # 1 KiB frames; never in a release build): the stack guard must stop it and
 # the next boot say so. The Pico 2's MSPLIM makes it a fault that safe boot
-# records ("restarted after a fault"); a Pico's M0+ locks up and the 8 s
-# watchdog (RP2040-E1: LOAD is twice the period) resets it, and the stack
-# paint makes it "restarted after a stack overflow (likely)". Then a
-# requested reset clears the record, and the run's own firmware goes back
-# on the board (its installed program is left alone).
+# records ("restarted after a fault"); on an RP2040 the HardFault handler
+# runs after all (ADR 0014 expected a lockup and the 8 s watchdog; the Nano
+# RP2040 Connect came back in about 1 s) and records a fault with SP at the
+# MPU guard as a stack overflow ("restarted after a stack overflow"); a
+# lockup would read "restarted after a stack overflow (likely)" after 8 s
+# and fail here. Then a requested reset clears the record; the test
+# firmware stays on the board for test 11.
 n=$((n + 1))
 problems=()
 : >"$work/hw.diag"
 ovf_desc="a deliberate stack overflow (a test-commands firmware) resets the board, and safe boot says so"
+# Why the test firmware is not flashed (test 11 is skipped for it too).
+test_fw_skip=""
 if [[ $runner == none && ${#flash_hook[@]} -eq 0 ]]; then
-    echo "ok $n - $ovf_desc # SKIP runner none cannot flash the test firmware"
+    test_fw_skip="runner none cannot flash the test firmware"
+    echo "ok $n - $ovf_desc # SKIP $test_fw_skip"
 elif [[ $board_port == esp && $(board_value overflow_guard) == none ]]; then
     # Espressif's QEMU `esp32c3` (ADR 0018 D9, D12): two triggers and no
     # NAPOT match, no ASSIST_DEBUG, the PMP the bootloader's: nothing
     # stops a Rust overflow, which runs into the statics and hangs.
-    echo "ok $n - $ovf_desc # SKIP $hw_board: no hardware stack guard (the software floor is the transcripts')"
+    test_fw_skip="$hw_board: no hardware stack guard (the software floor is the transcripts')"
+    echo "ok $n - $ovf_desc # SKIP $test_fw_skip"
 elif [[ $runner == probe-rs && $(board_value chip) == rp2350 ]]; then
     # A crash halts for an attached debugger on the RP2350 (DHCSR), and
     # probe-rs may leave the debugger enabled after its reset.
-    echo "ok $n - $ovf_desc # SKIP runner probe-rs: a crash halts for the debugger on the RP2350"
+    test_fw_skip="runner probe-rs: a crash halts for the debugger on the RP2350"
+    echo "ok $n - $ovf_desc # SKIP $test_fw_skip"
 else
     start=$SECONDS
     if [[ $board_port == esp ]]; then
@@ -2129,10 +2287,10 @@ else
         elf="$run_elf"
     fi
     case $(board_value chip) in
-        rp2040) want="$hw_board (restarted after a stack overflow (likely))"; min_ms=6000 ;;
-        # Trigger 2 over the guard (ADR 0018 D9): recorded as an overflow.
-        esp32*) want="$hw_board (restarted after a stack overflow)"; min_ms=0 ;;
-        *) want="$hw_board (restarted after a fault)"; min_ms=0 ;;
+        # The HardFault with SP at the MPU guard (ADR 0014, M6 step 7), or
+        # trigger 2 over the guard (ADR 0018 D9): recorded as an overflow.
+        rp2040 | esp32*) want="$hw_board (restarted after a stack overflow)" ;;
+        *) want="$hw_board (restarted after a fault)" ;;
     esac
     flash_board "$test_elf"
     wait_board "$work/info.test"
@@ -2157,7 +2315,6 @@ else
         else
             got="$(info_text "$work/info.ovf" board)"
             [[ $got == "$want" ]] || problems+=("board after the overflow: '$got', expected '$want'")
-            ((ms >= min_ms)) || problems+=("back after $ms ms: the watchdog's period is 8 s (RP2040-E1), so at least $min_ms ms")
             out="$(timeout -k 2 30 "$mr" --board "$port" -e 'say 6 * 7' 2>&1 </dev/null || true)"
             [[ $out == 42 ]] || problems+=("the board runs no code after the overflow: $out")
             # A requested reset is not a crash: the next banner is plain.
@@ -2170,6 +2327,102 @@ else
             fi
         fi
     fi
+    # The test firmware stays for test 11, which flashes the run's own back.
+    echo "#     $((SECONDS - start))s" >>"$work/hw.diag"
+    tap_result "$ovf_desc"
+fi
+
+# 11. A deliberate hang, on the same test-commands firmware: a tether
+# request after which the main loop spins without feeding the watchdog
+# (`microraku --board PORT --test-hang`; interrupts still run). The
+# watchdog must reset the board one period later (`xtask board`'s
+# watchdog_ms, 8 s: on the RP2040 through its doubled LOAD, erratum
+# RP2040-E1, which no other check reaches now that its HardFault handler
+# catches the overflow; on an ESP board the RTC watchdog, ADR 0018 D10)
+# and the next boot say so ("restarted after a hang: watchdog"). The
+# reset must come no sooner than 3/4 of the period after the request and
+# no later than the period and 4 s: its time is when the console left USB
+# (every real board's does at a chip reset: measured on the Nano RP2040
+# Connect and the Nesso N1, 2026-12-04), else when `--info` answered
+# again (a simulated board's TCP port stays). The board is then given up
+# to 30 s more to answer (an ESP board takes about 10 s from its reset to
+# its first answer, as after the overflow) and must name the hang. The
+# reset's time is printed as `# watchdog-reset-ms` and recorded as
+# hw.<board>.watchdog_reset_ms (a noisy board timing, no budget). Then
+# the run's own firmware goes back on the board (its installed program is
+# left alone). Skipped where test 10 is, and on an emulated board
+# (Espressif's QEMU: no watchdog reset; its firmware is flashed back).
+n=$((n + 1))
+problems=()
+: >"$work/hw.diag"
+hang_desc="a deliberate hang (a test-commands firmware) ends in a watchdog reset one period later, and safe boot says so"
+if [[ -n $test_fw_skip ]]; then
+    echo "ok $n - $hang_desc # SKIP $test_fw_skip"
+else
+    start=$SECONDS
+    period_ms="$(board_value watchdog_ms)"
+    limit_ms=$((period_ms + 4000))
+    answer_ms=$((limit_ms + 30000))
+    want="$hw_board (restarted after a hang: watchdog)"
+    hang_skip=""
+    if [[ $(board_value emulated) == yes ]]; then
+        # Espressif's QEMU does not reset on the RTC watchdog: the
+        # esp32s3-qemu lane's board, told to hang, had not come back 70 s
+        # later (2026-12-04). Its firmware is flashed back all the same.
+        hang_skip="$hw_board: no watchdog reset on Espressif's QEMU"
+    else
+        # The test firmware, back after test 10's reset.
+        wait_board "$work/info.hang0"
+    fi
+    if [[ -n $hang_skip ]]; then
+        :
+    elif [[ -z $info_ok ]]; then
+        problems+=("the test firmware did not answer --info before the hang")
+    else
+        t0=$(date +%s%N)
+        timeout -k 2 20 "$mr" --board "$port" --test-hang >"$work/hang.out" 2>&1 </dev/null ||
+            problems+=("--test-hang: $(head -c 200 "$work/hang.out")")
+        gone_ms=""
+        back_ms=""
+        while :; do
+            ms=$((($(date +%s%N) - t0) / 1000000))
+            ((ms <= answer_ms)) || break
+            # No reset seen by the window's end: no point waiting longer.
+            [[ -n $gone_ms ]] || ((ms <= limit_ms)) || break
+            find_port
+            if [[ -z $port ]]; then
+                # Reset: the console left USB.
+                [[ -n $gone_ms ]] || gone_ms=$ms
+                sleep 0.05
+            elif [[ -n $gone_ms ]] || ((ms >= period_ms / 2)); then
+                if timeout -k 1 3 "$mr" --board "$port" --info >"$work/info.hang" 2>/dev/null </dev/null; then
+                    back_ms=$((($(date +%s%N) - t0) / 1000000))
+                    break
+                fi
+                sleep 0.05
+            else
+                sleep 0.1
+            fi
+        done
+        if [[ -z $back_ms ]]; then
+            problems+=("no --info within $answer_ms ms of the hang (the watchdog's period: $period_ms ms; the console left USB at ${gone_ms:-no} ms)")
+            # Back for the firmware's flash (an ESP board: its line reset).
+            wait_board "$work/info.hang"
+        else
+            reset_ms="${gone_ms:-$back_ms}"
+            echo "#     hang to the reset: $reset_ms ms (the console left USB at ${gone_ms:-no} ms; the board answered again at $back_ms ms; the watchdog's period $period_ms ms)" >>"$work/hw.diag"
+            echo "# watchdog-reset-ms: $reset_ms"
+            check_metric hw.watchdog_reset_ms "$reset_ms" || problems+=("$why")
+            ((reset_ms * 4 >= period_ms * 3)) ||
+                problems+=("the board reset $reset_ms ms after the hang: before 3/4 of the watchdog's period ($period_ms ms)")
+            ((reset_ms <= limit_ms)) ||
+                problems+=("the board reset $reset_ms ms after the hang: later than the watchdog's period ($period_ms ms) and 4 s")
+            got="$(info_text "$work/info.hang" board)"
+            [[ $got == "$want" ]] || problems+=("board after the hang: '$got', expected '$want'")
+            out="$(timeout -k 2 30 "$mr" --board "$port" -e 'say 6 * 7' 2>&1 </dev/null || true)"
+            [[ $out == 42 ]] || problems+=("the board runs no code after the hang: $out")
+        fi
+    fi
     # The run's own firmware back on the board.
     flash_board "$elf"
     wait_board "$work/info.back"
@@ -2180,7 +2433,12 @@ else
             problems+=("installed afterwards: $(info_field "$work/info.back" installed), was $(info_field "$work/info" installed)")
     fi
     echo "#     $((SECONDS - start))s" >>"$work/hw.diag"
-    tap_result "$ovf_desc"
+    if [[ -n $hang_skip && ${#problems[@]} -eq 0 ]]; then
+        echo "ok $n - $hang_desc # SKIP $hang_skip"
+        cat "$work/hw.diag"
+    else
+        tap_result "$hang_desc"
+    fi
 fi
 
 # The skips by requirement tag must be exactly the board's expected ones

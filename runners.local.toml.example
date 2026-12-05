@@ -19,6 +19,14 @@ usb_serial = "0123456789ABCDEF"     # the USB serial (ls /dev/serial/by-id, pico
 board = "pico"
 usb_serial = "E6614103E7000000"     # the USB serial (lsusb, picotool info): the flash unique id
 
+# The Arduino Nano RP2040 Connect (an RP2040 like the Pico: in BOOTSEL its
+# USB ID names no board, so a run without a table needs
+# MICRORAKU_HW_BOARDS=nano-rp2040). No BOOTSEL button: connect REC to GND
+# and press RST.
+# [hw.boards.nano-rp2040-a]
+# board = "nano-rp2040"
+# usb_serial = "E6614103E7000001"   # the flash unique id, as a Pico's
+
 # ESP boards (ADR 0018; uncomment one per board on this machine). Their
 # console is the chip's USB-Serial-JTAG, USB 303a:1001 on every chip, so
 # the board is named by its MAC, the serial number Linux shows in
@@ -29,6 +37,14 @@ usb_serial = "E6614103E7000000"     # the USB serial (lsusb, picotool info): the
 # [hw.boards.c6-a]
 # board = "esp32c6-devkitc"
 # usb_serial = "F4:12:FA:00:00:00"
+#
+# The Arduino Nesso N1 (ESP32-C6, no `LED`: its programs that blink one
+# are skipped by tag). Leave the HAT port empty (TEST0/TEST1 are its D2
+# and D3); no BOOT button: a long press of the power button gives the
+# ROM's download mode.
+# [hw.boards.nesso-a]
+# board = "esp32c6-nesso"
+# usb_serial = "58:8C:81:00:00:00"
 #
 # [hw.boards.c3-a]
 # board = "esp32c3-rust"

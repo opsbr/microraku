@@ -98,7 +98,9 @@ pub fn ratchets(key: &str) -> bool {
 
 /// The board a hardware budget key belongs to: `hw.BOARD.KEY`,
 /// `gc.BOARD.KEY`, or `ram.BOARD_KEY` for a board definition of
-/// `rp2_logic::boards` (the longest name that fits: `pico2_…` is `pico2`).
+/// `rp2_logic::boards` (the longest name that fits: `pico2_…` is `pico2`;
+/// a `-` in the name is `_` in the key: `ram.nano_rp2040_…` is
+/// `nano-rp2040`).
 pub fn board_of(key: &str) -> Option<&str> {
     let parts: Vec<&str> = key.split('.').collect();
     match parts.as_slice() {
@@ -106,7 +108,10 @@ pub fn board_of(key: &str) -> Option<&str> {
         ["ram", name] => rp2_logic::boards::BOARDS
             .iter()
             .map(|b| b.name)
-            .filter(|b| name.strip_prefix(b).is_some_and(|r| r.starts_with('_')))
+            .filter(|b| {
+                name.strip_prefix(b.replace('-', "_").as_str())
+                    .is_some_and(|r| r.starts_with('_'))
+            })
             .max_by_key(|b| b.len()),
         _ => None,
     }
@@ -191,6 +196,11 @@ ok 3 - t/hw/gc.raku
         assert_eq!(board_of("gc.pico.max_pause_us"), Some("pico"));
         assert_eq!(board_of("ram.pico2_static_bytes"), Some("pico2"));
         assert_eq!(board_of("ram.pico_static_bytes"), Some("pico"));
+        assert_eq!(
+            board_of("ram.nano_rp2040_static_bytes"),
+            Some("nano-rp2040")
+        );
+        assert_eq!(board_of("hw.nano-rp2040.idle_pct_min"), Some("nano-rp2040"));
         assert_eq!(board_of("ram.nope_static_bytes"), None);
         assert_eq!(board_of("hw.idle_pct_min"), None);
         assert_eq!(board_of("qemu.hello"), None);

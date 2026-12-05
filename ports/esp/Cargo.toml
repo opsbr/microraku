@@ -44,12 +44,13 @@ default = ["standalone-repl"]
 standalone-repl = ["board-runtime/standalone-repl"]
 
 # Test-only tether requests (`proto::cmd::TEST`: a deliberate stack
-# overflow, ADR 0014 D8), for tools/run-hw's overflow check. Never in a
-# release build.
+# overflow, ADR 0014 D8, and a deliberate hang), for tools/run-hw's
+# overflow and watchdog checks. Never in a release build.
 test-commands = ["board-runtime/test-commands"]
 
 # Boards: exactly one per build. Each implies its chip.
 board-esp32c6-devkitc = ["esp32c6"]
+board-esp32c6-nesso = ["esp32c6"]
 board-esp32c3-rust = ["esp32c3"]
 board-esp32c3-qemu = ["esp32c3"]
 board-esp32s3-devkitc = ["esp32s3"]

@@ -8,7 +8,7 @@
 //! one, by its board:
 //!
 //! - [`boards`]: the board definitions ([`boards::PICO`],
-//!   [`boards::PICO2`]): flash plan, boot block, RAM split per size
+//!   [`boards::PICO2`], [`boards::NANO_RP2040`]): flash plan, boot block, RAM split per size
 //!   profile, USB identity, and the run-time half shared with the other
 //!   ports (`port_common::board`: the REPL's and the images' limits, pins);
 //!   and which board a firmware build's features select.

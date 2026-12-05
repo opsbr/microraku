@@ -32,8 +32,9 @@
 //! names what the device must have (ADR 0014 D8; [`Device`]): `chip
 //! rp2350` (or one of several: `chip rp2350|rp2040`), `gc-free N` (GC heap bytes free after boot), `max-depth N`
 //! (the board compiler's nesting limit, matched exactly: the transcript
-//! prints it); several may share a line, comma-separated. A device that
-//! lacks one skips the transcript with the reason.
+//! prints it), `led` (no value: the board has an `LED` pin); several may
+//! share a line, comma-separated. A device that lacks one skips the
+//! transcript with the reason.
 //!
 //! [`run_board`] drives a board's plain console: it starts a new session
 //! (`:new`), sends one input line at a time and waits for the next prompt
@@ -70,6 +71,10 @@ pub struct Device {
     pub gc_free: Option<u64>,
     /// The board compiler's `max_depth`.
     pub max_depth: Option<u32>,
+    /// Whether the board has an `LED` pin (the host and the simulated
+    /// boards do; `:info` does not say, so a board's is unknown and the
+    /// transcripts tagged `led` are tagged by chip too).
+    pub led: Option<bool>,
 }
 
 impl Device {
@@ -103,6 +108,14 @@ impl Device {
                         if d != n {
                             return Some(format!("needs max-depth {n}, this board has {d}"));
                         }
+                    }
+                }
+                "led" => {
+                    if !v.is_empty() {
+                        return Some(format!("bad requirement 'led {v}'"));
+                    }
+                    if self.led == Some(false) {
+                        return Some(String::from("needs led, this board has no LED pin"));
                     }
                 }
                 _ => return Some(format!("unknown requirement '{k} {v}'")),
@@ -319,6 +332,7 @@ pub fn device_of(info: &[(String, String)]) -> Device {
         chip: get("chip").map(String::from),
         gc_free: get("heap-free-boot").and_then(|v| v.parse().ok()),
         max_depth: get("repl-max-depth").and_then(|v| v.parse().ok()),
+        led: None,
     }
 }
 
@@ -482,6 +496,7 @@ mod tests {
             chip: Some("rp2040".into()),
             gc_free: Some(80_000),
             max_depth: Some(20),
+            led: Some(true),
         };
         assert_eq!(
             t.unmet(&pico).as_deref(),
@@ -491,6 +506,7 @@ mod tests {
             chip: Some("rp2350".into()),
             gc_free: Some(265_000),
             max_depth: Some(32),
+            led: Some(true),
         };
         assert_eq!(
             t.unmet(&pico2).as_deref(),
@@ -500,6 +516,7 @@ mod tests {
             chip: None,
             gc_free: Some(999),
             max_depth: Some(20),
+            led: None,
         };
         assert_eq!(
             t.unmet(&small).as_deref(),
@@ -521,6 +538,19 @@ mod tests {
             either.unmet(&c6).as_deref(),
             Some("needs chip rp2350|rp2040, this board is esp32c6")
         );
+        // `led`: a key alone; only a board known to have no LED pin (the
+        // Nesso N1) lacks it.
+        let led = Transcript::parse("l.txt", "# requires: chip rp2040, led\n> 1\n1\n");
+        assert_eq!(led.unmet(&pico), None);
+        assert_eq!(led.unmet(&Device::default()), None);
+        let no_led = Device {
+            chip: Some("rp2040".into()),
+            led: Some(false),
+            ..Device::default()
+        };
+        assert_eq!(led.unmet(&no_led).as_deref(), Some("needs led, this board has no LED pin"));
+        let bad = Transcript::parse("m.txt", "# requires: led 25\n> 1\n1\n");
+        assert_eq!(bad.unmet(&pico).as_deref(), Some("bad requirement 'led 25'"));
     }
 
     #[test]

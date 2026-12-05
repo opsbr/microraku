@@ -19,15 +19,24 @@
 # KB would never fill it (no collection at all), and with the ballast it
 # collects about as often as the same board's internal heap, so the
 # metrics stay comparable (as t/hw/gc-idle.raku's ballast does with the
-# Pico 2). The array's 10,000 slots take 64 KiB (16,384 slots of 4 B),
-# each tick's 2,000 about 9 KB.
+# Pico 2). The array's 10,000 slots take 40,000 B, each tick's 2,000 about
+# 8 KB (2,048 slots).
 #
 # Prints `# metric` lines (budgets.toml [gc.<board>], [hw.<board>]):
 #   gc.idle_share_40k_pct_min          the share of the collections made at idle
 #   gc.idle_overruns_40k_max           idle collections that outlasted their slack
 #   hw.gc_idle_40k_timer_late_max_us   the latest tick against its schedule
+#
+# The 90% idle share (test 2) is asserted off the RP2040 only: on a Pico
+# or a Nano RP2040 Connect (about 78 KB free after boot, 40 KB of it then
+# live) nearly every collection is an allocation's (1% at idle on the
+# Nano in M6; 1 of 67 on the host at that heap size). ADR 0015's step-2
+# table records the Pico 1's idle share and sets no target for it, so on
+# the RP2040 test 2 passes with that reason and the metric is still
+# printed (ADR 0014, "M6 status notes").
 use Test;
 use GC;
+use Board;
 plan 4;
 
 sub us($d) { ($d * 1e6).round }
@@ -48,7 +57,14 @@ sub churn($n) {
     @junk.elems
 }
 
-my @live;
+# The live set, exactly 10,000 slots (40,032 B with its headers). A list
+# grows by doubling its capacity, from 4 for a new Array, so `@live[9_999]
+# = 0` on an empty one would make 16,384 slots (64 KiB: with the ticks'
+# arrays, Out of memory on an RP2040 with 77,824 B free after boot, the
+# Nano RP2040 Connect in M6). `.Array` of a list makes
+# one with exactly its length, 625, which doubles to 10,000 (625 * 16);
+# `(0 xx 10_000).Array` would need the Seq and the Array at once (80 KB).
+my @live := (0 xx 625).Array;
 @live[9_999] = 0;
 my $TICKS = 200;
 my @t;
@@ -75,7 +91,12 @@ my $runs = %i<gc-runs> - %i0<gc-runs>;
 my $idle = %i<gc-idle-runs> - %i0<gc-idle-runs>;
 my $over = %i<gc-idle-overruns> - %i0<gc-idle-overruns>;
 ok $runs > 0, "the heap filled up and was collected";
-ok $idle * 10 >= $runs * 9, "at least 90% of the collections at idle";
+if Board::chip() eq 'rp2040' {
+    skip "the idle share is recorded, not targeted on the RP2040 (ADR 0015): "
+        ~ "$idle of $runs collections at idle";
+} else {
+    ok $idle * 10 >= $runs * 9, "at least 90% of the collections at idle";
+}
 is $over, 0, 'no idle collection outlasted its slack';
 ok @live.elems == 10_000, 'the live set survived';
 # Tick 0 fires as the interval starts; the schedule counts from tick 1.

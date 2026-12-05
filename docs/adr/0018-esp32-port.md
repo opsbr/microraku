@@ -135,7 +135,7 @@ standalone REPL and the tethered REPL print the same transcripts
 | D9 | Stack | ADR 0012's software floor stays primary. esp-rtos's and esp-hal's own watchpoints are switched off by three esp-config keys. Backstop on C3/C6: a precise NAPOT store trigger (trigger 2) over the guard plus the SP monitor. On the S3: an ASSIST_DEBUG region-write monitor over the guard, esp-hal's 4-byte DBREAK0 on the guard's top word, and a tier-2 probe of the S3's undocumented SP monitor. Xtensa gets its own stack and margin measurement | 8 KiB guard > the largest frame (4,960 B) |
 | D10 | Watchdog, safe boot | Re-arm the RTC/LP watchdog (8 s, system reset) after `esp_hal::init`; map `SocResetReason` onto the port-neutral policy; crash record in RTC FAST/LP RAM with a checksum; the safe-boot gesture is a BOOT press after the banner, never a hold at reset | GPIO9 (C3/C6), GPIO0 (S3) |
 | D11 | Pins, MMIO, PWM, LED | Per-chip allow-lists in `esp-logic`; reserved pins refused, strapping pins warned, **S3 GPIO45 refused as an output**; `FUNCy_IN_SEL_CFG` allowed per input signal, not per pin; PWM through LEDC registers in the allow-list (no `PWM` class in M9); `LED` is a logical pin: a GPIO, an active-low GPIO or a WS2812 driven through RMT (write, read, toggle); `TEST0`/`TEST1` name each board's free test pins | `examples/blink.raku` changes to `Pin.new('LED', :out)` and then runs on every board |
-| D12 | Tiers | Tier 0: `esp-logic` and the simulator per board. Tier 1: `ports/qemu-esp` on upstream QEMU `virt` (rv32imac, rv32imc, `-icount shift=8,sleep=off`) in the gate; in the esp shell, the real C3 firmware on Espressif's `esp32c3` machine and the real S3 firmware on its `esp32s3` machine (both driven by `tools/run-hw` with runner `none`), plus the VM-core suite on the Xtensa `sim` machine if it runs. Tier 2: `run-hw` gains an espflash runner and MAC selection | buy 2 S3 DevKitC-1-N16R8, 1 XIAO S3, 2 C6 DevKitC-1-N8, 1 C3 DevKit-RUST-1 (amended by M9 step 10: the S3 gating board is the Arduino Nano ESP32, see D12 and D14) |
+| D12 | Tiers | Tier 0: `esp-logic` and the simulator per board. Tier 1: `ports/qemu-esp` on upstream QEMU `virt` (rv32imac, rv32imc, `-icount shift=8,sleep=off`) in the gate; in the esp shell, the real C3 firmware on Espressif's `esp32c3` machine and the real S3 firmware on its `esp32s3` machine (both driven by `tools/run-hw` with runner `none`), plus the VM-core suite on the Xtensa `sim` machine if it runs. Tier 2: `run-hw` gains an espflash runner and MAC selection | buy 2 S3 DevKitC-1-N16R8, 1 XIAO S3, 2 C6 DevKitC-1-N8, 1 C3 DevKit-RUST-1 (amended by M9 step 10: the S3 gating board is the Arduino Nano ESP32; amended on 2026-12-04: the C6's is the Arduino Nesso N1; see D12 and D14) |
 | D13 | Budgets | Per board `[flash]` keys, `-rv32`/`-rv32imc`/`-xtensa` `[qemu]` keys, `[hw.<board>]`, `[gc.<board>]`, and `[ram]` keys with a board prefix (ADR 0014's scheme); S3 keys count as measured only under `MICRORAKU_REQUIRE_ESP=1` | |
 | D14 | Exit criteria | M9 is two stages. **M9a "built and emulated"**: every criterion that needs no board. **M9b "on silicon"**: the hardware criteria, per chip. M9 is done only when M9b holds on all three chips. M10 may start after M9a but must not publish firmware for a chip whose M9b is open; a failure found later reopens M9 | |
 
@@ -1364,6 +1364,16 @@ esp-storage, the carve, the guard, watchdog, crash record, USJ), so two
   C6 and C3 rows stand ("Step 10, the S3's gating board" in the status
   notes).
 
+  Amended again on 2026-12-04 (the user's decision): the C6's tier-2
+  board is the user's **Arduino Nesso N1** (`esp32c6-nesso`: the
+  ESP32-C6 in M5Stack's LoRa C6 module, 16 MB of external flash, no
+  PSRAM), not the ESP32-C6-DevKitC-1 of the C6 row above, which the user
+  does not have; one board, not two. What the DevKitC would have added
+  that the Nesso lacks: an `LED` (the DevKitC's WS2812; the Nesso's
+  green LED is an I/O expander's pin, so it has no `LED`), BOOT and
+  RESET buttons, and a second, USB-UART port. The C3 row stands ("First
+  C6 silicon" in the status notes).
+
 ## D13. Budgets
 
 * `[flash]`: `microraku_esp32c6_devkitc_bytes`, `microraku_esp32c3_rust_bytes`,
@@ -1463,6 +1473,16 @@ ESP32-S3-DevKitC-1, which the user does not have, and criterion 8's
 DevKitC v1.1 definition then gates nothing either, as the v1.0's and the
 XIAO's (the rule below) and the PaperS3's; the WS2812 path is exercised
 by no gating board. The C6 and C3 boards are unchanged.
+
+Amended on 2026-12-04 (the user's decision, D12 as amended): for the
+C6, criterion 7's board is the **Arduino Nesso N1** (`esp32c6-nesso`)
+instead of an ESP32-C6-DevKitC-1, which the user does not have. The
+Nesso has no `LED`, so criterion 8's `examples/blink.raku` cannot run on
+it: its install and autorun are shown with programs that blink no `LED`
+(the status note "First C6 silicon" says what holds), and the WS2812
+path, which the C6-DevKitC firmware uses, is exercised by no gating
+board. The C6-DevKitC definition then gates nothing. The C3 board is
+unchanged.
 
 Rules:
 
@@ -3386,11 +3406,129 @@ board definition with `boot_button: Some(0)` on B1/GPIO0 and its own
   So the S3's M9b is met except D6's re-install cache test and a
   watchdog reset on the Nano (criterion 10) and D7's PSRAM acceptance
   (criterion 11), and it stays open until they are settled; M10 publishes no S3 firmware before then (D14's
-  rule).
+  rule). Test request `HANG` added since (`--test-hang`, run-hw's test
+  11), so the next run on the Nano checks its watchdog reset.
 * UNVERIFIED on S3 silicon: the WS2812 `LED` (no board the user owns has
   one on an S3), the SP-monitor probe (D9; no `sp-monitor-probe` build
   was run), the B1 safe-boot gesture (D10, built into this firmware, not
   exercised), D6's re-install cache test as written, a watchdog reset on
   the Nano, which RGB LED this board has (the first batch swapped green
   and blue), and why the `gc-psram` build's latencies are lower. Nothing
-  has run on a C6 or a C3.
+  has run on a C6 or a C3 (the C6 since: "First C6 silicon" below).
+
+**First C6 silicon: the Arduino Nesso N1** (2026-12-04; `just test-hw`
+through `tools/run-hw`'s espflash runner on the user's Arduino Nesso N1,
+board `esp32c6-nesso`: the ESP32-C6 rev v0.2 in M5Stack's LoRa C6
+module, 16 MB of external flash, no PSRAM, the MAC as the USB serial;
+the full firmware of the tree as it stands with this note; logs of the
+runs were kept outside the repository):
+
+* **An amendment of D12 and D14** (both say so in place): the C6's
+  tier-2 board for M9b is the Nesso N1, the user's decision on
+  2026-12-04, replacing the ESP32-C6-DevKitC-1, which the user does not
+  have; one board, not two. What the DevKitC would have added that the
+  Nesso lacks: an `LED` at all (the DevKitC's is the WS2812 on GPIO8;
+  the Nesso's green LED is an I/O expander's pin, so its definition has
+  no `LED`), BOOT and RESET buttons (the Nesso's power button: a long
+  press restarts the module in download mode), and a second, USB-UART
+  port. The C3 board of D14 is unchanged.
+* **Backup first**: the whole 16 MB as shipped, with `espflash
+  read-flash`, in `target/hw-backup/nesso-n1-factory-<MAC>.bin`
+  (git-ignored).
+* **The first run: 113 of 118.** The five failures were the programs
+  that blink `LED` (`t/qemu/react-blink.raku`, `t/qemu/react-idle.raku`,
+  `t/spec/modules/pkg-app/uses-packages.raku`, `examples/blink.raku`)
+  and the packages test, whose package blinks it. Fixed by a new
+  requirement tag, `led` (the board has a pin named `LED`), on the
+  programs and transcripts that open it, listed in
+  `t/hw/expected-skips.txt`; on a board without one, run-hw's test 6
+  installs a three-line counter instead of `examples/blink.raku`, and the
+  packages test blinks `TEST0`.
+* **Then four runs, 118 of 119 each** (the plan has grown by the hang
+  test), with exactly the board's 23 expected skips by tag. Every test
+  passes but one: **the deliberate hang** (run-hw's test 11).
+* **The watchdog finding.** After `--test-hang` the RTC watchdog fires
+  on time: the console left USB 8,065-8,075 ms after the request in the
+  four runs (the period is 8 s). But the board does not come back by
+  itself: no `--info` answered within the check's window (12 s after the
+  request in the first three runs, 42 s in the fourth, with run-hw's
+  longer wait), and only run-hw's fallback, a line reset over the
+  USB-Serial-JTAG (`microraku --board PORT --hard-reset`, logged as
+  "does not answer" in every run), brought it back. By hand: after the
+  hang the chip neither answers nor sits in the ROM's download mode
+  (`espflash --before no-reset` could not sync); with
+  `RwdtStageAction::ResetCore` instead of `ResetSystem` (tried, then
+  reverted) the console did not even leave USB, and the board still did
+  not answer. The PaperS3 (S3) came back from a watchdog reset earlier
+  the same day ("Step 10, the S3 on silicon"), and the RP2040 (the Nano
+  RP2040 Connect, ADR 0014) now does too, so this is specific to the C6
+  or to this board. **The cause is UNVERIFIED.** Hypotheses, neither
+  tested: the boot after an RTC-watchdog system reset stalls in the
+  clock or PMU setup; or the external flash's supply is not restored by
+  that reset (the Nesso powers its flash from the QFN40's VDD_SPI pad,
+  GPIO27). The deliberate overflow, a software reset, recovers
+  (10,552-10,557 ms to a board that answers again).
+* **run-hw's hang check** (test 11) now times the reset by the console
+  leaving USB (every real board's does at a chip reset; a simulated
+  board's TCP port stays, so there the answer's time is used), within
+  [3/4 of the period, the period + 4 s], and gives the board 30 s more
+  to answer; on the Nesso the reset falls in that window and the answer
+  never comes.
+* **After boot**: 282,896 B of the 349,392 B GC heap free, the Rust heap
+  12,232 B in use idle. Budgets (`budgets.toml`): the after-boot `[ram]`
+  keys (from the first run, the same in every run since), and
+  `[gc.esp32c6-nesso]` and `[hw.esp32c6-nesso]` from the first three of
+  the four runs, worst + 25% as the S3 boards'; the failing test
+  measures none of them. Measured: GC pause 3,060 us with 100 KB live
+  and 1,773 with 40 KB in every run (the S3 boards: 2,186-2,415 and
+  1,302-1,332); the edge latency on `TEST0` (GPIO2's pull) idle median
+  1,115-1,118 us, under GC (100 KB) 1,173-1,178 with 33.7% of the CPU
+  idle; timers' tick lateness 423-424 us; the REPL's line median
+  6,542-6,559 us, compile max 10,972, the deepest compile's stack 34,125
+  B of 58,896, the 50-line programs' 18,637; Num add 12.13 us per
+  iteration (compiler-builtins' soft float).
+* **M9b for the C6 on the Nesso N1**, criterion by criterion (D14 as
+  amended):
+  * 7: `just test-hw` **does not pass as a whole** (118 of 119): its one
+    failure is the deliberate hang, which is criterion 10's watchdog
+    item. Every other test passes, in four runs, with exactly the
+    board's 23 expected skips. So 7 holds but for that test, and is met
+    when 10's watchdog item is. The tethered build has not run.
+  * 8 **cannot be met as written**: the board has no `LED`, so
+    `examples/blink.raku` cannot run on it. What holds: an install
+    (run-hw's test 6, a three-line counter, installed and uninstalled
+    again) and an installed program's autorun after a reset (the
+    packages test's `autorun.raku`, through `MicroRaku::Blinky` on
+    `TEST0`: 38 of its 40 blink lines on the console, which run-hw opens
+    about 1 s into the test, in every run). The WS2812 path, which the
+    DevKitC firmware uses, is exercised by no C6 board (UNVERIFIED on
+    C6 silicon).
+  * 9 **holds in part**: the overflow ends in a reset that safe boot
+    reports ("restarted after a stack overflow", run-hw's test 10, every
+    run). Not shown on the C6: a crash loop stopping autorun (no test
+    does it, and it was not done by hand), and which backstop fired
+    (trigger 2 over the guard or the SP monitor): run-hw checks only
+    the next boot's line, and the board's own message was not captured.
+  * 10 **fails on the watchdog recovery** (the finding above): after a
+    watchdog reset the board does not come back without a host line
+    reset, so the crash record across a watchdog reset is not shown
+    either. What holds: opening and closing the console leaves the chip
+    running (run-hw's test 9: uptime 11,898-11,913 ms, then
+    12,837-12,856 after three opens and closes), `--hard-reset` (uptime
+    856-857 ms after it), `--reset` (run-hw resets the board with it
+    for the packages and constant-table tests' consoles and after the
+    overflow test, then checks `HELLO`'s board) and `HELLO` work, and
+    the crash record survives the overflow's software reset. D6's
+    re-install cache test with the XIP CRC check does not exist in
+    run-hw as written (as on the S3 boards): UNVERIFIED.
+  * 11 **holds**: `[hw.esp32c6-nesso]`, `[gc.esp32c6-nesso]` and the
+    after-boot `[ram]` keys are recorded (D7's PSRAM acceptance is the
+    S3's).
+  So the C6's M9b is open: on the watchdog recovery above (criterion 10,
+  and with it 7's last test), the crash loop and the backstop's record
+  (9), D6's re-install cache test (10), and criterion 8 as written. M10
+  publishes no C6 firmware before then (D14's rule).
+* UNVERIFIED on C6 silicon: the cause of the watchdog finding; the
+  `LED` capability (the WS2812 of the DevKitC); the SP monitor and
+  trigger 2 told apart; the tethered build; the C6-DevKitC-1
+  definition, which has run on no board. Nothing has run on a C3.

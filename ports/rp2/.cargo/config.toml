@@ -4,6 +4,7 @@
 #
 #   cargo pico2                 # Pico 2 (RP2350A), release
 #   cargo pico                  # Pico (RP2040), release
+#   cargo nano-rp2040           # Arduino Nano RP2040 Connect (RP2040), release
 #   cargo pico2 --no-default-features   # the tethered profile
 #
 # `cargo run --release --target ... --features board-...` flashes over SWD
@@ -15,6 +16,7 @@
 [alias]
 pico2 = "build --release --target thumbv8m.main-none-eabihf --features board-pico2"
 pico = "build --release --target thumbv6m-none-eabi --features board-pico"
+nano-rp2040 = "build --release --target thumbv6m-none-eabi --features board-nano-rp2040"
 
 # Linker scripts are passed from build.rs (`cargo:rustc-link-arg`), not as
 # rustflags here, so they survive a RUSTFLAGS set in the environment.

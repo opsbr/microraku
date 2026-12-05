@@ -15,8 +15,53 @@
 
 pub use port_common::safeboot::{
     likely_stack_overflow, parse, record, stable, Cause, Decision, LastReset, ResetKind,
-    CRASH_LIMIT, STABLE_US,
+    CRASH_LIMIT, STABLE_US, WATCHDOG_US,
 };
+
+/// The most an ARMv6-M core stores below a stack pointer at once: an
+/// exception entry's 8-word frame plus 4 B of alignment, and also a full
+/// `push {r0-r7, lr}` (9 words).
+pub const ENTRY_FRAME_BYTES: u32 = 36;
+
+/// What a HardFault on the RP2040 records: [`Cause::Overflow`] when the
+/// stack it interrupted had reached its guard, else [`Cause::Fault`].
+///
+/// `exc_return` is the handler's `LR` on entry (`EXC_RETURN`: bit 2 set
+/// when the interrupted code ran on the process stack, the thread stack),
+/// `msp` and `psp` the stack pointers as the handler reads them, after the
+/// entry stacked its frame, 32 or 36 B below the interrupted code's SP
+/// (or where those stores would have gone). So the bound below flags a
+/// fault whose SP was within about 68 B of its stack's bottom; the stack
+/// margin keeps code far above that. `thread_bottom` and
+/// `handler_bottom` the lowest addresses of the thread stack (PSP) and the
+/// handler stack (MSP). An overflowing frame moves SP into the MPU guard
+/// below its stack before its first store; a `push` faults within
+/// [`ENTRY_FRAME_BYTES`] of the bottom; the exception entry then stacks
+/// its frame below that SP, whether or not those stores land. So a stack
+/// pointer below its stack's bottom plus [`ENTRY_FRAME_BYTES`] is an
+/// overflow: the stack check's floor keeps code far above it (the board's
+/// stack margin). On silicon the M0+ reaches the handler after such an
+/// entry instead of locking up (ADR 0014, the Nano RP2040 Connect run of
+/// 2026-12-04), so the overflow is recorded at fault time.
+pub const fn fault_cause(
+    exc_return: u32,
+    msp: u32,
+    psp: u32,
+    thread_bottom: u32,
+    handler_bottom: u32,
+) -> Cause {
+    const SPSEL: u32 = 1 << 2;
+    let (sp, bottom) = if exc_return & SPSEL != 0 {
+        (psp, thread_bottom)
+    } else {
+        (msp, handler_bottom)
+    };
+    if sp < bottom.saturating_add(ENTRY_FRAME_BYTES) {
+        Cause::Overflow
+    } else {
+        Cause::Fault
+    }
+}
 
 /// The RP2's reset reason as a [`ResetKind`]: a watchdog timeout
 /// ([`watchdog_fired`]), or a reset the record decides.
@@ -142,6 +187,43 @@ mod tests {
         }
         assert!(likely_stack_overflow(&d, true));
         assert!(!d.autorun);
+    }
+
+    #[test]
+    fn a_fault_on_a_stack_at_its_guard_is_an_overflow() {
+        // The Pico's split: thread stack from 0x2000_0000 (PSP), handler
+        // stack from 0x2004_1000 (MSP).
+        const THREAD: u32 = 0x2000_0000;
+        const HANDLER: u32 = 0x2004_1000;
+        const FROM_PSP: u32 = 0xFFFF_FFFD;
+        const FROM_MSP_THREAD: u32 = 0xFFFF_FFF9;
+        const FROM_HANDLER: u32 = 0xFFFF_FFF1;
+        let cause = |lr, msp, psp| fault_cause(lr, msp, psp, THREAD, HANDLER);
+        // The Nano RP2040 Connect's overflow: a 1 KiB frame below SRAM.
+        assert_eq!(cause(FROM_PSP, 0x2004_1F00, 0x1FFF_FC00), Cause::Overflow);
+        // Deep in the 8 KiB guard, or the frame of the entry itself.
+        assert_eq!(cause(FROM_PSP, 0x2004_1F00, 0x1FFF_E004), Cause::Overflow);
+        assert_eq!(cause(FROM_PSP, 0x2004_1F00, THREAD - 32), Cause::Overflow);
+        // A `push` that faulted with SP just above the bottom.
+        assert_eq!(cause(FROM_PSP, 0x2004_1F00, THREAD + 20), Cause::Overflow);
+        assert_eq!(
+            cause(FROM_PSP, 0x2004_1F00, THREAD + ENTRY_FRAME_BYTES - 4),
+            Cause::Overflow
+        );
+        // Anywhere above: a plain fault (a bad pointer, an unaligned access).
+        assert_eq!(cause(FROM_PSP, 0x2004_1F00, THREAD + ENTRY_FRAME_BYTES), Cause::Fault);
+        assert_eq!(cause(FROM_PSP, 0x2004_1F00, 0x2000_7F00), Cause::Fault);
+        // The handler stack: its own guard (MSP), whether a handler or
+        // thread mode on MSP (before the switch) faulted.
+        assert_eq!(cause(FROM_HANDLER, HANDLER - 0x100, 0x2000_7F00), Cause::Overflow);
+        assert_eq!(cause(FROM_MSP_THREAD, HANDLER + 8, 0x2000_7F00), Cause::Overflow);
+        assert_eq!(cause(FROM_HANDLER, 0x2004_1C00, 0x1FFF_FC00), Cause::Fault);
+        // Each stack is judged by its own pointer, not the other's.
+        assert_eq!(cause(FROM_PSP, HANDLER - 0x100, 0x2000_7F00), Cause::Fault);
+        // Recorded, it is reported as an overflow, not "likely" one.
+        let d = decide(record(Cause::Overflow, 0), false);
+        assert_eq!((d.last, d.crashes, d.autorun), (LastReset::Overflow, 1, true));
+        assert!(!likely_stack_overflow(&d, true));
     }
 
     #[test]

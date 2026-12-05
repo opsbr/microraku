@@ -1,11 +1,15 @@
 //! Telling a stack overflow from a hang after the fact (ADR 0014 D1).
 //!
-//! On the RP2040's Cortex-M0+ an overflowing stack does not reach a fault
-//! handler: a large frame moves SP into the MPU guard before its first
-//! store, the store faults, and the HardFault entry's own stacking at
-//! that SP faults again, which locks the core up (ARMv6-M). Nothing is
-//! recorded; the watchdog resets the chip, and the next boot sees a
-//! watchdog reset like any hang.
+//! As designed, an overflowing stack on the RP2040's Cortex-M0+ never
+//! reached a fault handler: a large frame moves SP into the MPU guard
+//! before its first store, the store faults, and the HardFault entry's own
+//! stacking at that SP faults again, which was to lock the core up
+//! (ARMv6-M). On silicon (a Nano RP2040 Connect, 2026-12-04) the handler
+//! runs instead, and it records the overflow itself
+//! (`crate::safeboot::fault_cause`). The paint stays as the fallback for
+//! an overflow that does lock the core up: nothing is recorded then; the
+//! watchdog resets the chip, and the next boot sees a watchdog reset like
+//! any hang.
 //!
 //! So the firmware paints the lowest [`THREAD_BYTES`] of the thread stack
 //! and the lowest [`HANDLER_BYTES`] of the handler stack with [`PAINT`] at

@@ -54,7 +54,7 @@ without `standalone-repl` (`tests/console.rs`, the tethered-only
 console) and `cargo test -p rp2-logic --target
 <host>` in `ports/rp2`, which checks both chips' tables (MMIO allow-lists,
 watchdog reset selection and load with RP2040-E1, the pin function) and
-both board definitions (`pico`, `pico2`: their `const` checks, the
+the three board definitions (`pico`, `pico2`, `nano-rp2040`: their `const` checks, the
 Rust-heap contract, the board selection `build.rs` makes from the Cargo
 features, the Pico's split-stack addresses and GC heap arithmetic) in one
 run, plus what the RP2040 firmware decides without the chip: its MPU
@@ -596,8 +596,8 @@ timing. Groups for `--skip`: `cycle roast heap flash qemu`.
 | `qemu.<bench>-mmu-1m_min` | MMU at 1M instructions of virtual time, permille (a minimum), computed by `xtask budgets` (`crates/xtask/src/mmu.rs`) from the `# gc-trace` and `# gc-interval` lines `tools/run-qemu` prints for every t/qemu program that collected (ADR 0015 D9); `-mmu-1m-v6m_min` on the thumbv6m lane, `-mmu-1m-rv32_min` and `-mmu-1m-rv32imc_min` on the RISC-V lanes. `xtask mmu FILE` prints the MMU and BMU curve of a log |
 | `qemu.<bench>-alloc-max`, `-alloc-sweep-max` | react-blink and gc-churn: the longest allocation search off the fast path and the most lazy sweeping inside one allocation, in instructions, timed by the heap while the suite traces them (ADR 0015 D9) |
 | `qemu.gc-idle-idle-share_min` | permille of `t/qemu/gc-idle.raku`'s collections made at idle (`GC::idle` on), from its GC log (`-idle-share-v6m_min` on the v6m lane) |
-| `hw.<board>.*`, `gc.<board>.*` | tier 2: the `# metric TABLE.<board>.KEY VALUE` lines of a saved `tools/run-hw` log, passed as `--hw-log FILE` (`crates/xtask/src/hwlog.rs`); one table per board definition (`[hw.pico2]`, `[hw.pico]`; ADR 0014 D8) and per non-default size profile (`[hw.esp32s3-papers3-psram]`, `[hw.<board>-tethered]`: a run with `MICRORAKU_HW_SIZE_PROFILE=tethered` or `psram` prints its metrics under that name, so the full build's budgets never judge it, M9 step 10); never ratcheted, board timings are noisy. A key of a board the log has no lines for reports `not measured: no pico board in LOG`: the Pico's tables are declared with 0 (not set) until a Pico 1 is on the runner |
-| `flash.microraku_<board>[_tethered]_bytes` | the rp2 firmware ELFs, which the flash group first builds without a board (`tools/build-rp2`: the Pico 2's, and the Pico's in both size profiles) |
+| `hw.<board>.*`, `gc.<board>.*` | tier 2: the `# metric TABLE.<board>.KEY VALUE` lines of a saved `tools/run-hw` log, passed as `--hw-log FILE` (`crates/xtask/src/hwlog.rs`); one table per board definition (`[hw.pico2]`, `[hw.pico]`; ADR 0014 D8) and per non-default size profile (`[hw.esp32s3-papers3-psram]`, `[hw.<board>-tethered]`: a run with `MICRORAKU_HW_SIZE_PROFILE=tethered` or `psram` prints its metrics under that name, so the full build's budgets never judge it, M9 step 10); never ratcheted, board timings are noisy. A key of a board the log has no lines for reports `not measured: no pico board in LOG`: the Pico's tables are declared with 0 (not set) until a Pico 1 is on the runner, the Nano RP2040 Connect's (`[hw.nano-rp2040]`, `[gc.nano-rp2040]`) until its first run |
+| `flash.microraku_<board>[_tethered]_bytes` | the rp2 firmware ELFs, which the flash group first builds without a board (`tools/build-rp2`: the Pico 2's, the Pico's in both size profiles, and the Nano RP2040 Connect's full one) |
 | `ram.<board>[_tethered]_static_bytes`, `ram.<board>[_tethered]_thread_stack_min`, `ram.<board>[_tethered]_ram_code_bytes` | the newest `microraku-<board>[-tethered].elf` (written by `tools/build-rp2` and `tools/run-hw`) under `ports/*/target` or `$CARGO_TARGET_DIR`: `.data` + `.bss`, the thread stack from its linker symbols (`__microraku_thread_stack_bottom`/`_top`, else `_stack_end`/`_stack_start`), and the RAM-placed interpreter loop (the functions between `__sdata` and `__edata`: `vm::run_slice`, what is inlined into it, its long-branch thunks; `elf_report`'s `ram-code-bytes`; ADR 0016 D10's ratchet, the Pico 2's v8m and the Pico's v6m code); a `--hw-log`'s lines for them win |
 | `flash.microraku_<esp-board>[_tethered]_bytes`, `ram.<esp-board>[_tethered]_static_bytes`, `_thread_stack_min`, `_gc_heap_min`, `_ram_code_bytes` | the ESP firmwares (ADR 0018 D13; board names with `_` for `-`, e.g. `esp32c6_devkitc`), which the flash group first builds without a board (`tools/build-esp`: the C6, the C3-RUST in both size profiles and `esp32c3-qemu`, and under `MICRORAKU_REQUIRE_ESP=1` the S3 boards, the DevKitC also tethered and `psram`, from `<target>/xtensa`; it fails when an app image does not fit its partition): the ELF's flash sections; the statics are main RAM up to esp-hal's `_stack_end_cpu0` (on the C3 including `.rwdata_dummy`, the shadow of the RAM code), the thread stack and the GC heap are the boot-time carve's (`esp_logic::boards::carve` from that symbol), the RAM code is `.rwtext` (`_rwtext_start` .. `_rwtext_end`: `vm::run_slice` and esp-hal's and esp-rtos's RAM functions). A `psram` build (`ram.<board>_psram_*`) has no `_gc_heap_min`: its carve is the Rust heap |
 | `ram.<board>_gc_free_after_boot_min`, `ram.<board>_rust_heap_idle_bytes` | a `--hw-log`: `--info`'s `heap-free-boot` and `rust-heap-idle` right after the flash (`tools/run-hw` test 2). `[ram]` figures are deterministic, so their budgets are the measured values and `--ratchet` writes them |
@@ -610,11 +610,26 @@ firmware, in one TAP stream. Its board selection, locks and runners are
 tested without a board by `tools/test-run-hw` (`just run-hw-selftest`,
 in the gate since M9 step 8: fake `/dev/serial/by-id`,
 `/sys/bus/usb/devices` and `/dev` directories, `MICRORAKU_HW_DRY_RUN=1`;
-the Picos, and ESP boards by MAC, ADR 0018 D12). ESP boards (ADR 0018)
+the Picos, the RP2040 in BOOTSEL that names no board, and ESP boards by
+MAC, ADR 0018 D12; 13 checks). An RP2040 in BOOTSEL (USB `2e8a:0003`)
+names no board since the Nano RP2040 Connect (`nano-rp2040`) shares the
+Pico's chip and boot ROM: a run without tables leaves it out and says how
+to name it, so **a Pico in BOOTSEL now has to be named too**
+(`MICRORAKU_HW_BOARDS=pico`, or a `[hw.boards.NAME]` table with its USB
+serial in `runners.local.toml`); one running MicroRaku is still found by
+its USB product string (`microraku-pico`, `microraku-nano-rp2040`). A
+pool named by `MICRORAKU_HW_BOARDS` takes a board of its own definition
+on its console before an RP2040 in BOOTSEL, and one RP2040 in BOOTSEL
+that would be the board of two named pools is a bail-out
+(`tools/test-run-hw` check 13). ESP boards (ADR 0018)
 flash with espflash, are found by their MAC through sysfs after every
 reset, and run one more test of their own: the console's open and close
 leave the chip running and `--hard-reset` restarts it (docs/board.md,
-"An ESP board on the computer"). The skips by requirement tag of a run of the
+"An ESP board on the computer"). Every board then gets a `test-commands`
+firmware for a deliberate stack overflow and a deliberate hang (checks
+10 and 11, "The deliberate overflow" and "The deliberate hang" below:
+safe boot's report after the stack guard's fault and after the
+watchdog's reset). The skips by requirement tag of a run of the
 default set must be exactly the board's lines of `t/hw/expected-skips.txt`
 (ADR 0014 D8: on a Pico, the 18 files of D8's table; `<board>-tethered`
 and `<board>-psram` for those size profiles); any other is a
@@ -622,7 +637,8 @@ failed runner check. The programs that need an event script or arguments
 are left out of a board run, not skipped. It
 ends with the board-only programs
 in `t/hw/*.raku` (the board's test pins `TEST0` and `TEST1`, GPIO 2 and 3
-on the Picos, must be unconnected). They have no host
+on the Picos, GPIO25 and GPIO15 (D2, D3) on the Nano RP2040 Connect, must
+be unconnected). They have no host
 reference: each passes when it exits 0 with a complete, passing TAP plan
 and every metric it prints is within `budgets.toml` `[hw.<board>]`/
 `[gc.<board>]`, the board definition's tables (a `_min` key is a lower
@@ -999,8 +1015,8 @@ missing QEMU (or, for the S3, a missing esp toolchain) a bail-out.
 
 | Lane | Machine | Firmware | Runs |
 | --- | --- | --- | --- |
-| `esp32c3` | `qemu-system-riscv32 -M esp32c3 -icount 3` | `esp32c3-qemu` (stable Rust) | `tools/run-hw`: 118 tests |
-| `esp32s3` | `qemu-system-xtensa -M esp32s3 -m 8M -global ssi_psram.is_octal=true` | `esp32s3-qemu` (esp toolchain) | `tools/run-hw`: 118 tests |
+| `esp32c3` | `qemu-system-riscv32 -M esp32c3 -icount 3` | `esp32c3-qemu` (stable Rust) | `tools/run-hw`: 119 tests |
+| `esp32s3` | `qemu-system-xtensa -M esp32s3 -m 8M -global ssi_psram.is_octal=true` | `esp32s3-qemu` (esp toolchain) | `tools/run-hw`: 119 tests |
 | `esp32s3 psram` | the same | its `gc-psram` build | the GC heap is all of PSRAM; the `gc-free` programs and blink |
 
 * **How a lane runs.** `tools/test-qemu-esp LANE` builds the host tool
@@ -1031,7 +1047,11 @@ missing QEMU (or, for the S3, a missing esp toolchain) a bail-out.
   on the S3 DBREAK0 stops it ("restarted after a stack overflow");
   Espressif's `esp32c3` has no guard that can (two triggers, no NAPOT
   match, no ASSIST_DEBUG: `xtask board`'s `overflow_guard none`), so the
-  test is skipped there. Output the board prints while no client is
+  test is skipped there. The deliberate hang (test 11) is skipped on
+  both (`emulated yes`): told to hang, the S3 lane's board had not been
+  reset by the RTC watchdog 70 s later (2026-12-04), so Espressif's QEMU
+  is taken not to model that reset; its firmware is flashed back all
+  the same. Output the board prints while no client is
   connected is lost (QEMU's socket), so after an install the runner
   resets a `tcp:` board by typing `:reset` on its open console, not with
   `--reset`.
@@ -1075,7 +1095,15 @@ max-depth N` (the board compiler's `max_depth`, matched exactly: the
 transcripts print it), `# requires: pads` (no value, programs only:
 the program reads back what a pin drives or its pull sets; every board
 and simulated board has that but Espressif's QEMU, whose board
-definitions say `emulated`); several may share a line, comma-separated. The
+definitions say `emulated`), `# requires: led` (no value: the program or
+transcript opens the board's `LED` pin by name; the host, the QEMU
+boards and the playground have one, and so does every board but those
+whose definition says `led none` (`xtask board`), the Nesso N1, whose
+green LED is behind an I/O expander; tools/run-hw learns it from that
+key, `--repl-transcripts` cannot (`:info` does not say, so the
+transcripts tagged `led` are tagged by chip too); on such a board
+run-hw's test 6 installs a counter instead of examples/blink.raku and
+the packages test's package blinks `TEST0`); several may share a line, comma-separated. The
 runners skip what a device does not meet, with the reason (`# SKIP needs
 gc-free 177000, this board has 79296`), and count the skips: `xtask spec`
 (the host: `rp2350`, `max_depth` 48), `tools/run-qemu` (`rp2350`; every
@@ -1112,13 +1140,47 @@ which recurses with 1 KiB frames until the stack limit faults; the
 HardFault handler records the fault for safe boot (a word in `.uninit`,
 which QEMU keeps through `SYSRESETREQ`) and resets, and the next boot's
 board name says `(restarted after a fault)`; a requested reset clears it.
-Tier 2 does the same on every board (`tools/run-hw` check 9: it builds
-and flashes a `test-commands` firmware of `ports/rp2` for that one check,
-then flashes the run's own firmware back): on the Pico 2 MSPLIM makes it a
-recorded fault; on a Pico 1 the overflow locks the core up until the 8 s
-watchdog (RP2040-E1), and the board must say `(restarted after a stack
-overflow (likely))` no sooner than 6 s after the overflow (UNVERIFIED
-until a Pico 1 is on the runner).
+Tier 2 does the same on every board (`tools/run-hw` check 10: it builds
+and flashes a `test-commands` firmware of the board's port for checks
+10 and 11, then flashes the run's own firmware back): on the Pico 2 MSPLIM makes it a
+recorded fault; on an RP2040 board (a Pico, a Nano RP2040 Connect) the
+HardFault handler finds the thread stack's pointer at its MPU guard,
+records a stack overflow and resets, and the board must say
+`(restarted after a stack overflow)`, about 1 s after the request on
+the Nano (ADR 0014, "M6 status notes", step 7 on an RP2040). The
+`(likely)` form is only the fallback for an overflow that locks the
+core up (the stack paint read after a watchdog reset); the watchdog's
+period (RP2040-E1) is not measured by this check.
+
+**The deliberate hang** (`tools/run-hw` check 11, on check 10's
+`test-commands` firmware; tier 2 only): `microraku --board PORT
+--test-hang` sends `TEST` with `proto::test::HANG`; the board replies,
+then its main loop spins without feeding the watchdog (interrupts still
+run; the ports feed it only before a slice and while they sleep). The
+watchdog must reset the board one period later (`xtask board`'s
+`watchdog_ms`, `port_common::safeboot::WATCHDOG_US`: 8 s on every board,
+on the RP2040 through its doubled `LOAD`, erratum RP2040-E1, which no
+other check reaches since the HardFault handler catches the overflow;
+the RTC watchdog on the ESP boards) and the next boot say `(restarted
+after a hang: watchdog)`. The reset must come no sooner than 3/4 of
+the period after the request and no later than the period and 4 s; its
+time is when the console left USB (a chip reset takes every real
+board's USB away: the Nano RP2040 Connect at about 8.0 s, the Nesso N1
+at 8,073 ms, 2026-12-04), else when `--info` answered again. The board
+then has up to 30 s more to answer (an ESP board takes about 10 s from
+a reset to its first answer) and must name the hang:
+`# watchdog-reset-ms`, the metric `hw.<board>.watchdog_reset_ms` (no
+budget). The client sends
+the request at most three times, 1 s apart, so no copy reaches the board
+after its reset. Skipped where check 10 is, and on an emulated board
+(Espressif's QEMU resets on no watchdog). Tier 0 has the request's
+half without a watchdog: `ports/common/runtime/tests/test_commands.rs`
+(board-runtime with `sim` and `test-commands`, the justfile's `unit`:
+the reply comes first, then the board never answers again; an unknown
+code is `BAD_REQUEST`) and `crates/tether/tests/e2e.rs` (a firmware
+without `test-commands` refuses both requests with "flash the firmware";
+the hang request goes at most three times). The QEMU tether boards have
+no watchdog: `tools/test-qemu-tether` never sends it.
 
 ## The standalone REPL (M4)
 

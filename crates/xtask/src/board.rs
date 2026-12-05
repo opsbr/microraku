@@ -10,8 +10,8 @@
 //! lines; with a key, prints that value alone. Every board has the keys
 //! `port`, `name`, `chip`, `target`, `feature`, `chip_feature`,
 //! `default_profile`, `elf`, `elf_tethered`, the flash plan's, the RAM
-//! split's, the REPL's and the images' limits, `clock_hz` and
-//! `test_pins`; each port adds its own (rp2: the probe-rs chip, the UF2
+//! split's, the REPL's and the images' limits, `clock_hz`, `watchdog_ms`
+//! and `test_pins`; each port adds its own (rp2: the probe-rs chip, the UF2
 //! family, the USB product; esp: the console, espflash's chip, flash size
 //! and mode, the stack, guard, PSRAM, LED and BOOT button).
 
@@ -96,6 +96,13 @@ fn run_pairs(run: &RunTime, out: &mut Vec<(&'static str, String)>) {
         // checks that the booted firmware stays within it.
         ("rust_heap_idle", RUST_HEAP_IDLE.to_string()),
         ("clock_hz", run.clock_hz.to_string()),
+        // The watchdog's period (port-neutral: `port_common::safeboot`,
+        // the RP2040's doubled LOAD included): tools/run-hw times its
+        // deliberate hang against it.
+        (
+            "watchdog_ms",
+            (rp2_logic::safeboot::WATCHDOG_US / 1000).to_string(),
+        ),
         // The unconnected pins t/hw's untagged edge and latency programs
         // drive (`TEST0`, `TEST1`; ADR 0018 D11).
         (
@@ -308,17 +315,19 @@ mod tests {
     fn lists_both_ports() {
         assert_eq!(
             run(Some("rp2"), &[]).unwrap(),
-            "pico rp2040\npico2 rp2350\n"
+            "pico rp2040\npico2 rp2350\nnano-rp2040 rp2040\n"
         );
         assert_eq!(
             run(Some("esp"), &[]).unwrap(),
-            "esp32c6-devkitc esp32c6\nesp32s3-devkitc esp32s3\nesp32s3-devkitc-v10 esp32s3\n\
-             esp32s3-xiao esp32s3\nesp32s3-papers3 esp32s3\nesp32s3-nano esp32s3\nesp32s3-qemu esp32s3\n\
+            "esp32c6-devkitc esp32c6\nesp32c6-nesso esp32c6\nesp32s3-devkitc esp32s3\n\
+             esp32s3-devkitc-v10 esp32s3\nesp32s3-xiao esp32s3\nesp32s3-papers3 esp32s3\nesp32s3-nano esp32s3\nesp32s3-qemu esp32s3\n\
              esp32c3-rust esp32c3\nesp32c3-qemu esp32c3\n"
         );
         let listed = run(None, &[]).unwrap();
-        assert!(listed.starts_with("pico rp2040\npico2 rp2350\nesp32c6-devkitc esp32c6\n"));
-        assert_eq!(listed.lines().count(), 11);
+        assert!(listed.starts_with(
+            "pico rp2040\npico2 rp2350\nnano-rp2040 rp2040\nesp32c6-devkitc esp32c6\n"
+        ));
+        assert_eq!(listed.lines().count(), 13);
         assert!(run(Some("nrf"), &[])
             .unwrap_err()
             .contains("ports: rp2, esp"));
@@ -328,7 +337,7 @@ mod tests {
         let mut names: Vec<&str> = all().iter().map(|b| b.name()).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 11);
+        assert_eq!(names.len(), 13);
     }
 
     #[test]
@@ -356,6 +365,25 @@ mod tests {
         assert_eq!(get("uf2_family"), "rp2040\n");
         assert_eq!(get("gc_heap"), "rest\n");
         assert_eq!(get("max_depth"), "20\n");
+    }
+
+    #[test]
+    fn nano_rp2040_values() {
+        let get = |k| run(Some("rp2"), &s(&["nano-rp2040", k])).unwrap();
+        assert_eq!(get("chip"), "rp2040\n");
+        assert_eq!(get("target"), "thumbv6m-none-eabi\n");
+        assert_eq!(get("feature"), "board-nano-rp2040\n");
+        assert_eq!(get("chip_feature"), "rp2040\n");
+        assert_eq!(get("probe_chip"), "RP2040\n");
+        assert_eq!(get("uf2_family"), "rp2040\n");
+        assert_eq!(get("usb_product"), "microraku-nano-rp2040\n");
+        assert_eq!(get("default_profile"), "full\n");
+        assert_eq!(get("elf"), "microraku-nano-rp2040.elf\n");
+        assert_eq!(get("elf_tethered"), "microraku-nano-rp2040-tethered.elf\n");
+        assert_eq!(get("flash_bytes"), "2097152\n");
+        assert_eq!(get("gc_heap"), "rest\n");
+        assert_eq!(get("max_depth"), "20\n");
+        assert_eq!(get("test_pins"), "25 15\n");
     }
 
     #[test]
@@ -398,6 +426,20 @@ mod tests {
         assert_eq!(get("esp32s3-nano", "flash_chip_bytes"), "16777216\n");
         assert_eq!(get("esp32s3-nano", "psram_bytes"), "8388608\n");
         assert_eq!(get("esp32s3-nano", "boot_button"), "0\n");
+        // The Nesso N1: no GPIO LED (the green one is an expander pin), no
+        // BOOT button the firmware reads, HAT D2/D3 as the test pins.
+        assert_eq!(get("esp32c6-nesso", "feature"), "board-esp32c6-nesso\n");
+        assert_eq!(get("esp32c6-nesso", "target"), "riscv32imac-unknown-none-elf\n");
+        assert_eq!(get("esp32c6-nesso", "toolchain"), "stable\n");
+        assert_eq!(get("esp32c6-nesso", "console"), "usj\n");
+        assert_eq!(get("esp32c6-nesso", "led"), "none\n");
+        assert_eq!(get("esp32c6-nesso", "boot_button"), "none\n");
+        assert_eq!(get("esp32c6-nesso", "test_pins"), "2 6\n");
+        assert_eq!(get("esp32c6-nesso", "flash_chip_bytes"), "16777216\n");
+        assert_eq!(get("esp32c6-nesso", "flash_bytes"), "4194304\n");
+        assert_eq!(get("esp32c6-nesso", "partition_table"), "partitions.csv\n");
+        assert_eq!(get("esp32c6-nesso", "overflow_guard"), "trigger-2\n");
+        assert_eq!(get("esp32c6-nesso", "elf"), "microraku-esp32c6-nesso.elf\n");
         assert_eq!(get("esp32s3-qemu", "console"), "uart0\n");
         assert_eq!(get("esp32s3-qemu", "flash_chip_bytes"), "8388608\n");
 
@@ -427,7 +469,7 @@ mod tests {
         assert!(pico2.starts_with("port rp2\nname pico2\nchip rp2350\n"));
         assert!(run(None, &s(&["pico3"]))
             .unwrap_err()
-            .contains("boards: pico, pico2, esp32c6-devkitc"));
+            .contains("boards: pico, pico2, nano-rp2040, esp32c6-devkitc"));
         assert!(run(None, &s(&["pico2", "nope"]))
             .unwrap_err()
             .contains("no key `nope`"));
@@ -454,9 +496,18 @@ mod tests {
                 "gc_heap",
                 "max_depth",
                 "test_pins",
+                "watchdog_ms",
             ] {
                 assert!(keys.contains(&k), "{}: no {k}", b.name());
             }
+            // Every board's watchdog: 8 s (on the RP2040 through its
+            // doubled LOAD, RP2040-E1).
+            assert_eq!(
+                run(None, &s(&[b.name(), "watchdog_ms"])).unwrap(),
+                "8000\n",
+                "{}",
+                b.name()
+            );
         }
         // The UF2 family names are ones `xtask uf2 --family` knows.
         for b in &rp2::BOARDS {

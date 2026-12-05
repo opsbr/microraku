@@ -46,7 +46,10 @@
 //!
 //! Why each is safe: SIO and pad writes only change GPIO levels,
 //! directions, pulls and drive of bank 0, which the program owns (the
-//! firmware's own pins, USB and the QSPI flash, are not in bank 0); a
+//! firmware's own pins, USB and the QSPI flash, are not in bank 0; on a
+//! board with peripherals on bank-0 pins, the Nano RP2040 Connect's Wi-Fi
+//! module, IMU and microphone, MMIO reaches those too: docs/board.md lists
+//! the pins to leave alone); a
 //! `GPIOn_CTRL` write routes a bank-0 pin to another function, and the
 //! next `Pin.new` of that pin routes it back to SIO (`PinIo::claim`). The
 //! raw timer reads have no side effect (unlike `TIMELR`, which latches

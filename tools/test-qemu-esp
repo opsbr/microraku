@@ -41,8 +41,9 @@
 # packages with an installed program's autorun after a reset, constant
 # tables installed, and a deliberate stack overflow (the software floor;
 # on the S3 also DBREAK0) with safe boot's report. An emulated board skips
-# t/hw/*.raku and the `# requires: pads` programs, and the console's
-# modem lines (test 9: a TCP port is no tty).
+# t/hw/*.raku and the `# requires: pads` programs, the console's modem
+# lines (test 9: a TCP port is no tty) and the deliberate hang (test 11:
+# Espressif's QEMU never reset the S3 lane's board on the RTC watchdog).
 #
 # Settings: runners.toml [qemu.esp32c3] and [qemu.esp32s3] (`icount`:
 # QEMU's -icount value, "" for none; `timeout`: seconds for a boot and

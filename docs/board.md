@@ -40,6 +40,7 @@ definition in `ports/rp2/logic/src/boards.rs` (ADR 0014 D6), printed by
 | --- | --- | --- | --- | --- | --- |
 | `pico2`: Raspberry Pi Pico 2 | RP2350A (Cortex-M33, 150 MHz) | 4 MiB | GC heap 320 KiB, Rust heap 128 KiB, the stack the rest (~49.6 KiB) | 32 | yes |
 | `pico`: Raspberry Pi Pico (built since M6 step 5; not run on a Pico 1 yet) | RP2040 (Cortex-M0+, 125 MHz) | 2 MiB | thread stack 32 KiB, handler stack 4 KiB + 1 KiB guard, Rust heap 64 KiB, the GC heap the rest: 141,840 B (79,648 B free after boot on the rp2040js emulator; UNVERIFIED on a board) | 20 | yes, if a Pico 1 meets ADR 0014's acceptance |
+| `nano-rp2040`: Arduino Nano RP2040 Connect (run on the board since 2026-12-04: 119 of 119 in three runs; see "The Arduino Nano RP2040 Connect") | RP2040, as the Pico | 16 MB, of which the Pico's 2 MiB plan is used | the Pico's | 20 | as the Pico |
 
 Num is a double on both chips. On the RP2040, add, subtract, multiply
 and divide go through its boot ROM (ADR 0014 D4, with the RP2040 chip
@@ -74,7 +75,7 @@ tethered profile): programs and REPL lines then come from `microraku
   `max-depth`.
 
 Programs see the board through the `Board` module: `Board::name()`
-(`pico2`, `pico`; `sim` on the host, `qemu` under QEMU) and
+(`pico2`, `pico`, `nano-rp2040`; `sim` on the host, `qemu` under QEMU) and
 `Board::chip()` (`rp2350`, `rp2040`: the register map a program sees, so
 the host and QEMU, which simulate an RP2350's registers, say `rp2350`). A
 pin may be named as the board names it, `Pin.new('LED', :out)` or
@@ -107,7 +108,8 @@ late for `uaccess`):
       text = ''
     # Raspberry Pi Debug Probe (CMSIS-DAP): probe-rs
     SUBSYSTEM=="usb", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="000c", MODE="0660", GROUP="plugdev", TAG+="uaccess"
-    # RP2350 in BOOTSEL mode: picotool
+    # RP2040 (the Pico, the Nano RP2040 Connect) and RP2350 in BOOTSEL mode: picotool
+    SUBSYSTEM=="usb", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="0003", MODE="0660", GROUP="plugdev", TAG+="uaccess"
     SUBSYSTEM=="usb", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="000f", MODE="0660", GROUP="plugdev", TAG+="uaccess"
     # microraku's console (USB CDC; pid.codes test ID 1209:0001)
     SUBSYSTEM=="tty", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0001", MODE="0660", GROUP="dialout", TAG+="uaccess"
@@ -132,6 +134,8 @@ local desktop session; the groups also cover SSH sessions (they need the
 new login). On other distributions put the same rules in
 `/etc/udev/rules.d/60-microraku.rules` and run `sudo udevadm control
 --reload && sudo udevadm trigger`. (Unverified with a board attached.)
+Without the `2e8a:0003` rule picotool cannot open an RP2040 in BOOTSEL;
+it was added when the Nano RP2040 Connect needed it (2026-12-04).
 
 Tools: the repository's Nix flake has `probe-rs` and the Rust toolchain
 (`nix develop` or `direnv allow`). `stty` (coreutils) must be on `PATH`:
@@ -157,13 +161,14 @@ cargo build --release -p port-host     # target/release/microraku
 ```
 
 `ports/rp2` is one firmware for the rp2 boards (ADR 0014): a build names
-its board with a Cargo feature (`board-pico2`, `board-pico`) and its
-chip's target, and the build script refuses anything else with one
+its board with a Cargo feature (`board-pico2`, `board-pico`,
+`board-nano-rp2040`) and its chip's target, and the build script refuses anything else with one
 sentence. Cargo names every build `microraku-rp2`; `tools/run-hw` and
 `tools/build-rp2` copy it to `microraku-<board>[-tethered].elf`. The
 alias `cargo pico2` is `cargo build --release --target
 thumbv8m.main-none-eabihf --features board-pico2`, `cargo pico` the same
-for `thumbv6m-none-eabi` and `board-pico`; add `--no-default-features`
+for `thumbv6m-none-eabi` and `board-pico`, `cargo nano-rp2040` for
+`thumbv6m-none-eabi` and `board-nano-rp2040`; add `--no-default-features`
 for the tethered profile (no compiler on the board: programs and REPL
 lines come from `microraku --board`).
 
@@ -175,6 +180,7 @@ its UF2 next to it, and the size report:
 just firmware pico2               # .../thumbv8m.main-none-eabihf/release/microraku-pico2.uf2
 just firmware pico                # .../thumbv6m-none-eabi/release/microraku-pico.uf2
 just firmware pico tethered       # .../microraku-pico-tethered.uf2
+just firmware nano-rp2040         # .../thumbv6m-none-eabi/release/microraku-nano-rp2040.uf2
 ```
 
 With a Debug Probe:
@@ -234,6 +240,111 @@ the same blob as the Pico 2's), littlefs from `0x162000`. Flashing new
 firmware does not touch the program slots: an installed program survives
 a firmware update (if its bytecode format still fits the new VM).
 
+### The Arduino Nano RP2040 Connect (`nano-rp2040`)
+
+The RP2040's tier-2 board (`rp2_logic::boards::NANO_RP2040`, ABX00053;
+the user's board): an RP2040 with 16 MB of flash, a u-blox NINA-W102
+Wi-Fi/Bluetooth module (an ESP32 of its own), an LSM6DSOX IMU, an
+MP34DT06 microphone and an ATECC608A crypto chip. The firmware is the
+Pico's in everything but the pins: the same 768 KiB firmware region and
+2 MiB flash plan (`layout::PICO`, the rest of the 16 MB is left alone),
+the W25Q080 boot2 (Arduino moved the board to it, pico-sdk PR #537, since
+a batch carries an ISSI chip instead of the AT25SF128A), the Pico's RAM
+split, `max_depth` 20, 125 MHz; `t/hw/expected-skips.txt` lists the
+Pico's skips for it. **Status (2026-12-04):** the first RP2040 silicon
+this firmware ran on, and the board that stands in for the Pico 1 in
+M6's criteria (the user's decision; ADR 0014's M6 status notes, "First
+RP2040 silicon"): `just test-hw` passes **119 of 119** in three runs,
+with exactly its 20 expected skips.
+
+* **Measured** (2026-12-04, RP2040 rev B2, the full firmware): 77,824 B
+  of the 141,120 B GC heap free after boot, the Rust heap 12,232 B in use
+  idle, the standalone REPL (`repl: standalone`); the REPL's deepest
+  compile 26,560 B of the 32 KiB thread stack, the handler stack's peak
+  1,020 of 4,096 B. A deliberate stack overflow comes back as `nano-rp2040
+  (restarted after a stack overflow)` 0.5-1.05 s after it; a deliberate
+  hang below Raku (`--test-hang`) is reset by the watchdog 8.07 s after
+  it (the console leaves USB; erratum RP2040-E1's doubled `LOAD` gives
+  the 8 s) and the board answers again at 8.6 s with `(restarted after a
+  hang: watchdog)`. GC pause with 40 KB live about 3.1 ms; Num add,
+  multiply and divide through the boot ROM about 23 µs a loop iteration.
+  Its budgets are `budgets.toml`'s `[hw.nano-rp2040]`,
+  `[gc.nano-rp2040]` and `nano_rp2040_*` in `[ram]`. The first run (113
+  of 118) found what is now fixed: two programs that assumed a Pico's
+  pins, the edge decoder's order and the pads' Schmitt trigger (`t/hw/
+  edges.raku`), `gc-idle-40k.raku`'s live set, and the overflow's
+  classification (ADR 0014's notes).
+
+* **Pins.** Arduino's D and A numbers are not GPIO numbers; programs use
+  `GP<n>` (`GP0` to `GP29`; A3 is GPIO29) or the board's names, and
+  `Pin.new('TEST0', :in).number` gives the GPIO: D0 GPIO1 (RX), D1 GPIO0
+  (TX), D2 GPIO25, D3 GPIO15, D4-D9 GPIO16-21, D10 GPIO5, D11 GPIO7, D12
+  GPIO4, D13 GPIO6; A0-A3 GPIO26-29; A4/A5 GPIO12/13 (I2C0 SDA/SCL with
+  4.7 kΩ pull-ups, shared with the IMU and the crypto chip: use them as
+  I2C). A6/A7 are the NINA module's ADC inputs, not the RP2040's.
+* **`LED`**: D13's orange LED on GPIO6 (through a 2N7002), lit when
+  high. The RGB LED hangs off the NINA module, not the RP2040, so no
+  program reaches it.
+* **`TEST0`/`TEST1`** are D2 and D3 (GPIO25, GPIO15): for `t/hw` leave
+  them **unconnected** (the pin tests use the pins' own pulls as a
+  wire-free edge source).
+* **Leave alone** (wired on the board, on no header): GPIO2 (the NINA's
+  GPIO0, its boot strap), GPIO3 (the NINA's RESET_N: low holds the module
+  in reset), GPIO8-11 and GPIO14 (SPI1 to the NINA; GPIO8 and GPIO10 are
+  its outputs), GPIO22/23 (the microphone's PDM data and clock), GPIO24
+  (the IMU's INT1, an output). The rp2 port refuses no GPIO (the Pico
+  refuses none either), so these can be opened: a program that drives
+  GPIO8, GPIO10 or GPIO24 as an output fights the NINA's or the IMU's
+  output.
+* **The console** is the RP2040's USB, as on the Pico: `1209:0001`,
+  product `microraku-nano-rp2040`, the serial the flash's unique ID
+  (`/dev/serial/by-id/usb-microraku_microraku-nano-rp2040_<ID>-if00`).
+  Arduino's own firmware enumerates as `2341:005e`.
+* **The ROM's USB bootloader** (BOOTSEL: `2e8a:0003`, drive `RPI-RP2`).
+  The board has no BOOTSEL button:
+  * from Arduino's firmware: a 1200-baud touch of its serial port,
+    `stty -F /dev/ttyACMx 1200` (on the user's board, 2026-12-04, it came
+    back as `2e8a:0003`); Arduino's double tap of RST right after power-up
+    is its firmware's too;
+  * under MicroRaku: `:bootsel` on the console, or `bootsel` sent to the
+    port (what `tools/run-hw` does), as on the Pico;
+  * by hand, whatever runs (a wedged board): connect **REC** (JP2-13,
+    next to GND; it is the flash's chip select) to **GND**, press **RST**,
+    then remove the wire (Arduino's datasheet and technical reference;
+    not tried yet).
+
+  picotool needs the udev rule for `2e8a:0003` above.
+* **The first flash** (2026-12-04 on the user's board): first save
+  Arduino's flash in BOOTSEL, `picotool save -a
+  target/hw-backup/nano-rp2040-factory-<SERIAL>.bin` (all of the flash;
+  `target/` is git-ignored): the user's is
+  `target/hw-backup/nano-rp2040-factory-<SERIAL>.bin`. Then
+  `picotool load -v -x ports/rp2/target/thumbv6m-none-eabi/release/microraku-nano-rp2040.uf2`
+  (or copy the UF2 to `RPI-RP2`), or `MICRORAKU_HW_BOARDS=nano-rp2040
+  just test-hw` with the board in BOOTSEL: an RP2040 in BOOTSEL names no
+  board (the Pico's chip), so a run has to name it ("Which boards").
+  In BOOTSEL its boot ROM reports a USB serial of its own (12 hex
+  digits), not the flash unique ID the firmware's console reports and
+  `picotool --ser` matches; `tools/run-hw` takes the console's serial
+  once the board is flashed.
+  To go back to Arduino, put the board in BOOTSEL and write the backup
+  back: `picotool load -v -x
+  target/hw-backup/nano-rp2040-factory-<SERIAL>.bin` (a `.bin`
+  loads at `0x10000000`, the start of flash).
+
+Sources: Arduino's ABX00053 datasheet, schematic (V3.4), full pinout and
+technical reference, ArduinoCore-mbed's `variants/NANO_RP2040_CONNECT`
+(the 1200-baud touch is its `_ontouch1200bps_`), arduino-pico's
+`arduino_nano_connect` variant, pico-sdk's
+`boards/arduino_nano_rp2040_connect.h`; the definition's doc comment
+lists what each one gave. Shown by the runs: the W25Q080 boot2 boots the
+user's board, the flash's unique ID is the console's USB serial, the
+test pins' pulls give the edges `t/hw` needs, and the `LED` pin drives
+and reads back (whether it lights was not recorded). UNVERIFIED: which
+flash part the user's board carries, REC plus RST, and the boot ROM's
+version (v2 or later, since the ROM's doubles work; a v1 ROM starts no
+VM).
+
 ### What the firmware does with the chip
 
 | Part | Pico 2 |
@@ -247,17 +358,18 @@ a firmware update (if its bytecode format still fits the new VM).
 | USB | CDC-ACM serial, VID:PID `1209:0001` (pid.codes test ID: private use only) |
 
 The Pico (RP2040) runs the same firmware with these differences (ADR
-0014; built and unit-tested, **not yet run on a Pico 1**):
+0014; built and unit-tested, **not yet run on a Pico 1**; the same
+firmware, with its own pins, runs on the Nano RP2040 Connect, above):
 
 | Part | Pico |
 | --- | --- |
-| Stacks | thread mode (the runtime, the VM, the compiler) on its own 32 KiB stack at the bottom of SRAM, interrupt handlers on 4 KiB at the top of SRAM5; the Cortex-M0+ has no `MSPLIM`, so MPU no-access regions lie below both. An overflow locks the M0+ up until the 8 s watchdog resets it; the next boot reads the painted stack bottoms and says `restarted after a stack overflow (likely)` |
+| Stacks | thread mode (the runtime, the VM, the compiler) on its own 32 KiB stack at the bottom of SRAM, interrupt handlers on 4 KiB at the top of SRAM5; the Cortex-M0+ has no `MSPLIM`, so MPU no-access regions lie below both. An overflow faults at the guard; the HardFault handler sees the stack pointer there, records a stack overflow and resets the board, whose next boot says `restarted after a stack overflow` (about 1 s after a deliberate one on the Nano RP2040 Connect). Only an overflow that locks the M0+ up would wait for the watchdog; then the next boot reads the painted stack bottoms and says `restarted after a stack overflow (likely)` |
 | RAM | 64 KiB Rust heap, the GC heap the rest (141,840 B; 154,144 B in the tethered profile), 25,072 B of statics; RAM images at most 16 KiB, REPL `max_depth` 20 |
 | Num | double add, subtract, multiply and divide run in the boot ROM (ROM v2, B1 silicon or later) when the operands are zero or normal (and the divisor is normal); results too small to be normal (subnormals, below 2.2e-308) become 0 there, unlike every other board. Everything else (NaN, ±Inf, division by zero, conversions such as `.Int`) is compiler-builtins' IEEE arithmetic. A boot ROM v1 (B0 silicon) starts no VM and says why on the console |
-| Watchdog | `LOAD` is twice the period (erratum RP2040-E1) |
+| Watchdog | `LOAD` is twice the period (erratum RP2040-E1): the 8 s period measured on the Nano RP2040 Connect (reset 8.07 s after a deliberate hang) |
 | Pins, MMIO | the RP2040's register map (`ports/rp2/logic/src/mmio.rs`, `RP2040`): SIO's `GPIO_OUT_SET/CLR/XOR` at `0x014`-`0x01C`, `IO_BANK0` `0x4001_4000`, `PADS_BANK0` `0x4001_C000`, `TIMER` `0x4005_4000`, 8 PWM slices at `0x4005_0000`; pads have no isolation latch |
 | Flash | 2 MiB; XIP as boot2 sets it up |
-| USB | serial number = the flash's unique ID, which `picotool --ser` also matches in BOOTSEL |
+| USB | serial number = the flash's unique ID, which `picotool --ser` also matches in BOOTSEL (the boot ROM's own USB serial there is another, 12 hex digits: seen on the Nano RP2040 Connect) |
 
 ### Registers from Raku (`repr('MMIO')`)
 
@@ -333,8 +445,10 @@ within 30 s of boot, it starts **without** the installed program once;
 the banner says `pico2 (safe boot: autorun skipped after 3 crash
 resets ...)`. Connect and run `microraku --board auto --uninstall` (or
 fix and `--install` again). A banner `pico2 (restarted after a panic)`
-(or a fault, or a hang) tells you the previous boot crashed; on a Pico,
-`pico (restarted after a stack overflow (likely))` is a hang whose
+(or a fault, or a hang) tells you the previous boot crashed; on a Pico
+or a Nano RP2040 Connect, `pico (restarted after a stack overflow)` is
+an overflow the HardFault handler caught at a stack's guard, and the
+rarer `pico (restarted after a stack overflow (likely))` a hang whose
 watchdog reset found a stack's painted bottom overwritten. On a Pico 2
 with a Debug Probe attached, a crash halts on a breakpoint instead of
 resetting, so `probe-rs` shows where; a Pico cannot tell that a debugger
@@ -343,7 +457,16 @@ always resets. On a Pico a probe-rs reset or flash resets only the core,
 which keeps the watchdog's reset reason: the firmware counts a watchdog
 reset only when the reset also reached the peripherals (USB is still
 held in reset), so a probe-rs reset after a hang is not one more crash.
-Both are UNVERIFIED on a Pico 1.
+Both are UNVERIFIED on a Pico 1. `tools/run-hw` checks the watchdog on
+every real board (its test 11; not on QEMU): a `test-commands` firmware
+told to hang (`microraku --board PORT --test-hang`) must be reset between
+6 and 12 s after the request (the 8 s period, `xtask board`'s
+`watchdog_ms`, timed by the console leaving USB; on an RP2040 the
+doubled `LOAD` of erratum RP2040-E1 gives the same 8 s), then answer
+within 30 s more, saying `(restarted after a hang: watchdog)`. Measured:
+the Nano RP2040 Connect resets at 8.07 s and answers at 8.6 s. **On the
+Arduino Nesso N1 (ESP32-C6) the reset comes on time but the board does
+not come back by itself** (its section under "Per chip").
 
 ## Connect
 
@@ -711,7 +834,8 @@ From mild to drastic:
    the host between short slices of the program, so Ctrl-C and
    `--uninstall` still work. If they do not (a firmware bug), reflash the
    firmware with the Debug Probe or through **BOOTSEL** (hold the button
-   while plugging in, copy the UF2). Reflashing keeps the installed
+   while plugging in, copy the UF2; on the Nano RP2040 Connect connect REC
+   to GND and press RST). Reflashing keeps the installed
    program; to remove it too, erase the two header sectors
    (`0x10200000`-`0x10201fff`), for example with
    `probe-rs erase --chip RP235x` (erases the whole flash: flash the
@@ -731,12 +855,19 @@ exit status with the host, plus a REPL exchange. It prints TAP and exits
 0 (pass), 1 (failures) or 2 (no board, with the reason).
 
 **Which boards** (ADR 0014 D8). Every board has a board definition
-(`pico2`, `pico`). Without configuration, `tools/run-hw` finds the
+(`pico2`, `pico`, `nano-rp2040`). Without configuration, `tools/run-hw` finds the
 attached boards itself: a board running MicroRaku by its USB product
-string (`microraku-pico2`), one in BOOTSEL by its chip (USB `2e8a:000f`
-is an RP2350, `2e8a:0003` an RP2040), and runs one after the other, each
-with its own firmware build; two boards of one definition need a
-configuration. A machine names its boards in an untracked
+string (`microraku-pico2`), one in BOOTSEL by its chip when one
+definition has that chip (USB `2e8a:000f` is an RP2350, the Pico 2), and
+runs one after the other, each with its own firmware build; two boards
+of one definition need a configuration. An RP2040 in BOOTSEL (USB
+`2e8a:0003`) names no board, since the Pico and the Nano RP2040 Connect
+boot the same ROM: it is run only when `MICRORAKU_HW_BOARDS` or a table
+names its definition, so **a Pico in BOOTSEL has to be named too**
+(`MICRORAKU_HW_BOARDS=pico`), and the run says so. A pool so named
+takes a board of its own on its console before one in BOOTSEL, and one
+RP2040 in BOOTSEL that would be the board of two named pools is a
+bail-out (name it in a table). A machine names its boards in an untracked
 `runners.local.toml` (copy `runners.local.toml.example`; serials are per
 machine), one `[hw.boards.NAME]` table each with `board =` its definition
 and `usb_serial =`; the boards of one definition are a pool, and a run
@@ -778,7 +909,7 @@ First run on a new board, in order (each step narrows down what broke):
    interrupt and the firmware does not debounce, so contact bounce
    (1-10 ms) usually shows as extra lines: expected, not a bug. Debounce
    in Raku (ignore edges within 20 ms of the last) or with an RC filter.
-7. `MICRORAKU_HW_RUNNER=none tools/run-hw`: the whole suite. It ends with the board-only programs in `t/hw` (`TEST0` and `TEST1`, GPIO 2 and 3, must be unconnected), which measure the event path (see "Measured on a Pico 2").
+7. `MICRORAKU_HW_RUNNER=none tools/run-hw`: the whole suite. It ends with the board-only programs in `t/hw` (`TEST0` and `TEST1`, GPIO 2 and 3 on the Picos, GPIO25 and GPIO15 on the Nano RP2040 Connect, must be unconnected), which measure the event path (see "Measured on a Pico 2").
 8. RAM: `--info` after step 7 shows `rust-heap-peak` well below
    `rust-heap-bytes` (90112); `--install` of a 3000-line program
    (`for i in $(seq 3000); do echo "say \"line $i\";"; done`) succeeds
@@ -974,16 +1105,22 @@ is too slow to hit a window of a few µs often enough to tell); idle
 current; safe boot after real crashes; behaviour with things attached to
 GPIO 2/3 (the t/hw programs then fail: they need those pins floating).
 
-## ESP32 boards (M9, in progress: the S3 firmware has run on a PaperS3 and a Nano ESP32; nothing on a C6 or C3)
+## ESP32 boards (M9, in progress: the S3 firmware has run on a PaperS3 and a Nano ESP32, the C6 firmware on a Nesso N1; nothing on a C3)
 
 ADR 0018 adds an ESP port (`ports/esp`) for the ESP32-C6, the ESP32-S3
-and the ESP32-C3. **Only the S3 firmware has run on silicon**, on the
-user's M5Stack PaperS3 and Arduino Nano ESP32 (M9 step 10, ADR 0018's
-status notes: on each, `just test-hw` passes 118 of 118 with the GC
-heap in internal RAM, and so do the tethered and `gc-psram` builds); the
-Nano is the S3's gating board for M9b (ADR 0018 D14 as amended). The
-C6 and C3 firmware is built, linked and sized only, and the S3 DevKitC
-and XIAO definitions have run on no board. Since M9 steps 5 and 6 the C6, C3 and S3
+and the ESP32-C3. **The S3 and C6 firmware have run on silicon**: the S3
+on the user's M5Stack PaperS3 and Arduino Nano ESP32 (M9 step 10, ADR
+0018's status notes: on each, `just test-hw` passes 118 of 118 with the
+GC heap in internal RAM, and so do the tethered and `gc-psram` builds;
+the Nano is the S3's gating board for M9b, ADR 0018 D14 as amended),
+the C6 on the user's Arduino Nesso N1, the first C6 silicon and the C6's
+gating board for M9b (2026-12-04: 113 of 118 on its first run, the five
+failures all programs that blink `LED`, which the board lacks, now
+skipped by their `requires: led` tag; then 118 of 119 in four runs, all
+but the deliberate hang: **after a watchdog reset the Nesso does not
+come back without a host line reset** (a power cycle untried); below). The C3 firmware is built, linked
+and sized only, and the C6 DevKitC and the S3 DevKitC and XIAO
+definitions have run on no board. Since M9 steps 5 and 6 the C6, C3 and S3
 firmware is the full board runtime (the console, the tether protocol, the
 standalone REPL, installs and autorun, pins, timers, the LED, MMIO, safe
 boot); the two QEMU boards run on Espressif's QEMU (`esp32c3` and
@@ -999,10 +1136,12 @@ NAME` (`--port esp` lists them):
 | Board | Chip | Console | `LED` | `TEST0`, `TEST1` | BOOT | Flash, PSRAM |
 | --- | --- | --- | --- | --- | --- | --- |
 | `esp32c6-devkitc`: ESP32-C6-DevKitC-1-N8 v1.2 | ESP32-C6 (RV32IMAC, 160 MHz) | USB-Serial-JTAG (senses DTR) | WS2812 on GPIO8 | GPIO2, GPIO3 | GPIO9 | 8 MB |
+| `esp32c6-nesso`: Arduino Nesso N1 (TPX00227; M5Stack's LoRa C6 module, the QFN40 ESP32-C6) | ESP32-C6 | USB-Serial-JTAG (its USB-C; senses DTR) | none (the green LED is an I/O expander's pin) | GPIO2, GPIO6 (HAT `D2`, `D3`) | none (download mode: a long press of the power button) | 16 MB (external) |
 | `esp32s3-devkitc`: ESP32-S3-DevKitC-1-N16R8 v1.1 | ESP32-S3 (Xtensa LX7, 240 MHz) | USB-Serial-JTAG | WS2812 on GPIO38 | GPIO4, GPIO5 | GPIO0 | 16 MB, 8 MB Octal |
 | `esp32s3-devkitc-v10`: the same board, v1.0 | ESP32-S3 | USB-Serial-JTAG | WS2812 on GPIO48 | GPIO4, GPIO5 | GPIO0 | 16 MB, 8 MB Octal |
 | `esp32s3-xiao`: Seeed XIAO ESP32S3 | ESP32-S3 | USB-Serial-JTAG | GPIO21, lit when low | GPIO1, GPIO2 (`D0`, `D1`) | GPIO0 | 8 MB, 8 MB Octal |
 | `esp32s3-papers3`: M5Stack PaperS3 (ESP32-S3R8) | ESP32-S3 | USB-Serial-JTAG (its USB-C) | GPIO0, lit when high | G1, G2 (the expansion port) | none | 16 MB, 8 MB Octal |
+| `esp32s3-nano`: Arduino Nano ESP32 (NORA-W106-10B: ESP32-S3R8) | ESP32-S3 | USB-Serial-JTAG (its USB-C) | GPIO48 (`D13`), lit when high | GPIO5, GPIO6 (`D2`, `D3`) | GPIO0, the B1 pin (no button) | 16 MB (Quad, on the board), 8 MB Octal |
 | `esp32s3-qemu`: Espressif QEMU's `esp32s3` machine | ESP32-S3 | UART0 (GPIO43 TX, GPIO44 RX) | GPIO21 (no LED there; the machine models no pad) | GPIO4, GPIO5 | none | 8 MB image (`-m 8M`, octal, for `gc-psram`) |
 | `esp32c3-rust`: ESP32-C3-DevKit-RUST-1 | ESP32-C3 (RV32IMC, 160 MHz) | USB-Serial-JTAG | GPIO7 | GPIO3, GPIO4 | GPIO9 | 4 MB |
 | `esp32c3-qemu`: Espressif QEMU's `esp32c3` machine | ESP32-C3 | UART0 (GPIO21 TX, GPIO20 RX) | GPIO7, as the RUST-1 (no LED there) | GPIO3, GPIO4 | none | 4 MB image |
@@ -1071,10 +1210,12 @@ tethered profile 609,456 B), `esp32c3-qemu` 938,464 B, of 983,040; the
 S3 DevKitC 1,063,520 B (tethered 662,240, `gc-psram` 1,067,632), v1.0
 1,063,568, XIAO 1,056,976, PaperS3 1,055,904, `esp32s3-qemu` 1,059,616,
 of 2,031,616; the Nano ESP32 (2026-12-04, its tier-2 runs, with the
-B1 gesture) 1,057,264 (tethered 660,208, `gc-psram` 1,061,392).
+B1 gesture) 1,057,264 (tethered 660,208, `gc-psram` 1,061,392); the
+Nesso N1 (2026-12-04, its first tier-2 run) 940,768 of 983,040.
 
 What the ESP firmware does with the chip (ADR 0018 D5-D11; UNVERIFIED on
-silicon except where the PaperS3's or the Nano ESP32's runs are named):
+silicon except where the PaperS3's, the Nano ESP32's or the Nesso N1's
+runs are named):
 
 * **Console**: the USB-Serial-JTAG (`303a:1001`, serial number = MAC). Its
   TX ring drops output (and counts it: `INFO`'s `console-dropped`) when
@@ -1095,11 +1236,11 @@ silicon except where the PaperS3's or the Nano ESP32's runs are named):
 * **RAM**: the stack at the top of main RAM where esp-hal starts it
   (56 KiB plus the guard's rounding), an 8 KiB guard below it, and the GC
   heap carved at boot from the end of the statics (budgets.toml
-  2026-12-04: 349,392 B on the C6, 218,912 B on the C3-RUST, 214,208 B on
+  2026-12-04: 349,392 B on the C6, 282,896 B of it free once the prelude
+  has loaded on the Nesso N1, 218,912 B on the C3-RUST, 214,208 B on
   the S3 DevKitC, whose RAM code takes DRAM too; 216,656 B on the
   PaperS3 and the Nano ESP32, measured on the boards too, with
   152,144-152,208 B free once the prelude has loaded); the Rust heap is 64 KiB (S3: 72 KiB) of the
-| `esp32s3-nano`: Arduino Nano ESP32 (NORA-W106-10B: ESP32-S3R8) | ESP32-S3 | USB-Serial-JTAG (its USB-C) | GPIO48 (`D13`), lit when high | GPIO5, GPIO6 (`D2`, `D3`) | GPIO0, the B1 pin (no button) | 16 MB (Quad, on the board), 8 MB Octal |
   region the bootloader used. An S3 `gc-psram` build swaps them: the
   carved region is the Rust heap and all 8 MB of PSRAM, at 40 MHz, the GC
   heap; without working PSRAM it refuses to start ("this firmware needs
@@ -1120,7 +1261,10 @@ silicon except where the PaperS3's or the Nano ESP32's runs are named):
 * **Watchdog and safe boot**: the RTC watchdog (8 s, system reset), fed by
   the firmware; the crash record lives in RTC FAST memory with a check
   word (on the PaperS3, a watchdog reset was reported as "restarted
-  after a hang: watchdog"). Three crash resets in a row skip autorun
+  after a hang: watchdog"; run-hw's test 11 hangs every board on purpose
+  and times the reset against the 8 s; on the Nesso N1, a C6, the reset
+  comes on time but the board does not come back without a host line
+  reset (a power cycle untried): its section below). Three crash resets in a row skip autorun
   once, as on the Picos (on the Nano ESP32, three deliberate overflows in
   a row with blink installed: the third boot said "safe boot: autorun
   skipped after 3 crash resets; `microraku --board PORT --uninstall`
@@ -1148,18 +1292,97 @@ silicon except where the PaperS3's or the Nano ESP32's runs are named):
 ### Per chip
 
 What differs between the three chips (ADR 0018 D2, D5, D9-D11; every
-figure is a build's, except the PaperS3's named as measured):
+figure is a build's, except the boards' named as measured):
 
-* **ESP32-C6** (`esp32c6-devkitc`; RV32IMAC, the repo's stable Rust,
+* **ESP32-C6** (`esp32c6-devkitc`, `esp32c6-nesso`; RV32IMAC, the repo's stable Rust,
   160 MHz). Reserved: GPIO12-13 (USB), 24-26 and 28-30 (the module's
-  flash). Strapping: 4, 5, 8, 9, 15. `TEST0`/`TEST1`: GPIO2, GPIO3
-  (UNVERIFIED against the board's schematic). `LED`: the WS2812 on GPIO8.
-  BOOT: GPIO9. The console reads the host's DTR (USJ `CHIP_RST.dtr`), so
+  flash). Strapping: 4, 5, 8, 9, 15. On the DevKitC `TEST0`/`TEST1`:
+  GPIO2, GPIO3 (UNVERIFIED against the board's schematic), `LED` the
+  WS2812 on GPIO8, BOOT GPIO9 (the Nesso N1's: below). The console reads the host's DTR (USJ `CHIP_RST.dtr`), so
   output stops while no terminal has the port open, as on a Pico. MMIO:
   the GPIO matrix, IO MUX, LEDC and SYSTIMER unit 0 (above). RAM: GC heap
   349,392 B, stack 58,896 B, 18,438 B of RAM code. Overflow backstop:
   trigger 2 over the 8 KiB guard, and the SP monitor. App image 942,800
   B of 983,040.
+* **Arduino Nesso N1** (`esp32c6-nesso`, TPX00227, made with M5Stack;
+  the user's board, the C6's tier-2 board and the first C6 silicon this
+  firmware ran on): M5Stack's LoRa C6 module, which holds the QFN40
+  ESP32-C6 (the only C6 without flash in the package), a 16 MB
+  GD25Q128/W25Q128 on the chip's dedicated SPI-flash pins, the SX1262
+  LoRa radio and one of the board's two PI4IOE5V6408 I/O expanders; no
+  PSRAM. The one USB-C goes straight to the chip's USB pins, so the
+  console is the USB-Serial-JTAG (`303a:1001`), DTR sensed as on every
+  C6. The board has **no `LED`**: its green user LED is the second
+  expander's pin E1.P7, not a GPIO, and the IR LED (GPIO9) and the
+  buzzer (GPIO11) hang on MOSFET gates through 1 µF, so only a changing
+  level lights or sounds them; both stay usable by number. A program
+  that blinks `'LED'` stops with "this board (esp32c6-nesso) has no pin
+  named LED", and the repo's programs that do are tagged `# requires:
+  led`. `TEST0`/`TEST1` are the HAT port's D2 and D3 (GPIO2, GPIO6: no
+  strap, no pull resistor); for `t/hw` leave them **unconnected**
+  (nothing in the HAT port): the pin tests use the pins' own pulls as a
+  wire-free edge source. Refused (as "invalid pin number") besides the
+  C6's USB and flash pins: GPIO27, the QFN40's VDD_SPI pad (the external
+  flash's supply), GPIO14, which the QFN40 package does not bond out,
+  the internal I2C bus (8, 10: the charger, fuel gauge, touch, IMU and
+  both expanders), SYS_IRQ (3), the SX1262's IRQ and BUSY (15, 19), the
+  LCD's CS and RS (16, 17), GPIO18 (tied to GND on the board) and the
+  SPI bus the LCD shares with the radio, with the LoRa NSS (20-23). Free
+  for programs: the Grove pins (4, 5, both straps), the HAT pins (2, 6,
+  7), the IR LED (9), the buzzer (11), GPIO0 and GPIO1 (the 32 kHz
+  crystal pins, which leave no pad of the module). There is no BOOT or
+  RESET button: the power button goes to a PMS150G power controller,
+  whose **long press** pulls GPIO9 (the BOOT strap) low and restarts the
+  module, so the chip starts in the ROM's download mode (a single press
+  resets, a double press powers off). So no safe-boot gesture
+  (`boot_button` none, as on the PaperS3), and download mode comes
+  through espflash's reset over the USB-Serial-JTAG or that long press.
+  **The first flash** (2026-12-04): first save the factory flash, all 16
+  MB, with `espflash read-flash 0 0x1000000
+  target/hw-backup/nesso-n1-factory-<MAC>.bin` (`target/` is
+  git-ignored); `espflash write-bin 0 <file>` puts it back.
+  Measured on the board (2026-12-04, ESP32-C6 rev v0.2): the first `just
+  test-hw` run passed 113 of 118. The five failures were the programs
+  that blink `LED` (t/qemu/react-blink.raku, t/qemu/react-idle.raku,
+  t/spec/modules/pkg-app/uses-packages.raku, examples/blink.raku, and the
+  packages test, whose package blinks it), now skipped by their
+  `requires: led` tag (`t/hw/expected-skips.txt`; run-hw installs a
+  counter instead of blink and the packages test blinks `TEST0`). Four
+  runs since: **118 of 119** each, with exactly its 23 expected skips:
+  the pin tests on the unconnected HAT pins, the GC and latency
+  programs, the REPL, installs and autorun, the console's opens and
+  closes, `--hard-reset` and the deliberate overflow (the board reset,
+  answered again after 10.6 s, and safe boot said so) all pass; the
+  deliberate hang fails (below). GC heap 349,392 B, 282,896 B free after
+  boot; the Rust heap keeps 12,232 B; GC pause 3.06 ms with 100 KB live;
+  the REPL's line median 6.5 ms. Its budgets are `budgets.toml`'s
+  `[hw.esp32c6-nesso]`, `[gc.esp32c6-nesso]`, `esp32c6_nesso_*` in
+  `[ram]` and `microraku_esp32c6_nesso_bytes`.
+  **Caveat: after a watchdog reset the board does not come back by
+  itself.** The watchdog resets the chip on time (8.07 s after run-hw's
+  deliberate hang, `--test-hang`), but then the board neither answers
+  nor enters download mode; it stays that way (42 s in one run, until
+  run-hw stepped in). Only a host line reset, `microraku --board PORT
+  --hard-reset` (which run-hw does when a board does not answer), was
+  shown to bring it back (a power cycle was not tried, UNVERIFIED). A Raku program that loops never reaches
+  the watchdog (Ctrl-C and `--uninstall` stop it); what does is a hang
+  below Raku (a firmware bug), and on the Nesso that leaves the board
+  dead until the host resets it (or, UNVERIFIED, its power is cycled); a host reset
+  restarts safe boot's crash count, so safe boot does not catch a hang
+  that repeats. The cause is UNVERIFIED (ADR 0018's note "First C6 silicon": a
+  boot that stalls in clock or PMU setup after an RTC-watchdog reset, or
+  the board's flash supply, VDD_SPI on GPIO27, not restored by it); the
+  PaperS3 (S3) and the Nano RP2040 Connect come back from theirs. Not
+  shown on the C6 yet: a crash loop stopping autorun. Sources: Arduino's
+  Nesso N1 user manual, full pinout, schematic and block diagram,
+  M5Stack's Arduino Nesso N1 page, arduino-esp32's `arduino_nesso_n1`
+  variant and `boards.txt`, Espressif's ESP32-C6 datasheet v1.6 (the
+  definition's doc comment in `ports/esp/logic/src/boards.rs` names
+  them). UNVERIFIED: the flash chip (the chip's revision, v0.2, was
+  recorded since), what the module does with GPIO0 and
+  GPIO1, that the PMS150G only ever pulls GPIO9 low, and the user
+  manual's "GPIO-controlled" green LED (the pinout, M5Stack and the
+  variant put it on E1.P7).
 * **ESP32-C3** (`esp32c3-rust`, the DevKit-RUST-1; RV32IMC: no atomics;
   stable Rust; 160 MHz). Reserved: GPIO12-17 (flash), 18-19 (USB).
   Strapping: 2, 8, 9. `TEST0`/`TEST1`: GPIO3, GPIO4. `LED`: GPIO7 (the
@@ -1228,104 +1451,6 @@ figure is a build's, except the PaperS3's named as measured):
   the `gc-psram` build (8 MB GC heap, 8,198,432 B free after boot) 104
   of 118 before this step's fixes, 118 of 118 after them. Its tier-2 budgets are
   `[hw.esp32s3-papers3]` and `[gc.esp32s3-papers3]`.
-
-The S3 needs Espressif's esp toolchain 1.97.0.0 (`nix develop .#esp`,
-ADR 0018 D1). Octal-flash S3 boards (DevKitC-1-N32R8V, N32R16V,
-WROOM-2) are not supported: esp-storage has no Octal-flash code.
-
-### An ESP board on the computer (ADR 0018 D5)
-
-Everything in this section was built and tested against fake devices in
-M9 step 8. Since step 10 two S3 boards have been on this project's
-runner (Linux), a PaperS3 and a Nano ESP32: flashing with espflash, the
-per-board lock, finding the tty by MAC, opening and closing the console
-without a reset and `--hard-reset` worked on both. The C6's DTR, the C3, macOS and
-`--board auto`'s probe are still untested on a board.
-
-* **Permissions**: the udev rules above (`303a:1001`: the tty for the
-  console, the USB device for `xtask usb-reset`).
-* **Finding it**: the console is the chip's USB-Serial-JTAG (USJ), USB
-  `303a:1001` on the C3, C6 and S3 whatever firmware runs, with the
-  chip's MAC as its serial number:
-  `/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_<MAC>-if00`.
-  `microraku --board auto` finds a Pico by name first and then touches
-  no ESP tty; only when it finds none, and **on Linux only**, it sends
-  `HELLO` to every `303a:1001` tty (0.5 s each) and uses the one that
-  answers as MicroRaku. A tty another program holds (another
-  `microraku`, espflash, picocom) is skipped and named; every
-  `microraku` takes an exclusive lock on the tty it opens, so two never
-  talk to one board at once. Probing is not free for a board running
-  other firmware: Linux opens the port without resetting the chip (see
-  below), but that firmware receives the `HELLO` frame's bytes, whose
-  `0x01` bytes are Ctrl-A (a MicroPython REPL switches to its raw mode
-  and stays there). Give `--board PORT` when such a board is attached,
-  and on macOS (`--board /dev/cu.usbmodem…`).
-* **Flashing**: `tools/build-esp BOARD` (above), then
-
-  ```sh
-  espflash flash --skip-update-check --chip esp32c6 --port /dev/ttyACM0 \
-    --partition-table ports/esp/partitions.csv --partition-table-offset 0x8000 --flash-size 8mb --flash-mode dio \
-    ports/esp/target/riscv32imac-unknown-none-elf/release/microraku-esp32c6-devkitc.elf
-  ```
-
-  (`--chip esp32c3 --flash-size 4mb` and the C3 ELF for the C3-RUST; for
-  an S3 board `--chip esp32s3 --partition-table ports/esp/partitions-8mb.csv
-  --flash-size 16mb` (the XIAO: `8mb`) and its ELF from
-  `ports/esp/target/xtensa/xtensa-esp32s3-none-elf/release/`).
-  espflash resets the chip into its ROM's download mode and back through
-  the USJ itself; no button is needed. `tools/run-hw` does the same.
-* **The modem lines.** On a USJ, RTS=1 with DTR=0 holds the chip in
-  reset and RTS=0 with DTR=1 sets its download flag. `microraku` never
-  sets one line alone: Linux raises both together on open and drops both
-  together on close, which does nothing to the chip (read from Linux's
-  `cdc-acm.c`; on the PaperS3, run-hw's test 9 confirms it), and
-  `microraku` leaves that alone;
-  on macOS it sets both to 1 after opening (whether macOS passes through
-  another state first is UNVERIFIED). A terminal program that sets DTR
-  or RTS alone can reset the board or leave it in download mode; one that
-  leaves the lines as the OS sets them is safe (UNVERIFIED per program).
-* **Recover**, from mild to drastic:
-  1. Ctrl-C, `--uninstall`, `--reset` as on a Pico.
-  2. **`microraku --board PORT --hard-reset`**: RTS=1/DTR=0 for 0.1 s,
-     then both up, one request each (`TIOCMSET`): the chip resets in
-     hardware, so this works on a hung firmware. Safe boot treats it as a
-     host reset, not a crash. It refuses `auto` (a hung board cannot
-     answer), `tcp:`/`unix:` ports, and on Linux any tty that is not
-     `303a:1001` (with `MICRORAKU_HARD_RESET_SERIAL=MAC`, also one whose
-     serial is another MAC: `tools/run-hw` sets it, so a board that took
-     the tty's name is never reset) or that another program holds.
-  3. **`cargo run -p xtask -- usb-reset MAC`**: Linux's `USBDEVFS_RESET`
-     on the board's USB device, found by its MAC in sysfs, for a USJ that
-     stopped responding at all (esp-hal's own test rack sees such
-     wedges). Needs the `SUBSYSTEM=="usb"` rule above.
-  4. **Hold BOOT and press RESET**: the ROM's download mode, then flash
-     with espflash. (BOOT pressed during the first second after a reset,
-     instead, skips autorun once: see above.) On the Nano ESP32, which
-     has no BOOT button: a jumper from B1 to GND while pressing RST, then
-     remove it; flash with espflash (`tools/run-hw` cannot: a chip in
-     download mode does not answer `--info`) and press RST once after.
-  5. Unplug and plug in again.
-* **`tools/run-hw`**: name each board by its MAC in `runners.local.toml`
-  (`[hw.boards.c6-a]`, `board = "esp32c6-devkitc"`, `usb_serial =
-  "F4:12:FA:…"`; `runners.local.toml.example`). Without a table, a run
-  does not guess which definition an attached `303a:1001` is (the ID
-  names no board) and says how to name it; `MICRORAKU_HW_BOARDS=esp32c6-devkitc`
-  takes the one ESP board on USB. The runner builds with
-  `tools/build-esp`, flashes with espflash (the runner of every ESP
-  pool, unless `MICRORAKU_HW_RUNNER=none`), finds the tty again by MAC
-  after every reset (its name can change when it re-enumerates), checks
-  that `HELLO` names the pool's board, and locks
-  `/tmp/microraku-board-<definition>-<MAC>.lock`. A board that does not
-  answer is sent `--reset`, then `--hard-reset`, then `xtask usb-reset`.
-  Its own test on ESP boards: three opens and closes of the console must
-  leave the chip running (`--info`'s `uptime-ms` goes on), and
-  `--hard-reset` must restart it with a plain banner. The overflow test
-  expects "restarted after a stack overflow" (trigger 2). The boards'
-  lines in `t/hw/expected-skips.txt` are written at their first run.
-
-## Without a board
-
-Everything above runs against a simulated board in the test suite
 * **Arduino Nano ESP32** (`esp32s3-nano`, ABX00083; the user's board,
   the S3's gating board for M9b since 2026-12-04, ADR 0018 D14 as
   amended):
@@ -1395,6 +1520,109 @@ Everything above runs against a simulated board in the test suite
   safe-boot gesture (built in, not tried). The NORA-W106-10B
   is specified to +65 °C ambient without the PSRAM ECC that esp-hal does
   not enable (85 °C with it).
+
+The S3 needs Espressif's esp toolchain 1.97.0.0 (`nix develop .#esp`,
+ADR 0018 D1). Octal-flash S3 boards (DevKitC-1-N32R8V, N32R16V,
+WROOM-2) are not supported: esp-storage has no Octal-flash code.
+
+### An ESP board on the computer (ADR 0018 D5)
+
+Everything in this section was built and tested against fake devices in
+M9 step 8. Since step 10 two S3 boards have been on this project's
+runner (Linux), a PaperS3 and a Nano ESP32: flashing with espflash, the
+per-board lock, finding the tty by MAC, opening and closing the console
+without a reset and `--hard-reset` worked on both, and on a C6 board, a
+Nesso N1, whose console senses DTR (2026-12-04). That the C6 discards
+output while DTR is low, the C3, macOS and `--board auto`'s probe are
+still untested on a board.
+
+* **Permissions**: the udev rules above (`303a:1001`: the tty for the
+  console, the USB device for `xtask usb-reset`).
+* **Finding it**: the console is the chip's USB-Serial-JTAG (USJ), USB
+  `303a:1001` on the C3, C6 and S3 whatever firmware runs, with the
+  chip's MAC as its serial number:
+  `/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_<MAC>-if00`.
+  `microraku --board auto` finds a Pico by name first and then touches
+  no ESP tty; only when it finds none, and **on Linux only**, it sends
+  `HELLO` to every `303a:1001` tty (0.5 s each) and uses the one that
+  answers as MicroRaku. A tty another program holds (another
+  `microraku`, espflash, picocom) is skipped and named; every
+  `microraku` takes an exclusive lock on the tty it opens, so two never
+  talk to one board at once. Probing is not free for a board running
+  other firmware: Linux opens the port without resetting the chip (see
+  below), but that firmware receives the `HELLO` frame's bytes, whose
+  `0x01` bytes are Ctrl-A (a MicroPython REPL switches to its raw mode
+  and stays there). Give `--board PORT` when such a board is attached,
+  and on macOS (`--board /dev/cu.usbmodem…`).
+* **Flashing**: `tools/build-esp BOARD` (above), then
+
+  ```sh
+  espflash flash --skip-update-check --chip esp32c6 --port /dev/ttyACM0 \
+    --partition-table ports/esp/partitions.csv --partition-table-offset 0x8000 --flash-size 8mb --flash-mode dio \
+    ports/esp/target/riscv32imac-unknown-none-elf/release/microraku-esp32c6-devkitc.elf
+  ```
+
+  (`--chip esp32c3 --flash-size 4mb` and the C3 ELF for the C3-RUST; for
+  an S3 board `--chip esp32s3 --partition-table ports/esp/partitions-8mb.csv
+  --flash-size 16mb` (the XIAO: `8mb`) and its ELF from
+  `ports/esp/target/xtensa/xtensa-esp32s3-none-elf/release/`).
+  espflash resets the chip into its ROM's download mode and back through
+  the USJ itself; no button is needed. `tools/run-hw` does the same.
+* **The modem lines.** On a USJ, RTS=1 with DTR=0 holds the chip in
+  reset and RTS=0 with DTR=1 sets its download flag. `microraku` never
+  sets one line alone: Linux raises both together on open and drops both
+  together on close, which does nothing to the chip (read from Linux's
+  `cdc-acm.c`; on the PaperS3, run-hw's test 9 confirms it), and
+  `microraku` leaves that alone;
+  on macOS it sets both to 1 after opening (whether macOS passes through
+  another state first is UNVERIFIED). A terminal program that sets DTR
+  or RTS alone can reset the board or leave it in download mode; one that
+  leaves the lines as the OS sets them is safe (UNVERIFIED per program).
+* **Recover**, from mild to drastic:
+  1. Ctrl-C, `--uninstall`, `--reset` as on a Pico.
+  2. **`microraku --board PORT --hard-reset`**: RTS=1/DTR=0 for 0.1 s,
+     then both up, one request each (`TIOCMSET`): the chip resets in
+     hardware, so this works on a hung firmware. Safe boot treats it as a
+     host reset, not a crash. It refuses `auto` (a hung board cannot
+     answer), `tcp:`/`unix:` ports, and on Linux any tty that is not
+     `303a:1001` (with `MICRORAKU_HARD_RESET_SERIAL=MAC`, also one whose
+     serial is another MAC: `tools/run-hw` sets it, so a board that took
+     the tty's name is never reset) or that another program holds.
+  3. **`cargo run -p xtask -- usb-reset MAC`**: Linux's `USBDEVFS_RESET`
+     on the board's USB device, found by its MAC in sysfs, for a USJ that
+     stopped responding at all (esp-hal's own test rack sees such
+     wedges). Needs the `SUBSYSTEM=="usb"` rule above.
+  4. **Hold BOOT and press RESET**: the ROM's download mode, then flash
+     with espflash. (BOOT pressed during the first second after a reset,
+     instead, skips autorun once: see above.) On the Nano ESP32, which
+     has no BOOT button: a jumper from B1 to GND while pressing RST, then
+     remove it; flash with espflash (`tools/run-hw` cannot: a chip in
+     download mode does not answer `--info`) and press RST once after.
+     On the Nesso N1, which has no BOOT or RESET button: hold the power
+     button until the module restarts in download mode, then flash with
+     espflash.
+  5. Unplug and plug in again.
+* **`tools/run-hw`**: name each board by its MAC in `runners.local.toml`
+  (`[hw.boards.c6-a]`, `board = "esp32c6-devkitc"`, `usb_serial =
+  "F4:12:FA:…"`; `runners.local.toml.example`). Without a table, a run
+  does not guess which definition an attached `303a:1001` is (the ID
+  names no board) and says how to name it; `MICRORAKU_HW_BOARDS=esp32c6-devkitc`
+  takes the one ESP board on USB. The runner builds with
+  `tools/build-esp`, flashes with espflash (the runner of every ESP
+  pool, unless `MICRORAKU_HW_RUNNER=none`), finds the tty again by MAC
+  after every reset (its name can change when it re-enumerates), checks
+  that `HELLO` names the pool's board, and locks
+  `/tmp/microraku-board-<definition>-<MAC>.lock`. A board that does not
+  answer is sent `--reset`, then `--hard-reset`, then `xtask usb-reset`.
+  Its own test on ESP boards: three opens and closes of the console must
+  leave the chip running (`--info`'s `uptime-ms` goes on), and
+  `--hard-reset` must restart it with a plain banner. The overflow test
+  expects "restarted after a stack overflow" (trigger 2). The boards'
+  lines in `t/hw/expected-skips.txt` are written at their first run.
+
+## Without a board
+
+Everything above runs against a simulated board in the test suite
 (`cargo test -p tether`, `cargo test -p port-host --test board`): the
 same runtime code with a simulated HAL (a virtual clock: `sleep` takes no
 real time) and simulated flash, reachable over TCP or a Unix socket.

@@ -126,6 +126,12 @@ pub mod test {
     /// Overflow the stack on purpose (the reply is sent first): the
     /// board must fault, reset and say so (ADR 0014 D8).
     pub const STACK_OVERFLOW: u8 = 1;
+    /// Hang on purpose (the reply is sent first): the main loop spins
+    /// without feeding the watchdog (interrupts still run), so the board
+    /// must reset one watchdog period later and say so
+    /// ([`crate::safeboot::WATCHDOG_US`]). A board without a watchdog (the
+    /// QEMU tether boards) hangs until it is reset.
+    pub const HANG: u8 = 2;
 }
 
 /// The first payload byte of a [`kind::RESP`] frame.

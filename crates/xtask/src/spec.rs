@@ -57,8 +57,9 @@ pub fn file_args(path: &Path) -> Vec<String> {
 
 /// Why the host cannot run a test file, from its `# requires:` tags (ADR
 /// 0014 D8; among its leading comment lines): the host is an RP2350's
-/// register map (hal-fake) and compiles 48 levels deep; its GC heap fits
-/// every program. `None` when it can.
+/// register map (hal-fake) with simulated pads and an `LED` pin, and
+/// compiles 48 levels deep; its GC heap fits every program. `None` when
+/// it can.
 pub fn host_unmet(path: &Path) -> Option<String> {
     unmet(path, "rp2350", 48)
 }
@@ -91,8 +92,9 @@ pub fn unmet(path: &Path, chip: &str, max_depth: u32) -> Option<String> {
                 }
                 (Some("chip" | "max-depth" | "gc-free"), Some(_)) => {}
                 // The host's and the playground's pads are simulated
-                // (hal-fake): a pin reads what it drives or its pull sets.
-                (Some("pads"), None) => {}
+                // (hal-fake): a pin reads what it drives or its pull sets;
+                // and their board has an `LED` pin (GPIO 25).
+                (Some("pads" | "led"), None) => {}
                 _ => return Some(format!("bad requirement '{}'", tag.trim())),
             }
         }
@@ -677,6 +679,10 @@ exit $code"#,
             None
         );
         assert!(f("i.raku", "# requires: pads yes\n")
+            .unwrap()
+            .starts_with("bad requirement"));
+        assert_eq!(f("j.raku", "# requires: pads, led\nsay 1\n"), None);
+        assert!(f("k.raku", "# requires: led 25\n")
             .unwrap()
             .starts_with("bad requirement"));
         // Tags after the leading comments are not read.

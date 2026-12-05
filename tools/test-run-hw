@@ -13,9 +13,9 @@
 #  1. without tables, a board running microraku is found by its USB
 #     product string, and its lock names the board (definition and USB
 #     serial); an unconfigured Pico 2 also takes the M5 `default` lock;
-#  2. a Pico 2 on its console and an RP2040 in BOOTSEL are two pools, in
-#     the definitions' order; the Pico's lock names its serial, without
-#     `default`;
+#  2. a Pico 2 on its console and an RP2040 in BOOTSEL named by
+#     MICRORAKU_HW_BOARDS are two pools; the Pico's lock names its serial,
+#     without `default`;
 #  3. two boards of one definition without tables: a bail-out;
 #  4. with tables, a configured pool whose board is not attached bails out
 #     before the first pool is built (the presence check of every pool),
@@ -37,7 +37,13 @@
 #     a chip that is not the definition's: bail-outs;
 # 11. no tables, the ESP pool named by MICRORAKU_HW_BOARDS: the one ESP
 #     board on USB by its MAC; two are a bail-out;
-# 12. runners: probe-rs is refused for an ESP pool, espflash for a Pico's.
+# 12. runners: probe-rs is refused for an ESP pool, espflash for a Pico's;
+# 13. an RP2040 in BOOTSEL names no board (the Pico and the Nano RP2040
+#     Connect share the chip): without a name it is not run, and the run
+#     says how to name it (and how to put each RP2040 board in BOOTSEL);
+#     a pool named by MICRORAKU_HW_BOARDS takes it, or a board of its own
+#     definition on its console before it; when it would be the board of
+#     two named pools, a bail-out that says to name it.
 set -uo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -47,7 +53,7 @@ trap 'rm -rf "$work"' EXIT
 
 n=0
 failed=0
-plan=12
+plan=13
 echo "1..$plan"
 
 # ok STATUS NAME: one TAP line, passing when STATUS is 0.
@@ -141,10 +147,10 @@ ok $r "without tables: the board by its USB product string, its lock by definiti
 setup
 console microraku-pico2 AAAA1111
 bootsel 0003 E6614103E7000000
-dry
+dry MICRORAKU_HW_BOARDS=pico2,pico
 r=0
 [[ $rc == 0 ]] || { echo "#   exit $rc"; r=1; }
-has "$work/out" '^# dry-run: pools pico pico2$|^# dry-run: pools pico2 pico$' \
+has "$work/out" '^# dry-run: pools pico2 pico$' \
     '^# dry-run: pico board pico lock .*/microraku-board-pico-E6614103E7000000\.lock$' \
     '^# dry-run: pico2 board pico2 lock .*/microraku-board-pico2-AAAA1111\.lock$' || r=1
 lacks "$work/out" '^# dry-run: pico also lock' || r=1
@@ -298,5 +304,44 @@ dry MICRORAKU_HW_BOARDS=pico2 MICRORAKU_HW_RUNNER=espflash
 [[ $rc == 2 ]] || { echo "#   exit $rc (espflash)"; r=1; }
 has "$work/out" '^Bail out! run-hw: board pico2: espflash flashes ESP boards only' || r=1
 ok $r "runners: probe-rs refused for an ESP pool, espflash for a Pico's"
+
+# 13.
+r=0
+setup
+console microraku-pico2 AAAA1111
+bootsel 0003 E6614103E7000000
+dry
+[[ $rc == 0 ]] || { echo "#   exit $rc (unnamed)"; r=1; }
+has "$work/out" '^# dry-run: pools pico2$' \
+    'a board is in BOOTSEL \(USB serial E6614103E7000000\) whose chip several board definitions have \(pico, nano-rp2040\)' || r=1
+setup
+bootsel 0003 E6614103E7000000
+dry
+[[ $rc == 2 ]] || { echo "#   exit $rc (BOOTSEL only)"; r=1; }
+has "$work/out" '^Bail out! run-hw: no board found' 'USB serial E6614103E7000000\) whose chip' \
+    'hold BOOTSEL while plugging in a Pico; on a Nano RP2040 Connect connect REC to GND and press RST' || r=1
+dry MICRORAKU_HW_BOARDS=pico,nano-rp2040
+[[ $rc == 2 ]] || { echo "#   exit $rc (two pools, one board)"; r=1; }
+has "$work/out" '^Bail out! run-hw: a board in BOOTSEL would be the board of several pools: USB serial E6614103E7000000 \(pico, nano-rp2040\)' \
+    'name it in runners.local.toml' || r=1
+lacks "$work/out" '^# dry-run: pools' || r=1
+dry MICRORAKU_HW_BOARDS=nano-rp2040
+[[ $rc == 0 ]] || { echo "#   exit $rc (named)"; r=1; }
+has "$work/out" '^# dry-run: pools nano-rp2040$' \
+    '^# dry-run: nano-rp2040 board nano-rp2040 lock .*/microraku-board-nano-rp2040-E6614103E7000000\.lock$' || r=1
+console microraku-nano-rp2040 5A5A0000AAAA0000
+dry MICRORAKU_HW_BOARDS=nano-rp2040
+[[ $rc == 0 ]] || { echo "#   exit $rc (console first)"; r=1; }
+has "$work/out" '^# dry-run: nano-rp2040 board nano-rp2040 lock .*/microraku-board-nano-rp2040-5A5A0000AAAA0000\.lock$' || r=1
+lacks "$work/out" 'microraku-board-nano-rp2040-E6614103E7000000' || r=1
+dry MICRORAKU_HW_BOARDS=nano-rp2040,pico
+[[ $rc == 0 ]] || { echo "#   exit $rc (two pools, two boards)"; r=1; }
+has "$work/out" '^# dry-run: pools nano-rp2040 pico$' \
+    '^# dry-run: nano-rp2040 board nano-rp2040 lock .*/microraku-board-nano-rp2040-5A5A0000AAAA0000\.lock$' \
+    '^# dry-run: pico board pico lock .*/microraku-board-pico-E6614103E7000000\.lock$' || r=1
+dry MICRORAKU_HW_BOARDS=pico
+[[ $rc == 0 ]] || { echo "#   exit $rc (the Pico's pool)"; r=1; }
+has "$work/out" '^# dry-run: pico board pico lock .*/microraku-board-pico-E6614103E7000000\.lock$' || r=1
+ok $r "an RP2040 in BOOTSEL names no board: run only when named, a console board of the pool first"
 
 [[ $failed -eq 0 ]] || { echo "# test-run-hw: $failed of $n checks FAILED"; exit 1; }

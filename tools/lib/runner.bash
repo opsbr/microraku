@@ -1195,7 +1195,8 @@ lane_setting() {
 # requirements FILE: the device requirements a program or transcript
 # declares among its leading comment lines (ADR 0014 D8), one `KEY VALUE`
 # per line: `# requires: chip rp2350`, `# requires: gc-free 120000`,
-# `# requires: max-depth 32` (several may share a line, comma-separated).
+# `# requires: max-depth 32`, `# requires: led` (a key alone: an empty
+# VALUE; several may share a line, comma-separated).
 requirements() {
     awk '
         /^[[:space:]]*$/ { next }
@@ -1212,20 +1213,27 @@ requirements() {
         }' "$1"
 }
 
-# unmet FILE CHIP GC_FREE MAX_DEPTH [PADS]: whether the device (its chip,
-# GC heap free after boot in bytes, the max_depth its compiler accepts,
-# and PADS `no` for a board whose pins read no level, Espressif's QEMU;
-# an empty value is unknown and satisfies everything) meets FILE's
-# requirements. Status 0: it does (no output); 1: it does not, and the
-# TAP skip reason is printed (`needs chip rp2040, this board is rp2350`);
-# 2: a tag is malformed (the message is printed). `max-depth` must match
-# exactly: the transcripts print the board's limit. `pads` (no value):
-# the program reads back what a pin drives or its pull sets (the host's
-# and the QEMU tether boards' simulated pads have it; ADR 0018 D12).
+# unmet FILE CHIP GC_FREE MAX_DEPTH [PADS [LED]]: whether the device (its
+# chip, GC heap free after boot in bytes, the max_depth its compiler
+# accepts, PADS `no` for a board whose pins read no level, Espressif's
+# QEMU, and LED `no` for a board without an `LED` pin, `xtask board`'s
+# `led none`; an empty value is unknown and satisfies everything) meets
+# FILE's requirements. Status 0: it does (no output); 1: it does not, and
+# the TAP skip reason is printed (`needs chip rp2040, this board is
+# rp2350`); 2: a tag is malformed (the message is printed). `max-depth`
+# must match exactly: the transcripts print the board's limit. `pads` (no
+# value): the program reads back what a pin drives or its pull sets (the
+# host's and the QEMU tether boards' simulated pads have it; ADR 0018
+# D12). `led` (no value): the program opens the board's `LED` pin by
+# name (the host, the QEMU boards and the playground have one; the Nesso
+# N1's LED is behind an I/O expander, not a pin).
 unmet() {
-    local f="$1" chip="$2" gc="$3" depth="$4" pads="${5:-}" key val
+    local f="$1" chip="$2" gc="$3" depth="$4" pads="${5:-}" led="${6:-}" key val
     while read -r key val; do
         case $key in
+            led) [[ -z $val ]] || { echo "bad requirement 'led $val'"; return 2; }
+                [[ $led != no ]] ||
+                { echo "needs led, this board has no LED pin"; return 1; } ;;
             pads) [[ -z $val ]] || { echo "bad requirement 'pads $val'"; return 2; }
                 [[ $pads != no ]] ||
                 { echo "needs pads, this board reads no pin level (Espressif's QEMU)"; return 1; } ;;
@@ -1237,7 +1245,7 @@ unmet() {
             max-depth) [[ $val =~ ^[0-9]+$ ]] || { echo "bad requirement 'max-depth $val'"; return 2; }
                 [[ -z $depth || $val == "$depth" ]] ||
                 { echo "needs max-depth $val, this board has $depth"; return 1; } ;;
-            *) echo "unknown requirement '$key $val' (chip, gc-free, max-depth, pads)"; return 2 ;;
+            *) echo "unknown requirement '$key $val' (chip, gc-free, led, max-depth, pads)"; return 2 ;;
         esac
     done < <(requirements "$f")
     return 0

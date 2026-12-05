@@ -63,7 +63,10 @@ check:
     cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv6m-none-eabi --features board-pico --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
     cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv6m-none-eabi --no-default-features --features board-pico --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
     cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv6m-none-eabi --features board-pico,test-commands --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
+    cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv6m-none-eabi --features board-nano-rp2040 --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
+    cd ports/rp2 && MICRORAKU_PRELUDE=none RUSTFLAGS= cargo check --release --target thumbv6m-none-eabi --no-default-features --features board-nano-rp2040 --quiet 2>&1 | { grep -v 'MICRORAKU_PRELUDE=none' || true; }
     tools/build-esp -q esp32c6-devkitc
+    tools/build-esp -q esp32c6-nesso
     tools/build-esp -q esp32c3-rust
     tools/build-esp -q esp32c3-rust tethered
     tools/build-esp -q esp32c3-qemu
@@ -109,6 +112,7 @@ unit:
     fi
     tools/summarize-cargo-test cargo test -p gc --features incremental --lib --quiet
     cd ports/common && ../../tools/summarize-cargo-test cargo test --quiet
+    cd ports/common && ../../tools/summarize-cargo-test cargo test --quiet -p board-runtime --no-default-features --features sim,test-commands --test test_commands
     blob="$(mktemp)" && trap 'rm -f "$blob"' EXIT && cargo run --quiet -p port-host -- --compile-prelude --blob -o "$blob" && (cd ports/common && MICRORAKU_PRELUDE_BLOB="$blob" ../../tools/summarize-cargo-test cargo test --quiet -p board-runtime --no-default-features --features sim --test console) && cd ports/wasm && MICRORAKU_PRELUDE=none MICRORAKU_PRELUDE_BLOB="$blob" ../../tools/summarize-cargo-test cargo test --quiet
     cd ports/rp2 && ../../tools/summarize-cargo-test cargo test --quiet -p rp2-logic --target "$(rustc -vV | sed -n 's/^host: //p')"
     cd ports/esp && ../../tools/summarize-cargo-test cargo test --quiet -p esp-logic --target "$(rustc -vV | sed -n 's/^host: //p')"
@@ -218,18 +222,18 @@ test-hw:
     tools/run-hw
 
 # An rp2 firmware without a board: ELF, UF2 and size report for a board
-# definition (pico2, pico) and size profile (full, tethered; default: the
-# board's), e.g. `just firmware pico tethered`.
+# definition (pico2, pico, nano-rp2040) and size profile (full, tethered;
+# default: the board's), e.g. `just firmware pico tethered`.
 firmware board profile="":
     tools/build-rp2 {{board}} {{profile}}
 
 # An ESP firmware without a board (ADR 0018): ELF, the post-link checks
 # (float helpers, RAM placement), the app image espflash flashes and its
 # fit in the app partition, for a board definition (esp32c6-devkitc,
-# esp32c3-rust, esp32c3-qemu; the S3's esp32s3-devkitc, -devkitc-v10,
-# -xiao, -papers3, -nano and -qemu need Espressif's esp toolchain: nix develop
-# .#esp) and size profile (full, tethered, or psram: an S3 board's
-# gc-psram build), e.g. `just firmware-esp esp32c3-rust tethered`.
+# esp32c6-nesso, esp32c3-rust, esp32c3-qemu; the S3's esp32s3-devkitc,
+# -devkitc-v10, -xiao, -papers3, -nano and -qemu need Espressif's esp
+# toolchain: nix develop .#esp) and size profile (full, tethered, or
+# psram: an S3 board's gc-psram build), e.g. `just firmware-esp esp32c3-rust tethered`.
 firmware-esp board profile="":
     tools/build-esp {{board}} {{profile}}
 

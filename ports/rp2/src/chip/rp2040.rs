@@ -26,12 +26,18 @@
 //!   thread stack) and 1 KiB below the handler stack. Each is larger than
 //!   any frame of its stack.
 //! - **What an overflow does**: the store into a guard faults, and the
-//!   HardFault entry's stacking at that SP faults again, which locks the
-//!   M0+ up; the watchdog ends it. The next boot reads the stack paint
+//!   HardFault entry stacks its frame below that SP, in the guard too. ADR
+//!   0014 expected that second fault to lock the M0+ up; on silicon (a
+//!   Nano RP2040 Connect) the handler runs. So the `HardFault` entry below
+//!   passes `EXC_RETURN` and both stack pointers on, and a stack pointer at
+//!   its stack's guard is recorded as an overflow
+//!   (`rp2_logic::safeboot::fault_cause`): "restarted after a stack
+//!   overflow". Should an overflow lock the core up after all, the
+//!   watchdog ends it, the next boot reads the stack paint
 //!   ([`stack_paint_disturbed`], `rp2_logic::stackpaint`) before
 //!   repainting it, and safe boot reports "restarted after a stack
-//!   overflow (likely)". Any other HardFault reaches [`crate::safeboot`]
-//!   on a fresh MSP (the `HardFault` entry below).
+//!   overflow (likely)". Every HardFault reaches [`crate::safeboot`] on a
+//!   fresh MSP.
 //! - **The stack check's floor** ([`stack_floor`]): the linker symbol
 //!   `__microraku_thread_stack_bottom` (ADR 0012 R3).
 //! - **Doubles through the boot ROM** ([`init_float`] and the
@@ -271,9 +277,11 @@ extern "C" {
 }
 
 // The HardFault vector. Handlers run on MSP; a fault that reaches here
-// (one whose stacking succeeded) may have come from a handler deep in its
-// stack, so SP is reset to the top of MSP first (the handler never
-// returns). ARMv6-M: a Thumb-1 `b` reaches only 2 KB, hence `ldr`/`bx`.
+// may have come from a handler deep in its stack, or from a stack that
+// overflowed into its guard, so SP is reset to the top of MSP first (the
+// handler never returns). Before that, `EXC_RETURN` (LR) and both stack
+// pointers go to [`hard_fault`] in r0-r2, to tell an overflow from any
+// other fault. ARMv6-M: a Thumb-1 `b` reaches only 2 KB, hence `ldr`/`bx`.
 // Defining the global `HardFault` symbol overrides cortex-m-rt's default.
 global_asm!(
     ".section .HardFault.microraku, \"ax\"",
@@ -281,13 +289,31 @@ global_asm!(
     ".type HardFault, %function",
     ".thumb_func",
     "HardFault:",
-    "    ldr r0, =_stack_start",
-    "    mov sp, r0",
-    "    ldr r0, ={handler}",
-    "    bx r0",
+    "    mov r0, lr",
+    "    mrs r1, MSP",
+    "    mrs r2, PSP",
+    "    ldr r3, =_stack_start",
+    "    mov sp, r3",
+    "    ldr r3, ={handler}",
+    "    bx r3",
     "    .ltorg",
-    handler = sym crate::safeboot::hard_fault,
+    handler = sym hard_fault,
 );
+
+/// The HardFault handler on a fresh MSP: `exc_return`, `msp` and `psp` as
+/// they were on entry. A stack pointer at its stack's guard is a stack
+/// overflow (`rp2_logic::safeboot::fault_cause`), recorded as one; any
+/// other fault as a fault.
+extern "C" fn hard_fault(exc_return: u32, msp: u32, psp: u32) -> ! {
+    let cause = rp2_logic::safeboot::fault_cause(
+        exc_return,
+        msp,
+        psp,
+        stack_floor() as u32,
+        core::ptr::addr_of!(_stack_end) as u32,
+    );
+    crate::safeboot::crash_on_fault(cause)
+}
 
 /// Nothing to do: boot2 set the QSPI clock, and embassy-rp's flash driver
 /// re-runs boot2 after each write.

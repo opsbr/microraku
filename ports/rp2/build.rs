@@ -3,11 +3,11 @@
 //!
 //! **Board.** `rp2_logic::boards` holds the board definitions (ADR 0014
 //! D6). The build's Cargo features must select exactly one board
-//! (`board-pico2`, `board-pico`), be built for its chip's target, and
-//! carry no other chip's or boot block's feature; anything else fails
-//! here with one sentence. `board.rs` in `OUT_DIR` (included by
-//! `main.rs`) names the board and the size profile (`standalone-repl`
-//! on: `full`; off: `tethered`).
+//! (`board-pico2`, `board-pico`, `board-nano-rp2040`), be built for its
+//! chip's target, and carry no other chip's or boot block's feature;
+//! anything else fails here with one sentence. `board.rs` in `OUT_DIR`
+//! (included by `main.rs`) names the board and the size profile
+//! (`standalone-repl` on: `full`; off: `tethered`).
 //!
 //! **Memory map.** The board's flash plan (`port_common::layout`) is the
 //! single source of truth for flash (ADR 0010): the linker's `FLASH`
@@ -160,6 +160,7 @@ fn board_rs(board: &BoardDef, profile: Profile) -> String {
     let konst = match board.name {
         "pico" => "PICO",
         "pico2" => "PICO2",
+        "nano-rp2040" => "NANO_RP2040",
         other => fail(&format!("build.rs knows no constant for board {other}")),
     };
     let profile = match profile {

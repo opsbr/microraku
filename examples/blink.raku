@@ -12,6 +12,9 @@
 #
 # On the host the pins and the clock are hal-fake's (a virtual clock: the
 # program finishes at once, and the pin log shows the virtual times).
+# A board without an `LED` pin (the Nesso N1's LED is behind an I/O
+# expander) skips it: tools/run-hw installs a program without one there.
+# requires: led
 use Board;
 
 my $led = Pin.new('LED', :out);

@@ -50,6 +50,9 @@ pub enum Action {
     /// `test-commands` firmware only, ADR 0014 D8): it must fault and
     /// reset.
     TestOverflow,
+    /// Hang the board on purpose (`--test-hang`; a `test-commands`
+    /// firmware only): its watchdog must reset it one period later.
+    TestHang,
     /// Run REPL transcripts (`t/repl/*.txt`) on the board's plain console
     /// (the standalone REPL) and report TAP: a test tool for tiers 1 and 2.
     Transcripts {
@@ -232,6 +235,10 @@ pub fn main_with(
                 Err(e) => fail(&e),
             }
         }
+        (Action::TestHang, _) => match board.test_hang() {
+            Ok(()) => 0,
+            Err(e) => fail(&e),
+        },
         (Action::Repl { echo }, _) => {
             let stdin = std::io::stdin();
             let interactive = stdin.is_terminal();
@@ -250,7 +257,11 @@ pub fn main_with(
         }
         _ => 2,
     };
-    if action != Action::Reset && action != Action::TestOverflow {
+    // A board that resets (or hangs) reads no `BYE`.
+    if !matches!(
+        action,
+        Action::Reset | Action::TestOverflow | Action::TestHang
+    ) {
         let _ = board.bye();
     }
     code

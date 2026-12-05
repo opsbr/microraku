@@ -27,8 +27,12 @@
 //! would be lost; the task compares the pad's level right after arming
 //! with the level it last reported and reports the difference as an edge
 //! (`rp2_logic::pins::edges_since`), so the program always ends up
-//! with the pin's real level. Two edges of the same kind before the task
-//! runs still count as one. The tasks share a re-arm budget
+//! with the pin's real level. The edges reported are always a run that
+//! alternates from the level last reported and ends at the level now (a
+//! rise and a fall latched from low with the pad high now are rise, fall,
+//! rise, not fall, rise: a Nano RP2040 Connect's 'ff' in
+//! t/hw/edges.raku). Two edges of the same kind before the task runs
+//! still count as one. The tasks share a re-arm budget
 //! (`rp2_logic::edgebudget`: a burst of 64, then one wake-up per 50 µs
 //! on average), so a listened pin driven at MHz rates (PWM, a fast external
 //! signal) merges edges in its latch instead of starving thread mode (the
@@ -118,7 +122,16 @@ impl PinIo for RegIo {
             return;
         };
         // GPIO function (SIO), input buffer on, pad isolation off.
-        let flex = Flex::new(p);
+        let mut flex = Flex::new(p);
+        // `Flex::new` writes the whole pad register (input enable only),
+        // which also turns off the input's Schmitt trigger, on at reset.
+        // Without its hysteresis a pad that a pull moves slowly through
+        // the threshold can toggle the input more than once per edge, the
+        // likely cause of a Nano RP2040 Connect's pull-up latching a rise
+        // and a fall (t/hw/edges.raku: 'ff' in two runs, one falling
+        // edge too many in a flood). So it goes back on, as the chip
+        // resets it.
+        flex.set_schmitt(true);
         // The pool has a task per pin, so spawning cannot fail; if it did,
         // the pin would still work, without edge events.
         if let Ok(task) = edge_task(pin, flex) {
@@ -240,13 +253,13 @@ async fn edge_task(pin: u8, mut flex: Flex<'static>) -> ! {
         if let Either::First(()) = woke {
             let (rose, fell) = take_edges(pin);
             let now = level(pin);
-            let (rose, fell) = edges_since(since, rose, fell, now);
+            let count = edges_since(since, rose, fell, now);
             last = Some(now);
             critical_section::with(|cs| {
                 // Re-read: the program may have stopped listening since.
                 let wanted = BANK.borrow_ref(cs).listened(id);
                 let at = clock::hal_us_in(cs);
-                for ev in decode_edges(id, rose, fell, now, wanted, at)
+                for ev in decode_edges(id, since, count, wanted, at)
                     .into_iter()
                     .flatten()
                 {

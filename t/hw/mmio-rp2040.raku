@@ -1,16 +1,23 @@
-# requires: chip rp2040
-# Tier 2: repr('MMIO') on a Pico's (RP2040) real registers (ADR 0011), as
+# requires: chip rp2040, led
+# Tier 2: repr('MMIO') on an RP2040 board's real registers (ADR 0011), as
 # t/hw/mmio.raku on the Pico 2, through the firmware's RP2040 allow-list
 # (rp2_logic::mmio::RP2040, ADR 0014 D1): the same blocks at the RP2040's
 # addresses and SIO offsets, and its pads have no ISO bit. UNVERIFIED on a
-# Pico 1 (none was at hand when it was written, M6). Board-only: what it
+# Pico 1 and on a Nano RP2040 Connect (none was at hand when it was
+# written, M6; the Nano's board definition came later). Board-only: what it
 # checks is what only silicon has (the pad and function bits the chip
 # reports back, its 1 MHz timer, the drive of a real pad), plus every kind
 # of refused access, each of which must give its X::MMIO and leave the
 # board running. t/spec/mmio.raku and t/qemu/mmio-sio.raku cover the
 # language side and also run here through tools/run-hw's host comparison.
 #
-# GPIO 2 must be unconnected (as for edges.raku); GPIO 25 is the LED.
+# Board-aware: the pins are the board's `TEST0` (unconnected, as for
+# edges.raku) and `LED`, by their GPIO numbers (`Pin.number`), and every
+# GPIO register address below is computed from those (IO_BANK0
+# 0x4001_4000 + 8n, PADS_BANK0 0x4001_C004 + 4n, SIO bit n; the allow-list
+# has all of GPIO 0-29). On a Pico TEST0 is GPIO 2 and the LED GPIO 25; on
+# a Nano RP2040 Connect TEST0 is GPIO 25 (D2) and the LED GPIO 6 (D13),
+# and its GPIO 2 (the NINA-W102's boot strap) is never touched.
 use Test;
 use Board;
 plan 46;
@@ -69,56 +76,59 @@ my &err = -> &access { try { access(); '' } // $!.^name ~ ': ' ~ $!.message };
 
 # ---- SIO ---------------------------------------------------------------------
 is SIO.cpuid, 0, 'CPUID: core 0';
-my $led = Pin.new(25, :out);
-nok SIO.gpio-out +& (1 +< 25), 'Pin.new(25, :out) starts the LED low (GPIO_OUT)';
-ok SIO.gpio-oe +& (1 +< 25), 'and enables its output (GPIO_OE)';
+my $led = Pin.new('LED', :out);
+my $L = $led.number;                                    # the LED's GPIO
+my $LB = 1 +< $L;                                       # its SIO bit
+nok SIO.gpio-out +& $LB, "Pin.new('LED', :out) starts the LED (GPIO{$L}) low (GPIO_OUT)";
+ok SIO.gpio-oe +& $LB, 'and enables its output (GPIO_OE)';
 $led.high;
-ok SIO.gpio-in +& (1 +< 25), 'GPIO_IN shows the pad Pin.high drives';
-SIO.gpio-out-xor = 1 +< 25;
-nok SIO.gpio-in +& (1 +< 25), 'GPIO_OUT_XOR turned the LED off at the pad';
+ok SIO.gpio-in +& $LB, 'GPIO_IN shows the pad Pin.high drives';
+SIO.gpio-out-xor = $LB;
+nok SIO.gpio-in +& $LB, 'GPIO_OUT_XOR turned the LED off at the pad';
 nok $led.read, 'and Pin.read sees the chip latch, not a copy';
 $led.toggle;
-ok SIO.gpio-out +& (1 +< 25), 'Pin.toggle starts from the latch MMIO left';
-SIO.gpio-out-clr = 1 +< 25;
-SIO.gpio-out-set = 1 +< 25;
-ok SIO.gpio-in +& (1 +< 25), 'GPIO_OUT_CLR then GPIO_OUT_SET';
+ok SIO.gpio-out +& $LB, 'Pin.toggle starts from the latch MMIO left';
+SIO.gpio-out-clr = $LB;
+SIO.gpio-out-set = $LB;
+ok SIO.gpio-in +& $LB, 'GPIO_OUT_CLR then GPIO_OUT_SET';
 my $hi = SIO.gpio-hi-in;
 ok 0 <= $hi < 2**32, 'GPIO_HI_IN (QSPI pin levels) reads';
 
 # ---- IO_BANK0 ------------------------------------------------------------------
-my $g25 = io(25);
-is $g25.ctrl +& 0x1F, 5, 'GPIO25_CTRL FUNCSEL: SIO';
-is $g25.status +& (1 +< 9 +| 1 +< 13 +| 1 +< 17), 1 +< 9 +| 1 +< 13 +| 1 +< 17,
-    'GPIO25_STATUS: OUTTOPAD, OETOPAD and INFROMPAD high';
+my $gL = io($L);
+is $gL.ctrl +& 0x1F, 5, "GPIO{$L}_CTRL FUNCSEL: SIO";
+is $gL.status +& (1 +< 9 +| 1 +< 13 +| 1 +< 17), 1 +< 9 +| 1 +< 13 +| 1 +< 17,
+    "GPIO{$L}_STATUS: OUTTOPAD, OETOPAD and INFROMPAD high";
 $led.low;
-is $g25.status +& (1 +< 9 +| 1 +< 17), 0, 'and low after Pin.low';
+is $gL.status +& (1 +< 9 +| 1 +< 17), 0, 'and low after Pin.low';
 ok 0 <= IoBank0.intr0 < 2**32, 'INTR0 (raw edge latches) reads';
 
 # ---- PADS_BANK0 ------------------------------------------------------------------
 is PadsBank0.voltage-select, 0, 'VOLTAGE_SELECT: 3.3 V';
-my $in = Pin.new(2, :in);
-my $p2 = pad(2);
-is $p2.ctrl +& (PUE +| PDE +| IE +| OD), IE, 'GPIO2 pad after Pin.new(2, :in): input enabled, no pulls';
-pad(2, 0x2000).ctrl = PUE;                              # SET alias
-is $p2.ctrl +& (PUE +| PDE), PUE, 'PUE set through the SET alias';
-ok SIO.gpio-in +& 0b100, 'the floating pad follows it up (GPIO_IN)';
+my $in = Pin.new('TEST0', :in);
+my $T = $in.number;                                     # the floating pin's GPIO
+my $pT = pad($T);
+is $pT.ctrl +& (PUE +| PDE +| IE +| OD), IE, "GPIO{$T} pad after Pin.new('TEST0', :in): input enabled, no pulls";
+pad($T, 0x2000).ctrl = PUE;                             # SET alias
+is $pT.ctrl +& (PUE +| PDE), PUE, 'PUE set through the SET alias';
+ok SIO.gpio-in +& (1 +< $T), 'the floating pad follows it up (GPIO_IN)';
 ok $in.read, 'Pin.read too';
-ok io(2).status +& (1 +< 17), 'GPIO2_STATUS INFROMPAD';
-pad(2, 0x1000).ctrl = PUE +| PDE;                       # XOR: up -> down in one write
-is $p2.ctrl +& (PUE +| PDE), PDE, 'XOR alias swapped the pulls in one write';
+ok io($T).status +& (1 +< 17), "GPIO{$T}_STATUS INFROMPAD";
+pad($T, 0x1000).ctrl = PUE +| PDE;                      # XOR: up -> down in one write
+is $pT.ctrl +& (PUE +| PDE), PDE, 'XOR alias swapped the pulls in one write';
 nok $in.read, 'the pad follows down';
 $in.pull('up');
-is $p2.ctrl +& (PUE +| PDE), PUE, 'Pin.pull and the pad register agree';
-pad(2, 0x3000).ctrl = PUE;                              # CLR alias
-is $p2.ctrl +& (PUE +| PDE), 0, 'CLR alias';
+is $pT.ctrl +& (PUE +| PDE), PUE, 'Pin.pull and the pad register agree';
+pad($T, 0x3000).ctrl = PUE;                             # CLR alias
+is $pT.ctrl +& (PUE +| PDE), 0, 'CLR alias';
 
 # Pin.new undoes what MMIO did to the pin's function and pad.
-io(2).ctrl = 4;                                         # FUNCSEL: PWM
-pad(2, 0x2000).ctrl = OD;
-is io(2).ctrl +& 0x1F, 4, 'FUNCSEL written through MMIO';
-$in = Pin.new(2, :in, :pull-down);
-is io(2).ctrl +& 0x1F, 5, 'Pin.new routes the pin back to SIO';
-is $p2.ctrl +& (PUE +| PDE +| IE +| OD), PDE +| IE, 'and re-enables its pad';
+io($T).ctrl = 4;                                        # FUNCSEL: PWM
+pad($T, 0x2000).ctrl = OD;
+is io($T).ctrl +& 0x1F, 4, 'FUNCSEL written through MMIO';
+$in = Pin.new('TEST0', :in, :pull-down);
+is io($T).ctrl +& 0x1F, 5, 'Pin.new routes the pin back to SIO';
+is $pT.ctrl +& (PUE +| PDE +| IE +| OD), PDE +| IE, 'and re-enables its pad';
 
 # ---- TIMER --------------------------------------------------------------------------
 my $t1 = Timer0.timerawl;
@@ -147,9 +157,10 @@ is err({ IoBank0.proc0-inte0 = 0 }), "X::MMIO: Cannot write IoBank0.proc0-inte0 
     'IO_BANK0 PROC0_INTE0 (the firmware\'s edge interrupts) is denied';
 is err({ IoBank0.proc0-inte0 }), "X::MMIO: Cannot read IoBank0.proc0-inte0 at 0x40014100: $DENY-R",
     'also for reading';
-is err({ io(2).ctrl = 5 +| 3 +< 28 }), "X::MMIO: Cannot write IoGpio.ctrl at 0x40014014: $DENY-W",
-    'GPIO2_CTRL with IRQOVER set (would stall the firmware) is denied';
-is io(2).ctrl, 5, 'and the register kept its value';
+is err({ io($T).ctrl = 5 +| 3 +< 28 }),
+    "X::MMIO: Cannot write IoGpio.ctrl at {sprintf('0x%08X', 0x4001_4000 + 8 * $T + 4)}: $DENY-W",
+    "GPIO{$T}_CTRL with IRQOVER set (would stall the firmware) is denied";
+is io($T).ctrl, 5, 'and the register kept its value';
 is err({ PadsBank0.voltage-select = 1 }), "X::MMIO: Cannot write PadsBank0.voltage-select at 0x4001C000: $DENY-W",
     'VOLTAGE_SELECT writes (1.8 V pads) are denied';
 is err({ Timer0.alarm0 = 0 }), "X::MMIO: Cannot write Timer0.alarm0 at 0x40054010: $DENY-W",

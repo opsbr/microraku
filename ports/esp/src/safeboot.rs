@@ -52,8 +52,8 @@ use crate::CHIP;
 
 /// Watchdog period, microseconds: generous next to the longest thing the
 /// main task does without feeding it (a slice, a collection, a flash
-/// erase).
-pub const WATCHDOG_US: u64 = 8_000_000;
+/// erase); the port-neutral one (`xtask board`'s `watchdog_ms`).
+pub const WATCHDOG_US: u64 = safeboot::WATCHDOG_US as u64;
 
 /// The crash record and its check word (`esp_logic::crash`).
 #[esp_hal::ram(unstable(rtc_fast, persistent))]

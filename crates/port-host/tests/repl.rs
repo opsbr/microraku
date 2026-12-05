@@ -31,13 +31,14 @@ fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// A device for the requirement tags: the simulated RP2350 register map,
-/// compiling `max_depth` levels deep.
+/// A device for the requirement tags: the simulated RP2350 register map
+/// with its `LED` pin, compiling `max_depth` levels deep.
 fn device(max_depth: u32) -> Device {
     Device {
         chip: Some(String::from("rp2350")),
         gc_free: None,
         max_depth: Some(max_depth),
+        led: Some(true),
     }
 }
 

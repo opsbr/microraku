@@ -1566,6 +1566,11 @@ impl<P: Platform> Runtime<P> {
                 self.drain_tx();
                 overflow_stack(0);
             }
+            [proto::test::HANG] => {
+                self.con.ok(seq, &[]);
+                self.drain_tx();
+                hang();
+            }
             _ => self.con.reply(seq, status::BAD_REQUEST, &[]),
         }
     }
@@ -1850,4 +1855,16 @@ fn overflow_stack(depth: u32) -> u32 {
     frame[0] = depth as u8;
     core::hint::black_box(&mut frame);
     overflow_stack(depth + 1).wrapping_add(u32::from(frame[1023]))
+}
+
+/// Spins for ever: the deliberate hang of `proto::test::HANG`. The main
+/// loop never comes back, so neither a slice nor a wait feeds the
+/// watchdog (the port feeds it only there; interrupts still run, and
+/// none of them feeds it): the port's watchdog must reset the board one
+/// period later (`port_common::safeboot::WATCHDOG_US`).
+#[cfg(feature = "test-commands")]
+fn hang() -> ! {
+    loop {
+        core::hint::spin_loop();
+    }
 }

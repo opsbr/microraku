@@ -19,7 +19,8 @@ standalone-repl = ["dep:parser", "dep:compiler"]
 sim = ["std", "port-common/sim", "dep:hal-fake"]
 std = []
 # Test-only tether requests (`proto::cmd::TEST`: a deliberate stack
-# overflow, ADR 0014 D8). The QEMU tether firmware turns it on; release
+# overflow, ADR 0014 D8, and a deliberate hang for the watchdog). The QEMU
+# tether firmware and tools/run-hw's test firmware turn it on; release
 # firmware never does.
 test-commands = []
 

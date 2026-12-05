@@ -239,9 +239,11 @@ fn main() -> ExitCode {
             }
             "--reset" => board_action = Some(tether::session::Action::Reset),
             "--hard-reset" => board_action = Some(tether::session::Action::HardReset),
-            // Test tool (tools/test-qemu-tether): a `test-commands`
-            // firmware overflows its stack on purpose.
+            // Test tools (tools/test-qemu-tether, tools/run-hw): a
+            // `test-commands` firmware overflows its stack, or hangs until
+            // its watchdog resets it, on purpose.
             "--test-overflow" => board_action = Some(tether::session::Action::TestOverflow),
+            "--test-hang" => board_action = Some(tether::session::Action::TestHang),
             "--chip" => {
                 // `--compile --chip NAME`: the chip MMIO programs are for
                 // (`?mmio`, ADR 0014 D7).

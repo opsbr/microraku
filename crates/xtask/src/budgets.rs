@@ -474,6 +474,7 @@ pub fn build_rp2_firmwares(root: &Path) -> Vec<Measurement> {
         ("pico2", None, "flash.microraku_pico2_bytes"),
         ("pico", None, "flash.microraku_pico_bytes"),
         ("pico", Some("tethered"), "flash.microraku_pico_tethered_bytes"),
+        ("nano-rp2040", None, "flash.microraku_nano_rp2040_bytes"),
     ] {
         let mut cmd = Command::new(&tool);
         cmd.current_dir(root).arg(board);
@@ -516,8 +517,8 @@ pub const ESP_S3_FIRMWARES: [(&str, Option<&str>, &str); 9] = [
     ("esp32s3-devkitc-v10", None, "flash.microraku_esp32s3_devkitc_v10_bytes"),
     ("esp32s3-xiao", None, "flash.microraku_esp32s3_xiao_bytes"),
     ("esp32s3-papers3", None, "flash.microraku_esp32s3_papers3_bytes"),
-    ("esp32s3-qemu", None, "flash.microraku_esp32s3_qemu_bytes"),
     ("esp32s3-nano", None, "flash.microraku_esp32s3_nano_bytes"),
+    ("esp32s3-qemu", None, "flash.microraku_esp32s3_qemu_bytes"),
     (
         "esp32s3-qemu",
         Some("psram"),
@@ -548,6 +549,7 @@ pub fn build_esp_firmwares(root: &Path) -> Vec<Measurement> {
     let mut out = Vec::new();
     let mut builds = vec![
         ("esp32c6-devkitc", None, "flash.microraku_esp32c6_devkitc_bytes"),
+        ("esp32c6-nesso", None, "flash.microraku_esp32c6_nesso_bytes"),
         ("esp32c3-rust", None, "flash.microraku_esp32c3_rust_bytes"),
         (
             "esp32c3-rust",

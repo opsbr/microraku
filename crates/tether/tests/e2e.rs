@@ -1358,3 +1358,88 @@ fn abi_and_mmio_metadata_on_a_board() {
     assert!(text.contains("p ran\r\n"), "it still autoruns: {text}");
     sim.power_off();
 }
+
+/// The test requests (`--test-overflow`, `--test-hang`) need a
+/// `test-commands` firmware; any other refuses them with a message that
+/// says what to flash, and keeps working.
+#[test]
+fn test_requests_need_a_test_commands_firmware() {
+    let f = front();
+    let (sim, h) = spawn(fresh_flash(&f), Config::default());
+    let mut b = connect(&f, &h);
+    let unknown = |r: Result<(), Error>| match r {
+        Err(Error::Mismatch(m)) => assert!(
+            m.contains("does not know request 0x7f") && m.contains("flash the firmware"),
+            "{m}"
+        ),
+        r => panic!("{r:?}"),
+    };
+    unknown(b.test_command(proto::test::STACK_OVERFLOW));
+    unknown(b.test_hang());
+    let (end, out) = exec(&mut b, &f, "say 6 * 7;\n");
+    assert_eq!((end.exit, out.out_text().as_str()), (0, "42\n"));
+    drop(b);
+    sim.power_off();
+}
+
+/// The loopback until `mute` is set, then a board that reads and says
+/// nothing (a hung one), counting the writes it swallows.
+struct Muted {
+    inner: Loop,
+    mute: Arc<AtomicBool>,
+    swallowed: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl HostTransport for Muted {
+    fn read(&mut self, buf: &mut [u8], timeout: Duration) -> std::io::Result<usize> {
+        if self.mute.load(Ordering::SeqCst) {
+            std::thread::sleep(timeout.min(Duration::from_millis(5)));
+            return Ok(0);
+        }
+        self.inner.read(buf, timeout)
+    }
+    fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        if self.mute.load(Ordering::SeqCst) {
+            self.swallowed.fetch_add(1, Ordering::SeqCst);
+            return Ok(());
+        }
+        self.inner.write_all(buf)
+    }
+    fn describe(&self) -> String {
+        String::from("muted loopback")
+    }
+}
+
+/// `--test-hang` sends its request at most three times: a copy that
+/// reached the board after its watchdog reset would hang it again. The
+/// link's own retry count is back afterwards.
+#[test]
+fn a_hang_request_is_sent_at_most_three_times() {
+    let f = front();
+    let (sim, h) = spawn(fresh_flash(&f), Config::default());
+    let mute = Arc::new(AtomicBool::new(false));
+    let swallowed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let t = Muted {
+        inner: Loop(h.clone()),
+        mute: mute.clone(),
+        swallowed: swallowed.clone(),
+    };
+    let config = LinkConfig {
+        timeout: Duration::from_millis(100),
+        retries: 10,
+    };
+    let mut b = Board::connect(t, &f, fast()).unwrap_or_else(|e| panic!("connect: {e}"));
+    b.link().config = config;
+    mute.store(true, Ordering::SeqCst);
+    match b.test_hang() {
+        Err(Error::Link(tether::link::LinkError::NoReply {
+            kind: 0x7F,
+            tries: 3,
+        })) => {}
+        r => panic!("{r:?}"),
+    }
+    assert_eq!(swallowed.load(Ordering::SeqCst), 3, "requests sent");
+    assert_eq!(b.link().config.retries, 10, "the link's retries restored");
+    drop(b);
+    sim.power_off();
+}
