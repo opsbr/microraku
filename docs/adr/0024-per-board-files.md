@@ -21,7 +21,7 @@ append-only registration lines.
 
 D1. Each board definition lives in `ports/<port>/logic/src/boards/<board>.rs`
 with its own tests (including its MMIO reserved-pin checks);
-`boards/mod.rs` holds the types, per-chip bases and `BOARDS` (ADR 0018
+`boards/mod.rs` holds the types, a chip base where a board would otherwise spread another, and `BOARDS` (ADR 0018
 D2 order), and re-exports each const at its old path. Boards are still
 selected by the `board-<name>` Cargo feature (ADR 0014 D1, ADR 0018 D3
 unchanged).
@@ -277,7 +277,7 @@ stay as planned.
   - A cold gate builds esp-hal 4 times instead of twice, and the core crates once per RISC-V board instead of once per triple. No sccache is available.
   - Step 1 measures this and picks `board` or `chip` as the default. `xargs -P` defaults to 2 to bound peak RAM from parallel LTO links.
 - **Timing.** Every step moves files that are being edited now. Wait for step 0, and land each step quickly.
-- **Budget routing.** The longest prefix must win: `esp32s3_devkitc` vs `esp32s3_devkitc_v10`, `pico` vs `pico2`. The merge rejects a key in the wrong file, and the invariant test in step 3 forbids a board name that equals another's plus a suffix.
+- **Budget routing.** The longest prefix must win: `esp32s3_devkitc` vs `esp32s3_devkitc_v10`, `pico` vs `pico2`. The merge rejects a key in the wrong file, and the invariant test in step 3 forbids a board name that equals another's plus `-tethered` or `-psram`.
 - **Bash readers take the first file that has a key.** The tier-0 `read_budgets` test is what enforces unique keys.
 - **Host-tool search with a per-board `CARGO_TARGET_DIR`.** A firmware `build.rs` looks for the host `microraku` (`rp2/build.rs:436-462`) in that dir first. The tools always pass `MICRORAKU_BIN`, but a hand-run `CARGO_TARGET_DIR=… cargo build` may look in the wrong place first. Document this.
 - **`budgets` row order changes** after the merge (`compare` follows the order of entries). Compare sorted rows, or sort in `render`, decided in step 4.
