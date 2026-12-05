@@ -60,6 +60,29 @@ pub const fn in_ep1_idle(in_ep1_st: u32) -> bool {
 /// Offset of `USB_SERIAL_JTAG_IN_EP1_ST_REG` from the USJ's base.
 pub const IN_EP1_ST: usize = 0x2C;
 
+/// `SERIAL_IN_EP_DATA_FREE`: bit 1 of `USB_SERIAL_JTAG_EP1_CONF_REG`, set
+/// while the IN FIFO takes bytes (C3, C6, S3).
+pub const EP1_CONF_IN_FREE: u32 = 1 << 1;
+
+/// Whether the boot left the CDC IN endpoint wedged (ADR 0018, the status
+/// note "The C6 watchdog finding"): `SERIAL_IN_EP_DATA_FREE` reads 0 while
+/// the IN FIFO is empty. Measured on the ESP32-C6 (rev v0.2, an Arduino
+/// Nesso N1) at the firmware's entry after an RTC watchdog's system reset
+/// (`SysRtcWdt`): `EP1_CONF` 0 and `IN_EP1_ST` 0, and they stay so for
+/// good (the host's IN tokens arrive, nothing is ever sent), where every
+/// other boot measured reads `EP1_CONF` 6 (free). A packet that waits for
+/// a host that is not reading (the crash path's line, a reply before a
+/// reset the USJ survives) is not this: its bytes sit between the read
+/// and write addresses, so the FIFO is not empty.
+pub const fn in_ep1_wedged(ep1_conf: u32, in_ep1_st: u32) -> bool {
+    ep1_conf & EP1_CONF_IN_FREE == 0 && in_ep1_idle(in_ep1_st)
+}
+
+/// How long the C6 holds its D+ pull-up off when it re-attaches a wedged
+/// USJ (ms): far longer than the host's disconnect detection (2.5 µs of
+/// SE0 by the USB 2.0 spec, §7.1.7.3), so every host sees the device go.
+pub const REATTACH_DETACH_MS: u32 = 100;
+
 /// Offset of `UART_INT_RAW_REG` from UART0's base.
 pub const UART_INT_RAW: usize = 0x04;
 
@@ -227,5 +250,17 @@ mod tests {
         assert!(!uart_tx_idle(1 << 16, UART_TX_DONE));
         assert!(!uart_tx_idle(0, 0));
         assert_eq!(uart_tx_count(0x03FF_0000), 1023);
+    }
+
+    #[test]
+    fn wedged_in_endpoint() {
+        // The Nesso N1 after an RTC watchdog reset: not free, FIFO empty.
+        assert!(in_ep1_wedged(0, 0));
+        // Every other boot measured: free (and OUT data available).
+        assert!(!in_ep1_wedged(6, 0));
+        assert!(!in_ep1_wedged(EP1_CONF_IN_FREE, (3 << 2) | (3 << 9)));
+        // A packet waiting for a host that does not read: not empty.
+        assert!(!in_ep1_wedged(0, 5 << 2));
+        assert!(!in_ep1_wedged(1, (40 << 2) | (2 << 9)));
     }
 }
